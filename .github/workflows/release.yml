@@ -20,6 +20,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - run: node scripts/check-repo.mjs
+
       - name: Read version
         id: meta
         run: |
