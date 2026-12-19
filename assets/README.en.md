@@ -1,11 +1,11 @@
 # Skills Manager
 
-[中文文档](README.md)
+[中文文档](../README.md)
 
 Skills Manager is a local Windows desktop tool for managing Agent Skills and MCP server configuration across multiple AI clients. It scans local agent directories, compares skill and MCP coverage, installs skills from local files or skills repositories, and helps sync configuration without manually copying folders or editing each config file one by one.
 
 <p align="center">
-  <img src="assets/preview-overview.png" alt="Skills Manager Skills console (Material 3 · Cobalt · Apricot)" width="900" />
+  <img src="preview-overview.png" alt="Skills Manager Skills console (Material 3 · Cobalt · Apricot)" width="900" />
 </p>
 
 <p align="center"><a href="SCREENSHOTS.en.md">More theme screenshots →</a></p>
@@ -59,8 +59,6 @@ Build the Tauri app:
 ```powershell
 npm run native:build
 ```
-
-`npm run native:build` currently runs `tauri build`.
 
 ### Central Skills folder
 
