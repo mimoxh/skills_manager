@@ -171,6 +171,6 @@ The script runs:
 npm run native:build -- --no-bundle
 ```
 
-The portable build outputs `src-tauri\target\release\skill-sync-manager.exe`. The `release/` folder's `SkillsManager-v0.6.0-windows-portable.zip` is the release artifact, suitable for uploading to GitHub Releases; the root-level `SkillsManager.exe` is useful for quick local verification.
+The portable build outputs `src-tauri\target\release\skill-sync-manager.exe`. The `release/` folder's `SkillsManager-v<VERSION>-windows-portable.zip` is the release artifact (replace `<VERSION>` with the version from `package.json`), suitable for uploading to GitHub Releases; the root-level `SkillsManager.exe` is useful for quick local verification.
 
 In-app self-update looks for an asset ending in `-windows-portable.zip` in the latest `mimoxh/skills_manager` Release and extracts `Skills Manager.exe` from it. Keep that naming when publishing; otherwise the app only reports the new version and cannot install it.

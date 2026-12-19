@@ -174,6 +174,6 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 npm run native:build -- --no-bundle
 ```
 
-便携版构建产物为 `src-tauri\target\release\skill-sync-manager.exe`。`release/` 目录中的 `SkillsManager-v0.6.0-windows-portable.zip` 是发布产物，适合上传到 GitHub Releases；根目录的 `SkillsManager.exe` 可用于本地快速验证。
+便携版构建产物为 `src-tauri\target\release\skill-sync-manager.exe`。`release/` 目录中的 `SkillsManager-v<VERSION>-windows-portable.zip`（`<VERSION>` 取自 `package.json`）是发布产物，适合上传到 GitHub Releases；根目录的 `SkillsManager.exe` 可用于本地快速验证。
 
 程序内自更新从 `mimoxh/skills_manager` 的最新 Release 中查找以 `-windows-portable.zip` 结尾的资产，并取出其中的 `Skills Manager.exe`。发布时请保持该命名，否则客户端只会提示新版本、无法自动安装。
