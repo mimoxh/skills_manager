@@ -8,3 +8,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: node scripts/check-repo.mjs
+  mcp:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$(mktemp -d)"
+          cargo test --manifest-path src-tauri/Cargo.toml --lib mcp_server::tests

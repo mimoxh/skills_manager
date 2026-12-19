@@ -5,6 +5,7 @@ pub mod catalog_index;
 pub mod catalog_refresh;
 pub mod cherry_db;
 pub mod cherry_studio;
+#[cfg(not(test))]
 mod commands;
 pub mod error;
 pub mod hash;
@@ -26,10 +27,12 @@ pub mod store;
 pub mod sync;
 pub mod util;
 
-use commands::*;
-use service::AppService;
-
+// Library tests do not need the desktop bundle or its platform icons.
+#[cfg(not(test))]
 pub fn run() {
+    use commands::*;
+    use service::AppService;
+
     app_update::cleanup_previous_update();
     // 优雅降级：state.json 损坏等初始化失败时不 panic，打印明确提示后退出，
     // 避免桌面窗口完全不弹出且无任何说明。

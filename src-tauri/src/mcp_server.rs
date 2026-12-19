@@ -307,7 +307,7 @@ fn get_tool_definitions() -> Vec<Value> {
                     "agent_ids": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "目标 Agent ID 数组，留空表示从所有已安装该技能的 Agent 中卸载"
+                        "description": "目标 Agent ID 数组，[] 不卸载；省略时卸载所有匹配的非中枢目标，只有中枢时卸载中枢"
                     }
                 },
                 "required": ["skill_id"]
@@ -373,7 +373,7 @@ fn get_tool_definitions() -> Vec<Value> {
                     "agent_ids": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "目标 Agent ID 数组，留空表示从所有配置了该服务的 Agent 中移除"
+                        "description": "目标 Agent ID 数组，[] 不移除；省略时从所有配置了该服务的 Agent 中移除"
                     }
                 },
                 "required": ["name"]
@@ -388,6 +388,14 @@ fn get_tool_definitions() -> Vec<Value> {
             }
         }),
     ]
+}
+
+// Only omission may select a tool's default scope. Reject the whole list on any bad ID.
+fn parse_targets(args: &Value, field: &str) -> Result<Option<Vec<String>>, JsonRpcError> {
+    args.get(field)
+        .map(|value| Vec::<String>::deserialize(value))
+        .transpose()
+        .map_err(|_| invalid_params(&format!("参数 '{field}' 必须是字符串数组")))
 }
 
 fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Value, JsonRpcError> {
@@ -447,18 +455,8 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| invalid_params("缺失必填参数 'source'"))?;
 
-            let target_agent_ids: Vec<String> = args
-                .get("target_agent_ids")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToString::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-
             // 未提供参数才进入确认；显式 [] 表示只保存到中枢。
-            if args.get("target_agent_ids").is_none() {
+            let Some(target_agent_ids) = parse_targets(args, "target_agent_ids")? else {
                 let inspection = service
                     .inspect_remote_source(source)
                     .map_err(to_jsonrpc_err)?;
@@ -504,7 +502,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     "availableAgents": inspection.available_agents,
                     "recommendedAgentIds": inspection.recommended_agent_ids
                 })));
-            }
+            };
 
             let to_hub = args.get("to_hub").and_then(|v| v.as_bool()).unwrap_or(true);
             let conflict_policy = parse_conflict_policy(args.get("conflict_policy"));
@@ -536,16 +534,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| invalid_params("缺失必填参数 'skill_id'"))?;
 
-            let agent_ids: Option<Vec<String>> = args
-                .get("agent_ids")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToString::to_string))
-                        .collect()
-                });
-
-            if let Some(ids) = agent_ids {
+            if let Some(ids) = parse_targets(args, "agent_ids")? {
                 service
                     .uninstall_skill_from_agents(skill_id, &ids)
                     .map_err(to_jsonrpc_err)?;
@@ -606,6 +595,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             Ok(tool_success(text))
         }
         "install_mcp_server" => {
+            let target_agent_ids = parse_targets(args, "agent_ids")?.unwrap_or_default();
             let mut name = args.get("name").and_then(|v| v.as_str()).map(ToString::to_string);
             let mut command = args.get("command").and_then(|v| v.as_str()).map(ToString::to_string);
             let mut cmd_args: Vec<String> = args
@@ -639,12 +629,6 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     }
                 }
             }
-
-            let target_agent_ids: Vec<String> = args
-                .get("agent_ids")
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
-                .unwrap_or_default();
 
             // 若未指定目标 Agent，返回可用 MCP Agent 列表并提示向用户确认
             if target_agent_ids.is_empty() {
@@ -709,11 +693,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| invalid_params("缺失必填参数 'name'"))?;
 
-            let target_agent_ids: Option<Vec<String>> = args
-                .get("agent_ids")
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect());
-
+            let target_agent_ids = parse_targets(args, "agent_ids")?;
             let agents = service.list_agents().map_err(to_jsonrpc_err)?;
             let results = if let Some(ids) = target_agent_ids {
                 service.mcp().remove_mcp_server_from_agents(&agents, name, &ids)
@@ -801,6 +781,39 @@ fn invalid_params(msg: &str) -> JsonRpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn targets_preserve_omission_empty_and_explicit_ids() {
+        for field in ["target_agent_ids", "agent_ids"] {
+            assert_eq!(parse_targets(&json!({}), field).unwrap(), None);
+            for ids in [vec![], vec!["b".to_owned(), "a".to_owned()]] {
+                let args = json!({(field): ids});
+                assert_eq!(parse_targets(&args, field).unwrap(), Some(ids));
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_targets_are_invalid_params_for_every_mutation() {
+        let service = AppService::in_memory().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut failures = Vec::new();
+        for (tool, field, mut args) in [
+            ("install_skill", "target_agent_ids", json!({"source": temp.path()})),
+            ("uninstall_skill", "agent_ids", json!({"skill_id": "missing-test-skill"})),
+            ("install_mcp_server", "agent_ids", json!({"name": "test", "command": "test"})),
+            ("remove_mcp_server", "agent_ids", json!({"name": "missing-test-server"})),
+        ] {
+            for invalid in [json!(null), json!("a"), json!(["a", 1])] {
+                args[field] = invalid.clone();
+                let result = handle_tool_call(&service, tool, &args);
+                if !matches!(result, Err(ref e) if e.code == -32602 && e.message.contains(field)) {
+                    failures.push(format!("{tool} {invalid}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "expected -32602 for {failures:?}");
+    }
 
     #[test]
     fn handles_initialize_and_tools_list() {
