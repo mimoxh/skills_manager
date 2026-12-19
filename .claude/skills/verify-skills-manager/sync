@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+src=.agents/skills/verify-skills-manager
+dst=.claude/skills/verify-skills-manager
+ruby -ryaml -e '
+  body = File.read(ARGV.first).split(/^---$/, 3)
+  abort unless body.length == 3 && body.first.empty?
+  meta = YAML.safe_load(body[1])
+  abort unless meta["name"] == "verify-skills-manager" && meta["description"].is_a?(String) && !meta["description"].empty?
+' "$src/SKILL.md"
+case "${1:-}" in
+  --check) ;;
+  "") mkdir -p "$dst"; rsync -a --checksum --delete "$src/" "$dst/" ;;
+  *) exit 2 ;;
+esac
+diff -ru "$src" "$dst"
+for dir in "$src" "$dst"; do
+  test -x "$dir/run.mjs" && test -x "$dir/sync" || exit 1
+  test -z "$(find "$dir" -type l -print)"
+done
