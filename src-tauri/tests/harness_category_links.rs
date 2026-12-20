@@ -15,6 +15,12 @@ const CACHE_EXCLUDES: [&str; 3] = [
     "data/catalog-index.sqlite-wal",
     "data/catalog-index.sqlite-shm",
 ];
+const LINK_WRITE_EXCLUDES: [&str; 4] = [
+    "data/harness-tags.json",
+    "data/catalog-index.sqlite",
+    "data/catalog-index.sqlite-wal",
+    "data/catalog-index.sqlite-shm",
+];
 
 fn isolation_scaffold(iso: &Path) {
     for dir in [
@@ -190,6 +196,109 @@ fn set_categories(iso: &Path, skill: &str, categories: &[&str]) {
     assert_eq!(
         json_stdout(&output, "library-category-set")["status"],
         "updated"
+    );
+}
+
+#[test]
+fn category_links_are_local_only_and_preserve_legacy_entries() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let legacy_text = r#"{"formatVersion":1,"harnessTags":[{"harness":"codex:/x","tags":["工作"],"localOnly":true,"linkedCategories":[],"unknownLegacy":{"keep":true}}]}"#;
+    fs::write(fix.iso.join("data/harness-tags.json"), legacy_text).unwrap();
+    let legacy_entry: Value = serde_json::from_str(
+        r#"{"harness":"codex:/x","tags":["工作"],"localOnly":true,"linkedCategories":[],"unknownLegacy":{"keep":true}}"#,
+    )
+    .unwrap();
+
+    let before_link = full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES);
+    let link_output = run(
+        &["harness-category-link", "opencode", "开发", "设计", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&link_output, "harness-category-link");
+    assert_eq!(
+        full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES),
+        before_link,
+        "link 只能写 data/harness-tags.json，data/library 与 Harness 目录不得变化"
+    );
+
+    let stored_text = fs::read_to_string(fix.iso.join("data/harness-tags.json")).unwrap();
+    let stored: Value = serde_json::from_str(&stored_text).unwrap();
+    let preserved = stored["harnessTags"]
+        .as_array()
+        .expect("harnessTags")
+        .iter()
+        .find(|entry| entry["harness"] == "codex:/x")
+        .expect("旧版 Agent 键条目应保留");
+    assert_eq!(preserved, &legacy_entry, "旧版条目与未知字段应按 JSON 值保留");
+
+    let links_output = run(&["harness-category-links", "--json"], &fix.iso);
+    let links = json_stdout(&links_output, "harness-category-links");
+    let opencode = links["links"]
+        .as_array()
+        .expect("links")
+        .iter()
+        .find(|link| link["target"] == "opencode")
+        .unwrap_or_else(|| panic!("缺少 opencode 关联：{links}"));
+    assert_eq!(
+        opencode["categories"],
+        json!([
+            {"name": "开发", "exists": true},
+            {"name": "设计", "exists": true},
+        ])
+    );
+    assert_eq!(opencode["linkedInstalls"], json!([]));
+    assert_eq!(opencode["keptInstalls"], json!([]));
+
+    let before_unlink = full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES);
+    let unlink_output = run(
+        &["harness-category-unlink", "opencode", "设计", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&unlink_output, "harness-category-unlink");
+    assert_eq!(
+        full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES),
+        before_unlink,
+        "unlink 只能写 data/harness-tags.json"
+    );
+    let links_output = run(&["harness-category-links", "--target", "opencode", "--json"], &fix.iso);
+    let links = json_stdout(&links_output, "harness-category-links filtered");
+    let opencode = links["links"]
+        .as_array()
+        .expect("links")
+        .iter()
+        .find(|link| link["target"] == "opencode")
+        .expect("opencode 关联");
+    assert_eq!(
+        opencode["categories"],
+        json!([{ "name": "开发", "exists": true }]),
+        "unlink 后只应保留开发"
+    );
+
+    for args in [
+        vec!["harness-category-link", "opencode", "不存在", "--json"],
+        vec!["harness-category-link", "nonesuch", "开发", "--json"],
+    ] {
+        let before_failure = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+        let output = run(&args, &fix.iso);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{} 应退出 1：{}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+            before_failure,
+            "{} 必须零写入",
+            args.join(" ")
+        );
+    }
+    assert!(
+        !fix.iso.join("data/library/harness-tags.json").exists(),
+        "关联数据不得进入 data/library"
     );
 }
 
