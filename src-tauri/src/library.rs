@@ -242,24 +242,78 @@ fn validate_decisions(
     preview: &MigrationPreview,
     decisions: &BTreeMap<String, ConflictChoice>,
 ) -> AppResult<()> {
-    let groups: BTreeSet<&str> = preview
+    for key in decisions.keys() {
+        let valid = preview.name_conflicts.iter().any(|conflict| {
+            conflict.members.iter().skip(1).any(|member| {
+                member
+                    .legacy_dirs
+                    .first()
+                    .is_some_and(|legacy_dir| legacy_dir == key)
+            })
+        });
+        if valid {
+            continue;
+        }
+
+        for conflict in &preview.name_conflicts {
+            let Some(anchor) = conflict.members.first() else {
+                continue;
+            };
+            if *key == conflict.group
+                || anchor.legacy_dirs.iter().any(|legacy_dir| legacy_dir == key)
+            {
+                let choices = conflict
+                    .members
+                    .iter()
+                    .skip(1)
+                    .filter_map(|member| member.legacy_dirs.first())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("、");
+                return Err(AppError::Message(format!(
+                    "同名待决定已改为按份选择：组「{}」的锚点 {} 固定作为通用变体，请对其余每一份分别指定 --decide <旧目录名>=<history|variant|separate>（可选：{}），未做任何改动",
+                    conflict.group, anchor.legacy_dirs[0], choices
+                )));
+            }
+            if let Some(member) = conflict.members.iter().skip(1).find(|member| {
+                member.legacy_dirs.iter().any(|legacy_dir| legacy_dir == key)
+            }) {
+                return Err(AppError::Message(format!(
+                    "同名待决定成员的旧目录 {key} 已合并为同一修订，请使用该份的最小旧目录名 {} 作为 --decide 键，未做任何改动",
+                    member.legacy_dirs[0]
+                )));
+            }
+        }
+        return Err(AppError::Message(format!(
+            "未知的同名组成员：{key}，未做任何改动"
+        )));
+    }
+
+    let missing: Vec<String> = preview
         .name_conflicts
         .iter()
-        .map(|conflict| conflict.group.as_str())
-        .collect();
-    for group in decisions.keys() {
-        if !groups.contains(group.as_str()) {
-            return Err(AppError::Message(format!("未知的同名组：{group}")));
-        }
-    }
-    let missing: Vec<&str> = groups
-        .into_iter()
-        .filter(|group| !decisions.contains_key(*group))
+        .filter_map(|conflict| {
+            let members: Vec<&str> = conflict
+                .members
+                .iter()
+                .skip(1)
+                .filter_map(|member| member.legacy_dirs.first().map(String::as_str))
+                .filter(|legacy_dir| !decisions.contains_key(*legacy_dir))
+                .collect();
+            (!members.is_empty()).then(|| {
+                format!(
+                    "{} 还有 {} 份未选择（{}）",
+                    conflict.group,
+                    members.len(),
+                    members.join("、")
+                )
+            })
+        })
         .collect();
     if !missing.is_empty() {
         return Err(AppError::Message(format!(
-            "还有同名待决定的技能组未选择：{}（每组可选 history、variant、separate），未做任何改动",
-            missing.join("、")
+            "还有同名待决定的技能组未选择：{}（每份可选 history、variant、separate），未做任何改动",
+            missing.join("；")
         )));
     }
     Ok(())
@@ -393,18 +447,30 @@ fn build_library_index(
         builds.push(build);
     }
 
-    // 冲突组按用户决定映射；成员顺序沿用预览（primary 第一个）。
+    // 冲突组按份决定：锚点固定为 general，其余成员按各自决定归入或拆分。
     for conflict in &preview.name_conflicts {
-        let Some(choice) = decisions.get(&conflict.group).copied() else {
+        let Some(anchor) = conflict.members.first() else {
             continue;
         };
-        match choice {
-            ConflictChoice::History => {
-                let mut build =
-                    SkillBuild::new(allocate_skill_name(&conflict.title, &mut used_names));
-                apply_categories(&mut build, preview, &conflict.group);
-                for member in &conflict.members {
-                    build.add_revision(
+        let mut anchor_build =
+            SkillBuild::new(allocate_skill_name(&conflict.title, &mut used_names));
+        apply_categories(&mut anchor_build, preview, &conflict.group);
+        anchor_build.add_revision(
+            "general",
+            &anchor.version,
+            anchor.version_inferred,
+            &anchor.revision,
+            origins_for_dirs(preview, &anchor.legacy_dirs),
+        );
+
+        for member in conflict.members.iter().skip(1) {
+            let key = &member.legacy_dirs[0];
+            let Some(choice) = decisions.get(key).copied() else {
+                continue;
+            };
+            match choice {
+                ConflictChoice::History => {
+                    anchor_build.add_revision(
                         "general",
                         &member.version,
                         member.version_inferred,
@@ -412,36 +478,17 @@ fn build_library_index(
                         origins_for_dirs(preview, &member.legacy_dirs),
                     );
                 }
-                builds.push(build);
-            }
-            ConflictChoice::Variant => {
-                let mut build =
-                    SkillBuild::new(allocate_skill_name(&conflict.title, &mut used_names));
-                apply_categories(&mut build, preview, &conflict.group);
-                for (index, member) in conflict.members.iter().enumerate() {
-                    let variant = if index == 0 {
-                        "general".to_string()
-                    } else {
-                        member.legacy_dirs[0].clone()
-                    };
-                    build.add_revision(
-                        &variant,
+                ConflictChoice::Variant => {
+                    anchor_build.add_revision(
+                        key,
                         &member.version,
                         member.version_inferred,
                         &member.revision,
                         origins_for_dirs(preview, &member.legacy_dirs),
                     );
                 }
-                builds.push(build);
-            }
-            ConflictChoice::Separate => {
-                for (index, member) in conflict.members.iter().enumerate() {
-                    let desired = if index == 0 {
-                        conflict.title.clone()
-                    } else {
-                        member.legacy_dirs[0].clone()
-                    };
-                    let mut build = SkillBuild::new(allocate_skill_name(&desired, &mut used_names));
+                ConflictChoice::Separate => {
+                    let mut build = SkillBuild::new(allocate_skill_name(key, &mut used_names));
                     apply_categories(&mut build, preview, &conflict.group);
                     build.add_revision(
                         "general",
@@ -454,6 +501,7 @@ fn build_library_index(
                 }
             }
         }
+        builds.push(anchor_build);
     }
 
     builds.sort_by(|a, b| a.name.cmp(&b.name));

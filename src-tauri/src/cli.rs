@@ -347,7 +347,7 @@ fn print_help() {
     println!("  skills-manager migration-preview 备份旧版数据并显示迁移预览（不做任何改动）");
     println!("    --json                        以 JSON 输出预览");
     println!("  skills-manager migration-confirm --preview-id <id> 确认迁移并初始化新版资源库");
-    println!("    --decide <组>=<history|variant|separate>  指定同名待决定组的处理方式（可重复）");
+    println!("    --decide <旧目录名>=<history|variant|separate>  指定一份同名待决定技能的处理方式（可重复）");
     println!("    --json                        以 JSON 输出结果");
     println!("  skills-manager migration-status 显示新版资源库迁移状态");
     println!("    --json                        以 JSON 输出状态");
@@ -632,7 +632,7 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
     for h in &preview.harness_tags {
         println!("  {}：{}", h.harness, h.tags.join(", "));
     }
-    println!("同名待决定（确认迁移时需逐组选择 history / variant / separate）：");
+    println!("同名待决定（确认迁移时需对每份分别选择 history / variant / separate）：");
     if preview.name_conflicts.is_empty() {
         println!("  （无）");
     }
@@ -645,7 +645,11 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
                 member.legacy_dirs.join("、"),
                 member.version,
                 member.revision.chars().take(19).collect::<String>(),
-                if member.primary { "（主）" } else { "" }
+                if member.primary {
+                    "（锚点，固定为通用变体）"
+                } else {
+                    ""
+                }
             );
             for source in &member.sources {
                 println!(
@@ -685,11 +689,13 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
     for u in &preview.unrecognized {
         println!("  {}（{}）：{}", u.item, u.path, u.reason);
     }
-    let decide_hint = if preview.name_conflicts.is_empty() {
-        String::new()
-    } else {
-        " --decide <组>=<history|variant|separate>".to_string()
-    };
+    let decide_hint = preview
+        .name_conflicts
+        .iter()
+        .flat_map(|conflict| conflict.members.iter().skip(1))
+        .filter_map(|member| member.legacy_dirs.first())
+        .map(|legacy_dir| format!(" --decide {legacy_dir}=<history|variant|separate>"))
+        .collect::<String>();
     println!(
         "未确认迁移：旧版数据、旧中枢与 Harness 均未改动。确认迁移：migration-confirm --preview-id {}{}",
         preview.preview_id, decide_hint
@@ -721,7 +727,7 @@ pub fn migration_confirm(args: &[String]) -> AppResult<()> {
                 };
                 let Some((group, choice)) = value.rsplit_once('=') else {
                     return Err(AppError::Message(
-                        "--decide 应为 <组>=<history|variant|separate>".into(),
+                        "--decide 应为 <旧目录名>=<history|variant|separate>".into(),
                     ));
                 };
                 let Some(choice) = crate::library::ConflictChoice::parse(choice) else {

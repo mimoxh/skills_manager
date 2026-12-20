@@ -45,7 +45,7 @@ const choiceLabels: Array<{ value: ConflictChoice; label: string }> = [
   { value: "separate", label: "作为独立 Skill" },
 ];
 
-// 旧版数据迁移预览：确认前不上传任何内容、不改动任何 Harness；同名不同内容由用户逐组决定。
+// 旧版数据迁移预览：确认前不上传任何内容、不改动任何 Harness；同名不同内容由用户逐份决定。
 export function MigrationPreviewView({ preview, error, notice }: MigrationPreviewViewProps) {
   useTheme();
   const [decisions, setDecisions] = useState<Record<string, ConflictChoice>>({});
@@ -57,10 +57,13 @@ export function MigrationPreviewView({ preview, error, notice }: MigrationPrevie
     await getCurrentWindow().close();
   }
 
-  const undecided = preview?.nameConflicts.filter((conflict) => !decisions[conflict.group]) ?? [];
+  const undecidedCount = preview?.nameConflicts.reduce(
+    (count, conflict) => count + conflict.members.slice(1).filter((member) => !decisions[member.legacyDirs[0]]).length,
+    0,
+  ) ?? 0;
 
   async function handleConfirm() {
-    if (!preview || confirming || undecided.length > 0) return;
+    if (!preview || confirming || undecidedCount > 0) return;
     setConfirming(true);
     setConfirmError(null);
     try {
@@ -153,7 +156,7 @@ export function MigrationPreviewView({ preview, error, notice }: MigrationPrevie
                     {conflict.members.map((member, index) => (
                       <div key={member.revision} style={{ fontSize: 13, marginBottom: 10 }}>
                         <strong>
-                          [{index + 1}] {member.legacyDirs.join("、")}{member.primary ? "（主）" : ""}
+                          [{index + 1}] {member.legacyDirs.join("、")}{member.primary ? "（锚点 · 固定为通用变体）" : ""}
                         </strong>{" "}
                         版本 {member.version}，修订 <span style={{ fontFamily: "monospace", fontSize: 12 }}>{member.revision.slice(0, 19)}</span>
                         {member.sources.map((source) => (
@@ -161,6 +164,22 @@ export function MigrationPreviewView({ preview, error, notice }: MigrationPrevie
                             路径：{source.legacyPath}；来源记录：{source.source?.sourceUrl ?? "无"}；来源更新时间：{source.sourceUpdatedAt ?? "未知"}；修改时间：{source.modifiedAt ?? "未知"}
                           </div>
                         ))}
+                        {!member.primary && (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+                            {choiceLabels.map((choice) => (
+                              <label key={choice.value} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+                                <input
+                                  type="radio"
+                                  name={`conflict-${conflict.group}-${member.legacyDirs[0]}`}
+                                  checked={decisions[member.legacyDirs[0]] === choice.value}
+                                  disabled={confirming || completed}
+                                  onChange={() => setDecisions((current) => ({ ...current, [member.legacyDirs[0]]: choice.value }))}
+                                />
+                                {choice.label}
+                              </label>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     ))}
                     {conflict.diffs.map((diff) => (
@@ -179,20 +198,6 @@ export function MigrationPreviewView({ preview, error, notice }: MigrationPrevie
                         ))}
                       </div>
                     ))}
-                    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 12 }}>
-                      {choiceLabels.map((choice) => (
-                        <label key={choice.value} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
-                          <input
-                            type="radio"
-                            name={`conflict-${conflict.group}`}
-                            checked={decisions[conflict.group] === choice.value}
-                            disabled={confirming || completed}
-                            onChange={() => setDecisions((current) => ({ ...current, [conflict.group]: choice.value }))}
-                          />
-                          {choice.label}
-                        </label>
-                      ))}
-                    </div>
                   </div>
                 ))}
               </Section>
@@ -256,9 +261,9 @@ export function MigrationPreviewView({ preview, error, notice }: MigrationPrevie
           <div style={{ fontSize: 13, color: "var(--danger, #dc2626)", marginBottom: 10, whiteSpace: "pre-wrap" }}>{confirmError}</div>
         )}
         {completed && <div style={{ fontSize: 13, color: "var(--success, #16a34a)", marginBottom: 10 }}>迁移完成，正在进入正常界面…</div>}
-        {preview && undecided.length > 0 && (
+        {preview && undecidedCount > 0 && (
           <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 8, textAlign: "right" }}>
-            还有 {undecided.length} 组同名技能未选择
+            还有 {undecidedCount} 份同名技能未选择
           </div>
         )}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8, marginBottom: 24 }}>
@@ -266,7 +271,7 @@ export function MigrationPreviewView({ preview, error, notice }: MigrationPrevie
             取消并退出
           </button>
           {preview && (
-            <button type="button" className="btn btn-primary" onClick={() => void handleConfirm()} disabled={confirming || completed || undecided.length > 0}>
+            <button type="button" className="btn btn-primary" onClick={() => void handleConfirm()} disabled={confirming || completed || undecidedCount > 0}>
               {confirming ? "正在确认迁移…" : "确认迁移"}
             </button>
           )}
