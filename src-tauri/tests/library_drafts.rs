@@ -756,6 +756,22 @@ fn verify_manual_passed(iso: &Path, draft_id: &str, target: &str) -> Value {
     verified
 }
 
+fn verify_library_manual(iso: &Path, revision: &str, target: &str, result: &str) -> Value {
+    let args = vec![
+        "library-verify".to_string(),
+        revision.to_string(),
+        "--target".to_string(),
+        target.to_string(),
+        "--manual".to_string(),
+        result.to_string(),
+        "--json".to_string(),
+    ];
+    let output = run_owned(&args, iso);
+    let verified = json_stdout(&output, "library-verify manual");
+    assert_eq!(verified["status"], json!(result));
+    verified
+}
+
 fn promote_variant_args(draft_id: &str, variant: &str, targets: &[&str]) -> Vec<String> {
     let mut args = vec![
         "draft-promote".to_string(),
@@ -1173,6 +1189,167 @@ fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
         .find(|variant| variant["name"] == "general")
         .expect("general variant");
     assert_eq!(general["targets"], json!([]));
+}
+
+#[test]
+fn new_revision_needs_reverification_while_old_revision_stays_distributable() {
+    let fix = copy_fixture();
+    migrate(&fix.iso);
+    let original_revision = general_revision(&fix.iso, "pdf-tools");
+
+    let draft_a = create_draft(&fix.iso, &original_revision);
+    let draft_a_id = draft_a["id"].as_str().unwrap().to_string();
+    let draft_a_path = PathBuf::from(draft_a["path"].as_str().unwrap());
+    let mut skill_md = fs::read_to_string(draft_a_path.join("SKILL.md")).unwrap();
+    skill_md.push_str("\n第一版专用变体内容。\n");
+    fs::write(draft_a_path.join("SKILL.md"), &skill_md).unwrap();
+    verify_manual_passed(&fix.iso, &draft_a_id, "cursor");
+    let promote_args = promote_variant_args(&draft_a_id, "desk", &["cursor", "trae"]);
+    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promoted_a = json_stdout(&promote_output, "draft-promote A desk");
+    let revision_one = promoted_a["revision"].as_str().unwrap().to_string();
+    assert_eq!(promoted_a["version"], json!("1.2.0"));
+    verify_library_manual(&fix.iso, &revision_one, "trae", "passed");
+
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "library-show R1 before new revision");
+    let revision_one_entry = revision_entry(&show, &revision_one).clone();
+    let revision_one_verifications = revision_one_entry["verifications"].clone();
+    assert_eq!(
+        distributable_targets(&revision_one_entry),
+        vec!["cursor".to_string(), "trae".to_string()]
+    );
+
+    let draft_b = create_draft(&fix.iso, &revision_one);
+    let draft_b_id = draft_b["id"].as_str().unwrap().to_string();
+    let draft_b_path = PathBuf::from(draft_b["path"].as_str().unwrap());
+    let mut skill_md = fs::read_to_string(draft_b_path.join("SKILL.md")).unwrap();
+    assert!(skill_md.contains("version: \"1.2.0\""));
+    skill_md = skill_md.replace("version: \"1.2.0\"", "version: \"1.3.0\"");
+    skill_md.push_str("第二版内容。\n");
+    fs::write(draft_b_path.join("SKILL.md"), &skill_md).unwrap();
+    verify_manual_passed(&fix.iso, &draft_b_id, "cursor");
+    skill_md.push_str("验证后又变化。\n");
+    fs::write(draft_b_path.join("SKILL.md"), &skill_md).unwrap();
+
+    let library_before_refusal = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let refused = run(&["draft-promote", &draft_b_id, "--json"], &fix.iso);
+    assert_eq!(refused.status.code(), Some(1), "过期验证应拒绝入库");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("需要重新验证"),
+        "拒绝原因应说明需要重新验证：{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before_refusal,
+        "过期验证拒绝不得写入资源库"
+    );
+
+    verify_manual_passed(&fix.iso, &draft_b_id, "trae");
+    let promote_output = run(&["draft-promote", &draft_b_id, "--json"], &fix.iso);
+    let promoted_b = json_stdout(&promote_output, "draft-promote B default variant");
+    let revision_two = promoted_b["revision"].as_str().unwrap().to_string();
+    assert_eq!(promoted_b["variant"], json!("desk"));
+    assert_eq!(promoted_b["version"], json!("1.3.0"));
+
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "library-show after R2");
+    let desk = show["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .find(|variant| variant["name"] == "desk")
+        .expect("desk variant");
+    let versions: Vec<&str> = desk["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .map(|version| version["version"].as_str().expect("version"))
+        .collect();
+    assert!(
+        versions.contains(&"1.2.0"),
+        "desk 应保留 1.2.0：{versions:?}"
+    );
+    assert!(
+        versions.contains(&"1.3.0"),
+        "desk 应包含 1.3.0：{versions:?}"
+    );
+
+    let revision_two_entry = revision_entry(&show, &revision_two);
+    assert_eq!(
+        distributable_targets(revision_two_entry),
+        vec!["trae".to_string()]
+    );
+    let pending: Vec<String> = pending_tuples(revision_two_entry)
+        .into_iter()
+        .map(|(target, _, _)| target)
+        .collect();
+    assert_eq!(pending, vec!["cursor".to_string()]);
+    let verification_targets: Vec<&str> = revision_two_entry["verifications"]
+        .as_array()
+        .expect("verifications")
+        .iter()
+        .map(|record| record["target"].as_str().expect("target"))
+        .collect();
+    assert_eq!(
+        verification_targets,
+        vec!["trae"],
+        "过期 cursor 草稿记录不得转移到 R2"
+    );
+
+    let revision_one_after = revision_entry(&show, &revision_one);
+    assert_eq!(
+        revision_one_after["verifications"], revision_one_verifications,
+        "R1 验证记录不得被新修订改变"
+    );
+    assert_eq!(
+        distributable_targets(revision_one_after),
+        vec!["cursor".to_string(), "trae".to_string()]
+    );
+    assert_eq!(revision_one_after["integrity"], json!("ok"));
+    let original_before_add = revision_entry(&show, &original_revision).clone();
+
+    let inbox = fix.iso.join("inbox/pdf-tools-next");
+    fs::create_dir_all(&inbox).unwrap();
+    fs::write(
+        inbox.join("SKILL.md"),
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.4.0\"\n---\n\n第七项路径的新内容。\n",
+    )
+    .unwrap();
+    fs::write(inbox.join("notes.txt"), "library-add 新修订\n").unwrap();
+    let inbox_text = inbox.to_string_lossy().to_string();
+    let add_output = run(
+        &["library-add", &inbox_text, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    let added = json_stdout(&add_output, "library-add changed pdf-tools");
+    assert_eq!(added["status"], json!("added"));
+    assert_eq!(added["variant"], json!("general"));
+    let revision_three = added["revision"].as_str().unwrap().to_string();
+
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "library-show after library-add R3");
+    let revision_three_entry = revision_entry(&show, &revision_three);
+    assert_eq!(
+        revision_three_entry["verifications"],
+        json!([]),
+        "library-add 新修订不应继承验证记录"
+    );
+    assert_eq!(
+        distributable_targets(revision_three_entry),
+        Vec::<String>::new()
+    );
+    let pending: Vec<String> = pending_tuples(revision_three_entry)
+        .into_iter()
+        .map(|(target, _, _)| target)
+        .collect();
+    assert_eq!(pending, vec!["codex".to_string()]);
+    assert_eq!(
+        revision_entry(&show, &original_revision),
+        &original_before_add,
+        "library-add 产生 R3 不得改变原通用修订"
+    );
 }
 
 #[test]
