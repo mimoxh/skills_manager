@@ -244,6 +244,225 @@ fn prepare_folder(input: &str, path: &Path) -> AppResult<PreparedSource> {
     })
 }
 
+struct GitInput {
+    clone_url: String,
+    git_ref: Option<String>,
+    subpath: Option<String>,
+}
+
+fn split_git_marker(input: &str) -> Option<(usize, &'static str)> {
+    let mut best: Option<(usize, &'static str)> = None;
+    for marker in ["/-/tree/", "/-/blob/", "/tree/", "/blob/", "/src/branch/"] {
+        if let Some(position) = input.find(marker) {
+            if best.is_none_or(|(best_position, _)| position < best_position) {
+                best = Some((position, marker));
+            }
+        }
+    }
+    best
+}
+
+fn validate_git_subpath(subpath: &str) -> bool {
+    !subpath.is_empty()
+        && subpath
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn parse_git_input(input: &str) -> AppResult<GitInput> {
+    let invalid = || AppError::Message(format!("来源不存在，也不是可识别的 Git URL：{input}"));
+    let Some((position, marker)) = split_git_marker(input) else {
+        return Ok(GitInput {
+            clone_url: input.to_string(),
+            git_ref: None,
+            subpath: None,
+        });
+    };
+    let clone_url = input[..position].to_string();
+    if clone_url.is_empty() {
+        return Err(invalid());
+    }
+    let rest = &input[position + marker.len()..];
+    let (reference, remainder) = match rest.split_once('/') {
+        Some((reference, remainder)) => (reference, remainder),
+        None => (rest, ""),
+    };
+    if reference.is_empty()
+        || reference.starts_with('-')
+        || reference.contains("..")
+        || reference
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(invalid());
+    }
+    let mut subpath = remainder.trim_end_matches('/').to_string();
+    if marker.contains("/blob/") {
+        if let Some((parent, file_name)) = subpath.rsplit_once('/') {
+            if ["SKILL.md", "skill.json", "skill.yaml", "skill.yml"].contains(&file_name) {
+                subpath = parent.to_string();
+            }
+        } else if ["SKILL.md", "skill.json", "skill.yaml", "skill.yml"].contains(&subpath.as_str())
+        {
+            subpath.clear();
+        }
+    }
+    let subpath = if subpath.is_empty() {
+        None
+    } else {
+        if !validate_git_subpath(&subpath) {
+            return Err(invalid());
+        }
+        Some(subpath)
+    };
+    Ok(GitInput {
+        clone_url,
+        git_ref: Some(reference.to_string()),
+        subpath,
+    })
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = &text[index + 1..index + 3];
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn file_url_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let path = if rest.starts_with('/') {
+        rest
+    } else {
+        rest.split_once('/').map(|(_, path)| path).unwrap_or("")
+    };
+    let decoded = percent_decode(path);
+    #[cfg(windows)]
+    {
+        let bytes = decoded.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+        {
+            return Some(PathBuf::from(&decoded[1..]));
+        }
+    }
+    Some(PathBuf::from(decoded))
+}
+
+fn git_repo_name(clone_url: &str) -> String {
+    let trimmed = clone_url.trim_end_matches('/');
+    let last = trimmed
+        .rsplit('/')
+        .next()
+        .or_else(|| trimmed.rsplit(':').next())
+        .unwrap_or("repository");
+    let last = if last == trimmed && trimmed.contains(':') {
+        trimmed.rsplit(':').next().unwrap_or(last)
+    } else {
+        last
+    };
+    let name = last.strip_suffix(".git").unwrap_or(last);
+    if name.is_empty() {
+        "repository".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn git_failure(stderr: &[u8], stdout: &[u8]) -> AppError {
+    let detail = String::from_utf8_lossy(stderr).trim().to_string();
+    let detail = if detail.is_empty() {
+        String::from_utf8_lossy(stdout).trim().to_string()
+    } else {
+        detail
+    };
+    AppError::Message(format!("Git 拉取失败：{detail}；资源库未改动"))
+}
+
+fn prepare_git(input: &str) -> AppResult<PreparedSource> {
+    let parsed = parse_git_input(input)?;
+    if let Some(local) = file_url_path(&parsed.clone_url) {
+        if local.exists() {
+            source_within_isolation(&local)?;
+        }
+    }
+
+    let repo_name = git_repo_name(&parsed.clone_url);
+    let (temp, clone_dir) = create_temp_dir(&repo_name)?;
+    let mut command = crate::util::command_no_window("git");
+    command
+        .arg("clone")
+        .arg("--depth")
+        .arg("1")
+        .arg("--no-tags");
+    if let Some(reference) = &parsed.git_ref {
+        command.arg("--branch").arg(reference);
+    }
+    command
+        .arg("--")
+        .arg(&parsed.clone_url)
+        .arg(&clone_dir)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let output = command.output()?;
+    if !output.status.success() {
+        return Err(git_failure(&output.stderr, &output.stdout));
+    }
+
+    let mut revparse = crate::util::command_no_window("git");
+    revparse
+        .arg("-C")
+        .arg(&clone_dir)
+        .arg("rev-parse")
+        .arg("HEAD")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let output = revparse.output()?;
+    if !output.status.success() {
+        return Err(git_failure(&output.stderr, &output.stdout));
+    }
+    let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
+
+    let scan_root = parsed
+        .subpath
+        .as_ref()
+        .map(|subpath| clone_dir.join(subpath))
+        .unwrap_or_else(|| clone_dir.clone());
+    if let Some(subpath) = &parsed.subpath {
+        if !scan_root.is_dir() {
+            return Err(AppError::Message(format!(
+                "仓库中不存在子目录 {subpath}；资源库未改动"
+            )));
+        }
+    }
+
+    Ok(PreparedSource {
+        source: ImportSource {
+            kind: "git".to_string(),
+            input: input.to_string(),
+            location: parsed.clone_url,
+            git_ref: parsed.git_ref,
+            subpath: parsed.subpath.clone(),
+            commit: Some(commit),
+        },
+        scan_root,
+        scan_prefix: parsed.subpath,
+        _temp: Some(temp),
+    })
+}
+
 fn prepare_source(input: &str) -> AppResult<PreparedSource> {
     let path = Path::new(input);
     if path.is_dir() {
@@ -253,9 +472,7 @@ fn prepare_source(input: &str) -> AppResult<PreparedSource> {
         return prepare_zip(input, path);
     }
     if looks_like_git_url(input) {
-        return Err(AppError::Message(
-            "Git 来源尚未实现；资源库未改动".to_string(),
-        ));
+        return prepare_git(input);
     }
     Err(AppError::Message(format!(
         "来源不存在，也不是可识别的 Git URL：{input}"
