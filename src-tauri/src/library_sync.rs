@@ -471,11 +471,13 @@ fn configure_library_sync_values(
     config_view(&state, store.as_ref())
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn nonempty_input(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.is_empty())
 }
 
 /// 桌面设置页直接以表单值保存配置；机密只进机密存储，返回值只含 has* 布尔位。
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn save_library_sync_config(
     loc: &LegacyLocations,
     input: LibrarySyncConfigInput,
