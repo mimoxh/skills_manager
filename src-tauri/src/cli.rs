@@ -869,6 +869,7 @@ pub fn print_help() {
     println!("  skills-manager library-add <文件夹> 将文件夹作为新修订入库");
     println!("    --skill <已有 Skill 名>        归入指定 Skill");
     println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager library-history <名称> 显示一个资源库 Skill 的版本历史（只读，支持 --variant/--json）");
     println!("  skills-manager library-recommend <名称> 手动改选变体的推荐版本（只改资源库，不动 Harness）");
     println!("    --variant <变体>               指定变体（默认 general）");
     println!("    --version <版本>               设为推荐的版本");
@@ -1115,6 +1116,68 @@ pub fn library_add(args: &[String]) -> AppResult<()> {
         println!("内容相同，已有修订 {}，未新增", outcome.revision);
     } else {
         println!("已入库新修订 {}", outcome.revision);
+    }
+    Ok(())
+}
+
+/// 只读显示一个资源库 Skill 的版本历史：时间 版本 修订 来源 验证状态及推荐标记。
+pub fn library_history(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-history"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut name: Option<String> = None;
+    let mut variant: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--variant" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --variant 的值".into()));
+                };
+                variant = Some(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if name.is_some() {
+                    return Err(AppError::Message(format!("多余的名称参数：{value}")));
+                }
+                name = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(name) = name else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-history <名称> [--variant <变体>] [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let history = crate::library_recommend::library_history(&locations, &name, variant.as_deref())?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&history)?);
+        return Ok(());
+    }
+    println!("{} 的版本历史：", history.skill);
+    for variant in &history.variants {
+        println!("  变体 {}", variant.name);
+        for entry in &variant.history {
+            let verification = match entry.verification.status {
+                crate::library_recommend::VerificationStatus::Unverified => "未验证",
+            };
+            let recommended = if entry.recommended { "（推荐）" } else { "" };
+            println!(
+                "    {}  版本 {}  修订 {}  来源 {}  {}{}",
+                entry.imported_at,
+                entry.version,
+                entry.revision,
+                library_origin_text(&entry.origins),
+                verification,
+                recommended
+            );
+        }
     }
     Ok(())
 }

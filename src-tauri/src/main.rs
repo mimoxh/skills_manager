@@ -98,6 +98,14 @@ fn main() {
         return;
     }
 
+    if command == Some("library-history") {
+        if let Err(e) = cli::library_history(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("library-recommend") {
         if let Err(e) = cli::library_recommend(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);

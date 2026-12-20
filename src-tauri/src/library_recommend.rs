@@ -113,6 +113,18 @@ fn compare_prerelease(a: &[String], b: &[String]) -> Ordering {
     a.len().cmp(&b.len())
 }
 
+/// 时间先后比较：按 RFC3339 解析后比较；解析失败的排在可解析的之后、彼此按字符串比较。
+pub(crate) fn compare_timestamps(a: &str, b: &str) -> Ordering {
+    let parsed_a = chrono::DateTime::parse_from_rfc3339(a);
+    let parsed_b = chrono::DateTime::parse_from_rfc3339(b);
+    match (parsed_a, parsed_b) {
+        (Ok(left), Ok(right)) => left.cmp(&right),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
+}
+
 ///  semver 优先级比较；非语义化版本排在任何语义化版本之下。
 /// 优先级相同但字符串不同的按原字符串比较，保证确定性。
 pub(crate) fn compare_versions(a: &str, b: &str) -> Ordering {
@@ -164,8 +176,7 @@ fn candidates<'a>(variant: &'a LibraryVariant) -> Vec<RevisionCandidate<'a>> {
 pub(crate) fn initial_recommendation(variant: &LibraryVariant) -> Option<LibraryRecommendation> {
     let all = candidates(variant);
     let best = all.iter().min_by(|a, b| {
-        a.imported_at
-            .cmp(b.imported_at)
+        compare_timestamps(a.imported_at, b.imported_at)
             .then_with(|| compare_versions(b.version, a.version))
             .then_with(|| match (a.min_legacy_dir, b.min_legacy_dir) {
                 (Some(left), Some(right)) => left.cmp(right),
@@ -280,6 +291,108 @@ fn resolve_revision(text: &str, candidates: &[String]) -> AppResult<String> {
                 .join("、")
         ))),
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LibraryHistory {
+    pub(crate) skill: String,
+    pub(crate) variants: Vec<LibraryHistoryVariant>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LibraryHistoryVariant {
+    pub(crate) name: String,
+    pub(crate) targets: Vec<String>,
+    pub(crate) recommended: Option<RecommendationEntry>,
+    pub(crate) history: Vec<LibraryHistoryEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LibraryHistoryEntry {
+    pub(crate) version: String,
+    pub(crate) version_inferred: bool,
+    pub(crate) revision: String,
+    pub(crate) imported_at: String,
+    pub(crate) origins: Vec<crate::library::LibraryOrigin>,
+    pub(crate) integrity: crate::library_revisions::RevisionIntegrity,
+    pub(crate) distributable: bool,
+    pub(crate) recommended: bool,
+    pub(crate) verification: VerificationSummary,
+}
+
+/// 只读历史：按 importedAt 降序（新的在前）；并列时版本降序；再并列 revision 升序。
+pub(crate) fn library_history(
+    loc: &LegacyLocations,
+    name: &str,
+    variant: Option<&str>,
+) -> AppResult<LibraryHistory> {
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let index = crate::library_revisions::read_index(loc)?;
+    let normalized = crate::util::normalize_title(name);
+    let skill = index
+        .skills
+        .iter()
+        .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+        .ok_or_else(|| AppError::Message(format!("资源库中没有名为「{name}」的 Skill")))?;
+
+    let mut variants = Vec::new();
+    for entry in &skill.variants {
+        if let Some(wanted) = variant {
+            if entry.name != wanted {
+                continue;
+            }
+        }
+        let recommended = effective_recommendation(entry);
+        let mut history = Vec::new();
+        for version in &entry.versions {
+            for revision in &version.revisions {
+                let integrity =
+                    crate::library_revisions::revision_integrity(loc, &revision.revision);
+                history.push(LibraryHistoryEntry {
+                    version: version.version.clone(),
+                    version_inferred: version.version_inferred,
+                    revision: revision.revision.clone(),
+                    imported_at: revision.imported_at.clone(),
+                    origins: revision.origins.clone(),
+                    integrity,
+                    distributable: integrity == crate::library_revisions::RevisionIntegrity::Ok,
+                    recommended: recommended
+                        .as_ref()
+                        .is_some_and(|item| item.revision == revision.revision),
+                    verification: revision_verification(loc, &revision.revision),
+                });
+            }
+        }
+        history.sort_by(|a, b| {
+            compare_timestamps(&b.imported_at, &a.imported_at)
+                .then_with(|| compare_versions(&b.version, &a.version))
+                .then_with(|| a.revision.cmp(&b.revision))
+        });
+        variants.push(LibraryHistoryVariant {
+            name: entry.name.clone(),
+            targets: entry.targets.clone(),
+            recommended,
+            history,
+        });
+    }
+    if variants.is_empty() {
+        let wanted = variant.expect("variants 为空只可能因 --variant 过滤");
+        return Err(AppError::Message(format!(
+            "Skill「{}」中没有变体「{wanted}」",
+            skill.name
+        )));
+    }
+    Ok(LibraryHistory {
+        skill: skill.name.clone(),
+        variants,
+    })
 }
 
 /// 手动改选推荐版本：只原子写 library.json，不动 Harness、state.json、中枢或任何其他文件。
