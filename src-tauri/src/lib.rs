@@ -87,7 +87,15 @@ pub fn run() {
         None => None,
     };
 
-    if legacy_migration::needs_preview(&locations) {
+    let gate = match library::service_gate(&locations) {
+        Ok(gate) => gate,
+        Err(error) => {
+            eprintln!("[skills_manager] 无法初始化新版资源库: {error}");
+            std::process::exit(1);
+        }
+    };
+
+    if gate == library::ServiceGate::MigrationPending {
         tauri::Builder::default()
             .plugin(tauri_plugin_dialog::init())
             .manage(MigrationStartupMode::Migration(std::sync::Arc::new(

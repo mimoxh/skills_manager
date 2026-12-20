@@ -97,7 +97,7 @@ fn agent_supports_mcp(agent: &crate::models::AgentProfile) -> bool {
     crate::harness::supports_mcp(agent)
 }
 
-pub fn run_stdio(service: AppService) -> AppResult<()> {
+fn serve(mut handle: impl FnMut(JsonRpcRequest) -> Option<JsonRpcResponse>) -> AppResult<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = stdin.lock();
@@ -133,7 +133,7 @@ pub fn run_stdio(service: AppService) -> AppResult<()> {
 
         match serde_json::from_str::<JsonRpcRequest>(trimmed) {
             Ok(req) => {
-                if let Some(resp) = handle_request(&service, req) {
+                if let Some(resp) = handle(req) {
                     let serialized = serde_json::to_string(&resp)?;
                     writer.write_all(serialized.as_bytes())?;
                     writer.write_all(b"\n")?;
@@ -162,7 +162,33 @@ pub fn run_stdio(service: AppService) -> AppResult<()> {
     Ok(())
 }
 
-fn handle_request(service: &AppService, req: JsonRpcRequest) -> Option<JsonRpcResponse> {
+pub fn run_stdio(service: AppService) -> AppResult<()> {
+    serve(|req| handle_request(&service, req))
+}
+
+/// 迁移前的 stdio MCP：只响应 initialize/ping/tools/list，每次工具调用都返回错误结果，绝不构造 AppService。
+pub fn run_stdio_pending_migration() -> AppResult<()> {
+    eprintln!(
+        "[skills-manager] {} 迁移前 MCP 服务只响应 initialize 和 tools/list，每次工具调用都会返回错误；完成迁移后请重启 MCP 服务。",
+        crate::legacy_migration::PENDING_MIGRATION_MESSAGE
+    );
+    serve(|req| {
+        respond(req, |_, _| {
+            Ok(json!({
+                "content": [{
+                    "type": "text",
+                    "text": format!("{} 完成迁移后请重启 MCP 服务。", crate::legacy_migration::PENDING_MIGRATION_MESSAGE)
+                }],
+                "isError": true
+            }))
+        })
+    })
+}
+
+fn respond(
+    req: JsonRpcRequest,
+    call_tool: impl FnOnce(&str, &Value) -> Result<Value, JsonRpcError>,
+) -> Option<JsonRpcResponse> {
     let id = match req.id {
         Some(id) => id,
         None => {
@@ -192,7 +218,7 @@ fn handle_request(service: &AppService, req: JsonRpcRequest) -> Option<JsonRpcRe
             let params = req.params.unwrap_or_else(|| json!({}));
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            handle_tool_call(service, tool_name, &arguments)
+            call_tool(tool_name, &arguments)
         }
         _ => Err(JsonRpcError {
             code: -32601,
@@ -215,6 +241,10 @@ fn handle_request(service: &AppService, req: JsonRpcRequest) -> Option<JsonRpcRe
             error: Some(err),
         }),
     }
+}
+
+fn handle_request(service: &AppService, req: JsonRpcRequest) -> Option<JsonRpcResponse> {
+    respond(req, |name, args| handle_tool_call(service, name, args))
 }
 
 fn get_tool_definitions() -> Vec<Value> {

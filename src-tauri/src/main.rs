@@ -6,6 +6,13 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().map(|s| s.as_str());
 
+    // help 不产生任何文件：先于隔离入场处理，任何状态下都不构造 AppService。
+    if matches!(command, Some("--help" | "-h" | "help")) {
+        cli::attach_console_if_needed(command);
+        cli::print_help();
+        return;
+    }
+
     // 隔离校验先于一切初始化：失败时不写入任何文件。
     if let Err(e) = isolation::enter_from_env() {
         cli::attach_console_if_needed(command);
@@ -59,6 +66,12 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+
+    if !args.is_empty() {
+        if let Some(code) = cli::enforce_migration_gate(command) {
+            std::process::exit(code);
+        }
     }
 
     if command == Some("library-list") {

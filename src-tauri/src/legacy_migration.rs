@@ -1038,6 +1038,9 @@ pub fn library_initialized(loc: &LegacyLocations) -> bool {
     loc.data_dir.join("library").is_dir()
 }
 
+/// 迁移前拒绝普通命令时的统一提示（CLI、stdio MCP 共用）。
+pub const PENDING_MIGRATION_MESSAGE: &str = "检测到尚未迁移的旧版数据，新版资源库还没有初始化，请先完成迁移：运行 skills-manager migration-preview 查看迁移预览，再用 skills-manager migration-confirm --preview-id <编号> 确认；也可以在桌面应用中完成迁移。本次没有做任何改动。";
+
 /// 是否需要迁移预览：有旧版数据且新版资源库尚未初始化。
 pub fn needs_preview(loc: &LegacyLocations) -> bool {
     has_legacy_data(loc) && !library_initialized(loc)

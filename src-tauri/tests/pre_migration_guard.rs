@@ -169,8 +169,16 @@ fn assert_gate_refusal(root: &Path, args: &[&str], before: &BTreeMap<String, Sna
         stderr(&output)
     );
     let err = stderr(&output);
-    for needle in ["请先完成迁移", "migration-preview", "migration-confirm", "桌面"] {
-        assert!(err.contains(needle), "{args:?}  stderr 应包含 {needle}：\n{err}");
+    for needle in [
+        "请先完成迁移",
+        "migration-preview",
+        "migration-confirm",
+        "桌面",
+    ] {
+        assert!(
+            err.contains(needle),
+            "{args:?}  stderr 应包含 {needle}：\n{err}"
+        );
     }
     assert!(
         stdout(&output).is_empty(),
@@ -254,23 +262,42 @@ fn pending_allowed_commands_still_work_and_migration_unlocks_ordinary_commands()
     let root = &sandbox.root;
 
     let output = run(root, &["migration-status", "--json"]);
-    assert!(output.status.success(), "migration-status：\n{}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "migration-status：\n{}",
+        stderr(&output)
+    );
     let status: Value = serde_json::from_str(stdout(&output).trim()).unwrap();
     assert_eq!(status["needsPreview"], json!(true), "迁移前应需要预览");
 
     let output = run(root, &["migration-rollback"]);
     assert!(!output.status.success(), "未初始化时回退应失败");
     let err = stderr(&output);
-    assert!(err.contains("新版资源库未初始化"), "回退应报自己的拒绝：\n{err}");
+    assert!(
+        err.contains("新版资源库未初始化"),
+        "回退应报自己的拒绝：\n{err}"
+    );
     assert!(!err.contains("请先完成迁移"), "回退不应报守卫提示：\n{err}");
 
     let output = run(root, &["isolation-clean"]);
-    assert_eq!(output.status.code(), Some(2), "缺参 isolation-clean 应退出 2");
-    assert!(stderr(&output).contains("用法"), "应打印用法：\n{}", stderr(&output));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "缺参 isolation-clean 应退出 2"
+    );
+    assert!(
+        stderr(&output).contains("用法"),
+        "应打印用法：\n{}",
+        stderr(&output)
+    );
 
     let before = full_snapshot(root, &["data/migration"]);
     let output = run(root, &["migration-preview", "--json"]);
-    assert!(output.status.success(), "migration-preview：\n{}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "migration-preview：\n{}",
+        stderr(&output)
+    );
     let preview: Value = serde_json::from_str(stdout(&output).trim()).unwrap();
     let preview_id = preview["previewId"].as_str().unwrap().to_string();
     assert_eq!(
@@ -280,10 +307,18 @@ fn pending_allowed_commands_still_work_and_migration_unlocks_ordinary_commands()
     );
 
     let output = run(root, &["migration-confirm", "--preview-id", &preview_id]);
-    assert!(output.status.success(), "migration-confirm：\n{}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "migration-confirm：\n{}",
+        stderr(&output)
+    );
 
     let output = run(root, &["list-agents", "--json"]);
-    assert!(output.status.success(), "迁移后 list-agents：\n{}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "迁移后 list-agents：\n{}",
+        stderr(&output)
+    );
 
     let output = run(root, &["migration-status", "--json"]);
     assert!(output.status.success());
@@ -310,7 +345,11 @@ impl Mcp {
             .expect("启动 MCP 失败");
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Mcp { child, stdin, stdout }
+        Mcp {
+            child,
+            stdin,
+            stdout,
+        }
     }
 
     fn send(&mut self, request: Value) {
@@ -332,7 +371,12 @@ impl Mcp {
             if let Some(status) = self.child.try_wait().unwrap() {
                 let mut err = String::new();
                 use std::io::Read;
-                self.child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+                self.child
+                    .stderr
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut err)
+                    .unwrap();
                 return (status, err);
             }
             assert!(Instant::now() < deadline, "MCP 进程未在 10 秒内退出");
@@ -366,18 +410,32 @@ fn pending_stdio_mcp_serves_handshake_but_refuses_every_tool_call_without_writes
             .any(|t| t["name"] == json!("list_agents")),
         "tools/list 应包含 list_agents：{tools}"
     );
-    for (index, tool) in ["list_agents", "list_harness_presets", "list_library_mcp_servers"]
-        .iter()
-        .enumerate()
+    for (index, tool) in [
+        "list_agents",
+        "list_harness_presets",
+        "list_library_mcp_servers",
+    ]
+    .iter()
+    .enumerate()
     {
         let response = mcp.call(
             json!({"jsonrpc":"2.0","id":index + 2,"method":"tools/call","params":{"name":tool,"arguments":{}}}),
         );
         let result = &response["result"];
-        assert_eq!(result["isError"], json!(true), "{tool} 应返回错误结果：{result}");
+        assert_eq!(
+            result["isError"],
+            json!(true),
+            "{tool} 应返回错误结果：{result}"
+        );
         let text = result["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("migration-preview"), "{tool} 文本应含 migration-preview：{text}");
-        assert!(text.contains("请先完成迁移"), "{tool} 文本应含请先完成迁移：{text}");
+        assert!(
+            text.contains("migration-preview"),
+            "{tool} 文本应含 migration-preview：{text}"
+        );
+        assert!(
+            text.contains("请先完成迁移"),
+            "{tool} 文本应含请先完成迁移：{text}"
+        );
     }
     let (status, err) = mcp.finish();
     assert!(status.success(), "MCP 进程应正常退出：{status}");
@@ -394,13 +452,21 @@ fn fresh_install_first_and_second_commands_succeed_with_empty_library() {
     let root = &sandbox.root;
 
     let output = run(root, &["list-agents", "--json"]);
-    assert!(output.status.success(), "首次 list-agents：\n{}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "首次 list-agents：\n{}",
+        stderr(&output)
+    );
 
     let index_text = fs::read_to_string(root.join("data/library/library.json"))
         .expect("首次命令后应初始化空资源库");
     let index: Value = serde_json::from_str(&index_text).unwrap();
     assert_eq!(index["formatVersion"], json!(1));
-    assert_eq!(index["migration"], Value::Null, "全新安装 migration 应为 null");
+    assert_eq!(
+        index["migration"],
+        Value::Null,
+        "全新安装 migration 应为 null"
+    );
     assert_eq!(index["skills"], json!([]));
     assert_eq!(index["categories"], json!([]));
 
@@ -415,19 +481,35 @@ fn fresh_install_first_and_second_commands_succeed_with_empty_library() {
     );
 
     let output = run(root, &["list-agents", "--json"]);
-    assert!(output.status.success(), "第二次 list-agents：\n{}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "第二次 list-agents：\n{}",
+        stderr(&output)
+    );
 
     let output = run(root, &["library-list", "--json"]);
-    assert!(output.status.success(), "library-list：\n{}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "library-list：\n{}",
+        stderr(&output)
+    );
     let listing: Value = serde_json::from_str(stdout(&output).trim()).unwrap();
-    assert_eq!(listing["skills"].as_array().unwrap().len(), 0, "空资源库应无技能");
+    assert_eq!(
+        listing["skills"].as_array().unwrap().len(),
+        0,
+        "空资源库应无技能"
+    );
 
     let migration_dir = root.join("data/migration");
     if migration_dir.exists() {
         let leftovers: Vec<_> = fs::read_dir(&migration_dir)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with(".library-staging-"))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".library-staging-")
+            })
             .collect();
         assert!(leftovers.is_empty(), "不得残留 staging：{leftovers:?}");
     }
@@ -454,7 +536,10 @@ fn fresh_install_stdio_mcp_initializes_library_and_serves_tools() {
     let (status, _) = mcp.finish();
     assert!(status.success(), "MCP 进程应正常退出：{status}");
 
-    assert!(root.join("data/library").is_dir(), "MCP 首次调用应初始化空资源库");
+    assert!(
+        root.join("data/library").is_dir(),
+        "MCP 首次调用应初始化空资源库"
+    );
     let output = run(root, &["migration-status", "--json"]);
     assert!(output.status.success());
     let status_json: Value = serde_json::from_str(stdout(&output).trim()).unwrap();
@@ -474,7 +559,11 @@ fn fresh_install_library_cannot_be_rolled_back_and_help_writes_nothing() {
     );
 
     let output = run(root, &["list-agents"]);
-    assert!(output.status.success(), "list-agents：\n{}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "list-agents：\n{}",
+        stderr(&output)
+    );
     assert!(root.join("data/library").is_dir());
 
     let before = full_snapshot(root, &[]);

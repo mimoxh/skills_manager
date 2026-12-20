@@ -802,7 +802,38 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
     Ok(())
 }
 
-fn print_help() {
+/// 迁移前守卫：与桌面共用 library::service_gate。返回 Some(退出码) 时 main 直接退出，不构造 AppService。
+pub fn enforce_migration_gate(command: Option<&str>) -> Option<i32> {
+    let gate = crate::legacy_migration::LegacyLocations::from_env()
+        .and_then(|loc| crate::library::service_gate(&loc));
+    match gate {
+        Ok(crate::library::ServiceGate::Ready) => None,
+        Ok(crate::library::ServiceGate::MigrationPending) => {
+            if command == Some("mcp") {
+                return match crate::mcp_server::run_stdio_pending_migration() {
+                    Ok(()) => Some(0),
+                    Err(e) => {
+                        eprintln!("[skills-manager] 错误: {e}");
+                        Some(1)
+                    }
+                };
+            }
+            attach_console_if_needed(command);
+            eprintln!(
+                "[skills-manager] 错误: {}",
+                crate::legacy_migration::PENDING_MIGRATION_MESSAGE
+            );
+            Some(1)
+        }
+        Err(e) => {
+            attach_console_if_needed(command);
+            eprintln!("[skills-manager] 错误: {e}");
+            Some(1)
+        }
+    }
+}
+
+pub fn print_help() {
     println!("Skills Manager CLI & MCP - 集中管理与同步 Agent Skills 和 MCP 服务\n");
     println!("用法:");
     println!("  skills-manager                  启动桌面 GUI 界面");

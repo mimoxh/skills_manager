@@ -3,9 +3,9 @@
 use crate::{
     error::{AppError, AppResult},
     legacy_migration::{
-        check_isolation_containment, library_initialized, preview_from_backup,
-        revision_fingerprint, scan_legacy, sha256_bytes, LegacyLocations, MigrationPreview,
-        PreviewSource,
+        check_isolation_containment, has_legacy_data, library_initialized, needs_preview,
+        preview_from_backup, revision_fingerprint, scan_legacy, sha256_bytes, LegacyLocations,
+        MigrationPreview, PreviewSource,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -80,7 +80,8 @@ pub struct MigrationStatusLibrary {
 pub(crate) struct LibraryIndex {
     pub(crate) format_version: u32,
     pub(crate) created_at: String,
-    pub(crate) migration: LibraryMigrationRecord,
+    #[serde(default)]
+    pub(crate) migration: Option<LibraryMigrationRecord>,
     pub(crate) categories: Vec<String>,
     pub(crate) skills: Vec<LibrarySkill>,
 }
@@ -566,12 +567,12 @@ fn build_library_index(
     LibraryIndex {
         format_version: 1,
         created_at: created_at.to_string(),
-        migration: LibraryMigrationRecord {
+        migration: Some(LibraryMigrationRecord {
             backup: backup_name.to_string(),
             legacy_fingerprint: legacy_fingerprint.to_string(),
             preview_id: preview_id.to_string(),
             decisions: decisions.clone(),
-        },
+        }),
         categories: categories.into_iter().collect(),
         skills,
     }
@@ -675,6 +676,70 @@ pub(crate) fn fail_point(name: &str) -> AppResult<()> {
         return Err(AppError::Message(format!("测试注入的失败：{name}")));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceGate {
+    Ready,
+    MigrationPending,
+}
+
+/// CLI、stdio MCP、桌面正常模式在构造 AppService 之前共用的判定：
+/// 有旧版数据且资源库未初始化（needs_preview）时返回 MigrationPending，不做任何写入；
+/// 没有旧版数据且资源库未初始化（与 needs_preview 的旧版数据部分互为补集）时先初始化空资源库再返回 Ready。
+pub fn service_gate(loc: &LegacyLocations) -> AppResult<ServiceGate> {
+    if needs_preview(loc) {
+        return Ok(ServiceGate::MigrationPending);
+    }
+    if !library_initialized(loc) && !has_legacy_data(loc) {
+        init_empty_library(loc)?;
+    }
+    Ok(ServiceGate::Ready)
+}
+
+/// 全新安装初始化空资源库：staging 与 confirm_migration 同形，最后原子 rename 提交。
+fn init_empty_library(loc: &LegacyLocations) -> AppResult<()> {
+    check_isolation_containment(loc)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let staging_root = loc
+        .data_dir
+        .join("migration")
+        .join(format!(".library-staging-{}", &id[..8]));
+    let staging_library = staging_root.join("library");
+    let library_target = loc.data_dir.join("library");
+
+    let result = (|| -> AppResult<()> {
+        fs::create_dir_all(&staging_library)?;
+        let index = LibraryIndex {
+            format_version: 1,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            migration: None,
+            categories: Vec::new(),
+            skills: Vec::new(),
+        };
+        fs::write(
+            staging_library.join("library.json"),
+            serde_json::to_string_pretty(&index)?,
+        )?;
+        fs::rename(&staging_library, &library_target)?;
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => {
+            let _ = fs::remove_dir_all(&staging_root);
+            Ok(())
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging_root);
+            if library_initialized(loc) {
+                // 并发初始化抢先完成：本进程无需再写入，直接视为成功。
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 /// 确认迁移：所有拒绝都发生在第一次写入前；写入先进入 staging，最后原子 rename 提交。
@@ -925,6 +990,11 @@ pub fn rollback_plan(loc: &LegacyLocations) -> AppResult<RollbackPlan> {
     let migration = index.get("migration").ok_or_else(|| {
         AppError::Message("资源库记录损坏：缺少 migration，无法确定备份".to_string())
     })?;
+    if migration.is_null() {
+        return Err(AppError::Message(
+            "新版资源库是全新安装时创建的，没有旧版数据备份，无需也无法回退".to_string(),
+        ));
+    }
     let backup_name = migration
         .get("backup")
         .and_then(|value| value.as_str())
@@ -1385,5 +1455,82 @@ mod tests {
             Some("confirm:commit"),
             "confirm:commit"
         ));
+    }
+
+    fn gate_locations(temp: &tempfile::TempDir) -> crate::legacy_migration::LegacyLocations {
+        crate::legacy_migration::LegacyLocations {
+            data_dir: temp.path().join("data"),
+            hub_dir: temp.path().join("hub"),
+        }
+    }
+
+    #[test]
+    fn service_gate_fresh_initializes_empty_library_then_stays_ready() {
+        let temp = tempfile::tempdir().unwrap();
+        let loc = gate_locations(&temp);
+        fs::create_dir_all(&loc.data_dir).unwrap();
+        fs::create_dir_all(&loc.hub_dir).unwrap();
+
+        assert_eq!(
+            super::service_gate(&loc).unwrap(),
+            super::ServiceGate::Ready
+        );
+        let index_text = fs::read_to_string(loc.data_dir.join("library/library.json"))
+            .expect("空资源库应已创建");
+        let index: serde_json::Value = serde_json::from_str(&index_text).unwrap();
+        assert_eq!(index["formatVersion"], serde_json::json!(1));
+        assert_eq!(index["migration"], serde_json::Value::Null);
+        assert_eq!(index["skills"], serde_json::json!([]));
+        assert_eq!(index["categories"], serde_json::json!([]));
+        assert!(
+            !fs::read_dir(loc.data_dir.join("migration"))
+                .map(|mut entries| entries.next().is_some())
+                .unwrap_or(false),
+            "staging 不得残留"
+        );
+
+        // 新版自己写入 state.json 后不得误判为旧版数据。
+        fs::write(loc.data_dir.join("state.json"), "{}").unwrap();
+        assert!(!crate::legacy_migration::needs_preview(&loc));
+        assert_eq!(
+            super::service_gate(&loc).unwrap(),
+            super::ServiceGate::Ready
+        );
+    }
+
+    #[test]
+    fn service_gate_legacy_data_is_pending_without_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let loc = gate_locations(&temp);
+        fs::create_dir_all(&loc.data_dir).unwrap();
+        fs::create_dir_all(&loc.hub_dir).unwrap();
+        fs::write(loc.data_dir.join("state.json"), "{}").unwrap();
+
+        assert_eq!(
+            super::service_gate(&loc).unwrap(),
+            super::ServiceGate::MigrationPending
+        );
+        assert!(!loc.data_dir.join("library").exists(), "守卫不得创建资源库");
+        assert!(
+            !loc.data_dir.join("migration").exists(),
+            "守卫不得创建 staging"
+        );
+    }
+
+    #[test]
+    fn service_gate_initialized_library_with_legacy_data_is_ready_and_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let loc = gate_locations(&temp);
+        let library = loc.data_dir.join("library");
+        fs::create_dir_all(&library).unwrap();
+        fs::write(library.join("library.json"), "{\"formatVersion\":1}").unwrap();
+        fs::write(loc.data_dir.join("state.json"), "{}").unwrap();
+        let before = fs::read(library.join("library.json")).unwrap();
+
+        assert_eq!(
+            super::service_gate(&loc).unwrap(),
+            super::ServiceGate::Ready
+        );
+        assert_eq!(fs::read(library.join("library.json")).unwrap(), before);
     }
 }
