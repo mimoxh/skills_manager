@@ -138,6 +138,22 @@ fn main() {
         return;
     }
 
+    if command == Some("harness-scan") {
+        if let Err(e) = cli::harness_scan(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("harness-takeover") {
+        if let Err(e) = cli::harness_takeover(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("library-categories") {
         if let Err(e) = cli::library_categories(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);

@@ -11,6 +11,7 @@ pub mod custom_harness;
 pub mod error;
 pub mod hash;
 pub mod harness;
+pub mod harness_takeover;
 pub mod isolation;
 pub mod legacy_migration;
 pub mod library;

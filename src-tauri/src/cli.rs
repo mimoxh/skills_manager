@@ -1467,6 +1467,144 @@ pub fn library_compare(args: &[String]) -> AppResult<()> {
     Ok(())
 }
 
+/// 只读扫描各 Harness 中尚未管理的技能。
+pub fn harness_scan(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("harness-scan"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let scan = crate::harness_takeover::scan_harness(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&scan)?);
+        return Ok(());
+    }
+    println!("Harness：");
+    for harness in &scan.harnesses {
+        let abnormal = harness
+            .message
+            .as_ref()
+            .map(|message| format!("  异常：{message}"))
+            .unwrap_or_default();
+        println!(
+            "  {}  {}  未管理 {} 个，已管理 {} 个{}",
+            harness.name, harness.skills_path, harness.unmanaged, harness.managed, abnormal
+        );
+    }
+    println!("未被管理的技能（共 {} 个）：", scan.skills.len());
+    for skill in &scan.skills {
+        let description = skill.description.as_deref().unwrap_or("-");
+        println!("[ ] {}  {}  {}", skill.id, skill.name, description);
+        println!(
+            "  所在 Harness：{}",
+            skill
+                .harnesses
+                .iter()
+                .map(|harness| harness.name.as_str())
+                .collect::<Vec<_>>()
+                .join("、")
+        );
+        for copy in &skill.copies {
+            let link = copy
+                .link
+                .as_ref()
+                .map(|link| format!("（链接 → {link}）"))
+                .unwrap_or_default();
+            let pending = if copy.status == "pendingConfirmation" {
+                "（已接管，待在分发预览中确认登记）"
+            } else {
+                ""
+            };
+            println!("  位置 {}{}{}", copy.path, link, pending);
+        }
+        if let Some(in_library) = &skill.in_library {
+            println!(
+                "  资源库已有相同内容：{} / {} / {}",
+                in_library.skill, in_library.variant, in_library.version
+            );
+        }
+        if let Some(existing) = &skill.existing_skill {
+            if skill.in_library.is_none() {
+                let first = skill
+                    .copies
+                    .first()
+                    .map(|copy| copy.path.as_str())
+                    .unwrap_or_default();
+                println!(
+                    "  资源库已有同名 Skill「{}」，需确认：library-compare {} 查看差异，harness-takeover 加 --decide",
+                    existing, first
+                );
+            }
+        }
+    }
+    for warning in &scan.warnings {
+        println!("! {warning}");
+    }
+    println!("提示：harness-takeover --select <id>");
+    Ok(())
+}
+
+/// 接管勾选的 Harness 技能入库；绝不改写 Harness 原件。
+pub fn harness_takeover(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("harness-takeover"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut selected = Vec::new();
+    let mut decisions = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--select" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --select 的值".into()));
+                };
+                selected.push(value.clone());
+            }
+            "--decide" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --decide 的值".into()));
+                };
+                decisions.push(crate::library_import::parse_decision(value)?);
+            }
+            value => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+        }
+        index += 1;
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::harness_takeover::take_over(&locations, &selected, &decisions)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        for item in &outcome.imported {
+            println!(
+                "已接管 {} → Skill {} 修订 {}（Harness 原件未改动，待在分发预览中确认登记）",
+                item.id, item.skill, item.revision
+            );
+        }
+        for item in &outcome.pending {
+            println!("待确认 {} → 同名 Skill {}", item.id, item.existing_skill);
+        }
+    }
+    if !outcome.pending.is_empty() {
+        let first = outcome
+            .pending
+            .first()
+            .map(|item| item.compare_source.as_str())
+            .unwrap_or_default();
+        return Err(AppError::Message(format!(
+            "同名 Skill 待确认；不会自动合并同名技能。请用 library-compare {first} 查看差异，并用 harness-takeover --decide <id>=<history|variant|separate> 确认"
+        )));
+    }
+    Ok(())
+}
+
 /// 统一导入入口：重新扫描来源，只把显式勾选的路径入库。
 pub fn library_import(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-import"));
