@@ -301,3 +301,84 @@ fn custom_harness_with_mcp_path_and_format_becomes_an_mcp_write_target() {
         "codex 格式应写入 [mcp_servers.demo]：{codex_toml:#?}"
     );
 }
+
+fn combined(stdout: &str, stderr: &str) -> String {
+    format!("{stdout}{stderr}")
+}
+
+#[test]
+fn custom_harness_verification_shows_manual_steps_and_records_manual_result() {
+    let sb = sandbox();
+    let skills_dir = sb.home.join("tools").join("acme").join("skills");
+    let source = write_skill_source(&sb.root);
+    let source_text = text(&source);
+    let id = add_custom(&sb.root, "Acme Verify", &skills_dir, &[]);
+    let (ok, stdout, stderr) = cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]);
+    assert!(ok, "安装验收技能失败：\n{stdout}{stderr}");
+
+    let (ok, stdout, stderr) = cli(&sb.root, &["verify-harness", &id, "--skill", "Demo Skill"]);
+    assert!(ok, "verify-harness 显示步骤失败：\n{stdout}{stderr}");
+    assert!(stdout.contains(&text(&skills_dir)), "步骤应包含技能目录：\n{stdout}");
+    assert!(stdout.contains("Demo Skill"), "步骤应包含技能名：\n{stdout}");
+    assert!(stdout.contains("重启或刷新 Acme Verify"), "步骤应包含人工操作：\n{stdout}");
+
+    let passed = cli_json(
+        &sb.root,
+        &["verify-harness", &id, "--skill", "Demo Skill", "--result", "passed", "--note", "人工确认"],
+    );
+    assert_eq!(passed["harnessId"], id);
+    assert_eq!(passed["skill"], "Demo Skill");
+    assert_eq!(passed["records"][0]["result"], "passed");
+    assert_eq!(passed["records"][0]["method"], "manual");
+    assert_eq!(passed["records"][0]["note"], "人工确认");
+
+    // 每次 CLI 都是新进程；这里验证记录确实持久化并能读回。
+    let read_back = cli_json(&sb.root, &["verify-harness", &id, "--skill", "Demo Skill"]);
+    assert_eq!(read_back["records"].as_array().unwrap().len(), 1);
+    assert_eq!(read_back["records"][0]["result"], "passed");
+
+    let failed = cli_json(
+        &sb.root,
+        &["verify-harness", &id, "--skill", "Demo Skill", "--result", "failed", "--note", "触发失败"],
+    );
+    let records = failed["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2, "历史应保留两条：{failed:#?}");
+    assert_eq!(records[0]["result"], "failed", "最新记录应排在最前：{records:#?}");
+    assert_eq!(records[0]["note"], "触发失败");
+    assert_eq!(records[1]["result"], "passed");
+
+    let (ok, stdout, stderr) = cli(
+        &sb.root,
+        &["verify-harness", &id, "--skill", "Missing Skill", "--result", "passed"],
+    );
+    assert!(!ok, "未安装到该 Harness 的技能应被拒绝：\n{stdout}{stderr}");
+    assert!(
+        combined(&stdout, &stderr).contains("未安装到 Acme Verify"),
+        "拒绝原因应说明技能未安装到该 Harness：\n{stdout}{stderr}"
+    );
+
+    let (ok, stdout, stderr) = cli(&sb.root, &["verify-harness", &id, "--result", "unknown"]);
+    assert!(!ok, "非法 --result 应被拒绝：\n{stdout}{stderr}");
+    assert!(
+        combined(&stdout, &stderr).contains("passed") && combined(&stdout, &stderr).contains("failed"),
+        "拒绝原因应说明可选结果：\n{stdout}{stderr}"
+    );
+
+    write_file(&sb.home.join(".codex").join("config.toml"), "model = \"synthetic\"\n");
+    let agents = cli_json(&sb.root, &["list-agents"]);
+    let codex_id = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["type"] == "codex")
+        .unwrap_or_else(|| panic!("缺少检测到的 codex 预设：{agents:#?}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (ok, stdout, stderr) = cli(&sb.root, &["verify-harness", &codex_id]);
+    assert!(!ok, "预设 Harness 应被拒绝：\n{stdout}{stderr}");
+    assert!(
+        combined(&stdout, &stderr).contains("自定义 Harness"),
+        "拒绝原因应说明只支持自定义 Harness：\n{stdout}{stderr}"
+    );
+}
