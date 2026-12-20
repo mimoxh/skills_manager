@@ -1632,3 +1632,59 @@ fn rollback_refuses_when_backup_is_missing_or_corrupt() {
     );
     assert_eq!(full_snapshot(&fix.iso, &[]), before, "未初始化拒绝不得写入");
 }
+
+
+#[test]
+fn failure_during_rollback_restores_the_pre_rollback_state() {
+    let (port, _connections) = counting_listener();
+    for point in ["rollback:staged", "rollback:data", "rollback:hub"] {
+        let (fix, _preview) = confirmed_fixture_with_activity(port);
+        let before = full_snapshot(&fix.iso, &[]);
+        let output = run_with_fail_point(&["migration-rollback", "--yes"], &fix.iso, point);
+        assert!(!output.status.success(), "{point} 应非零退出");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("回退失败"), "{point} stderr：{stderr}");
+        assert!(
+            stderr.contains("已恢复到回退前状态"),
+            "{point} stderr：{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("测试注入的失败：{point}")),
+            "{point} stderr：{stderr}"
+        );
+        assert_eq!(
+            full_snapshot(&fix.iso, &[]),
+            before,
+            "{point} 失败后全隔离树（含 data/migration）应逐字节一致"
+        );
+        assert!(fix.iso.join("data/library").is_dir(), "{point} 资源库应保留");
+
+        let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
+        assert_eq!(
+            json_stdout(&output, "无注入 migration-rollback")["status"],
+            "rolledBack",
+            "{point} 后应可正常回退"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let (fix, _preview) = confirmed_fixture_with_activity(port);
+        let before = full_snapshot(&fix.iso, &[]);
+        let hub = fix.iso.join("hub");
+        fs::set_permissions(&hub, fs::Permissions::from_mode(0o555)).unwrap();
+        let output = run(&["migration-rollback", "--yes"], &fix.iso);
+        // 先恢复权限，再做任何断言，避免断言失败留下不可写目录。
+        fs::set_permissions(&hub, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!output.status.success(), "hub 不可写时回退应非零退出");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("回退失败"), "stderr：{stderr}");
+        assert_eq!(
+            full_snapshot(&fix.iso, &[]),
+            before,
+            "真实文件系统失败后全隔离树应逐字节一致"
+        );
+        assert!(fix.iso.join("data/library").is_dir());
+    }
+}
