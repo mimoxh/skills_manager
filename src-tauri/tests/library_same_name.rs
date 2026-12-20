@@ -710,3 +710,144 @@ fn identical_content_reports_existing_revision_without_new_revision() {
         "duplicate 不得创建 separate 新 Skill"
     );
 }
+
+#[test]
+fn undecided_same_name_items_wait_individually_without_blocking_others() {
+    let fix = fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+
+    for (dir, name, body) in [
+        ("existing-beta", "beta", "既有 Beta 正文"),
+        ("existing-gamma", "gamma", "既有 Gamma 正文"),
+    ] {
+        let path = fix.iso.join("inbox").join(dir);
+        write_skill(&path, name, Some("1.0.0"), body, &[]);
+        let output = import_dir(&fix, &path, &[]);
+        json_stdout(&output, "导入既有同名 Skill");
+    }
+    let beta_before = show(&fix, "beta");
+
+    let three = fix.iso.join("inbox/three");
+    write_skill(
+        &three.join("alpha"),
+        "alpha",
+        Some("1.0.0"),
+        "新 Alpha 正文",
+        &[],
+    );
+    write_skill(
+        &three.join("alpha2"),
+        "alpha2",
+        Some("1.0.0"),
+        "新 Alpha2 正文",
+        &[],
+    );
+    write_skill(
+        &three.join("beta"),
+        "beta",
+        Some("1.1.0"),
+        "候选 Beta 正文",
+        &[],
+    );
+    write_skill(
+        &three.join("gamma"),
+        "gamma",
+        Some("1.1.0"),
+        "候选 Gamma 正文",
+        &[],
+    );
+    let three_arg = three.to_string_lossy().to_string();
+
+    let output = run(
+        &[
+            "library-import",
+            &three_arg,
+            "--select",
+            "alpha",
+            "--select",
+            "beta",
+            "--select",
+            "gamma",
+            "--decide",
+            "gamma=variant",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let outcome: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .expect("pending 批量 stdout 应为 JSON");
+    let imported_paths: Vec<&str> = outcome["imported"]
+        .as_array()
+        .expect("imported")
+        .iter()
+        .map(|item| item["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(imported_paths, vec!["alpha", "gamma"]);
+    assert_eq!(
+        outcome["pending"],
+        serde_json::json!([{
+            "path": "beta",
+            "name": "beta",
+            "existingSkill": "beta",
+            "options": ["history", "variant", "separate"],
+        }])
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for text in ["同名", "不会自动合并", "library-compare", "--decide"] {
+        assert!(stderr.contains(text), "stderr 应含 {text}：{stderr}");
+    }
+    assert_eq!(show(&fix, "beta"), beta_before, "未确认的 beta 不得改动");
+
+    let output = run(
+        &[
+            "library-import",
+            &three_arg,
+            "--select",
+            "beta",
+            "--decide",
+            "beta=history",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let confirmed = json_stdout(&output, "确认 beta 为 history");
+    assert_eq!(confirmed["imported"][0]["status"], "added");
+    assert_eq!(confirmed["imported"][0]["decision"], "history");
+
+    let rejections: Vec<Vec<&str>> = vec![
+        vec!["--decide", "beta=merge"],
+        vec!["--decide", "beta"],
+        vec!["--select", "alpha", "--decide", "beta=variant"],
+        vec!["--select", "alpha2", "--decide", "alpha2=variant"],
+        vec![
+            "--select",
+            "beta",
+            "--decide",
+            "beta=history",
+            "--decide",
+            "beta=variant",
+        ],
+        vec!["--select", "beta", "--decide", "beta=variant:"],
+        vec!["--select", "beta", "--decide", "beta=variant:general"],
+    ];
+    for extra in rejections {
+        let before = full_snapshot(&fix.iso, &[]);
+        let mut args = vec!["library-import", &three_arg];
+        args.extend(extra.iter().copied());
+        args.push("--json");
+        let output = run(&args, &fix.iso);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "预检应拒绝 {extra:?}：{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(
+            before,
+            full_snapshot(&fix.iso, &[]),
+            "预检拒绝必须零写入：{extra:?}"
+        );
+    }
+}
