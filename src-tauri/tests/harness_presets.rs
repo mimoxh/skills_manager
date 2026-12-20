@@ -1,0 +1,243 @@
+//! 工单 #13「Harness 自动识别与预设」验收测试：通过真实程序的 CLI（T2）与 stdio MCP（T3）。
+//!
+//! 每个测试新建带隔离标记的根目录，只在隔离用户目录中合成安装痕迹；
+//! 子进程只设置隔离根目录，不读写真实用户目录。
+
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const PRESETS: [&str; 8] = [
+    "codex",
+    "claude",
+    "claudeCode",
+    "claudeCowork",
+    "cursor",
+    "trae",
+    "opencode",
+    "cherryStudio",
+];
+
+struct Sandbox {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+}
+
+fn sandbox() -> Sandbox {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("iso");
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(root.join(".skills-manager-isolation"), "").unwrap();
+    Sandbox {
+        _temp: temp,
+        root,
+        home,
+    }
+}
+
+fn write_file(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().to_string()
+}
+
+/// 运行真实程序的 CLI，返回（是否成功，stdout，stderr）。
+fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
+    let output = Command::new(BIN)
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", root)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .output()
+        .expect("启动 CLI 失败");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn cli_presets(root: &Path) -> Vec<Value> {
+    let (ok, stdout, stderr) = cli(root, &["harness-presets", "--json"]);
+    assert!(ok, "CLI harness-presets --json 失败：\n{stdout}{stderr}");
+    serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("CLI harness-presets --json 的输出不是 JSON：{e}\n{stdout}"))
+}
+
+/// 以真实程序启动 stdio MCP，依次调用工具并返回每个结果的文本；关闭 stdin 后进程必须正常退出。
+fn mcp_tools(root: &Path, calls: &[(&str, Value)]) -> Vec<String> {
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", root)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("MCP 响应不是 JSON：{e}\n{line}"))
+    };
+    call(
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"harness-presets-test","version":"0"}}}),
+    );
+    let mut texts = Vec::new();
+    for (index, (name, arguments)) in calls.iter().enumerate() {
+        let response = call(
+            json!({"jsonrpc":"2.0","id":index + 1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+        );
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("MCP {name} 未返回文本：{response}"))
+            .to_string();
+        assert_ne!(
+            response["result"]["isError"],
+            json!(true),
+            "MCP {name} 返回错误：{text}"
+        );
+        texts.push(text);
+    }
+    drop(call);
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "MCP 进程退出状态失败：{status}");
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("stdin 关闭后 MCP 进程未退出");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    texts
+}
+
+fn mcp_presets_and_agents(root: &Path) -> (Vec<Value>, Vec<Value>) {
+    let texts = mcp_tools(
+        root,
+        &[
+            ("list_harness_presets", json!({})),
+            ("list_agents", json!({})),
+        ],
+    );
+    let presets = serde_json::from_str(&texts[0]).unwrap_or_else(|e| {
+        panic!(
+            "MCP list_harness_presets 文本不是 JSON 数组：{e}\n{}",
+            texts[0]
+        )
+    });
+    let agents = serde_json::from_str(&texts[1])
+        .unwrap_or_else(|e| panic!("MCP list_agents 文本不是 JSON 数组：{e}\n{}", texts[1]));
+    (presets, agents)
+}
+
+fn preset<'a>(presets: &'a [Value], kind: &str) -> &'a Value {
+    presets
+        .iter()
+        .find(|p| p["type"] == kind)
+        .unwrap_or_else(|| panic!("缺少预设 {kind}：{presets:#?}"))
+}
+
+fn types_where(presets: &[Value], in_main_list: bool) -> BTreeSet<String> {
+    presets
+        .iter()
+        .filter(|p| p["inMainList"] == json!(in_main_list))
+        .map(|p| p["type"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn only_detected_presets_are_in_main_list_and_the_rest_are_in_add_menu() {
+    let sb = sandbox();
+    // 合成安装痕迹：只放 Codex 的配置文件与 Trae 的用户目录，均不含技能目录。
+    write_file(
+        &sb.home.join(".codex").join("config.toml"),
+        "model = \"synthetic\"\n",
+    );
+    fs::create_dir_all(sb.home.join(".trae").join("extensions")).unwrap();
+
+    let presets = cli_presets(&sb.root);
+    assert_eq!(
+        presets
+            .iter()
+            .map(|p| p["type"].as_str().unwrap_or_default().to_string())
+            .collect::<BTreeSet<_>>(),
+        set(&PRESETS),
+        "应列出全部 8 个预设：{presets:#?}"
+    );
+    assert_eq!(presets.len(), 8, "{presets:#?}");
+    assert_eq!(
+        types_where(&presets, true),
+        set(&["codex", "trae"]),
+        "主列表只应包含检测到的 Codex 与 Trae：{presets:#?}"
+    );
+    assert_eq!(
+        types_where(&presets, false),
+        set(&[
+            "claude",
+            "claudeCode",
+            "claudeCowork",
+            "cursor",
+            "opencode",
+            "cherryStudio"
+        ]),
+        "其余 6 个预设应在「添加」菜单中：{presets:#?}"
+    );
+    for kind in ["codex", "trae"] {
+        assert_eq!(preset(&presets, kind)["status"], "detected", "{presets:#?}");
+    }
+    for p in presets.iter().filter(|p| p["inMainList"] == json!(false)) {
+        assert_eq!(p["status"], "notDetected", "{presets:#?}");
+    }
+    assert_eq!(
+        preset(&presets, "codex")["skillsPath"],
+        json!(text(&sb.home.join(".codex").join("skills")))
+    );
+    assert_eq!(
+        preset(&presets, "trae")["skillsPath"],
+        json!(text(&sb.home.join(".trae").join("skills")))
+    );
+
+    let (ok, human, stderr) = cli(&sb.root, &["harness-presets"]);
+    assert!(ok, "CLI harness-presets 失败：\n{human}{stderr}");
+    assert!(
+        human.contains("添加"),
+        "CLI 应说明未检测到的预设在「添加」菜单中：\n{human}"
+    );
+
+    let (mcp_presets, agents) = mcp_presets_and_agents(&sb.root);
+    assert_eq!(mcp_presets, presets, "MCP 与 CLI 列出的预设不一致");
+    let agent_types: BTreeSet<String> = agents
+        .iter()
+        .filter(|a| a["isHub"] != json!(true))
+        .map(|a| a["type"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        agent_types,
+        set(&["codex", "trae"]),
+        "list_agents 的主列表只应包含检测到的预设：{agents:#?}"
+    );
+}
