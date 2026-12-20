@@ -208,12 +208,12 @@ pub fn import_selected(
     input: &str,
     selected: &[String],
 ) -> AppResult<ImportOutcome> {
+    let scan = scan_import(loc, input)?;
     if selected.is_empty() {
         return Err(AppError::Message(
             "未勾选任何技能，未导入任何内容；先用 library-scan 查看扫描结果".to_string(),
         ));
     }
-    let scan = scan_import(loc, input)?;
     let wanted: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
     let available: BTreeSet<&str> = scan
         .skills
