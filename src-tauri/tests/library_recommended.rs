@@ -5,8 +5,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -755,4 +756,149 @@ fn history_lists_versions_by_time_with_revision_origin_and_verification_status()
     let output = run(&["library-history", "no-such-skill", "--json"], &fix2.iso);
     assert!(!output.status.success(), "未知 Skill 应失败");
     assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn mcp_queries_match_cli_for_recommendation_and_history() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let v1_md =
+        "---\nname: fmt-helper\ndescription: 格式化\nversion: \"1.0.0\"\n---\n\n格式化 1.0\n";
+    let v1_dir = fix.iso.join("inbox/fmt-v1");
+    write_skill(&v1_dir, v1_md, &[]);
+    let v1_arg = v1_dir.to_string_lossy().to_string();
+    let output = run(&["library-add", &v1_arg, "--json"], &fix.iso);
+    assert_eq!(json_stdout(&output, "library-add v1")["status"], "added");
+    add_fmt_helper(&fix.iso, "fmt-v09", "0.9.0", "格式化 0.9");
+    let output = run(
+        &[
+            "library-recommend",
+            "fmt-helper",
+            "--version",
+            "0.9.0",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(
+        json_stdout(&output, "library-recommend")["status"],
+        "changed"
+    );
+
+    let cli_show_output = run(&["library-show", "fmt-helper", "--json"], &fix.iso);
+    let cli_show = json_stdout(&cli_show_output, "library-show --json");
+    let cli_history_output = run(&["library-history", "fmt-helper", "--json"], &fix.iso);
+    let cli_history = json_stdout(&cli_history_output, "library-history --json");
+    let cli_history_variant_output = run(
+        &[
+            "library-history",
+            "fmt-helper",
+            "--variant",
+            "general",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let cli_history_variant = json_stdout(&cli_history_variant_output, "library-history --variant");
+
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", &fix.iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().expect("MCP stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+    let mut call = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    };
+    call(json!({
+        "jsonrpc":"2.0",
+        "id":1,
+        "method":"initialize",
+        "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"library-test","version":"0"}}
+    }));
+
+    let tools = call(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools/list tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        tool_names.contains(&"get_library_skill_history"),
+        "tools/list 缺少 get_library_skill_history：{tool_names:?}"
+    );
+    assert!(
+        !tool_names.iter().any(|name| name.contains("recommend")),
+        "MCP 不应提供改选工具：{tool_names:?}"
+    );
+
+    let response = call(json!({
+        "jsonrpc":"2.0",
+        "id":3,
+        "method":"tools/call",
+        "params":{"name":"get_library_skill","arguments":{"name":"fmt-helper"}}
+    }));
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("get_library_skill 文本");
+    let mcp_show: Value = serde_json::from_str(text).expect("get_library_skill 文本应为 JSON");
+    assert_eq!(mcp_show, cli_show, "MCP 详情应与 CLI --json 一致");
+    assert_eq!(
+        variant_by_name(&mcp_show, "general")["recommended"]["mode"],
+        "manual",
+        "MCP 详情应含手动改选后的推荐"
+    );
+
+    let response = call(json!({
+        "jsonrpc":"2.0",
+        "id":4,
+        "method":"tools/call",
+        "params":{"name":"get_library_skill_history","arguments":{"name":"fmt-helper"}}
+    }));
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("get_library_skill_history 文本");
+    let mcp_history: Value =
+        serde_json::from_str(text).expect("get_library_skill_history 文本应为 JSON");
+    assert_eq!(mcp_history, cli_history, "MCP 历史应与 CLI --json 一致");
+
+    let response = call(json!({
+        "jsonrpc":"2.0",
+        "id":5,
+        "method":"tools/call",
+        "params":{"name":"get_library_skill_history","arguments":{"name":"fmt-helper","variant":"general"}}
+    }));
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("get_library_skill_history --variant 文本");
+    let mcp_history_variant: Value =
+        serde_json::from_str(text).expect("get_library_skill_history --variant 文本应为 JSON");
+    assert_eq!(
+        mcp_history_variant, cli_history_variant,
+        "MCP 带 variant 的历史应与 CLI --variant 一致"
+    );
+
+    let response = call(json!({
+        "jsonrpc":"2.0",
+        "id":6,
+        "method":"tools/call",
+        "params":{"name":"get_library_skill_history","arguments":{}}
+    }));
+    assert_eq!(response["error"]["code"], -32602);
+
+    drop(call);
+    drop(stdin);
+    let _ = child.kill();
 }
