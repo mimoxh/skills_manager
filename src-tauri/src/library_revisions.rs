@@ -1,0 +1,544 @@
+//! 新版资源库的多修订列表与文件夹入库。
+
+use crate::{
+    error::{AppError, AppResult},
+    legacy_migration::{
+        check_isolation_containment, library_initialized, revision_fingerprint, LegacyLocations,
+    },
+    library::{
+        copy_revision, fail_point, LibraryIndex, LibraryOrigin, LibraryRevision, LibrarySkill,
+        LibraryVariant, LibraryVersion, RevisionFile,
+    },
+};
+use serde::Serialize;
+use std::{fs, path::PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RevisionIntegrity {
+    Ok,
+    Mismatch,
+    Missing,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryListing {
+    pub(crate) initialized: bool,
+    pub(crate) path: Option<String>,
+    pub(crate) skills: Vec<LibrarySkillEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySkillEntry {
+    pub(crate) name: String,
+    pub(crate) categories: Vec<LibraryCategoryEntry>,
+    pub(crate) variants: Vec<LibraryVariantEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryCategoryEntry {
+    pub(crate) name: String,
+    pub(crate) locked: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryVariantEntry {
+    pub(crate) name: String,
+    pub(crate) targets: Vec<String>,
+    pub(crate) versions: Vec<LibraryVersionEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryVersionEntry {
+    pub(crate) version: String,
+    pub(crate) version_inferred: bool,
+    pub(crate) revisions: Vec<LibraryRevisionEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryRevisionEntry {
+    pub(crate) revision: String,
+    pub(crate) imported_at: String,
+    pub(crate) origins: Vec<LibraryOrigin>,
+    pub(crate) integrity: RevisionIntegrity,
+    pub(crate) distributable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) files: Option<Vec<RevisionFile>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddOutcome {
+    pub(crate) status: String,
+    pub(crate) skill: String,
+    pub(crate) variant: String,
+    pub(crate) version: String,
+    pub(crate) version_inferred: bool,
+    pub(crate) revision: String,
+    pub(crate) new_skill: bool,
+}
+
+pub struct AddRequest {
+    pub source: PathBuf,
+    pub skill: Option<String>,
+}
+
+fn uninitialized_error() -> AppError {
+    AppError::Message(
+        "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+    )
+}
+
+fn library_path(loc: &LegacyLocations) -> PathBuf {
+    loc.data_dir.join("library")
+}
+
+fn revision_hex(revision: &str) -> Option<&str> {
+    let hex = revision.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit())).then_some(hex)
+}
+
+fn read_index(loc: &LegacyLocations) -> AppResult<LibraryIndex> {
+    let path = library_path(loc).join("library.json");
+    let text = fs::read_to_string(&path)
+        .map_err(|error| AppError::Message(format!("资源库索引不可读：{error}")))?;
+    let index: LibraryIndex = serde_json::from_str(&text)
+        .map_err(|error| AppError::Message(format!("资源库索引无法解析：{error}")))?;
+    if index.format_version != 1 {
+        return Err(AppError::Message(format!(
+            "资源库索引格式版本不受支持：{}",
+            index.format_version
+        )));
+    }
+    Ok(index)
+}
+
+fn revision_entry(loc: &LegacyLocations, revision: &LibraryRevision) -> LibraryRevisionEntry {
+    let integrity = revision_integrity(loc, &revision.revision);
+    LibraryRevisionEntry {
+        revision: revision.revision.clone(),
+        imported_at: revision.imported_at.clone(),
+        origins: revision.origins.clone(),
+        integrity,
+        distributable: integrity == RevisionIntegrity::Ok,
+        files: None,
+    }
+}
+
+/// 只读列出资源库；每次现场校验修订完整性。
+pub fn list_library(loc: &LegacyLocations) -> AppResult<LibraryListing> {
+    let path = library_path(loc);
+    if !library_initialized(loc) {
+        return Ok(LibraryListing {
+            initialized: false,
+            path: None,
+            skills: Vec::new(),
+        });
+    }
+    let index = read_index(loc)?;
+    let skills = index
+        .skills
+        .iter()
+        .map(|skill| LibrarySkillEntry {
+            name: skill.name.clone(),
+            categories: skill
+                .categories
+                .iter()
+                .map(|category| LibraryCategoryEntry {
+                    name: category.name.clone(),
+                    locked: category.locked,
+                })
+                .collect(),
+            variants: skill
+                .variants
+                .iter()
+                .map(|variant| LibraryVariantEntry {
+                    name: variant.name.clone(),
+                    targets: variant.targets.clone(),
+                    versions: variant
+                        .versions
+                        .iter()
+                        .map(|version| LibraryVersionEntry {
+                            version: version.version.clone(),
+                            version_inferred: version.version_inferred,
+                            revisions: version
+                                .revisions
+                                .iter()
+                                .map(|revision| revision_entry(loc, revision))
+                                .collect(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(LibraryListing {
+        initialized: true,
+        path: Some(path.to_string_lossy().to_string()),
+        skills,
+    })
+}
+
+/// 现场校验一个修订：revision.json 或 content 缺失为 missing，指纹不符为 mismatch。
+pub fn revision_integrity(loc: &LegacyLocations, revision: &str) -> RevisionIntegrity {
+    let Some(hex) = revision_hex(revision) else {
+        return RevisionIntegrity::Missing;
+    };
+    let dir = library_path(loc).join("revisions").join(hex);
+    let content = dir.join("content");
+    if !content.is_dir() || !dir.join("revision.json").is_file() {
+        return RevisionIntegrity::Missing;
+    }
+    match revision_fingerprint(&content) {
+        Ok(actual) if actual == revision => RevisionIntegrity::Ok,
+        Ok(_) => RevisionIntegrity::Mismatch,
+        Err(_) => RevisionIntegrity::Mismatch,
+    }
+}
+
+pub fn revision_distributable(loc: &LegacyLocations, revision: &str) -> bool {
+    revision_integrity(loc, revision) == RevisionIntegrity::Ok
+}
+
+fn sort_origins(origins: &mut [LibraryOrigin]) {
+    origins.sort_by(|a, b| (&a.legacy_dir, &a.folder).cmp(&(&b.legacy_dir, &b.folder)));
+}
+
+fn sort_index(index: &mut LibraryIndex) {
+    index.skills.sort_by(|a, b| a.name.cmp(&b.name));
+    for skill in &mut index.skills {
+        skill.variants.sort_by(|a, b| {
+            if a.name == "general" && b.name != "general" {
+                std::cmp::Ordering::Less
+            } else if b.name == "general" && a.name != "general" {
+                std::cmp::Ordering::Greater
+            } else {
+                a.name.cmp(&b.name)
+            }
+        });
+        for variant in &mut skill.variants {
+            variant.versions.sort_by(|a, b| a.version.cmp(&b.version));
+            for version in &mut variant.versions {
+                version
+                    .revisions
+                    .sort_by(|a, b| a.revision.cmp(&b.revision));
+                for revision in &mut version.revisions {
+                    sort_origins(&mut revision.origins);
+                }
+            }
+        }
+    }
+}
+
+fn write_index_file(index: &LibraryIndex, path: &std::path::Path) -> AppResult<()> {
+    fs::write(path, serde_json::to_string_pretty(index)?)?;
+    Ok(())
+}
+
+/// 在资源库目录内写临时文件并 rename 覆盖索引，避免留下半个 JSON。
+fn write_index_atomic(library: &std::path::Path, index: &LibraryIndex) -> AppResult<()> {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let temporary = library.join(format!(".library.json.tmp-{}", &id[..8]));
+    let result = write_index_file(index, &temporary)
+        .and_then(|()| fs::rename(&temporary, library.join("library.json")).map_err(Into::into));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn source_within_isolation(source: &std::path::Path) -> AppResult<()> {
+    let Some(root) = crate::isolation::root() else {
+        return Ok(());
+    };
+    let root = fs::canonicalize(root)?;
+    let source = fs::canonicalize(source).map_err(|error| {
+        AppError::Message(format!(
+            "隔离模式下只能从隔离根目录内入库：{}（无法解析：{error}）",
+            source.display()
+        ))
+    })?;
+    if !source.starts_with(&root) {
+        return Err(AppError::Message(format!(
+            "隔离模式下只能从隔离根目录内入库：{}",
+            source.display()
+        )));
+    }
+    Ok(())
+}
+
+fn has_skill_manifest(source: &std::path::Path) -> bool {
+    ["SKILL.md", "skill.json", "skill.yaml", "skill.yml"]
+        .iter()
+        .any(|name| source.join(name).is_file())
+}
+
+fn add_failure(reason: impl std::fmt::Display) -> AppError {
+    AppError::Message(format!("入库失败：{reason}；已恢复，未留下不完整的修订"))
+}
+
+fn cleanup_staging(staging_root: &std::path::Path, staging_base: &std::path::Path) {
+    let _ = fs::remove_dir_all(staging_root);
+    if staging_base
+        .read_dir()
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_dir(staging_base);
+    }
+}
+
+/// 文件夹入库：内容寻址、先 staging 校验再原子提交修订与索引。
+pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<AddOutcome> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    source_within_isolation(&request.source)?;
+    if !request.source.is_dir() || !has_skill_manifest(&request.source) {
+        return Err(AppError::Message(format!(
+            "入库来源必须是含 SKILL.md、skill.json、skill.yaml 或 skill.yml 的目录：{}",
+            request.source.display()
+        )));
+    }
+
+    let library = library_path(loc);
+    let staging_base = library.join(".staging");
+    if staging_base.is_dir() {
+        if let Ok(entries) = fs::read_dir(&staging_base) {
+            for entry in entries.flatten() {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    let mut index = read_index(loc)?;
+    let (title, detected_version, _, _) =
+        crate::skill_scan::read_agent_skill_info(&request.source, false);
+    let version_inferred = detected_version.is_none();
+    let version = detected_version.unwrap_or_else(|| "1.0.0".to_string());
+    let revision = revision_fingerprint(&request.source)?;
+    let folder = std::path::absolute(&request.source)?
+        .to_string_lossy()
+        .to_string();
+    let origin = LibraryOrigin {
+        legacy_dir: None,
+        source: None,
+        folder: Some(folder.clone()),
+    };
+
+    let normalized = crate::util::normalize_title(&title);
+    let mut new_skill = false;
+    let skill_position = if let Some(name) = &request.skill {
+        let wanted = crate::util::normalize_title(name);
+        index
+            .skills
+            .iter()
+            .position(|skill| crate::util::normalize_title(&skill.name) == wanted)
+            .ok_or_else(|| AppError::Message(format!("资源库中没有名为「{name}」的 Skill")))?
+    } else if let Some(position) = index
+        .skills
+        .iter()
+        .position(|skill| crate::util::normalize_title(&skill.name) == normalized)
+    {
+        let existing = &index.skills[position].name;
+        return Err(AppError::Message(format!(
+            "资源库已有同名 Skill「{existing}」；如确认是同一技能请加 --skill {existing}（不会自动合并同名技能），未做任何改动"
+        )));
+    } else {
+        new_skill = true;
+        index.skills.push(LibrarySkill {
+            name: title.clone(),
+            categories: Vec::new(),
+            variants: vec![LibraryVariant {
+                name: "general".to_string(),
+                targets: Vec::new(),
+                versions: Vec::new(),
+            }],
+        });
+        index.skills.len() - 1
+    };
+
+    let skill_name;
+    let mut duplicate = false;
+    {
+        let skill = &mut index.skills[skill_position];
+        skill_name = skill.name.clone();
+        if !skill
+            .variants
+            .iter()
+            .any(|variant| variant.name == "general")
+        {
+            skill.variants.push(LibraryVariant {
+                name: "general".to_string(),
+                targets: Vec::new(),
+                versions: Vec::new(),
+            });
+        }
+        let variant = skill
+            .variants
+            .iter_mut()
+            .find(|variant| variant.name == "general")
+            .expect("general 变体");
+        if !variant
+            .versions
+            .iter()
+            .any(|entry| entry.version == version)
+        {
+            variant.versions.push(LibraryVersion {
+                version: version.clone(),
+                version_inferred,
+                revisions: Vec::new(),
+            });
+        }
+        let version_entry = variant
+            .versions
+            .iter_mut()
+            .find(|entry| entry.version == version)
+            .expect("版本条目");
+
+        if let Some(existing) = version_entry
+            .revisions
+            .iter_mut()
+            .find(|entry| entry.revision == revision)
+        {
+            if revision_integrity(loc, &revision) != RevisionIntegrity::Ok {
+                return Err(AppError::Message(format!(
+                    "修订 {revision} 的磁盘内容与指纹不符（或缺失），拒绝覆盖已入库修订，未做任何改动"
+                )));
+            }
+            duplicate = true;
+            if !existing
+                .origins
+                .iter()
+                .any(|item| item.folder.as_deref() == Some(folder.as_str()))
+            {
+                existing.origins.push(origin.clone());
+                sort_origins(&mut existing.origins);
+                sort_index(&mut index);
+                write_index_atomic(&library, &index)?;
+            }
+        }
+    }
+
+    if duplicate {
+        return Ok(AddOutcome {
+            status: "duplicate".to_string(),
+            skill: skill_name,
+            variant: "general".to_string(),
+            version,
+            version_inferred,
+            revision,
+            new_skill,
+        });
+    }
+
+    let revision_hex = revision_hex(&revision).expect("指纹格式").to_string();
+    let revision_dir = library.join("revisions").join(&revision_hex);
+    let imported_at = chrono::Utc::now().to_rfc3339();
+
+    if revision_dir.exists() {
+        if revision_integrity(loc, &revision) != RevisionIntegrity::Ok {
+            return Err(AppError::Message(format!(
+                "修订 {revision} 的磁盘内容与指纹不符（或缺失），拒绝覆盖已入库修订，未做任何改动"
+            )));
+        }
+        let skill = &mut index.skills[skill_position];
+        let variant = skill
+            .variants
+            .iter_mut()
+            .find(|variant| variant.name == "general")
+            .expect("general 变体");
+        let version_entry = variant
+            .versions
+            .iter_mut()
+            .find(|entry| entry.version == version)
+            .expect("版本条目");
+        version_entry.revisions.push(LibraryRevision {
+            revision: revision.clone(),
+            imported_at,
+            origins: vec![origin],
+        });
+        sort_index(&mut index);
+        write_index_atomic(&library, &index)?;
+        return Ok(AddOutcome {
+            status: "added".to_string(),
+            skill: skill_name,
+            variant: "general".to_string(),
+            version,
+            version_inferred,
+            revision,
+            new_skill,
+        });
+    }
+
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let staging_root = staging_base.join(&id[..8]);
+    let staging_revision = staging_root.join("rev");
+    let mut created_revision = false;
+
+    let result = (|| -> AppResult<()> {
+        fs::create_dir_all(&staging_root).map_err(add_failure)?;
+        copy_revision(&request.source, &staging_revision, &revision).map_err(add_failure)?;
+        fail_point("library-add:staging").map_err(add_failure)?;
+        let copied =
+            revision_fingerprint(&staging_revision.join("content")).map_err(add_failure)?;
+        if copied != revision {
+            return Err(add_failure("源内容在入库过程中发生变化"));
+        }
+        fs::create_dir_all(library.join("revisions")).map_err(add_failure)?;
+        fs::rename(&staging_revision, &revision_dir).map_err(add_failure)?;
+        created_revision = true;
+        fail_point("library-add:revision").map_err(add_failure)?;
+
+        let skill = &mut index.skills[skill_position];
+        let variant = skill
+            .variants
+            .iter_mut()
+            .find(|variant| variant.name == "general")
+            .expect("general 变体");
+        let version_entry = variant
+            .versions
+            .iter_mut()
+            .find(|entry| entry.version == version)
+            .expect("版本条目");
+        version_entry.revisions.push(LibraryRevision {
+            revision: revision.clone(),
+            imported_at,
+            origins: vec![origin],
+        });
+        sort_index(&mut index);
+        write_index_file(&index, &staging_root.join("library.json")).map_err(add_failure)?;
+        fail_point("library-add:index").map_err(add_failure)?;
+        fs::rename(
+            staging_root.join("library.json"),
+            library.join("library.json"),
+        )
+        .map_err(add_failure)?;
+        Ok(())
+    })();
+
+    cleanup_staging(&staging_root, &staging_base);
+    if let Err(error) = result {
+        if created_revision {
+            let _ = fs::remove_dir_all(&revision_dir);
+        }
+        return Err(error);
+    }
+
+    Ok(AddOutcome {
+        status: "added".to_string(),
+        skill: skill_name,
+        variant: "general".to_string(),
+        version,
+        version_inferred,
+        revision,
+        new_skill,
+    })
+}

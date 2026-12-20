@@ -16,7 +16,7 @@ use std::{
 };
 use walkdir::WalkDir;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConflictChoice {
     History,
@@ -75,85 +75,89 @@ pub struct MigrationStatusLibrary {
     pub backup: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryIndex {
-    format_version: u32,
-    created_at: String,
-    migration: LibraryMigrationRecord,
-    categories: Vec<String>,
-    skills: Vec<LibrarySkill>,
+pub(crate) struct LibraryIndex {
+    pub(crate) format_version: u32,
+    pub(crate) created_at: String,
+    pub(crate) migration: LibraryMigrationRecord,
+    pub(crate) categories: Vec<String>,
+    pub(crate) skills: Vec<LibrarySkill>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryMigrationRecord {
-    backup: String,
-    legacy_fingerprint: String,
-    preview_id: String,
-    decisions: BTreeMap<String, ConflictChoice>,
+pub(crate) struct LibraryMigrationRecord {
+    pub(crate) backup: String,
+    pub(crate) legacy_fingerprint: String,
+    pub(crate) preview_id: String,
+    pub(crate) decisions: BTreeMap<String, ConflictChoice>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibrarySkill {
-    name: String,
-    categories: Vec<LibraryCategory>,
-    variants: Vec<LibraryVariant>,
+pub(crate) struct LibrarySkill {
+    pub(crate) name: String,
+    pub(crate) categories: Vec<LibraryCategory>,
+    pub(crate) variants: Vec<LibraryVariant>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryCategory {
-    name: String,
-    locked: bool,
+pub(crate) struct LibraryCategory {
+    pub(crate) name: String,
+    pub(crate) locked: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryVariant {
-    name: String,
-    targets: Vec<String>,
-    versions: Vec<LibraryVersion>,
+pub(crate) struct LibraryVariant {
+    pub(crate) name: String,
+    pub(crate) targets: Vec<String>,
+    pub(crate) versions: Vec<LibraryVersion>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryVersion {
-    version: String,
-    version_inferred: bool,
-    revisions: Vec<LibraryRevision>,
+pub(crate) struct LibraryVersion {
+    pub(crate) version: String,
+    pub(crate) version_inferred: bool,
+    pub(crate) revisions: Vec<LibraryRevision>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryRevision {
-    revision: String,
-    imported_at: String,
-    origins: Vec<LibraryOrigin>,
+pub(crate) struct LibraryRevision {
+    pub(crate) revision: String,
+    pub(crate) imported_at: String,
+    pub(crate) origins: Vec<LibraryOrigin>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryOrigin {
-    legacy_dir: String,
-    source: Option<PreviewSource>,
+pub(crate) struct LibraryOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) legacy_dir: Option<String>,
+    #[serde(default)]
+    pub(crate) source: Option<PreviewSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) folder: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RevisionIndex {
-    format_version: u32,
-    revision: String,
-    files: Vec<RevisionFile>,
+pub(crate) struct RevisionIndex {
+    pub(crate) format_version: u32,
+    pub(crate) revision: String,
+    pub(crate) files: Vec<RevisionFile>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RevisionFile {
-    path: String,
-    sha256: String,
-    size: u64,
+pub(crate) struct RevisionFile {
+    pub(crate) path: String,
+    pub(crate) sha256: String,
+    pub(crate) size: u64,
 }
 
 fn parse_preview_id(preview_id: &str) -> AppResult<(String, String)> {
@@ -265,15 +269,16 @@ fn origins_for_dirs(preview: &MigrationPreview, legacy_dirs: &[String]) -> Vec<L
     let mut origins: Vec<LibraryOrigin> = legacy_dirs
         .iter()
         .map(|legacy_dir| LibraryOrigin {
-            legacy_dir: legacy_dir.clone(),
+            legacy_dir: Some(legacy_dir.clone()),
             source: preview
                 .skills
                 .iter()
                 .find(|skill| skill.legacy_dir == *legacy_dir)
                 .and_then(|skill| skill.source.clone()),
+            folder: None,
         })
         .collect();
-    origins.sort_by(|a, b| a.legacy_dir.cmp(&b.legacy_dir));
+    origins.sort_by(|a, b| (&a.legacy_dir, &a.folder).cmp(&(&b.legacy_dir, &b.folder)));
     origins
 }
 
@@ -519,7 +524,7 @@ fn build_library_index(
 }
 
 /// 复制一个修订内容（跳过 .git）并写 revision.json；返回文件数。
-fn copy_revision(source: &Path, revision_dir: &Path, revision: &str) -> AppResult<usize> {
+pub(crate) fn copy_revision(source: &Path, revision_dir: &Path, revision: &str) -> AppResult<usize> {
     let content = revision_dir.join("content");
     fs::create_dir_all(&content)?;
     let mut files = Vec::new();
@@ -606,7 +611,7 @@ pub(crate) fn fail_point_from(active: bool, value: Option<&str>, name: &str) -> 
     active && value == Some(name)
 }
 
-fn fail_point(name: &str) -> AppResult<()> {
+pub(crate) fn fail_point(name: &str) -> AppResult<()> {
     let value = std::env::var("SKILLS_MANAGER_TEST_FAIL_POINT").ok();
     if fail_point_from(crate::isolation::is_active(), value.as_deref(), name) {
         return Err(AppError::Message(format!("测试注入的失败：{name}")));

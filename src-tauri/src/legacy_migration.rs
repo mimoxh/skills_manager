@@ -6,7 +6,7 @@ use crate::{
     models::AgentProfile,
     store,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -67,7 +67,7 @@ pub struct PreviewSkill {
     pub source: Option<PreviewSource>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewSource {
     pub source_url: String,
