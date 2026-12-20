@@ -10,8 +10,9 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
     fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -159,6 +160,62 @@ fn add_skill(iso: &Path, directory: &str, skill: &str, version: &str, marker: &s
 fn sync_json(iso: &Path, label: &str) -> Value {
     let output = run(&["library-sync", "--json"], iso);
     json_stdout(&output, label)
+}
+
+fn sync_status_json(iso: &Path, label: &str) -> Value {
+    let output = run(&["library-sync-status", "--json"], iso);
+    json_stdout(&output, label)
+}
+
+fn mcp_roundtrip(
+    stdin: &mut impl Write,
+    stdout: &mut BufReader<std::process::ChildStdout>,
+    request: Value,
+) -> Value {
+    writeln!(stdin, "{request}").unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    let read = stdout.read_line(&mut line).unwrap();
+    assert!(read > 0, "MCP 响应意外结束");
+    serde_json::from_str(&line).unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}\n{line}"))
+}
+
+fn mcp_sync_status(iso: &Path) -> Value {
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    mcp_roundtrip(
+        &mut stdin,
+        &mut stdout,
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"sm23-sync-coexistence-test","version":"0"}}}),
+    );
+    let call_response = mcp_roundtrip(
+        &mut stdin,
+        &mut stdout,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_library_sync_status","arguments":{}}}),
+    );
+    drop(stdin);
+    let status = child.wait().expect("等待 MCP 退出失败");
+    assert!(status.success(), "MCP 进程退出状态失败：{status}");
+    assert_ne!(
+        call_response["result"]["isError"], true,
+        "MCP 状态工具不应报错：{call_response}"
+    );
+    let text = call_response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("MCP 状态结果缺少文本：{call_response}"));
+    serde_json::from_str(text)
+        .unwrap_or_else(|error| panic!("MCP 状态文本不是 JSON：{error}\n{text}"))
 }
 
 fn show_json(iso: &Path, skill: &str, label: &str) -> Value {
@@ -1009,5 +1066,151 @@ fn downloaded_revisions_coexist_with_integrity_and_same_name_import() {
         fs::read_to_string(&tampered).unwrap(),
         "tampered local content\n",
         "被篡改文件必须保持原样，不得静默覆盖"
+    );
+}
+
+#[test]
+fn same_name_conflicts_stay_visible_in_status_and_mcp() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let revision_a = add_skill(
+        &iso_a,
+        "conflict-pdf-a",
+        "pdf-tools",
+        "1.0.0",
+        "same-name-conflict-content-x",
+    );
+    let revision_b = add_skill(
+        &iso_b,
+        "conflict-pdf-b",
+        "pdf-tools",
+        "1.0.0",
+        "same-name-conflict-content-y",
+    );
+    assert_ne!(revision_a, revision_b);
+    let status_a_before = sync_status_json(&iso_a, "A 初始 library-sync-status");
+    let device_a = status_a_before["deviceId"]
+        .as_str()
+        .expect("A deviceId 应为字符串")
+        .to_string();
+    let status_b_before = sync_status_json(&iso_b, "B 初始 library-sync-status");
+    let device_b = status_b_before["deviceId"]
+        .as_str()
+        .expect("B deviceId 应为字符串")
+        .to_string();
+
+    sync_json(&iso_a, "A 第一次同步");
+    sync_json(&iso_b, "B 第一次同步");
+
+    let status_b = sync_status_json(&iso_b, "B library-sync-status");
+    assert_eq!(
+        status_b["sameNameConflictCount"], 1,
+        "B 应报告 1 项同名冲突：{status_b}"
+    );
+    let conflicts = status_b["sameNameConflicts"]
+        .as_array()
+        .expect("sameNameConflicts 应为数组");
+    assert_eq!(conflicts.len(), 1, "B 同名冲突应恰好一项：{status_b}");
+    let conflict = &conflicts[0];
+    let keys = conflict
+        .as_object()
+        .expect("冲突项应为对象")
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        keys,
+        BTreeSet::from(["skill", "localSkill", "deviceId", "revisions", "detectedAt"]),
+        "冲突项键集合应固定：{conflict}"
+    );
+    assert_eq!(conflict["skill"], "pdf-tools");
+    assert_eq!(conflict["localSkill"], "pdf-tools");
+    assert_eq!(conflict["deviceId"], device_a);
+    let detected_at = conflict["detectedAt"]
+        .as_str()
+        .expect("detectedAt 应为字符串");
+    chrono::DateTime::parse_from_rfc3339(detected_at).expect("detectedAt 应为 RFC3339");
+    assert_eq!(
+        conflict["revisions"],
+        json!([{ "revision": revision_a, "variant": "general", "version": "1.0.0" }]),
+        "冲突修订应只包含 A 的同名修订：{conflict}"
+    );
+
+    let output = run(&["library-sync-status"], &iso_b);
+    assert!(
+        output.status.success(),
+        "B 人类可读状态应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let human = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        human.contains("同名冲突待处理 1 项"),
+        "人类可读状态应包含冲突数量：{human}"
+    );
+    assert!(
+        human.contains(&revision_a),
+        "人类可读状态应包含 A 的修订：{human}"
+    );
+
+    let mcp_status = mcp_sync_status(&iso_b);
+    assert_eq!(
+        mcp_status["sameNameConflicts"], status_b["sameNameConflicts"],
+        "MCP 同名冲突应与 CLI JSON 一致\nMCP：{mcp_status}\nCLI：{status_b}"
+    );
+
+    sync_json(&iso_b, "B 第二次同步");
+    let status_b_second = sync_status_json(&iso_b, "B 第二次 library-sync-status");
+    assert_eq!(
+        status_b_second["sameNameConflictCount"], 1,
+        "再次成功同步后冲突仍应可见：{status_b_second}"
+    );
+    assert_eq!(
+        status_b_second["sameNameConflicts"][0]["revisions"][0]["revision"], revision_a,
+        "再次成功同步后冲突修订仍应可见：{status_b_second}"
+    );
+
+    let output = run(
+        &["library-sync-config", "--interval", "30", "--json"],
+        &iso_b,
+    );
+    json_stdout(&output, "B library-sync-config --interval 30");
+    let status_b_configured = sync_status_json(&iso_b, "B 配置后 library-sync-status");
+    assert_eq!(
+        status_b_configured["sameNameConflictCount"], 1,
+        "配置写入不得丢弃同名冲突：{status_b_configured}"
+    );
+
+    s3.stop();
+    let output = run(&["library-sync", "--json"], &iso_b);
+    assert!(
+        !output.status.success(),
+        "S3 停止后 B 同步应失败：{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let status_b_failed = sync_status_json(&iso_b, "B 失败同步后 library-sync-status");
+    assert_eq!(
+        status_b_failed["sameNameConflictCount"], 1,
+        "失败同步不得丢弃同名冲突：{status_b_failed}"
+    );
+    assert_eq!(
+        status_b_failed["sameNameConflicts"][0]["revisions"][0]["revision"], revision_a,
+        "失败同步后冲突修订仍应可见：{status_b_failed}"
+    );
+    s3.resume();
+
+    sync_json(&iso_a, "A 第二次同步");
+    let status_a = sync_status_json(&iso_a, "A library-sync-status");
+    assert_eq!(
+        status_a["sameNameConflictCount"], 1,
+        "A 应看到与 B 的同名冲突：{status_a}"
+    );
+    assert_eq!(
+        status_a["sameNameConflicts"][0]["deviceId"], device_b,
+        "A 的冲突项应指向 B 的 deviceId：{status_a}"
+    );
+    assert_eq!(
+        status_a["sameNameConflicts"][0]["revisions"][0]["revision"], revision_b,
+        "A 的冲突项应包含 B 的修订：{status_a}"
     );
 }
