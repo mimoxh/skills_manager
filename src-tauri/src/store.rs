@@ -158,6 +158,28 @@ pub fn resolve_data_dir_from(override_dir: Option<std::ffi::OsString>) -> PathBu
     crate::isolation::default_data_dir()
 }
 
+/// Agent 记录中保存的本机路径（说明，原始路径）：技能目录与 adapterConfig 中 key 含 path/root 的字符串值。
+/// `AppStore::saved_paths` 与旧版迁移预览共用，保证隔离越界检查口径一致。
+pub(crate) fn agent_saved_paths(agents: &[AgentProfile]) -> Vec<(String, String)> {
+    let mut paths = Vec::new();
+    for agent in agents {
+        let owner = format!("Agent {}（{}）", agent.name, agent.id);
+        paths.push((format!("{owner} 技能目录"), agent.skills_path.clone()));
+        if let Some(serde_json::Value::Object(config)) = &agent.adapter_config {
+            for (key, value) in config {
+                let key_lower = key.to_lowercase();
+                if let (Some(text), true) = (
+                    value.as_str(),
+                    key_lower.contains("path") || key_lower.contains("root"),
+                ) {
+                    paths.push((format!("{owner} {key}"), text.to_string()));
+                }
+            }
+        }
+    }
+    paths
+}
+
 impl AppStore {
     pub fn new() -> AppResult<Self> {
         Self::load_from(resolve_data_dir_from(std::env::var_os(
@@ -303,22 +325,7 @@ impl AppStore {
     /// 状态文件中保存的全部本机路径（说明，原始路径），供隔离运行做越界检查。
     pub fn saved_paths(&self) -> AppResult<Vec<(String, String)>> {
         let state = self.lock_synced()?;
-        let mut paths = Vec::new();
-        for agent in &state.agents {
-            let owner = format!("Agent {}（{}）", agent.name, agent.id);
-            paths.push((format!("{owner} 技能目录"), agent.skills_path.clone()));
-            if let Some(serde_json::Value::Object(config)) = &agent.adapter_config {
-                for (key, value) in config {
-                    let key_lower = key.to_lowercase();
-                    if let (Some(text), true) = (
-                        value.as_str(),
-                        key_lower.contains("path") || key_lower.contains("root"),
-                    ) {
-                        paths.push((format!("{owner} {key}"), text.to_string()));
-                    }
-                }
-            }
-        }
+        let mut paths = agent_saved_paths(&state.agents);
         for target in &state.managed_targets {
             paths.push((
                 format!("分发目标 {} → {}", target.dir_name, target.agent_id),

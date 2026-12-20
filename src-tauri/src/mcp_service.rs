@@ -13,6 +13,41 @@ use crate::{
 };
 use std::{collections::HashMap, path::PathBuf};
 
+/// 构造全量 MCP 适配器表；`McpService` 与旧版迁移预览共用同一份路由。
+fn build_adapters() -> HashMap<AgentType, Box<dyn McpAdapter + Send + Sync>> {
+    let mut adapters: HashMap<AgentType, Box<dyn McpAdapter + Send + Sync>> = HashMap::new();
+    adapters.insert(AgentType::Codex, Box::new(CodexMcpAdapter::new()));
+    adapters.insert(AgentType::ClaudeCode, Box::new(ClaudeMcpAdapter::new()));
+    adapters.insert(AgentType::OpenCode, Box::new(OpenCodeMcpAdapter::new()));
+    adapters.insert(AgentType::Trae, Box::new(TraeMcpAdapter::new()));
+    adapters
+}
+
+/// 与 `McpService::get_adapter_for_agent` 同一路由：Custom 按 adapterConfig.mcpFormat 映射。
+fn adapter_for_agent<'a>(
+    adapters: &'a HashMap<AgentType, Box<dyn McpAdapter + Send + Sync>>,
+    agent: &AgentProfile,
+) -> Option<&'a (dyn McpAdapter + Send + Sync)> {
+    if agent.agent_type == AgentType::Custom {
+        let format = agent
+            .adapter_config
+            .as_ref()
+            .and_then(|c| c.get("mcpFormat"))
+            .and_then(|v| v.as_str());
+        let agent_type = format.and_then(crate::mcp_adapter::mcp_format_to_agent_type);
+        agent_type.and_then(|t| adapters.get(&t).map(|a| a.as_ref()))
+    } else {
+        adapters.get(&agent.agent_type).map(|a| a.as_ref())
+    }
+}
+
+/// 该 Agent 的 MCP 配置文件路径；无适配器或无法确定时为 `None`。
+/// 旧版迁移预览据此引用配置（只引用、不复制）。
+pub(crate) fn mcp_config_path_for(agent: &AgentProfile) -> Option<PathBuf> {
+    let adapters = build_adapters();
+    adapter_for_agent(&adapters, agent)?.config_path(agent).ok()
+}
+
 pub struct McpService {
     adapters: HashMap<AgentType, Box<dyn McpAdapter + Send + Sync>>,
     backup_root: PathBuf,
@@ -20,13 +55,8 @@ pub struct McpService {
 
 impl McpService {
     pub fn new(store: &AppStore) -> Self {
-        let mut adapters: HashMap<AgentType, Box<dyn McpAdapter + Send + Sync>> = HashMap::new();
-        adapters.insert(AgentType::Codex, Box::new(CodexMcpAdapter::new()));
-        adapters.insert(AgentType::ClaudeCode, Box::new(ClaudeMcpAdapter::new()));
-        adapters.insert(AgentType::OpenCode, Box::new(OpenCodeMcpAdapter::new()));
-        adapters.insert(AgentType::Trae, Box::new(TraeMcpAdapter::new()));
         Self {
-            adapters,
+            adapters: build_adapters(),
             // MCP 配置备份与 skill 备份统一到 data_dir/backups，避免两套约定
             backup_root: store.backup_root(),
         }
@@ -38,15 +68,7 @@ impl McpService {
 
     /// 为 Custom 类型 agent 根据 adapterConfig.mcpFormat 路由到对应适配器
     fn get_adapter_for_agent(&self, agent: &AgentProfile) -> Option<&(dyn McpAdapter + Send + Sync)> {
-        if agent.agent_type == AgentType::Custom {
-            let format = agent.adapter_config.as_ref()
-                .and_then(|c| c.get("mcpFormat"))
-                .and_then(|v| v.as_str());
-            let agent_type = format.and_then(crate::mcp_adapter::mcp_format_to_agent_type);
-            agent_type.and_then(|t| self.get_adapter(&t))
-        } else {
-            self.get_adapter(&agent.agent_type)
-        }
+        adapter_for_agent(&self.adapters, agent)
     }
 
     /// 扫描所有 Agent 的 MCP server，按名称分组。

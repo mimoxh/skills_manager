@@ -2,7 +2,9 @@
 
 use crate::{
     error::{AppError, AppResult},
-    isolation, store,
+    isolation,
+    models::AgentProfile,
+    store,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -102,7 +104,7 @@ struct Manifest {
     files: Vec<ManifestFile>,
     links: Vec<ManifestLink>,
     excluded: Vec<String>,
-    mcp_config_refs: Vec<String>,
+    mcp_config_refs: Vec<McpConfigRef>,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,6 +120,16 @@ struct ManifestFile {
 struct ManifestLink {
     path: String,
     target: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct McpConfigRef {
+    agent_id: String,
+    agent_type: String,
+    path: String,
+    exists: bool,
+    sha256: Option<String>,
 }
 
 /// 备份时排除的数据目录顶层项：迁移自身、桌面缓存、可重新拉取的远程仓库缓存。
@@ -196,6 +208,67 @@ fn copy_mirror(
     Ok(())
 }
 
+/// 宽松解析 state.json 的 agents：逐项 `from_value`，返回 (有效 Agent, 无效下标)。
+fn parse_agents_lenient(state: &serde_json::Value) -> (Vec<AgentProfile>, Vec<usize>) {
+    let mut valid = Vec::new();
+    let mut invalid = Vec::new();
+    if let Some(arr) = state.get("agents").and_then(|v| v.as_array()) {
+        for (index, value) in arr.iter().enumerate() {
+            match serde_json::from_value::<AgentProfile>(value.clone()) {
+                Ok(agent) => valid.push(agent),
+                Err(_) => invalid.push(index),
+            }
+        }
+    }
+    (valid, invalid)
+}
+
+/// 每个有 MCP 适配器的旧版 Agent 一条引用：只引用路径与摘要，绝不复制配置本体（可能含机密）。
+fn mcp_config_refs_from(state: &serde_json::Value) -> Vec<McpConfigRef> {
+    let (agents, _) = parse_agents_lenient(state);
+    let mut refs = Vec::new();
+    for agent in agents {
+        let Some(path) = crate::mcp_service::mcp_config_path_for(&agent) else {
+            continue;
+        };
+        let bytes = fs::read(&path).ok();
+        refs.push(McpConfigRef {
+            agent_id: agent.id.clone(),
+            agent_type: agent.agent_type.as_str().to_string(),
+            path: path.to_string_lossy().to_string(),
+            exists: bytes.is_some(),
+            sha256: bytes.as_deref().map(sha256_bytes),
+        });
+    }
+    refs.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+    refs
+}
+
+/// 隔离 containment 先于一切写入：只读 ORIGINAL state.json（缺失/损坏则跳过），
+/// 收集 agents 保存路径与 MCP 配置解析路径做越界检查；失败时什么都不创建。
+fn check_isolation_containment(loc: &LegacyLocations) -> AppResult<()> {
+    if !isolation::is_active() {
+        return Ok(());
+    }
+    let Ok(text) = fs::read_to_string(loc.data_dir.join("state.json")) else {
+        return Ok(());
+    };
+    let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Ok(());
+    };
+    let (agents, _) = parse_agents_lenient(&state);
+    let mut saved = store::agent_saved_paths(&agents);
+    for agent in &agents {
+        if let Some(path) = crate::mcp_service::mcp_config_path_for(agent) {
+            saved.push((
+                format!("Agent {}（{}）MCP 配置", agent.name, agent.id),
+                path.to_string_lossy().to_string(),
+            ));
+        }
+    }
+    isolation::ensure_saved_paths_contained(&saved)
+}
+
 /// 先写入 `.partial-<id>`，全部成功后 rename 为最终目录；失败删除 partial。
 fn create_backup(loc: &LegacyLocations) -> AppResult<PathBuf> {
     let backups_root = loc.data_dir.join("migration").join("backups");
@@ -229,6 +302,13 @@ fn create_backup(loc: &LegacyLocations) -> AppResult<PathBuf> {
             &mut links,
         )?;
 
+        // MCP 配置引用在写 manifest 前从 partial 备份副本的 state.json 计算。
+        let mcp_config_refs = fs::read_to_string(partial.join("data").join("state.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .map(|state| mcp_config_refs_from(&state))
+            .unwrap_or_default();
+
         files.sort_by(|a, b| a.path.cmp(&b.path));
         links.sort_by(|a, b| a.path.cmp(&b.path));
         let manifest = Manifest {
@@ -240,7 +320,7 @@ fn create_backup(loc: &LegacyLocations) -> AppResult<PathBuf> {
             files,
             links,
             excluded: EXCLUDED_DATA_DIRS.iter().map(|s| s.to_string()).collect(),
-            mcp_config_refs: Vec::new(),
+            mcp_config_refs,
         };
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| backup_error(e))?;
         fs::write(partial.join("manifest.json"), text).map_err(|e| backup_error(e))?;
@@ -299,9 +379,77 @@ fn revision_fingerprint(dir: &Path) -> AppResult<String> {
     Ok(format!("sha256:{:x}", hasher.finalize()))
 }
 
+/// 从 skillSources 项提取来源：必须是含字符串 sourceUrl 的对象，否则为 None（由调用方记入 unrecognized）。
+fn parse_source_record(value: &serde_json::Value) -> Option<PreviewSource> {
+    let object = value.as_object()?;
+    let source_url = object.get("sourceUrl")?.as_str()?.to_string();
+    let relative_path = object
+        .get("relativePath")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Some(PreviewSource {
+        source_url,
+        relative_path,
+    })
+}
+
+/// 宽松解析 `state[field]` 为 (key, 字符串数组) 列表：字段非对象、值非数组或含非字符串元素时
+/// 记入 unrecognized（合法字符串仍保留在返回值中），绝不静默丢弃。
+fn tag_map(
+    state: &serde_json::Value,
+    field: &str,
+    path: &str,
+    unrecognized: &mut Vec<PreviewUnrecognized>,
+) -> Vec<(String, Vec<String>)> {
+    let mut result = Vec::new();
+    let Some(value) = state.get(field) else {
+        return result;
+    };
+    let Some(map) = value.as_object() else {
+        unrecognized.push(PreviewUnrecognized {
+            item: field.to_string(),
+            path: path.to_string(),
+            reason: "应为对象".to_string(),
+        });
+        return result;
+    };
+    for (key, tags) in map {
+        let item = format!("{field}.{key}");
+        let Some(arr) = tags.as_array() else {
+            unrecognized.push(PreviewUnrecognized {
+                item,
+                path: path.to_string(),
+                reason: "应为字符串数组".to_string(),
+            });
+            continue;
+        };
+        let mut bad = false;
+        let mut valid = Vec::new();
+        for tag in arr {
+            match tag.as_str() {
+                Some(tag) => valid.push(tag.to_string()),
+                None => bad = true,
+            }
+        }
+        if bad {
+            unrecognized.push(PreviewUnrecognized {
+                item,
+                path: path.to_string(),
+                reason: "应为字符串数组".to_string(),
+            });
+        }
+        result.push((key.clone(), valid));
+    }
+    result
+}
+
 /// 先完整备份，再基于备份副本生成预览。备份失败返回 Err，绝不生成预览。
 pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
+    check_isolation_containment(loc)?;
     let backup = create_backup(loc)?;
+    let state_value = fs::read_to_string(backup.join("data").join("state.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
 
     let mut skills = Vec::new();
     let mut unrecognized = Vec::new();
@@ -360,7 +508,12 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
                 version_inferred,
                 revision: revision_fingerprint(&dir)?,
                 merged_with: Vec::new(),
-                source: None,
+                source: state_value
+                    .as_ref()
+                    .and_then(|state| state.get("skillSources"))
+                    .and_then(|v| v.as_object())
+                    .and_then(|map| map.get(&legacy_dir))
+                    .and_then(parse_source_record),
             });
         }
     }
@@ -395,89 +548,55 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
             }),
             Ok(state) => {
                 // 逐字段宽松取值：形状错误的项列入 unrecognized，合法部分仍映射，绝不静默丢弃。
-                if let Some(value) = state.get("skillTags") {
+                if let Some(value) = state.get("skillSources") {
                     match value.as_object() {
                         None => unrecognized.push(PreviewUnrecognized {
-                            item: "skillTags".to_string(),
+                            item: "skillSources".to_string(),
                             path: original_state_path.clone(),
                             reason: "应为对象".to_string(),
                         }),
                         Some(map) => {
-                            for (key, tags) in map {
-                                match tags.as_array() {
-                                    None => unrecognized.push(PreviewUnrecognized {
-                                        item: format!("skillTags.{key}"),
+                            for (dir_name, record) in map {
+                                if parse_source_record(record).is_none() {
+                                    unrecognized.push(PreviewUnrecognized {
+                                        item: format!("skillSources.{dir_name}"),
                                         path: original_state_path.clone(),
-                                        reason: "应为字符串数组".to_string(),
-                                    }),
-                                    Some(tags) => {
-                                        let mut bad = false;
-                                        for tag in tags {
-                                            match tag.as_str() {
-                                                Some(tag) => categories.push(PreviewCategory {
-                                                    legacy_skill: key.clone(),
-                                                    legacy_tag: tag.to_string(),
-                                                    category: tag.to_string(),
-                                                    locked: true,
-                                                }),
-                                                None => bad = true,
-                                            }
-                                        }
-                                        if bad {
-                                            unrecognized.push(PreviewUnrecognized {
-                                                item: format!("skillTags.{key}"),
-                                                path: original_state_path.clone(),
-                                                reason: "应为字符串数组".to_string(),
-                                            });
-                                        }
-                                    }
+                                        reason: "应为来源记录对象".to_string(),
+                                    });
                                 }
                             }
                         }
                     }
                 }
-                if let Some(value) = state.get("agentTags") {
-                    match value.as_object() {
-                        None => unrecognized.push(PreviewUnrecognized {
-                            item: "agentTags".to_string(),
-                            path: original_state_path.clone(),
-                            reason: "应为对象".to_string(),
-                        }),
-                        Some(map) => {
-                            for (agent, tags) in map {
-                                match tags.as_array() {
-                                    None => unrecognized.push(PreviewUnrecognized {
-                                        item: format!("agentTags.{agent}"),
-                                        path: original_state_path.clone(),
-                                        reason: "应为字符串数组".to_string(),
-                                    }),
-                                    Some(arr) => {
-                                        let mut bad = false;
-                                        let mut tags = Vec::new();
-                                        for tag in arr {
-                                            match tag.as_str() {
-                                                Some(tag) => tags.push(tag.to_string()),
-                                                None => bad = true,
-                                            }
-                                        }
-                                        if bad {
-                                            unrecognized.push(PreviewUnrecognized {
-                                                item: format!("agentTags.{agent}"),
-                                                path: original_state_path.clone(),
-                                                reason: "应为字符串数组".to_string(),
-                                            });
-                                        }
-                                        harness_tags.push(PreviewHarnessTags {
-                                            harness: agent.clone(),
-                                            tags,
-                                            local_only: true,
-                                            linked_categories: Vec::new(),
-                                        });
-                                    }
-                                }
-                            }
-                        }
+                let (_, invalid_agents) = parse_agents_lenient(&state);
+                for index in invalid_agents {
+                    unrecognized.push(PreviewUnrecognized {
+                        item: format!("agents[{index}]"),
+                        path: original_state_path.clone(),
+                        reason: "无法识别的 Agent 记录".to_string(),
+                    });
+                }
+                for (key, tags) in
+                    tag_map(&state, "skillTags", &original_state_path, &mut unrecognized)
+                {
+                    for tag in tags {
+                        categories.push(PreviewCategory {
+                            legacy_skill: key.clone(),
+                            legacy_tag: tag.clone(),
+                            category: tag,
+                            locked: true,
+                        });
                     }
+                }
+                for (agent, tags) in
+                    tag_map(&state, "agentTags", &original_state_path, &mut unrecognized)
+                {
+                    harness_tags.push(PreviewHarnessTags {
+                        harness: agent,
+                        tags,
+                        local_only: true,
+                        linked_categories: Vec::new(),
+                    });
                 }
             }
         }
