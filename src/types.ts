@@ -570,6 +570,48 @@ export interface LibraryOrigin {
   folder?: string | null;
 }
 
+export interface LibraryVerificationFlag {
+  path: string;
+  kinds: string[];
+  change: "added" | "changed";
+}
+
+export interface LibraryVerificationLoad {
+  status: string;
+  harness?: string | null;
+  harnessVersion?: string | null;
+  skills: string[];
+  reason?: string | null;
+}
+
+export interface LibraryVerificationRecord {
+  revision: string;
+  target: string;
+  targetName: string;
+  status: "passed" | "failed" | "unverified" | "pending";
+  method: "automatic" | "manual";
+  structure: {
+    ok: boolean;
+    reasons: string[];
+  };
+  content: {
+    previousRevision?: string | null;
+    flags: LibraryVerificationFlag[];
+  };
+  load: LibraryVerificationLoad;
+  note?: string | null;
+  recordedAt: string;
+}
+
+export interface LibraryRevisionVerification extends LibraryVerificationRecord {
+  targetConfigured: boolean;
+}
+
+export interface LibraryVerificationOutcome extends LibraryVerificationRecord {
+  recorded: boolean;
+  steps?: string[];
+}
+
 export interface LibraryRevisionEntry {
   revision: string;
   importedAt: string;
@@ -577,6 +619,7 @@ export interface LibraryRevisionEntry {
   integrity: "ok" | "mismatch" | "missing";
   distributable: boolean;
   files?: LibraryRevisionFile[];
+  verifications?: LibraryRevisionVerification[];
 }
 
 export interface LibraryVersionEntry {

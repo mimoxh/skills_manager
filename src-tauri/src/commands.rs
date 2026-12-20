@@ -14,6 +14,7 @@ use crate::{
     },
     service::AppService,
     store::PendingHubSkill,
+    variant_verification::{ManualVerdict, VerificationOutcome, VerifyRequest},
 };
 use tauri::State;
 
@@ -722,6 +723,34 @@ pub async fn get_library_skill(
         MigrationStartupMode::Normal { locations, .. } => locations.clone(),
     };
     run_blocking(move || crate::library_revisions::show_library_skill(&locations, &name)).await
+}
+
+/// 正常模式下按目标验证资源库修订。
+#[tauri::command]
+pub async fn verify_library_revision(
+    revision: String,
+    target: String,
+    manual_result: Option<String>,
+    note: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<VerificationOutcome> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || {
+        crate::variant_verification::verify_revision(
+            &locations,
+            &VerifyRequest {
+                revision,
+                target,
+                manual: manual_result.map(|result| ManualVerdict { result, note }),
+            },
+        )
+    })
+    .await
 }
 
 /// 正常模式下读取资源库修订中的文本文件预览。

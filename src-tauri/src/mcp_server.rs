@@ -442,6 +442,24 @@ fn get_tool_definitions() -> Vec<Value> {
                 "required": ["name"]
             }
         }),
+        json!({
+            "name": "verify_library_revision",
+            "description": "按目标验证新版资源库修订的结构、内容与隔离加载结果，并按修订×目标记录",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "revision": {
+                        "type": "string",
+                        "description": "资源库修订指纹"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "验证目标（预设 Harness id 或自定义 Harness id）"
+                    }
+                },
+                "required": ["revision", "target"]
+            }
+        }),
     ]
 }
 
@@ -819,6 +837,30 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&detail).unwrap_or_default(),
+            ))
+        }
+        "verify_library_revision" => {
+            let revision = args
+                .get("revision")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'revision'"))?;
+            let target = args
+                .get("target")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'target'"))?;
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let outcome = crate::variant_verification::verify_revision(
+                &locations,
+                &crate::variant_verification::VerifyRequest {
+                    revision: revision.to_string(),
+                    target: target.to_string(),
+                    manual: None,
+                },
+            )
+            .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&outcome).unwrap_or_default(),
             ))
         }
         _ => Err(JsonRpcError {

@@ -9,6 +9,7 @@ use crate::{
         copy_revision, fail_point, LibraryIndex, LibraryOrigin, LibraryRevision, LibrarySkill,
         LibraryVariant, LibraryVersion, RevisionFile, RevisionIndex,
     },
+    variant_verification::{revision_verifications, RevisionVerificationEntry},
 };
 use serde::Serialize;
 use std::{
@@ -74,6 +75,8 @@ pub struct LibraryRevisionEntry {
     pub(crate) distributable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) files: Option<Vec<RevisionFile>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) verifications: Option<Vec<RevisionVerificationEntry>>,
 }
 
 #[derive(Serialize)]
@@ -154,6 +157,7 @@ fn revision_entry(
     include_files: bool,
 ) -> LibraryRevisionEntry {
     let integrity = revision_integrity(loc, &revision.revision);
+    let verifications = include_files.then(|| revision_verifications(loc, &revision.revision));
     LibraryRevisionEntry {
         revision: revision.revision.clone(),
         imported_at: revision.imported_at.clone(),
@@ -161,6 +165,7 @@ fn revision_entry(
         integrity,
         distributable: integrity == RevisionIntegrity::Ok,
         files: include_files.then(|| revision_files(loc, &revision.revision)),
+        verifications,
     }
 }
 

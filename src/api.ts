@@ -42,6 +42,7 @@ import type {
   MigrationStatus,
   LibraryListing,
   LibrarySkillEntry,
+  LibraryVerificationOutcome,
   RevisionFileText,
 } from "./types";
 
@@ -105,6 +106,15 @@ export const api = {
     return command<LibrarySkillEntry>("get_library_skill", { name }, () => {
       throw new Error("Library skill detail is available in the desktop app");
     });
+  },
+  verifyLibraryRevision(revision: string, target: string, manualResult?: "passed" | "failed", note?: string) {
+    return command<LibraryVerificationOutcome>(
+      "verify_library_revision",
+      { revision, target, manualResult, note },
+      () => {
+        throw new Error("Library revision verification is available in the desktop app");
+      },
+    );
   },
   readLibraryRevisionFile(revision: string, path: string) {
     return command<RevisionFileText>("read_library_revision_file", { revision, path }, () => {
