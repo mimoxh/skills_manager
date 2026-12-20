@@ -1093,6 +1093,15 @@ pub fn import_selected(
                             "separate 名称与已有 Skill 重名：{name}"
                         )));
                     }
+                    if let Some(conflict) = chosen.iter().find(|entry| {
+                        entry.existing_skill.is_none()
+                            && crate::util::normalize_title(&entry.name) == normalized
+                    }) {
+                        return Err(decision_error(format!(
+                            "separate 名称与同批新 Skill 重名：{}（{}）",
+                            name, conflict.path
+                        )));
+                    }
                     if let Some(previous) = explicit_separates.insert(normalized, &decision.path) {
                         return Err(decision_error(format!(
                             "同批两个 separate 显式名称冲突：{}、{}",
@@ -1118,9 +1127,21 @@ pub fn import_selected(
         }
     }
 
+    let mut processing_order: Vec<&ImportCandidate> = chosen
+        .iter()
+        .filter(|skill| skill.existing_skill.is_none())
+        .copied()
+        .collect();
+    processing_order.extend(
+        chosen
+            .iter()
+            .filter(|skill| skill.existing_skill.is_some())
+            .copied(),
+    );
+
     let mut imported = Vec::new();
     let mut pending = Vec::new();
-    for skill in chosen {
+    for skill in processing_order {
         let Some(existing_skill) = &skill.existing_skill else {
             let outcome = crate::library_revisions::add_to_library_at(
                 loc,
