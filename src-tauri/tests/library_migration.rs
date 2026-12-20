@@ -486,7 +486,6 @@ fn confirm_requires_the_shown_preview_and_refuses_after_legacy_data_changes() {
     assert_eq!(confirm["status"], "migrated");
 }
 
-
 // ---------- C3：同名待决定组的选择与资源库结构 ----------
 
 struct C3Fixture {
@@ -541,8 +540,7 @@ fn revision_of(preview: &Value, legacy_dir: &str) -> String {
         .unwrap()
         .iter()
         .find(|skill| skill["legacyDir"] == legacy_dir)
-        .unwrap_or_else(|| panic!("应有 {legacy_dir}"))
-        ["revision"]
+        .unwrap_or_else(|| panic!("应有 {legacy_dir}"))["revision"]
         .as_str()
         .unwrap()
         .to_string()
@@ -600,7 +598,10 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
     let preview_id = preview["previewId"].as_str().unwrap().to_string();
 
     let before = full_snapshot(&fix.iso, &[]);
-    let output = run(&["migration-confirm", "--preview-id", &preview_id], &fix.iso);
+    let output = run(
+        &["migration-confirm", "--preview-id", &preview_id],
+        &fix.iso,
+    );
     assert!(!output.status.success(), "未选择时应非零退出");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -699,7 +700,10 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
                 let mut expected12 = vec![r_p.clone(), r_a.clone()];
                 expected12.sort();
                 assert_eq!(revision_list(version_by_number(pdf, "1.2.0")), expected12);
-                assert_eq!(revision_list(version_by_number(pdf, "2.0.0")), [r_v.clone()]);
+                assert_eq!(
+                    revision_list(version_by_number(pdf, "2.0.0")),
+                    [r_v.clone()]
+                );
                 assert_eq!(
                     pdf["categories"],
                     json!([{ "name": "文档", "locked": true }])
@@ -730,10 +734,16 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
                     revision_list(&variant_by_name(pdf, "pdf-tools-v2")["versions"][0]),
                     [r_v.clone()]
                 );
-                assert_eq!(variant_by_name(pdf, "pdf-tools-v2")["versions"][0]["version"], "2.0.0");
+                assert_eq!(
+                    variant_by_name(pdf, "pdf-tools-v2")["versions"][0]["version"],
+                    "2.0.0"
+                );
             }
             "separate" => {
-                assert_eq!(names, ["note-taker", "pdf-tools", "pdf-tools-alt", "pdf-tools-v2"]);
+                assert_eq!(
+                    names,
+                    ["note-taker", "pdf-tools", "pdf-tools-alt", "pdf-tools-v2"]
+                );
                 for (name, revision) in [
                     ("pdf-tools", r_p.clone()),
                     ("pdf-tools-alt", r_a.clone()),
@@ -742,7 +752,10 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
                     let skill = skill_by_name(&library, name);
                     assert_eq!(skill["variants"].as_array().unwrap().len(), 1, "{name}");
                     assert_eq!(skill["variants"][0]["name"], "general");
-                    assert_eq!(revision_list(&skill["variants"][0]["versions"][0]), [revision]);
+                    assert_eq!(
+                        revision_list(&skill["variants"][0]["versions"][0]),
+                        [revision]
+                    );
                     assert_eq!(
                         skill["categories"],
                         json!([{ "name": "文档", "locked": true }]),
@@ -784,7 +797,6 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
     assert!(!fix.iso.join("data/library").exists());
 }
 
-
 // ---------- C4：旧技能标签成为锁定分类；Agent 标签只留在本机 ----------
 
 struct C4Fixture {
@@ -800,7 +812,12 @@ fn c4_fixture() -> C4Fixture {
     fs::create_dir_all(&iso).unwrap();
     fs::write(iso.join(MARKER), "").unwrap();
     isolation_scaffold(&iso);
-    write_hub_skill(&iso, "pdf-tools", PDF_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        PDF_SKILL_MD,
+        &[("scripts/run.txt", PDF_RUN_TXT)],
+    );
     write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
 
     let codex_skills = iso.join("home/.codex/skills");
@@ -911,11 +928,9 @@ fn legacy_tags_become_locked_categories_and_agent_tags_stay_local() {
         .collect();
     pdf_names.sort();
     assert_eq!(pdf_names, ["效率", "文档"]);
-    assert!(
-        pdf_categories
-            .iter()
-            .all(|category| category["locked"] == true)
-    );
+    assert!(pdf_categories
+        .iter()
+        .all(|category| category["locked"] == true));
     let note = skill_by_name(&library, "note-taker");
     assert_eq!(note["categories"], json!([]));
     for forbidden in [
@@ -1009,7 +1024,6 @@ fn legacy_tags_become_locked_categories_and_agent_tags_stay_local() {
     );
 }
 
-
 // ---------- C5：确认迁移不上传、不写 Harness ----------
 
 fn counting_listener() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
@@ -1047,7 +1061,12 @@ fn c5_fixture(temp: &tempfile::TempDir, name: &str, variant: &C5SyncFixture) -> 
     fs::create_dir_all(&iso).unwrap();
     fs::write(iso.join(MARKER), "").unwrap();
     isolation_scaffold(&iso);
-    write_hub_skill(&iso, "pdf-tools", PDF_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        PDF_SKILL_MD,
+        &[("scripts/run.txt", PDF_RUN_TXT)],
+    );
 
     let codex_skills = iso.join("home/.codex/skills");
     let harness_skill = codex_skills.join("pdf-tools");
@@ -1150,7 +1169,6 @@ fn confirm_never_uploads_or_touches_harnesses() {
     assert_confirm_never_uploads_or_touches_harnesses(&iso_local, &connections, "local");
 }
 
-
 // ---------- C6：确认迁移失败注入与真实文件系统失败恢复 ----------
 
 fn run_with_fail_point(args: &[&str], iso: &Path, point: &str) -> Output {
@@ -1174,7 +1192,12 @@ fn c6_fixture() -> C6Fixture {
     fs::create_dir_all(&iso).unwrap();
     fs::write(iso.join(MARKER), "").unwrap();
     isolation_scaffold(&iso);
-    write_hub_skill(&iso, "pdf-tools", PDF_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        PDF_SKILL_MD,
+        &[("scripts/run.txt", PDF_RUN_TXT)],
+    );
     write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
     let codex_skills = iso.join("home/.codex/skills");
     fs::create_dir_all(&codex_skills).unwrap();
@@ -1198,14 +1221,12 @@ fn c6_fixture() -> C6Fixture {
 fn no_staging_left(iso: &Path) -> bool {
     fs::read_dir(iso.join("data/migration"))
         .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok())
-                .all(|entry| {
-                    !entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(".library-staging-")
-                })
+            entries.filter_map(|entry| entry.ok()).all(|entry| {
+                !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".library-staging-")
+            })
         })
         .unwrap_or(true)
 }
@@ -1300,7 +1321,10 @@ fn failure_at_any_confirm_step_restores_pre_migration_state() {
             fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
             assert!(!output.status.success(), "{chmod_target} 应非零退出");
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(stderr.contains("迁移失败"), "{chmod_target} stderr：{stderr}");
+            assert!(
+                stderr.contains("迁移失败"),
+                "{chmod_target} stderr：{stderr}"
+            );
             assert_eq!(
                 full_snapshot(&fix.iso, &[]),
                 before,
@@ -1311,7 +1335,6 @@ fn failure_at_any_confirm_step_restores_pre_migration_state() {
         }
     }
 }
-
 
 // ---------- R1–R4：migration-rollback 恢复旧版数据与旧中枢 ----------
 
@@ -1326,7 +1349,12 @@ fn rollback_fixture(port: u16) -> RollbackFixture {
     fs::create_dir_all(&iso).unwrap();
     fs::write(iso.join(MARKER), "").unwrap();
     isolation_scaffold(&iso);
-    write_hub_skill(&iso, "pdf-tools", PDF_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        PDF_SKILL_MD,
+        &[("scripts/run.txt", PDF_RUN_TXT)],
+    );
     write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
 
     let codex_skills = iso.join("home/.codex/skills");
@@ -1424,7 +1452,11 @@ fn rollback_restores_legacy_data_and_hub_and_marks_library_uninitialized() {
     let planned = json_stdout(&output, "migration-rollback --json");
     assert_eq!(planned["status"], "planned");
     assert_eq!(planned["backup"], json!(backup_path));
-    assert_eq!(full_snapshot(&fix.iso, &[]), before_attempt, "JSON 计划不得写入");
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before_attempt,
+        "JSON 计划不得写入"
+    );
 
     let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
     let rolled = json_stdout(&output, "migration-rollback --yes --json");
@@ -1470,7 +1502,6 @@ fn rollback_restores_legacy_data_and_hub_and_marks_library_uninitialized() {
         "回退不得产生网络连接"
     );
 }
-
 
 fn strip_timestamp_keys(value: &mut Value) {
     match value {
@@ -1550,7 +1581,6 @@ fn reconfirm_after_rollback_yields_the_same_library() {
     );
 }
 
-
 fn confirmed_fixture_with_activity(port: u16) -> (RollbackFixture, Value) {
     let fix = rollback_fixture(port);
     let preview = preview_for(&fix.iso);
@@ -1559,7 +1589,10 @@ fn confirmed_fixture_with_activity(port: u16) -> (RollbackFixture, Value) {
         &["migration-confirm", "--preview-id", &preview_id, "--json"],
         &fix.iso,
     );
-    assert_eq!(json_stdout(&output, "migration-confirm")["status"], "migrated");
+    assert_eq!(
+        json_stdout(&output, "migration-confirm")["status"],
+        "migrated"
+    );
     simulate_new_version_activity(&fix.iso);
     (fix, preview)
 }
@@ -1583,9 +1616,15 @@ fn assert_rollback_refused_and_unchanged(fix: &RollbackFixture, label: &str) {
         before,
         "{label} 失败后全隔离树不应变化"
     );
-    assert!(fix.iso.join("data/library").is_dir(), "{label} 资源库应保留");
+    assert!(
+        fix.iso.join("data/library").is_dir(),
+        "{label} 资源库应保留"
+    );
     let output = run(&["migration-status", "--json"], &fix.iso);
-    assert_eq!(json_stdout(&output, "migration-status")["libraryInitialized"], true);
+    assert_eq!(
+        json_stdout(&output, "migration-status")["libraryInitialized"],
+        true
+    );
 }
 
 #[test]
@@ -1626,13 +1665,9 @@ fn rollback_refuses_when_backup_is_missing_or_corrupt() {
     let output = run(&["migration-rollback", "--yes"], &fix.iso);
     assert!(!output.status.success(), "未初始化时应非零退出");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("新版资源库未初始化"),
-        "stderr：{stderr}"
-    );
+    assert!(stderr.contains("新版资源库未初始化"), "stderr：{stderr}");
     assert_eq!(full_snapshot(&fix.iso, &[]), before, "未初始化拒绝不得写入");
 }
-
 
 #[test]
 fn failure_during_rollback_restores_the_pre_rollback_state() {
@@ -1657,7 +1692,10 @@ fn failure_during_rollback_restores_the_pre_rollback_state() {
             before,
             "{point} 失败后全隔离树（含 data/migration）应逐字节一致"
         );
-        assert!(fix.iso.join("data/library").is_dir(), "{point} 资源库应保留");
+        assert!(
+            fix.iso.join("data/library").is_dir(),
+            "{point} 资源库应保留"
+        );
 
         let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
         assert_eq!(

@@ -1323,7 +1323,6 @@ fn unchanged_legacy_data_reuses_the_complete_backup() {
     );
 }
 
-
 // ---------- P1：同名不同内容保留为待决定组 ----------
 
 #[test]
@@ -1335,7 +1334,8 @@ fn same_title_different_content_is_listed_as_pending_group_with_sources_and_diff
     isolation_scaffold(&iso);
 
     let pdf_md = "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文 A\n";
-    let alt_md = "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n不同的正文\n";
+    let alt_md =
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n不同的正文\n";
     write_hub_skill(
         &iso,
         "pdf-tools",
@@ -1390,7 +1390,10 @@ fn same_title_different_content_is_listed_as_pending_group_with_sources_and_diff
         .find(|s| s["legacyDir"] == "pdf-tools")
         .unwrap();
     assert_eq!(members[0]["primary"], true);
-    assert_eq!(members[0]["legacyDirs"], json!(["pdf-tools", "pdf-tools-copy"]));
+    assert_eq!(
+        members[0]["legacyDirs"],
+        json!(["pdf-tools", "pdf-tools-copy"])
+    );
     assert_eq!(members[0]["revision"], pdf_item["revision"]);
     assert_eq!(members[1]["primary"], false);
     assert_eq!(members[1]["legacyDirs"], json!(["pdf-tools-alt"]));
@@ -1401,15 +1404,25 @@ fn same_title_different_content_is_listed_as_pending_group_with_sources_and_diff
             let legacy_dir = source["legacyDir"].as_str().unwrap();
             assert_eq!(
                 source["legacyPath"],
-                json!(iso.join("hub").join(legacy_dir).to_string_lossy().to_string())
+                json!(iso
+                    .join("hub")
+                    .join(legacy_dir)
+                    .to_string_lossy()
+                    .to_string())
             );
             let modified = source["modifiedAt"].as_str().expect("modifiedAt");
-            assert!(time_re.is_match(modified), "modifiedAt 应为 RFC3339：{modified}");
+            assert!(
+                time_re.is_match(modified),
+                "modifiedAt 应为 RFC3339：{modified}"
+            );
         }
     }
     let alt_sources = members[1]["sources"].as_array().unwrap();
     assert_eq!(alt_sources.len(), 1);
-    assert_eq!(alt_sources[0]["source"]["sourceUrl"], "https://example.invalid/alt.git");
+    assert_eq!(
+        alt_sources[0]["source"]["sourceUrl"],
+        "https://example.invalid/alt.git"
+    );
     assert_eq!(alt_sources[0]["sourceUpdatedAt"], "2024-05-01T00:00:00Z");
     assert_eq!(members[0]["sources"][0]["source"], Value::Null);
     assert_eq!(members[0]["sources"][1]["source"], Value::Null);
@@ -1426,9 +1439,18 @@ fn same_title_different_content_is_listed_as_pending_group_with_sources_and_diff
     assert_eq!(modified[0]["path"], "SKILL.md");
     assert_eq!(modified[0]["summary"], "+1 -1 行");
     let line_diff = modified[0]["lineDiff"].as_str().expect("lineDiff");
-    assert!(line_diff.starts_with("@@ "), "lineDiff 应以 hunk 开头：{line_diff}");
-    assert!(line_diff.contains("-正文 A"), "lineDiff 应含删除行：{line_diff}");
-    assert!(line_diff.contains("+不同的正文"), "lineDiff 应含新增行：{line_diff}");
+    assert!(
+        line_diff.starts_with("@@ "),
+        "lineDiff 应以 hunk 开头：{line_diff}"
+    );
+    assert!(
+        line_diff.contains("-正文 A"),
+        "lineDiff 应含删除行：{line_diff}"
+    );
+    assert!(
+        line_diff.contains("+不同的正文"),
+        "lineDiff 应含新增行：{line_diff}"
+    );
 
     let skills = preview["skills"].as_array().unwrap();
     let by_dir = |name: &str| skills.iter().find(|s| s["legacyDir"] == name).unwrap();
@@ -1441,18 +1463,37 @@ fn same_title_different_content_is_listed_as_pending_group_with_sources_and_diff
     assert_eq!(by_dir("note-taker")["pendingGroup"], Value::Null);
     assert_eq!(by_dir("note-taker")["skill"], "note-taker");
     assert_eq!(by_dir("note-taker")["variant"], "general");
-    assert_eq!(by_dir("note-taker")["mergedWith"], json!(["note-taker-copy"]));
-    assert_eq!(by_dir("note-taker-copy")["mergedWith"], json!(["note-taker"]));
+    assert_eq!(
+        by_dir("note-taker")["mergedWith"],
+        json!(["note-taker-copy"])
+    );
+    assert_eq!(
+        by_dir("note-taker-copy")["mergedWith"],
+        json!(["note-taker"])
+    );
 
     let output = run(&["migration-preview"], &iso);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("同名待决定"), "人类输出应含同名待决定：{stdout}");
+    assert!(
+        stdout.contains("同名待决定"),
+        "人类输出应含同名待决定：{stdout}"
+    );
     let alt_line = stdout
         .lines()
         .find(|line| line.trim_start().starts_with("pdf-tools-alt →"))
         .expect("应有 pdf-tools-alt 行");
-    assert!(alt_line.contains("同名待决定"), "alt 行应标明待决定：{alt_line}");
+    assert!(
+        alt_line.contains("同名待决定"),
+        "alt 行应标明待决定：{alt_line}"
+    );
     assert!(stdout.contains("-正文 A"), "人类输出应含删除行：{stdout}");
-    assert!(stdout.contains("+不同的正文"), "人类输出应含新增行：{stdout}");
+    assert!(
+        stdout.contains("+不同的正文"),
+        "人类输出应含新增行：{stdout}"
+    );
 }

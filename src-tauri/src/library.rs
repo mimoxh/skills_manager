@@ -784,7 +784,6 @@ pub fn confirm_migration(
     }
 }
 
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RollbackPlan {
@@ -836,9 +835,7 @@ fn rollback_refusal(reason: impl std::fmt::Display) -> AppError {
 }
 
 fn rollback_failure(reason: impl std::fmt::Display) -> AppError {
-    AppError::Message(format!(
-        "回退失败：{reason}；已恢复到回退前状态"
-    ))
+    AppError::Message(format!("回退失败：{reason}；已恢复到回退前状态"))
 }
 
 fn rollback_failure_reason(error: &AppError) -> String {
@@ -858,12 +855,10 @@ pub fn rollback_plan(loc: &LegacyLocations) -> AppResult<RollbackPlan> {
         ));
     }
     let index_path = loc.data_dir.join("library/library.json");
-    let text = fs::read_to_string(&index_path).map_err(|error| {
-        AppError::Message(format!("资源库记录损坏：{error}，无法确定备份"))
-    })?;
-    let index: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
-        AppError::Message(format!("资源库记录损坏：{error}，无法确定备份"))
-    })?;
+    let text = fs::read_to_string(&index_path)
+        .map_err(|error| AppError::Message(format!("资源库记录损坏：{error}，无法确定备份")))?;
+    let index: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| AppError::Message(format!("资源库记录损坏：{error}，无法确定备份")))?;
     let migration = index.get("migration").ok_or_else(|| {
         AppError::Message("资源库记录损坏：缺少 migration，无法确定备份".to_string())
     })?;
@@ -1114,7 +1109,11 @@ fn swap_top_level(
             .collect();
         entries.sort();
         for path in entries {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             if exclusions.iter().any(|excluded| name == *excluded) {
                 continue;
             }
@@ -1152,8 +1151,7 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
         fs::create_dir_all(&staging).map_err(rollback_failure)?;
         fs::create_dir_all(&replaced).map_err(rollback_failure)?;
         let manifest = read_rollback_manifest(&plan.backup_path)?;
-        stage_backup_contents(&plan.backup_path, &staging, &manifest)
-            .map_err(rollback_failure)?;
+        stage_backup_contents(&plan.backup_path, &staging, &manifest).map_err(rollback_failure)?;
         fail_point("rollback:staged").map_err(rollback_failure)?;
 
         swap_top_level(
@@ -1218,13 +1216,9 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
     }
 }
 
-
 /// 执行桌面重启前请求的回退；无论成败都删除一次性请求文件。
 pub fn run_requested_rollback(loc: &LegacyLocations) -> Option<Result<RollbackOutcome, String>> {
-    let request_path = loc
-        .data_dir
-        .join("migration")
-        .join("rollback-request.json");
+    let request_path = loc.data_dir.join("migration").join("rollback-request.json");
     if !request_path.is_file() {
         return None;
     }
@@ -1284,7 +1278,10 @@ mod tests {
         }];
 
         assert!(!super::undo_journal(&journal));
-        assert!(destination.is_dir(), "恢复失败时不得删除仍在 replaced 中的数据");
+        assert!(
+            destination.is_dir(),
+            "恢复失败时不得删除仍在 replaced 中的数据"
+        );
     }
 
     #[test]
@@ -1309,9 +1306,21 @@ mod tests {
 
     #[test]
     fn fail_point_requires_active_isolation_and_exact_name() {
-        assert!(!fail_point_from(false, Some("confirm:commit"), "confirm:commit"));
+        assert!(!fail_point_from(
+            false,
+            Some("confirm:commit"),
+            "confirm:commit"
+        ));
         assert!(!fail_point_from(true, None, "confirm:commit"));
-        assert!(!fail_point_from(true, Some("confirm:index"), "confirm:commit"));
-        assert!(fail_point_from(true, Some("confirm:commit"), "confirm:commit"));
+        assert!(!fail_point_from(
+            true,
+            Some("confirm:index"),
+            "confirm:commit"
+        ));
+        assert!(fail_point_from(
+            true,
+            Some("confirm:commit"),
+            "confirm:commit"
+        ));
     }
 }

@@ -1355,7 +1355,9 @@ mod tests {
             prefixed_old.as_bytes(),
             prefixed_new.as_bytes(),
         );
-        let diff = prefixed.line_diff.expect("有公共前缀的小文件仍应有 lineDiff");
+        let diff = prefixed
+            .line_diff
+            .expect("有公共前缀的小文件仍应有 lineDiff");
         assert!(
             diff.starts_with("@@ -9,"),
             "公共前缀裁剪后 hunk 旧行号应从第 9 行开始：{diff}"
