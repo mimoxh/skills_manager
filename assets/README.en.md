@@ -13,7 +13,7 @@ Skills Manager is a local Windows desktop tool for managing Agent Skills and MCP
 ## Features
 
 - **Skills coverage:** scan local skill directories, group matching skills by title, compare installed and missing agents, choose a source copy, narrow sync targets by Agent tag, sync to selected agents, uninstall from selected agents, mark skills that do not need full coverage, and read `SKILL.md` or README content in the detail dialog.
-- **Agent management:** detect and manage Codex, Claude, Claude Code, Claude Desktop Cowork, Cursor, Trae, OpenCode, Cherry Studio, and custom skill directories. The agent preview shows installed and missing skills, can add selected missing skills, can delete selected installed skills from that agent, and can repair Claude Desktop Cowork manifests when needed. Agents can have custom user tags, and those tags appear in the list, preview, editor, and sync-target picker for filtering. Supports custom agents configuration file path.
+- **Agent management:** auto-detect the 8 preset Harnesses Codex, Claude, Claude Code, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio. The main list only shows detected or manually added Harnesses, other presets stay in the **Add** menu, and custom skill directories are supported. The agent preview shows installed and missing skills, can add selected missing skills, can delete selected installed skills from that agent, and can repair Claude Desktop Cowork manifests when needed. Agents can have custom user tags, and those tags appear in the list, preview, editor, and sync-target picker for filtering. Supports custom agents configuration file path.
 - **Skill import:** import a skill folder or `.zip` archive and choose target agents with conflict handling.
 - **Skills repository:** browse built-in ClawHub, Claude, and Codex sources; search, sort, filter, refresh cached sources, use safety-mode filtering, add custom Git sources, and install skills to selected agents.
 - **MCP management:** scan, add, update, enable or disable, sync, and remove MCP servers for Codex, Claude Code, OpenCode, and Trae. Supported transports are `stdio`, `http`, and `sse`. Supports custom MCP configuration file path.
@@ -71,6 +71,25 @@ Run Rust tests:
 ```powershell
 npm run test:rust
 ```
+
+### Preset Harness auto-detection
+
+Skills Manager detects preset Harnesses by read-only installation traces and never creates or modifies Harness directories during detection. The main list only contains Harnesses that were detected or added manually; undetected presets stay in the **Add** menu on the Agents view. If one preset directory is unreadable, only that preset is marked **abnormal** and the others still work.
+
+The CLI exposes the same result through `harness-presets [--json]` (alias `presets`) and can add one of the 8 presets with `add-agent <type> [--path <skills directory>]` (alias `add-harness`). The MCP tool `list_harness_presets` returns the same JSON. Empty names and skills paths are filled with defaults by the backend.
+
+Harness settings are local-only and never enter sync content: skills directories, MCP configuration locations, adapterConfig values, add/detection state, and other per-device Harness configuration are not synchronized. Only hub Skills are synchronized.
+
+| Preset | Windows default skills directory | Windows MCP config | macOS default skills directory (unverified) | macOS MCP config (unverified) |
+|---|---|---|---|---|
+| Codex | `%USERPROFILE%\.codex\skills` | `%USERPROFILE%\.codex\config.toml` | `~/.codex/skills` | `~/.codex/config.toml` |
+| Claude | `%APPDATA%\Claude\skills` | `%APPDATA%\Claude\claude_desktop_config.json` | `~/Library/Application Support/Claude/skills` | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| Claude Code | `%USERPROFILE%\.claude\skills` | `%USERPROFILE%\.claude.json` | `~/.claude/skills` | `~/.claude.json` |
+| Claude Desktop Cowork | `%LOCALAPPDATA%\Claude-3p\local-agent-mode-sessions\skills-plugin\<workspace>\<plugin>\skills` (plugin directory) | None | `~/Library/Application Support/Claude-3p/local-agent-mode-sessions/skills-plugin/<workspace>/<plugin>/skills` (plugin directory) | None |
+| Cursor | `%USERPROFILE%\.cursor\skills` | `%USERPROFILE%\.cursor\mcp.json` | `~/.cursor/skills` | `~/.cursor/mcp.json` |
+| Trae | `%USERPROFILE%\.trae\skills` | `%APPDATA%\Trae\User\mcp.json` | `~/.trae/skills` | `~/Library/Application Support/Trae/User/mcp.json` |
+| OpenCode | `%XDG_CONFIG_HOME%\opencode\skills`, or `%USERPROFILE%\.config\opencode\skills` when unset | `opencode.json` in the same directory | `$XDG_CONFIG_HOME/opencode/skills`, or `~/.config/opencode/skills` when unset | `opencode.json` in the same directory |
+| Cherry Studio | `%APPDATA%\CherryStudio\Data\Skills` | Managed internally by Cherry Studio | `~/Library/Application Support/CherryStudio/Data/Skills` | Managed internally by Cherry Studio |
 
 ### Skills sync (Settings)
 
@@ -143,6 +162,7 @@ Add to your agent's MCP configuration file:
 
 **MCP Tools Exposed:**
 - `list_agents`: list supported local agents and their skill directories.
+- `list_harness_presets`: list detection, addition, and abnormal states for the 8 preset Harnesses.
 - `list_skills`: list installed skills and their agent coverage.
 - `inspect_source`: inspect a GitHub/Git URL or local folder for skills and MCP servers.
 - `install_skill`: install a skill (pass `target_agent_ids: []` for hub only; omitting the field returns candidate agents for confirmation).
@@ -157,6 +177,13 @@ Add to your agent's MCP configuration file:
 ```powershell
 # List detected local agents
 .\SkillsManager.exe list-agents
+
+# List preset Harness detection and addition states (--json prints machine-readable output)
+.\SkillsManager.exe harness-presets
+
+# Manually add an undetected preset Harness; Cowork requires the plugin skills directory
+.\SkillsManager.exe add-agent cursor
+.\SkillsManager.exe add-agent claudeCowork --path "<plugin directory>\skills"
 
 # List all discovered skills
 .\SkillsManager.exe list-skills

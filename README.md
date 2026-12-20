@@ -13,7 +13,7 @@ Skills Manager 是一个本地 Windows 桌面工具，用于管理多个 AI 客�
 ## 主要功能
 
 - **Skills 覆盖管理**：扫描本地技能目录，按标题分组匹配技能，对比已安装和缺失的 Agent，选择来源副本同步到指定 Agent，按 Agent 标签缩小同步目标范围，从指定 Agent 卸载技能，标记"不需要全覆盖"的技能，并在详情弹窗中读取 `SKILL.md` 或 README 内容。
-- **Agent 管理**：检测和管理 Codex、Claude、Claude Code、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 以及自定义技能目录。Agent 预览会展示已安装和缺失的 Skills，可向该 Agent 添加选中的缺失 Skills，也可从该 Agent 删除选中的已安装 Skills。支持为 Agent 添加自定义标签，并在列表、预览、编辑和同步目标选择中按标签展示或筛选；需要时可修复 Claude Desktop Cowork 清单。支持自定义 agents 配置文件路径。
+- **Agent 管理**：自动识别 Codex、Claude、Claude Code、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 8 个预设 Harness；主列表只显示检测到或手动添加的 Harness，其余预设位于「添加」菜单，也支持自定义技能目录。Agent 预览会展示已安装和缺失的 Skills，可向该 Agent 添加选中的缺失 Skills，也可从该 Agent 删除选中的已安装 Skills。支持为 Agent 添加自定义标签，并在列表、预览、编辑和同步目标选择中按标签展示或筛选；需要时可修复 Claude Desktop Cowork 清单。支持自定义 agents 配置文件路径。
 - **Skill 导入**：导入技能文件夹或 `.zip` 压缩包，并在处理冲突时选择目标 Agent。
 - **Skills 仓库目录**：浏览内置 ClawHub、Claude、Codex 来源；支持搜索、排序、筛选、刷新缓存来源、安全模式筛选、添加自定义 Git 仓库源，并把 skills 仓库中的 skill 安装到指定 Agent。
 - **MCP 管理**：为 Codex、Claude Code、OpenCode 和 Trae 扫描、新增、更新、启用或禁用、同步、删除 MCP server。支持的传输类型为 `stdio`、`http` 和 `sse`。支持自定义 MCP 配置文件路径。
@@ -74,6 +74,25 @@ npm run native:build
 ```powershell
 npm run test:rust
 ```
+
+### 预设 Harness 自动识别
+
+Skills Manager 只按安装痕迹读取本机目录来识别预设 Harness，识别过程不会创建或修改 Harness 目录。主列表只显示已检测到或手动添加的 Harness；未检测到的预设保留在 Agents 页的「添加」菜单中，可手动加入。某个预设目录不可读时只在主列表标记该项为「异常」，不影响其他预设识别。
+
+CLI 可使用 `harness-presets [--json]`（别名 `presets`）查看同一结果，用 `add-agent <type> [--path <技能目录>]`（别名 `add-harness`）添加 8 个预设之一；MCP 工具 `list_harness_presets` 返回相同 JSON。名称和技能目录留空时由程序补默认值。
+
+Harness 设置只保存在本机、不进入同步内容：技能目录、MCP 配置位置、adapterConfig、添加与识别状态以及其他每台电脑各自的 Harness 配置都不会同步；同步内容仅包含中枢 Skills。
+
+| 预设 | Windows 默认技能目录 | Windows MCP 配置 | macOS 默认技能目录（未实测，待验） | macOS MCP 配置（未实测，待验） |
+|---|---|---|---|---|
+| Codex | `%USERPROFILE%\.codex\skills` | `%USERPROFILE%\.codex\config.toml` | `~/.codex/skills` | `~/.codex/config.toml` |
+| Claude | `%APPDATA%\Claude\skills` | `%APPDATA%\Claude\claude_desktop_config.json` | `~/Library/Application Support/Claude/skills` | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| Claude Code | `%USERPROFILE%\.claude\skills` | `%USERPROFILE%\.claude.json` | `~/.claude/skills` | `~/.claude.json` |
+| Claude Desktop Cowork | `%LOCALAPPDATA%\Claude-3p\local-agent-mode-sessions\skills-plugin\<工作区>\<插件>\skills`（插件目录） | 无 | `~/Library/Application Support/Claude-3p/local-agent-mode-sessions/skills-plugin/<工作区>/<插件>/skills`（插件目录） | 无 |
+| Cursor | `%USERPROFILE%\.cursor\skills` | `%USERPROFILE%\.cursor\mcp.json` | `~/.cursor/skills` | `~/.cursor/mcp.json` |
+| Trae | `%USERPROFILE%\.trae\skills` | `%APPDATA%\Trae\User\mcp.json` | `~/.trae/skills` | `~/Library/Application Support/Trae/User/mcp.json` |
+| OpenCode | `%XDG_CONFIG_HOME%\opencode\skills`，未设置时为 `%USERPROFILE%\.config\opencode\skills` | 同目录 `opencode.json` | `$XDG_CONFIG_HOME/opencode/skills`，未设置时为 `~/.config/opencode/skills` | 同目录 `opencode.json` |
+| Cherry Studio | `%APPDATA%\CherryStudio\Data\Skills` | 由 Cherry Studio 应用内部管理 | `~/Library/Application Support/CherryStudio/Data/Skills` | 由 Cherry Studio 应用内部管理 |
 
 ### Skills 同步（设置页）
 
@@ -146,6 +165,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 
 **MCP 暴露的工具：**
 - `list_agents`: 查询本机支持的 Agent 列表与路径。
+- `list_harness_presets`: 查询 8 个预设 Harness 的检测、添加与异常状态。
 - `list_skills`: 查询已安装的 Skills 及其在各 Agent 的覆盖分布。
 - `inspect_source`: 解析 GitHub / Git URL 或本地路径，预检其中的 Skills 与 MCP。
 - `install_skill`: 安装技能（显式传 `target_agent_ids: []` 表示只保存到中枢；省略该字段时返回候选 Agent 供确认）。
@@ -160,6 +180,13 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 ```powershell
 # 查看本机 Agent 列表
 .\SkillsManager.exe list-agents
+
+# 查看预设 Harness 的识别与添加状态（--json 输出机器可读结果）
+.\SkillsManager.exe harness-presets
+
+# 手动添加未检测到的预设 Harness；Cowork 需指定插件的 skills 目录
+.\SkillsManager.exe add-agent cursor
+.\SkillsManager.exe add-agent claudeCowork --path "<插件目录>\skills"
 
 # 查看所有已识别 Skills
 .\SkillsManager.exe list-skills
