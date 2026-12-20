@@ -1515,3 +1515,86 @@ fn distribution_confirm_rejects_stale_preview_after_target_changes() {
         "trae reason：{trae}"
     );
 }
+
+#[cfg(unix)]
+fn s7_args() -> Vec<String> {
+    vec![
+        "library-distribute".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--target".to_string(),
+        "opencode".to_string(),
+        "--json".to_string(),
+    ]
+}
+
+#[test]
+#[cfg(unix)]
+fn distribution_item_failure_preserves_that_item_and_does_not_stop_others() {
+    let (fix, r1, _r2) = prepare_r1_to_r2_scenario();
+    let trae_path = fix.iso.join("home/.trae/skills/pdf-tools");
+    let link_before = fs::read_link(&trae_path).expect("trae 初始应为链接安装");
+    let records_before_output = run(&["library-installs", "--json"], &fix.iso);
+    let records_before = json_stdout(&records_before_output, "S7 records before");
+
+    let preview_output = run_owned(&s7_args(), &fix.iso);
+    let preview = json_stdout(&preview_output, "S7 preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let trae_skills = fix.iso.join("home/.trae/skills");
+    let _guard = make_read_only(&trae_skills);
+    let args = confirm_args(s7_args(), preview_id, &[]);
+    let output = run_owned(&args, &fix.iso);
+    let result = json_stdout(&output, "S7 confirm");
+
+    let trae = item(&result, "pdf-tools@trae");
+    assert_eq!(trae["result"], "failed");
+    assert_eq!(trae["status"], "failed");
+    assert!(
+        trae["reason"]
+            .as_str()
+            .expect("failed reason")
+            .contains("更新失败"),
+        "trae failed reason：{trae}"
+    );
+    let opencode = item(&result, "pdf-tools@opencode");
+    assert_eq!(opencode["result"], "succeeded");
+    assert_eq!(opencode["status"], "installed");
+    assert_eq!(result["summary"]["succeeded"], 1);
+    assert_eq!(result["summary"]["failed"], 1);
+
+    assert_eq!(
+        fs::read_link(&trae_path).expect("失败项链接节点应保留"),
+        link_before,
+        "失败项链接目标不得变化"
+    );
+    assert_eq!(
+        full_snapshot(&trae_path, &[]),
+        revision_content_snapshot(&fix.iso, &r1),
+        "失败项内容应仍是 R1"
+    );
+    let records_after_output = run(&["library-installs", "--json"], &fix.iso);
+    let records_after = json_stdout(&records_after_output, "S7 records after");
+    let before_trae = records_before["installs"]
+        .as_array()
+        .expect("before installs")
+        .iter()
+        .find(|record| record["target"] == "trae")
+        .expect("before trae record");
+    let after_trae = records_after["installs"]
+        .as_array()
+        .expect("after installs")
+        .iter()
+        .find(|record| record["target"] == "trae")
+        .expect("after trae record");
+    assert_eq!(after_trae, before_trae, "失败项安装记录不得变化");
+    let leftovers: Vec<String> = fs::read_dir(&trae_skills)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(".skills-manager-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "失败项目录不得残留临时项：{leftovers:?}"
+    );
+}
