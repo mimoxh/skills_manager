@@ -249,3 +249,120 @@ fn s2_multi_membership_counts_under_both_categories() {
     assert_eq!(listing["uncategorizedCount"], 1);
     assert_eq!(listing["skillCount"], 2);
 }
+
+fn library_bytes(iso: &Path) -> Vec<u8> {
+    fs::read(iso.join("data/library/library.json")).expect("library.json")
+}
+
+#[test]
+fn s3_presets_are_editable_and_rejections_write_nothing() {
+    let fix = fresh_fixture();
+
+    // 全新资源库的分类清单恰好是 5 个预设。
+    let output = run(&["library-categories", "--json"], &fix.iso);
+    let listing = json_stdout(&output, "library-categories 初始");
+    let mut names: Vec<&str> = listing["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .map(|category| category["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    let mut expected = vec!["开发", "文档", "数据", "设计", "效率"];
+    expected.sort();
+    assert_eq!(names, expected);
+    assert_eq!(listing["skillCount"], 0);
+    assert_eq!(listing["uncategorizedCount"], 0);
+
+    add_skill(&fix.iso, "alpha-skill");
+    let output = run(
+        &[
+            "library-category-set",
+            "alpha-skill",
+            "--category",
+            "开发",
+            "--category",
+            "效率",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "library-category-set");
+
+    // 新增分类；重名拒绝且零写入。
+    let output = run(&["library-category-add", "写作", "--json"], &fix.iso);
+    let added = json_stdout(&output, "library-category-add");
+    assert_eq!(added["status"], "added");
+    assert_eq!(added["category"], "写作");
+
+    let before = library_bytes(&fix.iso);
+    for args in [
+        vec!["library-category-add", "写作"],
+        vec!["library-category-add", "开发"],
+        vec!["library-category-rename", "写作", "开发"],
+    ] {
+        let output = run(&args, &fix.iso);
+        assert!(
+            !output.status.success(),
+            "{args:?} 应被拒绝：{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(library_bytes(&fix.iso), before, "{args:?} 拒绝后不得写入");
+    }
+
+    // 重命名被 Skill 使用的预设：条目同步改名且仍锁定。
+    let output = run(
+        &["library-category-rename", "效率", "生产力", "--json"],
+        &fix.iso,
+    );
+    let renamed = json_stdout(&output, "library-category-rename");
+    assert_eq!(renamed["status"], "renamed");
+    assert_eq!(renamed["from"], "效率");
+    assert_eq!(renamed["to"], "生产力");
+    assert_eq!(renamed["skills"], json!(["alpha-skill"]));
+    let output = run(&["library-show", "alpha-skill", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show");
+    let entry = show["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "生产力")
+        .expect("条目应改名为生产力");
+    assert_eq!(entry["locked"], true);
+    assert_eq!(show["categoriesLocked"], true);
+
+    // 未使用的预设直接删除（无需 --yes）。
+    let output = run(&["library-category-delete", "设计", "--json"], &fix.iso);
+    let deleted = json_stdout(&output, "library-category-delete 设计");
+    assert_eq!(deleted["status"], "deleted");
+    let output = run(&["library-categories", "--json"], &fix.iso);
+    let listing = json_stdout(&output, "library-categories 删后");
+    assert!(
+        !listing["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|category| category["name"] == "设计"),
+        "设计应已从清单移除"
+    );
+
+    // 删除使用中的分类（--yes）：Skill 仍在资源库，只是少了该分类。
+    let output = run(
+        &["library-category-delete", "开发", "--yes", "--json"],
+        &fix.iso,
+    );
+    let deleted = json_stdout(&output, "library-category-delete 开发");
+    assert_eq!(deleted["status"], "deleted");
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let listing = json_stdout(&output, "library-list");
+    assert_eq!(skill_names(&listing), ["alpha-skill"]);
+    let output = run(&["library-show", "alpha-skill", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show 删后");
+    let names: Vec<&str> = show["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["生产力"]);
+}
