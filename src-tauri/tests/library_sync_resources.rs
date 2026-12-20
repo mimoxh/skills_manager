@@ -1054,3 +1054,155 @@ fn suspicious_mcp_server_is_held_back_before_upload() {
     );
     server_named(&servers_b, "sm24-clean");
 }
+
+/// 元数据同步内容不含草稿、分发关系、Harness 设置与本机路径：自定义 Harness 的验证、
+/// 带本机路径的验证备注、草稿和 MCP 本机路径都不进入桶。
+#[test]
+fn metadata_documents_exclude_drafts_harness_settings_and_local_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let (s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let skill = "sm24-local-only";
+    let base = add_skill(
+        &iso_a,
+        "local-only",
+        skill,
+        "1.0.0",
+        &token("sm24-local-only"),
+    );
+
+    let harness_name = token("SM24Harness");
+    let harness_skills = iso_a.join("home/tools/sm24/skills");
+    let custom_id = add_custom_harness(&iso_a, &harness_name, &harness_skills);
+    let custom_target = format!("custom:{custom_id}");
+    verify_manual(&iso_a, &base, &custom_target);
+
+    let path_note = format!("checked in {}", iso_a.join("home/notes").to_string_lossy());
+    let output = run(
+        &[
+            "library-verify",
+            &base,
+            "--target",
+            "cursor",
+            "--manual",
+            "passed",
+            "--note",
+            &path_note,
+            "--json",
+        ],
+        &iso_a,
+    );
+    json_stdout(&output, "library-verify 带路径备注");
+
+    let draft_marker = token("sm24-draft-only");
+    let draft_folder = iso_a.join("inbox/sm24-draft");
+    write_skill(&draft_folder, "sm24-draft", "1.0.0", &draft_marker);
+    let folder_arg = draft_folder.to_string_lossy().to_string();
+    let output = run(&["draft-import", &folder_arg, "--json"], &iso_a);
+    json_stdout(&output, "draft-import");
+
+    let mcp_path = iso_a.join("home/bin").join(token("sm24-mcp-bin"));
+    add_library_mcp(
+        &iso_a,
+        &json!({"mcpServers": {"sm24-pathy": {"command": mcp_path.to_string_lossy()}}}),
+    );
+    fs::write(
+        iso_a.join("data/harness-tags.json"),
+        format!("{{\"{harness_name}\":[\"demo\"]}}\n"),
+    )
+    .unwrap();
+
+    let report = sync_json(&iso_a, "A 同步");
+    assert_eq!(report["status"], "ok", "{report}");
+    let prefix_dir = s3.bucket_dir("nas-skills").join("skills-manager-v2");
+    let meta_files = files_under(&prefix_dir.join("meta"));
+    assert_eq!(meta_files.len(), 1, "应有一份 meta 文档：{meta_files:?}");
+    let meta: Value = serde_json::from_slice(&fs::read(&meta_files[0]).unwrap()).unwrap();
+    let items = meta["items"].as_object().expect("items 应为对象");
+    for key in items.keys() {
+        assert!(
+            ["variant/", "skill/", "category/", "verification/", "mcp/"]
+                .iter()
+                .any(|prefix| key.starts_with(prefix)),
+            "meta 只能含资源库条目：{key}"
+        );
+    }
+    let cursor_key = format!("verification/{base}/cursor");
+    let cursor_record = &items
+        .get(&cursor_key)
+        .unwrap_or_else(|| panic!("正控：应同步 cursor 验证：{meta}"))["value"];
+    assert_eq!(cursor_record["note"], Value::Null, "带本机路径的备注应置空");
+    assert!(
+        !items.contains_key(&format!("verification/{base}/{custom_target}")),
+        "自定义 Harness 的验证不同步"
+    );
+    assert_eq!(
+        items["mcp/sm24-pathy"]["value"]["command"], "<local:command>",
+        "MCP 本机路径只以占位符同步"
+    );
+
+    let corpus = bucket_corpus(&prefix_dir);
+    let iso_text = iso_a.to_string_lossy().to_string();
+    let iso_canonical = fs::canonicalize(&iso_a)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    for needle in [
+        harness_name.as_str(),
+        custom_id.as_str(),
+        draft_marker.as_str(),
+        "sm24-draft",
+        "sm24-mcp-bin",
+        iso_text.as_str(),
+        iso_canonical.as_str(),
+        "harnessTags",
+        "skillsPath",
+        "installed",
+    ] {
+        assert_corpus_lacks(&corpus, needle);
+    }
+
+    sync_json(&iso_b, "B 同步");
+    let output = run(&["draft-list", "--json"], &iso_b);
+    assert_eq!(json_stdout(&output, "B draft-list")["drafts"], json!([]));
+    let show_b = show_json(&iso_b, skill, "B library-show");
+    let base_b = revision_entry(&show_b, &base);
+    assert!(
+        verification_for(base_b, &custom_target).is_none(),
+        "{base_b}"
+    );
+    assert_eq!(
+        verification_for(base_b, "cursor").map(|record| &record["note"]),
+        Some(&Value::Null)
+    );
+}
+
+fn add_custom_harness(iso: &Path, name: &str, skills_dir: &Path) -> String {
+    let path = skills_dir.to_string_lossy().to_string();
+    let output = run(
+        &[
+            "add-agent",
+            "custom",
+            "--name",
+            name,
+            "--path",
+            &path,
+            "--json",
+        ],
+        iso,
+    );
+    let added = json_stdout(&output, "add-agent custom");
+    added["id"].as_str().map(str::to_string).unwrap_or_else(|| {
+        let output = run(&["list-agents", "--json"], iso);
+        let agents = json_stdout(&output, "list-agents");
+        agents
+            .as_array()
+            .expect("list-agents 应为数组")
+            .iter()
+            .find(|agent| agent["name"] == name)
+            .unwrap_or_else(|| panic!("list-agents 缺少 {name}：{agents}"))["id"]
+            .as_str()
+            .expect("自定义 Harness id")
+            .to_string()
+    })
+}
