@@ -758,3 +758,179 @@ fn isolated_loads_do_not_interfere_across_revisions_and_targets() {
         "不应留下验证记录锁"
     );
 }
+
+fn verification_entries(iso: &Path, skill: &str, revision: &str) -> Vec<Value> {
+    let show_output = run(&["library-show", skill, "--json"], iso);
+    let show = json_stdout(&show_output, "library-show");
+    let revisions = show["variants"][0]["versions"][0]["revisions"]
+        .as_array()
+        .expect("revisions");
+    let entry = revisions
+        .iter()
+        .find(|entry| entry["revision"] == json!(revision))
+        .expect("详情应含修订");
+    entry["verifications"]
+        .as_array()
+        .expect("verifications")
+        .clone()
+}
+
+#[test]
+fn custom_harness_shows_manual_steps_and_records_manual_pass() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let manual_dir = fix.iso.join("inbox/manual-skill");
+    write_skill(
+        &manual_dir,
+        "---\nname: manual-skill\ndescription: Manual.\n---\n\nM\n",
+        &[],
+    );
+    let add = add_skill(&fix.iso, &manual_dir, None);
+    let revision = add["revision"].as_str().expect("revision").to_string();
+    let broken_dir = fix.iso.join("inbox/broken-manual");
+    write_skill(&broken_dir, "# x\n", &[]);
+    let broken_add = add_skill(&fix.iso, &broken_dir, None);
+    let broken_revision = broken_add["revision"].as_str().expect("RB").to_string();
+    let broken_skill = broken_add["skill"].as_str().expect("broken skill").to_string();
+
+    let skills_path = fix.iso.join("home/mytool/skills");
+    let skills_path_text = skills_path.to_string_lossy().to_string();
+    let add_agent_output = run(
+        &[
+            "add-agent",
+            "custom",
+            "--name",
+            "MyTool",
+            "--path",
+            &skills_path_text,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let add_agent = json_stdout(&add_agent_output, "add-agent custom");
+    let id = add_agent["id"].as_str().map(str::to_string).unwrap_or_else(|| {
+        let agents_output = run(&["list-agents", "--json"], &fix.iso);
+        let agents = json_stdout(&agents_output, "list-agents");
+        agents
+            .as_array()
+            .expect("agents")
+            .iter()
+            .find(|agent| agent["name"] == "MyTool")
+            .expect("MyTool")["id"]
+            .as_str()
+            .expect("id")
+            .to_string()
+    });
+
+    let pending = verify_revision(&fix.iso, &revision, &id);
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["method"], "manual");
+    assert_eq!(pending["recorded"], false);
+    assert_eq!(pending["target"], json!(format!("custom:{id}")));
+    assert_eq!(pending["targetName"], "MyTool");
+    assert_eq!(pending["structure"]["ok"], true);
+    assert_eq!(pending["load"]["status"], "manual");
+    let steps = pending["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 4);
+    assert!(steps.iter().all(|step| step.as_str().is_some_and(|s| !s.is_empty())));
+    assert!(
+        steps[3]
+            .as_str()
+            .unwrap()
+            .contains(&format!("--target {id} --manual passed|failed")),
+        "步骤 4：{}",
+        steps[3]
+    );
+    assert!(
+        steps[1].as_str().unwrap().contains(&format!(
+            "{}/manual-skill",
+            skills_path_text.trim_end_matches('/')
+        )),
+        "步骤 2：{}",
+        steps[1]
+    );
+    assert!(verification_entries(&fix.iso, "manual-skill", &revision).is_empty());
+
+    let target_key = format!("custom:{id}");
+    let passed_output = run(
+        &[
+            "library-verify",
+            &revision,
+            "--target",
+            &target_key,
+            "--manual",
+            "passed",
+            "--note",
+            "已在 MyTool 中确认",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let passed = json_stdout(&passed_output, "manual passed");
+    assert_eq!(passed["status"], "passed");
+    assert_eq!(passed["method"], "manual");
+    assert_eq!(passed["recorded"], true);
+    assert_eq!(passed["note"], "已在 MyTool 中确认");
+    assert!(passed.get("steps").is_none(), "passed 不应带 steps");
+    let entries = verification_entries(&fix.iso, "manual-skill", &revision);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["target"], json!(target_key));
+    assert_eq!(entries[0]["targetName"], "MyTool");
+    assert_eq!(entries[0]["status"], "passed");
+    assert_eq!(entries[0]["method"], "manual");
+    assert_eq!(entries[0]["targetConfigured"], true);
+    assert!(
+        skills_path.is_dir() && fs::read_dir(&skills_path).unwrap().next().is_none(),
+        "add-agent 创建的空技能目录应保持为空，验证不得写入"
+    );
+
+    let broken_output = run(
+        &[
+            "library-verify",
+            &broken_revision,
+            "--target",
+            &id,
+            "--manual",
+            "passed",
+        ],
+        &fix.iso,
+    );
+    assert!(!broken_output.status.success());
+    assert!(String::from_utf8_lossy(&broken_output.stderr)
+        .contains("结构检查未通过，不能记录人工通过"));
+    assert!(verification_entries(&fix.iso, &broken_skill, &broken_revision).is_empty());
+
+    let preset_output = run(
+        &[
+            "library-verify",
+            &revision,
+            "--target",
+            "codex",
+            "--manual",
+            "passed",
+        ],
+        &fix.iso,
+    );
+    assert!(!preset_output.status.success());
+    assert!(String::from_utf8_lossy(&preset_output.stderr)
+        .contains("人工验收只用于自定义 Harness"));
+
+    let remove_output = run(&["remove-agent", &id, "--yes"], &fix.iso);
+    assert!(
+        remove_output.status.success(),
+        "remove-agent 应成功：{}",
+        String::from_utf8_lossy(&remove_output.stderr)
+    );
+    let entries = verification_entries(&fix.iso, "manual-skill", &revision);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["targetConfigured"], false);
+    let human_output = run(&["library-show", "manual-skill"], &fix.iso);
+    assert!(human_output.status.success());
+    let human = String::from_utf8_lossy(&human_output.stdout);
+    let expected = format!("验证 custom:{id}（MyTool）：通过（人工，");
+    assert!(
+        human.lines().any(|line| line.contains(&expected) && line.contains("（本机未配置）")),
+        "人类详情应含未配置人工验证行：\n{human}"
+    );
+}
