@@ -1035,3 +1035,49 @@ fn failed_upload_stays_queued_and_is_retried_until_it_succeeds() {
         "B downloaded 应包含修订 {revision}：{report_b}"
     );
 }
+
+fn spawn_sync(iso: &Path) -> Child {
+    Command::new(BIN)
+        .args(["library-sync", "--json"])
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("启动 library-sync 子进程失败")
+}
+
+#[test]
+fn two_sync_processes_never_overlap() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    configure_ok(&iso_a, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    add_skill(&iso_a, "concurrent-skill", "concurrent-skill", "1.2.0", "sm25-concurrent");
+    s3.set_delay_ms(150);
+
+    let p1 = spawn_sync(&iso_a);
+    wait_for_request(
+        &s3,
+        |request| {
+            request.op == "GetObject" && request.key.as_deref() == Some("skills-manager-v2/format.json")
+        },
+        Duration::from_secs(10),
+    );
+    let p2 = spawn_sync(&iso_a);
+
+    let output1 = p1.wait_with_output().expect("等待 P1 失败");
+    let output2 = p2.wait_with_output().expect("等待 P2 失败");
+    for (label, output) in [("P1", &output1), ("P2", &output2)] {
+        let report = json_stdout(output, label);
+        assert_eq!(report["status"], "ok", "{label} 同步应成功：{report}");
+    }
+
+    assert_no_interleaving(&s3.requests());
+}
