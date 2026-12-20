@@ -1459,7 +1459,27 @@ pub fn library_history(args: &[String]) -> AppResult<()> {
         println!("  变体 {}", variant.name);
         for entry in &variant.history {
             let verification = match entry.verification.status {
+                crate::library_recommend::VerificationStatus::Passed => "已验证",
+                crate::library_recommend::VerificationStatus::Failed => "验证未通过",
                 crate::library_recommend::VerificationStatus::Unverified => "未验证",
+            };
+            let targets = if entry.verification.targets.is_empty() {
+                String::new()
+            } else {
+                let items = entry
+                    .verification
+                    .targets
+                    .iter()
+                    .map(|target| {
+                        format!(
+                            "{} {}",
+                            target.target_name,
+                            verification_status_text(&target.status)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("、");
+                format!("（{items}）")
             };
             let recommended = if entry.recommended {
                 "（推荐）"
@@ -1467,12 +1487,13 @@ pub fn library_history(args: &[String]) -> AppResult<()> {
                 ""
             };
             println!(
-                "    {}  版本 {}  修订 {}  来源 {}  {}{}",
+                "    {}  版本 {}  修订 {}  来源 {}  {}{}{}",
                 entry.imported_at,
                 entry.version,
                 entry.revision,
                 library_origin_text(&entry.origins),
                 verification,
+                targets,
                 recommended
             );
         }

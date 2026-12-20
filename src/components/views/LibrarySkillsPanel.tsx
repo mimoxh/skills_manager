@@ -918,9 +918,13 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                               <span className="library-muted">
                                 {entry.origins.map(originLabel).join("、") || "来源未知"}
                               </span>
-                              <span className="badge badge-muted">
-                                {entry.verification.status === "unverified" ? "未验证" : entry.verification.status}
-                              </span>
+                              {verificationStatusBadge(entry.verification.status)}
+                              {(entry.verification.targets ?? []).map((target) => (
+                                <span className="library-history-target" key={target.target}>
+                                  <span className="library-muted">{target.targetName}</span>
+                                  {verificationStatusBadge(target.status)}
+                                </span>
+                              ))}
                               {entry.recommended && <span className="badge badge-success">推荐</span>}
                             </div>
                           ))}

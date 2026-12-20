@@ -771,6 +771,15 @@ export interface LibraryRecommendation {
   setAt: string;
 }
 
+export interface LibraryHistoryTargetVerification {
+  target: string;
+  targetName: string;
+  status: string;
+  method: string;
+  recordedAt: string;
+  targetConfigured: boolean;
+}
+
 export interface LibraryHistoryEntry {
   version: string;
   versionInferred: boolean;
@@ -780,7 +789,10 @@ export interface LibraryHistoryEntry {
   integrity: "ok" | "mismatch" | "missing";
   distributable: boolean;
   recommended: boolean;
-  verification: { status: "unverified" | string };
+  verification: {
+    status: "passed" | "failed" | "unverified";
+    targets?: LibraryHistoryTargetVerification[];
+  };
 }
 
 export interface LibraryHistoryVariant {

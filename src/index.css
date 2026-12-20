@@ -2005,6 +2005,11 @@ select.input:focus {
   font-size: 12px;
   padding: 3px 0;
 }
+.library-history-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .library-fingerprint-inline {
   color: var(--text-secondary);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);

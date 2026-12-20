@@ -22,11 +22,26 @@ pub(crate) struct RecommendationEntry {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct VerificationSummary {
     pub(crate) status: VerificationStatus,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) targets: Vec<HistoryTargetVerification>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistoryTargetVerification {
+    pub(crate) target: String,
+    pub(crate) target_name: String,
+    pub(crate) status: String,
+    pub(crate) method: String,
+    pub(crate) recorded_at: String,
+    pub(crate) target_configured: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum VerificationStatus {
+    Passed,
+    Failed,
     Unverified,
 }
 
@@ -239,14 +254,32 @@ pub(crate) fn effective_recommendation(variant: &LibraryVariant) -> Option<Recom
     })
 }
 
-/// #10 验证记录接入点：现在恒为未验证。
-pub(crate) fn revision_verification(
-    _loc: &LegacyLocations,
-    _revision: &str,
-) -> VerificationSummary {
-    VerificationSummary {
-        status: VerificationStatus::Unverified,
-    }
+/// 汇总 #10 的按目标验证记录：任一目标当前可验证通过即总体通过，否则任一失败即总体未通过。
+pub(crate) fn revision_verification(loc: &LegacyLocations, revision: &str) -> VerificationSummary {
+    let entries = crate::variant_verification::revision_verifications(loc, revision);
+    let any_passed = entries.iter().any(|entry| {
+        crate::variant_verification::revision_verified_for(loc, revision, &entry.record.target)
+    });
+    let any_failed = entries.iter().any(|entry| entry.record.status == "failed");
+    let status = if any_passed {
+        VerificationStatus::Passed
+    } else if any_failed {
+        VerificationStatus::Failed
+    } else {
+        VerificationStatus::Unverified
+    };
+    let targets = entries
+        .into_iter()
+        .map(|entry| HistoryTargetVerification {
+            target: entry.record.target,
+            target_name: entry.record.target_name,
+            status: entry.record.status,
+            method: entry.record.method,
+            recorded_at: entry.record.recorded_at,
+            target_configured: entry.target_configured,
+        })
+        .collect();
+    VerificationSummary { status, targets }
 }
 
 /// #30 回收站接入点：现在恒为 false。
