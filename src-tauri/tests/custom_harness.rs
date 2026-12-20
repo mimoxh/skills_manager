@@ -488,3 +488,138 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
         "无安装 Harness 删除后不应再列出：{agents:#?}"
     );
 }
+
+fn assert_cli_rejected(root: &Path, args: &[&str], reason: &str, baseline: &Value) {
+    let (ok, stdout, stderr) = cli(root, args);
+    assert!(!ok, "应拒绝 {:?}：\n{stdout}{stderr}", args);
+    assert!(
+        combined(&stdout, &stderr).contains(reason),
+        "拒绝 {:?} 时应说明原因 `{reason}`：\n{stdout}{stderr}",
+        args
+    );
+    let now = cli_json(root, &["list-agents"]);
+    assert_eq!(&now, baseline, "拒绝 {:?} 后 list-agents 不应变化", args);
+}
+
+#[test]
+fn custom_harness_save_is_rejected_for_empty_name_empty_dir_or_duplicate_dir() {
+    let sb = sandbox();
+    write_file(&sb.home.join(".codex").join("config.toml"), "model = \"synthetic\"\n");
+    let dir_a = sb.home.join("tools").join("alpha").join("skills");
+    let dir_b = sb.home.join("tools").join("beta").join("skills");
+    let id_a = add_custom(&sb.root, "Alpha", &dir_a, &[]);
+    let baseline = cli_json(&sb.root, &["list-agents"]);
+
+    let free_dir = text(&sb.home.join("tools").join("free").join("skills"));
+    assert_cli_rejected(
+        &sb.root,
+        &["add-agent", "custom", "--path", &free_dir],
+        "自定义 Harness 需要名称",
+        &baseline,
+    );
+    assert_cli_rejected(
+        &sb.root,
+        &["add-agent", "custom", "--name", "", "--path", &free_dir],
+        "自定义 Harness 需要名称",
+        &baseline,
+    );
+    assert_cli_rejected(
+        &sb.root,
+        &["add-agent", "custom", "--name", "No Path"],
+        "自定义 Harness 需要技能目录",
+        &baseline,
+    );
+    assert_cli_rejected(
+        &sb.root,
+        &["add-agent", "custom", "--name", "Empty Path", "--path", ""],
+        "自定义 Harness 需要技能目录",
+        &baseline,
+    );
+
+    let dir_a_text = text(&dir_a);
+    assert_cli_rejected(
+        &sb.root,
+        &["add-agent", "custom", "--name", "Duplicate", "--path", &dir_a_text],
+        "技能目录与已有 Harness",
+        &baseline,
+    );
+    let trailing = format!("{}{}", dir_a_text, std::path::MAIN_SEPARATOR);
+    assert_cli_rejected(
+        &sb.root,
+        &["add-agent", "custom", "--name", "Trailing", "--path", &trailing],
+        "技能目录与已有 Harness",
+        &baseline,
+    );
+
+    let preset_dir = text(&sb.home.join(".codex").join("skills"));
+    assert_cli_rejected(
+        &sb.root,
+        &["add-agent", "custom", "--name", "Preset Duplicate", "--path", &preset_dir],
+        "技能目录与已有 Harness",
+        &baseline,
+    );
+
+    add_custom(&sb.root, "Beta", &dir_b, &[]);
+    let before_edit = cli_json(&sb.root, &["list-agents"]);
+    let dir_b_text = text(&dir_b);
+    assert_cli_rejected(
+        &sb.root,
+        &["edit-agent", &id_a, "--path", &dir_b_text],
+        "技能目录与已有 Harness",
+        &before_edit,
+    );
+}
+
+#[test]
+fn custom_harness_mcp_settings_must_be_complete_and_supported() {
+    let sb = sandbox();
+    let config_dir = sb.home.join("tools").join("mcp");
+    let valid_json = config_dir.join("valid.json");
+    let wrong_toml = config_dir.join("wrong.toml");
+    write_file(&valid_json, "{}\n");
+    write_file(&wrong_toml, "{}\n");
+    let valid_json_text = text(&valid_json);
+    let wrong_toml_text = text(&wrong_toml);
+    let baseline = cli_json(&sb.root, &["list-agents"]);
+
+    let only_path_dir = text(&sb.home.join("tools").join("only-path").join("skills"));
+    assert_cli_rejected(
+        &sb.root,
+        &[
+            "add-agent", "custom", "--name", "Only Path", "--path", &only_path_dir,
+            "--mcp-config", &valid_json_text,
+        ],
+        "MCP 配置路径和格式需要同时填写",
+        &baseline,
+    );
+    let only_format_dir = text(&sb.home.join("tools").join("only-format").join("skills"));
+    assert_cli_rejected(
+        &sb.root,
+        &[
+            "add-agent", "custom", "--name", "Only Format", "--path", &only_format_dir,
+            "--mcp-format", "generic",
+        ],
+        "MCP 配置路径和格式需要同时填写",
+        &baseline,
+    );
+    let unknown_dir = text(&sb.home.join("tools").join("unknown-format").join("skills"));
+    assert_cli_rejected(
+        &sb.root,
+        &[
+            "add-agent", "custom", "--name", "Unknown Format", "--path", &unknown_dir,
+            "--mcp-config", &valid_json_text, "--mcp-format", "yaml",
+        ],
+        "不支持的 MCP 格式",
+        &baseline,
+    );
+    let wrong_ext_dir = text(&sb.home.join("tools").join("wrong-ext").join("skills"));
+    assert_cli_rejected(
+        &sb.root,
+        &[
+            "add-agent", "custom", "--name", "Wrong Extension", "--path", &wrong_ext_dir,
+            "--mcp-config", &wrong_toml_text, "--mcp-format", "generic",
+        ],
+        "mcpConfigPath 必须指向",
+        &baseline,
+    );
+}
