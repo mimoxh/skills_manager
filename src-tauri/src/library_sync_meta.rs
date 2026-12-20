@@ -3,7 +3,7 @@
 use crate::{
     error::AppResult,
     legacy_migration::LegacyLocations,
-    library::{LibraryCategory, LibraryIndex},
+    library::{LibraryCategory, LibraryIndex, LibraryRecommendation},
     library_sync::{LibrarySyncState, SameNameConflict, SyncReport},
     sync::{Crypto, S3Transport, SyncTransport},
     variant_verification::VerificationRecord,
@@ -85,6 +85,8 @@ impl ShareableMcpServer {
 fn metadata_kind(key: &str) -> Option<&'static str> {
     if key.starts_with("variant/") && key.ends_with("/targets") {
         Some("variantTargets")
+    } else if key.starts_with("variant/") && key.ends_with("/recommended") {
+        Some("recommended")
     } else if key.starts_with("skill/") && key.ends_with("/categories") {
         Some("skillCategories")
     } else if key.starts_with("verification/") {
@@ -256,6 +258,12 @@ fn collect_local_items(
                 format!("variant/{normalized_skill}/{}/targets", variant.name),
                 Value::Array(targets.into_iter().map(Value::String).collect()),
             );
+            if let Some(recommended) = &variant.recommended {
+                items.insert(
+                    format!("variant/{normalized_skill}/{}/recommended", variant.name),
+                    serde_json::to_value(recommended)?,
+                );
+            }
         }
     }
 
@@ -279,8 +287,8 @@ fn collect_local_items(
     Ok(items)
 }
 
-fn split_variant_key(key: &str) -> Option<(&str, &str)> {
-    let body = key.strip_prefix("variant/")?.strip_suffix("/targets")?;
+fn split_variant_key<'a>(key: &'a str, suffix: &str) -> Option<(&'a str, &'a str)> {
+    let body = key.strip_prefix("variant/")?.strip_suffix(suffix)?;
     let (skill, variant) = body.split_once('/')?;
     (!skill.is_empty() && !variant.is_empty()).then_some((skill, variant))
 }
@@ -309,7 +317,7 @@ fn apply_variant_targets(
     key: &str,
     value: &Value,
 ) -> Result<bool, String> {
-    let Some((normalized_skill, variant_name)) = split_variant_key(key) else {
+    let Some((normalized_skill, variant_name)) = split_variant_key(key, "/targets") else {
         return Err("malformed".to_string());
     };
     let Some(targets) = sorted_unique_strings(value) else {
@@ -330,6 +338,61 @@ fn apply_variant_targets(
         return Ok(false);
     }
     variant.targets = targets;
+    Ok(true)
+}
+
+fn apply_recommended(
+    loc: &LegacyLocations,
+    index: &mut LibraryIndex,
+    key: &str,
+    value: &Value,
+) -> Result<bool, String> {
+    let Some((normalized_skill, variant_name)) = split_variant_key(key, "/recommended") else {
+        return Err("malformed".to_string());
+    };
+    let recommended: LibraryRecommendation =
+        serde_json::from_value(value.clone()).map_err(|_| "malformed".to_string())?;
+    let Some(skill_position) = skill_position(index, normalized_skill) else {
+        return Err("missingSkill".to_string());
+    };
+    let skill = &mut index.skills[skill_position];
+    let Some(variant) = skill
+        .variants
+        .iter_mut()
+        .find(|variant| variant.name == variant_name)
+    else {
+        return Err("missingVariant".to_string());
+    };
+    let Some(containing_version) = variant
+        .versions
+        .iter()
+        .find(|version| {
+            version
+                .revisions
+                .iter()
+                .any(|revision| revision.revision == recommended.revision)
+        })
+        .map(|version| version.version.clone())
+    else {
+        return Err("missingRevision".to_string());
+    };
+    if containing_version != recommended.version {
+        return Err("malformed".to_string());
+    }
+    if crate::library_revisions::revision_integrity(loc, &recommended.revision)
+        != crate::library_revisions::RevisionIntegrity::Ok
+    {
+        return Err("missingRevision".to_string());
+    }
+    if variant.recommended.as_ref().is_some_and(|current| {
+        current.version == recommended.version
+            && current.revision == recommended.revision
+            && current.mode == recommended.mode
+            && current.set_at == recommended.set_at
+    }) {
+        return Ok(false);
+    }
+    variant.recommended = Some(recommended);
     Ok(true)
 }
 
@@ -439,6 +502,7 @@ fn apply_remote_item(
 ) -> Result<bool, String> {
     match metadata_kind(key) {
         Some("variantTargets") => apply_variant_targets(index, key, value),
+        Some("recommended") => apply_recommended(loc, index, key, value),
         Some("skillCategories") => apply_skill_categories(index, key, value),
         Some("verification") => apply_verification(loc, key, value),
         Some("mcpServer") => apply_mcp_server(loc, key, value),
@@ -448,6 +512,11 @@ fn apply_remote_item(
 
 fn non_user_local_value(key: &str, value: &Value, has_baseline: bool) -> bool {
     if metadata_kind(key) == Some("variantTargets") && value.as_array().is_some_and(Vec::is_empty) {
+        return true;
+    }
+    if metadata_kind(key) == Some("recommended")
+        && value.get("mode").and_then(Value::as_str) == Some("auto")
+    {
         return true;
     }
     value.is_null() && !has_baseline
