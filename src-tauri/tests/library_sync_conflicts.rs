@@ -884,3 +884,103 @@ fn three_concurrent_edits_keep_every_value_visible_until_resolved() {
         );
     }
 }
+
+fn add_library_mcp(iso: &Path, config: &Value) {
+    let text = config.to_string();
+    let output = run(&["add-library-mcp", "--config", &text, "--json"], iso);
+    json_stdout(&output, "add-library-mcp");
+}
+
+fn library_mcp_names(iso: &Path, label: &str) -> Vec<String> {
+    let output = run(&["list-library-mcp", "--json"], iso);
+    json_stdout(&output, label)
+        .as_array()
+        .unwrap_or_else(|| panic!("{label} 应为数组"))
+        .iter()
+        .filter_map(|server| server["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// 一端删除 MCP 服务（#29 验收 4）：删除记录带版本向量同步到各端；
+/// 未同步的旧设备文档里的旧数据不得回灌已删除的服务。
+#[test]
+fn removed_mcp_server_is_deleted_everywhere_and_never_restored_by_stale_peers() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b, iso_c) = prepare_three_synced_instances(temp.path());
+
+    add_library_mcp(
+        &iso_a,
+        &json!({"mcpServers":{"sm26-gone":{"command":"npx","args":["-y","sm26-gone-server"]}}}),
+    );
+    add_library_mcp(
+        &iso_a,
+        &json!({"mcpServers":{"sm26-stay":{"command":"npx","args":["-y","sm26-stay-server"]}}}),
+    );
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+    sync_json(&iso_c, "C 初始同步");
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B"), (&iso_c, "C")] {
+        let names = library_mcp_names(iso, &format!("{label} 初始列表"));
+        assert!(names.contains(&"sm26-gone".to_string()), "{label}：{names:?}");
+        assert!(names.contains(&"sm26-stay".to_string()), "{label}：{names:?}");
+    }
+
+    // C 保持陈旧，直到第 5 步才同步。
+    let removed = run(&["remove-library-mcp", "sm26-gone", "--json"], &iso_a);
+    json_stdout(&removed, "A 删除 sm26-gone");
+    assert!(
+        !library_mcp_names(&iso_a, "A 删除后列表").contains(&"sm26-gone".to_string()),
+        "A 删除后不应再有 sm26-gone"
+    );
+    add_library_mcp(
+        &iso_a,
+        &json!({"mcpServers":{"sm26-new":{"command":"npx","args":["-y","sm26-new-server"]}}}),
+    );
+    let missing = run(&["remove-library-mcp", "no-such-server", "--json"], &iso_a);
+    assert!(
+        !missing.status.success(),
+        "删除不存在的服务应失败：{}",
+        String::from_utf8_lossy(&missing.stdout)
+    );
+
+    sync_json(&iso_a, "A 删除后同步");
+    sync_json(&iso_b, "B 同步");
+    let names_b = library_mcp_names(&iso_b, "B 同步后列表");
+    assert!(
+        !names_b.contains(&"sm26-gone".to_string()),
+        "B 应删除 sm26-gone：{names_b:?}"
+    );
+    assert!(names_b.contains(&"sm26-stay".to_string()), "{names_b:?}");
+    assert!(names_b.contains(&"sm26-new".to_string()), "{names_b:?}");
+
+    sync_json(&iso_a, "A 再同步");
+    let names_a = library_mcp_names(&iso_a, "A 再同步后列表");
+    assert!(
+        !names_a.contains(&"sm26-gone".to_string()),
+        "C 的陈旧文档不得把 sm26-gone 回灌给 A：{names_a:?}"
+    );
+
+    sync_json(&iso_c, "C 同步");
+    let names_c = library_mcp_names(&iso_c, "C 同步后列表");
+    assert!(
+        !names_c.contains(&"sm26-gone".to_string()),
+        "C 应删除 sm26-gone：{names_c:?}"
+    );
+    assert!(names_c.contains(&"sm26-new".to_string()), "{names_c:?}");
+
+    sync_json(&iso_a, "A 收尾同步");
+    sync_json(&iso_b, "B 收尾同步");
+    sync_json(&iso_c, "C 收尾同步");
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B"), (&iso_c, "C")] {
+        let names = library_mcp_names(iso, &format!("{label} 最终列表"));
+        assert!(
+            !names.contains(&"sm26-gone".to_string()),
+            "{label} 最终不得有 sm26-gone：{names:?}"
+        );
+        assert_eq!(
+            conflicts_json(iso, &format!("{label} 最终冲突列表"))["conflictCount"],
+            0,
+            "{label} 不应有冲突"
+        );
+    }
+}
