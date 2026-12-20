@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -530,4 +530,84 @@ fn cowork_is_added_manually_only_from_an_existing_plugin_skills_dir() {
     assert_eq!(cowork["status"], "added", "{presets:#?}");
     assert_eq!(cowork["inMainList"], json!(true));
     assert_eq!(cowork["skillsPath"], json!(text(&skills)));
+}
+// ===== S4：追加到 src-tauri/tests/harness_presets.rs 末尾（use 里补 std::collections::BTreeMap） =====
+
+/// 递归记录路径下每个条目：目录记修改时间，文件记修改时间与内容；不存在的路径不记录。
+fn snapshot(roots: &[PathBuf]) -> BTreeMap<String, String> {
+    fn walk(path: &Path, out: &mut BTreeMap<String, String>) {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return;
+        };
+        let modified = meta.modified().ok();
+        if meta.is_dir() {
+            out.insert(text(path), format!("dir {modified:?}"));
+            for entry in fs::read_dir(path).unwrap() {
+                walk(&entry.unwrap().path(), out);
+            }
+        } else {
+            let content = fs::read(path).unwrap_or_default();
+            out.insert(text(path), format!("file {modified:?} {content:?}"));
+        }
+    }
+    let mut out = BTreeMap::new();
+    for root in roots {
+        walk(root, &mut out);
+    }
+    out
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn detection_is_read_only_and_creates_nothing_in_harness_dirs() {
+    let sb = sandbox();
+    let expected: Vec<(&str, PathBuf)> = PRESETS
+        .iter()
+        .map(|kind| (*kind, synthesize(&sb.home, kind).0))
+        .collect();
+    let harness_roots = vec![
+        sb.home.join(".codex"),
+        sb.home.join(".claude"),
+        sb.home.join(".claude.json"),
+        sb.home.join(".cursor"),
+        sb.home.join(".trae"),
+        sb.home.join(".config").join("opencode"),
+        sb.home.join(".opencode.json"),
+        app_data(&sb.home).join("Claude"),
+        app_data(&sb.home).join("Trae"),
+        app_data(&sb.home).join("CherryStudio"),
+        local_data(&sb.home).join("Claude-3p"),
+    ];
+    let before = snapshot(&harness_roots);
+
+    cli_presets(&sb.root);
+    for args in [
+        &["harness-presets"][..],
+        &["list-agents"][..],
+        &["list-skills"][..],
+    ] {
+        let (ok, stdout, stderr) = cli(&sb.root, args);
+        assert!(ok, "CLI {args:?} 失败：\n{stdout}{stderr}");
+    }
+    mcp_tools(
+        &sb.root,
+        &[
+            ("list_harness_presets", json!({})),
+            ("list_agents", json!({})),
+            ("list_skills", json!({})),
+        ],
+    );
+
+    let after = snapshot(&harness_roots);
+    assert_eq!(
+        before, after,
+        "识别过程不得在 Harness 目录中创建或修改任何内容"
+    );
+    for (kind, skills) in expected.iter().filter(|(kind, _)| *kind != "claudeCowork") {
+        assert!(
+            !skills.exists(),
+            "识别不得创建 {kind} 的技能目录 {}",
+            skills.display()
+        );
+    }
 }
