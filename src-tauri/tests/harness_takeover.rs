@@ -1226,3 +1226,47 @@ fn decide_given_twice_for_one_item_via_short_and_full_id_is_rejected() {
         "library-show alpha 不应变化"
     );
 }
+
+#[test]
+fn pending_record_matches_only_the_exact_copy_path_not_another_link_to_the_same_target() {
+    let (_temp, iso) = fixture();
+    let ext_target = iso.join("home/elsewhere/ext-skill");
+    write_skill(&ext_target, "ext-skill", "外部技能", "外部正文。");
+    let codex_skills = iso.join("home/.codex/skills");
+    fs::create_dir_all(&codex_skills).unwrap();
+    let link_a = codex_skills.join("link-a");
+    symlink_dir(&ext_target, &link_a);
+
+    let scan = scan_json(&iso);
+    let id = scanned_skill_with_copy(&scan, &link_a)["id"]
+        .as_str()
+        .expect("id 应为字符串")
+        .to_string();
+    let output = run(&["harness-takeover", "--select", &id, "--json"], &iso);
+    json_stdout(&output, "接管 link-a");
+
+    let link_b = codex_skills.join("link-b");
+    symlink_dir(&ext_target, &link_b);
+
+    let scan = scan_json(&iso);
+    let skill = scanned_skill_with_copy(&scan, &link_a);
+    let copies = skill["copies"].as_array().expect("copies 应为数组");
+    let path_a = link_a.to_string_lossy().to_string();
+    let path_b = link_b.to_string_lossy().to_string();
+    let copy_a = copies
+        .iter()
+        .find(|copy| copy["path"] == path_a)
+        .unwrap_or_else(|| panic!("应列出 link-a 副本：{scan}"));
+    let copy_b = copies
+        .iter()
+        .find(|copy| copy["path"] == path_b)
+        .unwrap_or_else(|| panic!("应列出 link-b 副本：{scan}"));
+    assert_eq!(
+        copy_a["status"], "pendingConfirmation",
+        "link-a 是接管登记表中的原路径，应为 pendingConfirmation：{scan}"
+    );
+    assert_eq!(
+        copy_b["status"], "unmanaged",
+        "link-b 只是指向同一目标的另一个链接，不得继承 link-a 的登记：{scan}"
+    );
+}
