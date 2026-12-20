@@ -282,3 +282,141 @@ fn codex_verification_flags_executable_does_not_run_script_and_records_result() 
     );
     assert!(!fix.iso.join("SCRIPT_RAN").exists(), "结束时附带脚本也不应执行");
 }
+
+fn add_skill(iso: &Path, dir: &Path, skill: Option<&str>) -> Value {
+    let source = dir.to_string_lossy().to_string();
+    let mut args = vec!["library-add", source.as_str()];
+    if let Some(skill) = skill {
+        args.extend(["--skill", skill]);
+    }
+    args.push("--json");
+    let output = run(&args, iso);
+    json_stdout(&output, "library-add")
+}
+
+fn verify_revision(iso: &Path, revision: &str, target: &str) -> Value {
+    let output = run(
+        &["library-verify", revision, "--target", target, "--json"],
+        iso,
+    );
+    json_stdout(&output, "library-verify")
+}
+
+fn assert_failed_structure_verification(
+    iso: &Path,
+    revision: &str,
+    skill: &str,
+    expected: Value,
+) -> Value {
+    let out = verify_revision(iso, revision, "codex");
+    assert_eq!(out["status"], "failed");
+    if expected["reasons"].as_array().is_some_and(|reasons| reasons.is_empty()) {
+        assert_eq!(out["structure"]["ok"], false);
+    } else {
+        assert_eq!(out["structure"], expected);
+    }
+    assert_eq!(out["load"]["status"], "skipped");
+    assert_eq!(out["recorded"], true);
+
+    let show_output = run(&["library-show", skill, "--json"], iso);
+    let show = json_stdout(&show_output, "library-show");
+    let revisions = show["variants"][0]["versions"][0]["revisions"]
+        .as_array()
+        .expect("revisions");
+    let entry = revisions
+        .iter()
+        .find(|entry| entry["revision"] == json!(revision))
+        .expect("详情应含验证过的修订");
+    let verifications = entry["verifications"].as_array().expect("verifications");
+    assert!(verifications
+        .iter()
+        .any(|verification| verification["target"] == "codex"
+            && verification["status"] == "failed"));
+    out
+}
+
+#[test]
+fn structure_check_fails_and_lists_reasons() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let no_doc = fix.iso.join("inbox/no-doc");
+    fs::create_dir_all(&no_doc).unwrap();
+    fs::write(
+        no_doc.join("skill.json"),
+        "{\"name\":\"no-doc\",\"description\":\"x\"}",
+    )
+    .unwrap();
+    let add = add_skill(&fix.iso, &no_doc, None);
+    assert_failed_structure_verification(
+        &fix.iso,
+        add["revision"].as_str().unwrap(),
+        add["skill"].as_str().unwrap(),
+        json!({"ok":false,"reasons":["缺少技能说明 SKILL.md"]}),
+    );
+
+    let no_meta = fix.iso.join("inbox/no-meta");
+    write_skill(&no_meta, "# No metadata\n\nBody.\n", &[]);
+    let add = add_skill(&fix.iso, &no_meta, None);
+    assert_failed_structure_verification(
+        &fix.iso,
+        add["revision"].as_str().unwrap(),
+        add["skill"].as_str().unwrap(),
+        json!({"ok":false,"reasons":["SKILL.md 缺少元数据（YAML frontmatter）"]}),
+    );
+
+    let bad_yaml = fix.iso.join("inbox/bad-yaml");
+    write_skill(
+        &bad_yaml,
+        "---\nname: [unclosed\ndescription: x\n---\n\nBody.\n",
+        &[],
+    );
+    let add = add_skill(&fix.iso, &bad_yaml, None);
+    let out = assert_failed_structure_verification(
+        &fix.iso,
+        add["revision"].as_str().unwrap(),
+        add["skill"].as_str().unwrap(),
+        json!({"ok":false,"reasons":[]}),
+    );
+    let reasons = out["structure"]["reasons"].as_array().expect("reasons");
+    assert_eq!(reasons.len(), 1);
+    assert!(
+        reasons[0]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("元数据格式错误：")),
+        "bad-yaml 原因应以元数据格式错误开头：{reasons:?}"
+    );
+
+    let no_fields = fix.iso.join("inbox/no-fields");
+    write_skill(
+        &no_fields,
+        "---\nversion: \"1.0.0\"\n---\n\nBody.\n",
+        &[],
+    );
+    let add = add_skill(&fix.iso, &no_fields, None);
+    let revision = add["revision"].as_str().unwrap().to_string();
+    let skill = add["skill"].as_str().unwrap().to_string();
+    assert_failed_structure_verification(
+        &fix.iso,
+        &revision,
+        &skill,
+        json!({"ok":false,"reasons":["元数据缺少 name","元数据缺少 description"]}),
+    );
+
+    let human_output = run(
+        &["library-verify", &revision, "--target", "codex"],
+        &fix.iso,
+    );
+    assert!(
+        human_output.status.success(),
+        "人类输出 library-verify 应成功：{}",
+        String::from_utf8_lossy(&human_output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&human_output.stdout);
+    assert!(stdout.contains("结构检查：未通过"), "stdout: {stdout}");
+    assert!(stdout.contains("  - 元数据缺少 name"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("加载：跳过（结构检查未通过）"),
+        "stdout: {stdout}"
+    );
+}
