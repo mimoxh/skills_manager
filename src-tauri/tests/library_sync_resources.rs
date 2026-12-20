@@ -517,3 +517,91 @@ fn variant_lock_verification_and_mcp_placeholder_reach_the_other_instance() {
     let corpus = bucket_corpus(&s3.bucket_dir("nas-skills").join("skills-manager-v2"));
     assert_corpus_lacks(&corpus, &fake_secret);
 }
+
+fn recommend(iso: &Path, skill: &str, variant_name: &str, revision: &str) -> Value {
+    let prefix = &revision_hex(revision)[..12];
+    let output = run(
+        &[
+            "library-recommend",
+            skill,
+            "--variant",
+            variant_name,
+            "--revision",
+            prefix,
+            "--json",
+        ],
+        iso,
+    );
+    let outcome = json_stdout(&output, "library-recommend");
+    assert_eq!(outcome["recommended"]["mode"], "manual", "{outcome}");
+    outcome
+}
+
+/// 推荐版本与改选记录（mode、setAt）两端一致；对端新增版本不推进推荐。
+#[test]
+fn recommendation_and_reselection_record_match_on_both_instances() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let skill = "sm24-recommend";
+    let r1 = add_skill(&iso_a, "rec-r1", skill, "1.0.0", &token("sm24-rec-r1"));
+    let r2 = add_skill_with_override(
+        &iso_a,
+        "rec-r2",
+        skill,
+        "1.1.0",
+        &token("sm24-rec-r2"),
+        Some(skill),
+    );
+    let dedicated = create_dedicated_variant(&iso_a, &r1, "trae-only", "trae", &token("sm24-trae"));
+    recommend(&iso_a, skill, "general", &r2);
+
+    sync_json(&iso_a, "A 第一次同步");
+    sync_json(&iso_b, "B 第一次同步");
+    let show_a = show_json(&iso_a, skill, "A library-show");
+    let show_b = show_json(&iso_b, skill, "B library-show");
+    let general_b = &variant(&show_b, "general")["recommended"];
+    assert_eq!(general_b["revision"], r2, "B 应看到改选后的推荐：{show_b}");
+    assert_eq!(general_b["mode"], "manual", "B 应看到改选记录：{show_b}");
+    assert_eq!(
+        variant_summary(&show_b),
+        variant_summary(&show_a),
+        "两端推荐与改选记录应一致"
+    );
+    assert_eq!(
+        variant(&show_b, "trae-only")["recommended"]["revision"],
+        dedicated
+    );
+
+    recommend(&iso_a, skill, "general", &r1);
+    sync_json(&iso_a, "A 改回后同步");
+    sync_json(&iso_b, "B 第二次同步");
+    let show_a = show_json(&iso_a, skill, "A 改回后 library-show");
+    let show_b = show_json(&iso_b, skill, "B 第二次 library-show");
+    assert_eq!(variant(&show_b, "general")["recommended"]["revision"], r1);
+    assert_eq!(
+        variant_summary(&show_b),
+        variant_summary(&show_a),
+        "再次改选后两端仍一致（含 setAt）"
+    );
+
+    let r3 = add_skill_with_override(
+        &iso_b,
+        "rec-r3",
+        skill,
+        "1.2.0",
+        &token("sm24-rec-r3"),
+        Some(skill),
+    );
+    sync_json(&iso_b, "B 新增版本后同步");
+    sync_json(&iso_a, "A 拉取新版本");
+    let show_a = show_json(&iso_a, skill, "A 拉取后 library-show");
+    let show_b = show_json(&iso_b, skill, "B 新增后 library-show");
+    revision_entry(&show_a, &r3);
+    for show in [&show_a, &show_b] {
+        let recommended = &variant(show, "general")["recommended"];
+        assert_eq!(recommended["revision"], r1, "新增版本不得推进推荐：{show}");
+        assert_eq!(recommended["mode"], "manual", "{show}");
+    }
+    assert_eq!(variant_summary(&show_a), variant_summary(&show_b));
+}
