@@ -107,6 +107,64 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 println!("{:<15} {:<25} {:<10} {:<30}", a.id, a.name, hub_str, a.skills_path);
             }
         }
+        "add-agent" | "add-harness" => {
+            let Some(type_name) = rest.first() else {
+                return Err(AppError::Message(
+                    "用法: skills-manager add-agent <type> [--path <技能目录>]".into(),
+                ));
+            };
+            let Some(agent_type) = crate::harness::PRESET_TYPES
+                .iter()
+                .find(|agent_type| agent_type.as_str() == type_name)
+                .cloned()
+            else {
+                return Err(AppError::Message(format!(
+                    "仅支持预设 Harness 类型：{}",
+                    crate::harness::PRESET_TYPES
+                        .iter()
+                        .map(|agent_type| agent_type.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            };
+            let mut path = None;
+            let mut idx = 1;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--path" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--path 需要提供技能目录".into()));
+                        }
+                        path = Some(rest[idx].clone());
+                    }
+                    other => {
+                        return Err(AppError::Message(format!("未知参数: {other}")));
+                    }
+                }
+                idx += 1;
+            }
+            let id_path = path
+                .as_deref()
+                .map(crate::util::expand_user_path)
+                .or_else(|| {
+                    crate::adapter::default_skills_path(&agent_type)
+                        .map(|path| path.to_string_lossy().to_string())
+                });
+            let id = id_path
+                .map(|path| format!("{}:{}", agent_type.as_str(), path))
+                .unwrap_or_default();
+            let saved = service.add_agent(crate::models::AgentProfile {
+                id,
+                name: String::new(),
+                agent_type,
+                skills_path: path.unwrap_or_default(),
+                adapter_config: None,
+                user_tags: Vec::new(),
+                supports_universal: false,
+            })?;
+            println!("已添加 {}：{}", saved.name, saved.skills_path);
+        }
         "harness-presets" | "presets" => {
             let presets = service.list_harness_presets()?;
             if rest.iter().any(|arg| arg == "--json") {
@@ -359,6 +417,7 @@ fn print_help() {
     println!("  skills-manager mcp              以 MCP Server 模式运行 (stdio 协议，供 Agent 调用)");
     println!("  skills-manager list-agents      列出所有受管理的 Agent 与中枢目录");
     println!("  skills-manager harness-presets  列出预设 Harness 的主列表与添加菜单（别名 presets，支持 --json）");
+    println!("  skills-manager add-agent <type> 手动添加预设 Harness（别名 add-harness，可用 --path 指定技能目录）");
     println!("  skills-manager list-skills      列出所有已安装技能及状态");
     println!("  skills-manager inspect <source> 探测 GitHub 仓库或本地目录中的 Skills/MCP");
     println!("  skills-manager install <source> 安装技能（默认交互式提问目标目录，支持 GitHub URL）");

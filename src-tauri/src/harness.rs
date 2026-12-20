@@ -255,6 +255,21 @@ fn check_skills_path(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Cowork 插件包的 skills 目录；返回（插件根目录，manifest 路径）。
+pub fn claude_cowork_plugin_package(skills_path: &Path) -> Option<(PathBuf, PathBuf)> {
+    if !skills_path.is_dir() {
+        return None;
+    }
+    let plugin_root = skills_path.parent()?.to_path_buf();
+    let manifest_path = plugin_root.join("manifest.json");
+    let plugin_json = plugin_root.join(".claude-plugin").join("plugin.json");
+    if manifest_path.exists() && plugin_json.exists() {
+        Some((plugin_root, manifest_path))
+    } else {
+        None
+    }
+}
+
 pub(crate) fn detect_claude_cowork_profiles(
     session_root: &Path,
 ) -> Result<Vec<AgentProfile>, String> {
@@ -288,13 +303,11 @@ pub(crate) fn detect_claude_cowork_profiles(
             if !file_type.is_dir() {
                 continue;
             }
-            let plugin_root = plugin.path();
-            let manifest_path = plugin_root.join("manifest.json");
-            let skills_path = plugin_root.join("skills");
-            let plugin_json = plugin_root.join(".claude-plugin").join("plugin.json");
-            if !(manifest_path.exists() && skills_path.is_dir() && plugin_json.exists()) {
+            let skills_path = plugin.path().join("skills");
+            let Some((plugin_root, manifest_path)) = claude_cowork_plugin_package(&skills_path)
+            else {
                 continue;
-            }
+            };
             profiles.push(AgentProfile {
                 id: format!("claudeCowork:{}", plugin_root.to_string_lossy()),
                 name: "Claude Desktop Cowork".to_string(),

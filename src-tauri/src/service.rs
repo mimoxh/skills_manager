@@ -316,6 +316,11 @@ impl AppService {
 
     pub fn list_harness_presets(&self) -> AppResult<Vec<HarnessPreset>> {
         let agents = self.list_agents()?;
+        let saved_targets: HashSet<(AgentType, String)> = self
+            .list_saved_agents()?
+            .into_iter()
+            .map(|agent| (agent.agent_type, agent.skills_path))
+            .collect();
         let locations = crate::harness::current_preset_locations();
         let scan_enabled = self.harness_scan_enabled();
         let mut presets = Vec::new();
@@ -338,9 +343,12 @@ impl AppService {
                 .iter()
                 .filter(|agent| agent.agent_type == agent_type)
                 .collect();
+            let newly_detected = detection.profiles.iter().any(|profile| {
+                !saved_targets.contains(&(profile.agent_type.clone(), profile.skills_path.clone()))
+            });
             let status = if detection.error.is_some() {
                 HarnessStatus::Unreadable
-            } else if !detection.profiles.is_empty() {
+            } else if newly_detected {
                 HarnessStatus::Detected
             } else if !matching.is_empty() {
                 HarnessStatus::Added
@@ -502,6 +510,34 @@ impl AppService {
         #[cfg(not(test))]
         if profile.agent_type == AgentType::Universal {
             profile.skills_path = program_skills_path()?.to_string_lossy().to_string();
+        }
+        if profile.agent_type == AgentType::ClaudeCowork
+            && profile
+                .adapter_config
+                .as_ref()
+                .and_then(|config| config.get("pluginRoot"))
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.trim().is_empty())
+                .is_none()
+        {
+            if profile.skills_path.trim().is_empty() {
+                return Err(AppError::Message(
+                    "Claude Desktop Cowork 没有默认技能目录，请用 --path 或在桌面选择插件的 skills 目录".to_string(),
+                ));
+            }
+            let skills_path = PathBuf::from(&profile.skills_path);
+            let Some((plugin_root, manifest_path)) =
+                crate::harness::claude_cowork_plugin_package(&skills_path)
+            else {
+                return Err(AppError::Message(format!(
+                    "Claude Desktop Cowork 的技能目录必须位于现有插件包内（父目录包含 manifest.json 与 .claude-plugin/plugin.json）：{}",
+                    profile.skills_path
+                )));
+            };
+            profile.adapter_config = Some(serde_json::json!({
+                "pluginRoot": plugin_root.to_string_lossy(),
+                "manifestPath": manifest_path.to_string_lossy()
+            }));
         }
         profile.supports_universal = profile.agent_type == AgentType::Universal
             || is_universal_skills_path(&profile.skills_path);
