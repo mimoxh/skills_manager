@@ -145,13 +145,12 @@ pub fn run_loop(
         if fingerprint != baseline && change_window_start.is_none() {
             change_window_start = Some(Instant::now());
         }
-        let change_due = change_window_start
-            .is_some_and(|start| start.elapsed() >= timing.debounce);
+        let change_due =
+            change_window_start.is_some_and(|start| start.elapsed() >= timing.debounce);
         let interval_minutes = crate::library_sync::sync_interval_minutes(loc);
         let schedule_due = interval_minutes > 0
-            && last_sync_end.is_some_and(|end| {
-                end.elapsed() >= timing.minute.saturating_mul(interval_minutes)
-            });
+            && last_sync_end
+                .is_some_and(|end| end.elapsed() >= timing.minute.saturating_mul(interval_minutes));
         let trigger = if startup_pending {
             Some("startup")
         } else if retry_at.is_some_and(|at| Instant::now() >= at) {
