@@ -399,9 +399,7 @@ pub(crate) fn follow_update_block(
     }
     if !revision_distributable_to(loc, revision, target) {
         return Some(FollowUpdateBlock {
-            reason: format!(
-                "修订 {revision} 未通过 {target_name} 的验证（或修订不完整），不更新"
-            ),
+            reason: format!("修订 {revision} 未通过 {target_name} 的验证（或修订不完整），不更新"),
             outside_links: Vec::new(),
         });
     }
@@ -724,10 +722,7 @@ pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<In
         if skill.is_some_and(|skill| skill != record.skill) {
             continue;
         }
-        let library_skill = index
-            .skills
-            .iter()
-            .find(|entry| entry.name == record.skill);
+        let library_skill = index.skills.iter().find(|entry| entry.name == record.skill);
         let hints = library_skill
             .map(|library_skill| {
                 hints_for(
