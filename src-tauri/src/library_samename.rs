@@ -22,6 +22,17 @@ pub(crate) fn conflict_id(normalized: &str, revisions: &BTreeSet<String>) -> Str
     format!("samename/{}/{}", encode_key_part(normalized), &hex[..12])
 }
 
+/// 按需计算一条同名冲突记录的 id（不落进 state/status 序列化）。
+pub(crate) fn same_name_id_of(conflict: &crate::library_sync::SameNameConflict) -> String {
+    let normalized = crate::util::normalize_title(&conflict.skill);
+    let revisions: BTreeSet<String> = conflict
+        .revisions
+        .iter()
+        .map(|revision| revision.revision.clone())
+        .collect();
+    conflict_id(&normalized, &revisions)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Decision {
     pub(crate) key: String,

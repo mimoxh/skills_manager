@@ -157,11 +157,7 @@ pub(crate) fn list_conflicts(loc: &LegacyLocations) -> AppResult<SyncConflictLis
     // 同名冲突：按 id 归并（同一修订集合可能来自多台设备）。
     let mut by_id: BTreeMap<String, SyncConflictView> = BTreeMap::new();
     for conflict in &state.same_name_conflicts {
-        let id = if conflict.id.is_empty() {
-            continue;
-        } else {
-            conflict.id.clone()
-        };
+        let id = crate::library_samename::same_name_id_of(conflict);
         let revisions: Vec<Value> = conflict
             .revisions
             .iter()
@@ -211,15 +207,11 @@ pub(crate) fn list_conflicts(loc: &LegacyLocations) -> AppResult<SyncConflictLis
                     stamp_at: None,
                 }],
                 detected_at: conflict.detected_at.clone(),
-                resolutions: if conflict.resolutions.is_empty() {
-                    vec![
-                        "history".to_string(),
-                        "variant".to_string(),
-                        "separate".to_string(),
-                    ]
-                } else {
-                    conflict.resolutions.clone()
-                },
+                resolutions: vec![
+                    "history".to_string(),
+                    "variant".to_string(),
+                    "separate".to_string(),
+                ],
             });
     }
     conflicts.extend(by_id.into_values());
@@ -255,7 +247,7 @@ pub(crate) fn resolve_conflict(
     if let Some(sn_position) = state
         .same_name_conflicts
         .iter()
-        .position(|conflict| conflict.id == id && !id.is_empty())
+        .position(|conflict| crate::library_samename::same_name_id_of(conflict) == id)
     {
         return resolve_same_name(loc, state, sn_position, id, resolution);
     }
@@ -496,7 +488,7 @@ fn resolve_same_name(
     );
     state
         .same_name_conflicts
-        .retain(|conflict| conflict.id != id);
+        .retain(|conflict| crate::library_samename::same_name_id_of(conflict) != id);
     crate::library_sync::save_state(loc, &state)?;
     Ok(SyncConflictResolved {
         id: id.to_string(),

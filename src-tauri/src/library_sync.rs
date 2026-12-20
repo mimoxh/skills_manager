@@ -205,10 +205,6 @@ pub struct SameNameConflict {
     pub device_id: String,
     pub revisions: Vec<SameNameConflictRevision>,
     pub detected_at: String,
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub resolutions: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1471,12 +1467,6 @@ fn pull_remote_entries(
                         device_id: manifest.device_id.clone(),
                         revisions: vec![conflict_revision],
                         detected_at: chrono::Utc::now().to_rfc3339(),
-                        id: String::new(),
-                        resolutions: vec![
-                            "history".to_string(),
-                            "variant".to_string(),
-                            "separate".to_string(),
-                        ],
                     });
                 }
                 continue;
@@ -1510,13 +1500,6 @@ fn pull_remote_entries(
         conflict.revisions.dedup_by(|a, b| {
             a.revision == b.revision && a.variant == b.variant && a.version == b.version
         });
-        let normalized = crate::util::normalize_title(&conflict.skill);
-        let revisions: BTreeSet<String> = conflict
-            .revisions
-            .iter()
-            .map(|revision| revision.revision.clone())
-            .collect();
-        conflict.id = crate::library_samename::conflict_id(&normalized, &revisions);
     }
     Ok((changed, same_name_conflicts))
 }
@@ -2318,10 +2301,10 @@ fn merge_same_name_conflicts(
     current
         .into_iter()
         .map(|mut conflict| {
-            if let Some(existing) = previous
-                .iter()
-                .find(|existing| existing.id == conflict.id && !conflict.id.is_empty())
-            {
+            if let Some(existing) = previous.iter().find(|existing| {
+                crate::library_samename::same_name_id_of(existing)
+                    == crate::library_samename::same_name_id_of(&conflict)
+            }) {
                 conflict.detected_at = existing.detected_at.clone();
             }
             conflict
