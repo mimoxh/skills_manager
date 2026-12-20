@@ -1234,3 +1234,295 @@ fn synced_content_excludes_env_files_secrets_local_paths_and_harness_settings() 
         "B 的 library.json 不得包含 A 的隔离路径"
     );
 }
+
+fn add_skill_with_files(
+    iso: &Path,
+    directory: &str,
+    _skill: &str,
+    files: &[(&str, &str)],
+) -> String {
+    let source = iso.join("inbox").join(directory);
+    fs::create_dir_all(&source).unwrap();
+    for (relative, content) in files {
+        let path = source.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    let source_arg = source.to_string_lossy().to_string();
+    let output = run(&["library-add", &source_arg, "--json"], iso);
+    let added = json_stdout(&output, "library-add");
+    added["revision"].as_str().expect("修订").to_string()
+}
+
+fn blocked_item<'a>(report: &'a Value, revision: &str) -> &'a Value {
+    report["blocked"]
+        .as_array()
+        .expect("blocked 应为数组")
+        .iter()
+        .find(|item| item["revision"] == revision)
+        .unwrap_or_else(|| panic!("blocked 应包含 {revision}：{report}"))
+}
+
+fn revision_object_file(bucket: &Path, revision: &str) -> PathBuf {
+    let hex = revision.strip_prefix("sha256:").expect("修订前缀");
+    bucket.join(format!("skills-manager-v2/revisions/{hex}.zip"))
+}
+
+#[test]
+fn suspected_sensitive_revisions_are_held_back_until_excluded_or_confirmed() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        let output = run(&["library-list", "--json"], iso);
+        json_stdout(&output, "首次 library-list 初始化");
+        configure_ok(iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    }
+
+    let token = format!("ghp_{}", "abcdefghijklmnopqrstuvwxyz0123456789");
+    let token_revision = add_skill_with_files(
+        &iso_a,
+        "token-skill",
+        "token-skill",
+        &[
+            (
+                "SKILL.md",
+                "---\nname: token-skill\ndescription: Token skill\nversion: \"1.0.0\"\n---\n\nToken body\n",
+            ),
+            ("notes.md", &format!("token: {token}\n")),
+        ],
+    );
+    let path_revision = add_skill_with_files(
+        &iso_a,
+        "path-skill",
+        "path-skill",
+        &[(
+            "SKILL.md",
+            "---\nname: path-skill\ndescription: Path skill\nversion: \"1.0.0\"\n---\n\nSee /Users/sm23fakeuser/projects/demo\n",
+        )],
+    );
+    let clean_revision = add_skill(
+        &iso_a,
+        "clean-skill",
+        "clean-skill",
+        "1.0.0",
+        "s6-clean-marker",
+    );
+
+    let output = run(&["library-sync", "--json"], &iso_a);
+    let first = json_stdout(&output, "A 第一次敏感扫描同步");
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(
+        !stdout.contains(&token) && !stderr.contains(&token),
+        "完整令牌不得出现在输出中：stdout={stdout} stderr={stderr}"
+    );
+    assert_eq!(first["status"], "needsReview", "首次同步报告：{first}");
+    let uploaded = first["uploaded"].as_array().expect("uploaded");
+    assert!(
+        uploaded
+            .iter()
+            .any(|item| item["revision"] == clean_revision),
+        "clean-skill 应上传：{first}"
+    );
+    assert!(
+        !uploaded.iter().any(|item| {
+            item["revision"] == token_revision || item["revision"] == path_revision
+        }),
+        "疑似敏感修订不得上传：{first}"
+    );
+
+    let token_blocked = blocked_item(&first, &token_revision);
+    let token_finding = token_blocked["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .find(|finding| finding["rule"] == "githubToken")
+        .unwrap_or_else(|| panic!("应有 githubToken finding：{token_blocked}"));
+    assert_eq!(token_finding["path"], "notes.md");
+    assert!(
+        token_finding["line"].as_u64().is_some(),
+        "githubToken finding 应有行号：{token_finding}"
+    );
+    assert!(
+        token_finding["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty()),
+        "githubToken finding 应有中文 reason：{token_finding}"
+    );
+    let excerpt = token_finding["excerpt"].as_str().expect("excerpt");
+    assert!(!excerpt.is_empty(), "excerpt 不应为空：{token_finding}");
+    assert!(
+        !excerpt.contains(&token),
+        "excerpt 不得包含完整令牌：{token_finding}"
+    );
+    let path_blocked = blocked_item(&first, &path_revision);
+    assert!(
+        path_blocked["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| finding["rule"] == "localUserPath"),
+        "path-skill 应有 localUserPath finding：{path_blocked}"
+    );
+
+    let bucket = s3.bucket_dir("nas-skills");
+    for revision in [&token_revision, &path_revision] {
+        assert!(
+            !revision_object_file(&bucket, revision).exists(),
+            "被拦截修订不得有远端对象：{revision}"
+        );
+    }
+
+    let output = run(&["library-sync-status", "--json"], &iso_a);
+    let status = json_stdout(&output, "library-sync-status");
+    assert_eq!(status["configured"], true);
+    assert_eq!(status["hasAccessKeyId"], true);
+    assert_eq!(status["hasSecretAccessKey"], true);
+    let pending = status["pendingReview"].as_array().expect("pendingReview");
+    assert_eq!(pending.len(), 2, "应有两个待审修订：{status}");
+    assert_eq!(
+        blocked_item(&status, &token_revision)["findings"],
+        token_blocked["findings"],
+        "status 中 token findings 应与同步报告一致"
+    );
+    assert!(
+        blocked_item(&status, &path_revision)["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| finding["rule"] == "localUserPath"),
+        "status 中 path findings 应与同步报告一致：{status}"
+    );
+
+    let token_hex = token_revision.strip_prefix("sha256:").unwrap();
+    let token_prefix = &token_hex[..8];
+    let output = run(
+        &["library-sync-decide", token_prefix, "--exclude", "--json"],
+        &iso_a,
+    );
+    let decision = json_stdout(&output, "token exclude decide");
+    assert_eq!(decision["revision"], token_revision);
+    assert_eq!(decision["decision"], "exclude");
+    let output = run(
+        &[
+            "library-sync-decide",
+            &path_revision,
+            "--not-sensitive",
+            "--json",
+        ],
+        &iso_a,
+    );
+    let decision = json_stdout(&output, "path not-sensitive decide");
+    assert_eq!(decision["revision"], path_revision);
+    assert_eq!(decision["decision"], "notSensitive");
+
+    let second = sync_json(&iso_a, "A 第二次敏感扫描同步");
+    assert_eq!(second["status"], "ok", "第二次同步报告：{second}");
+    assert!(
+        second["uploaded"]
+            .as_array()
+            .expect("uploaded")
+            .iter()
+            .any(|item| item["revision"] == path_revision),
+        "确认非敏感后 path-skill 应上传：{second}"
+    );
+    assert!(
+        second["excluded"]
+            .as_array()
+            .expect("excluded")
+            .iter()
+            .any(|item| item["revision"] == token_revision && item["reason"] == "userExcluded"),
+        "token-skill 应以 userExcluded 排除：{second}"
+    );
+
+    let output = run(&["library-sync-status", "--json"], &iso_a);
+    let status = json_stdout(&output, "第二次 library-sync-status");
+    assert_eq!(
+        status["pendingReview"].as_array().expect("pendingReview"),
+        &Vec::<Value>::new(),
+        "pendingReview 应为空：{status}"
+    );
+    let decisions = status["decisions"].as_array().expect("decisions");
+    for (revision, decision) in [
+        (&token_revision, "exclude"),
+        (&path_revision, "notSensitive"),
+    ] {
+        assert!(
+            decisions
+                .iter()
+                .any(|item| { item["revision"] == *revision && item["decision"] == decision }),
+            "decisions 应包含 {decision} {revision}：{status}"
+        );
+    }
+    assert!(
+        status["excludedRevisions"]
+            .as_array()
+            .expect("excludedRevisions")
+            .iter()
+            .any(|item| item["revision"] == token_revision),
+        "excludedRevisions 应包含 token-skill：{status}"
+    );
+
+    let report_b = sync_json(&iso_b, "B 敏感扫描同步");
+    assert_eq!(report_b["status"], "ok", "B 同步报告：{report_b}");
+    let output = run(&["library-list", "--json"], &iso_b);
+    let list_b = json_stdout(&output, "B library-list");
+    let names: Vec<&str> = list_b["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"clean-skill"),
+        "B 应看到 clean-skill：{list_b}"
+    );
+    assert!(
+        names.contains(&"path-skill"),
+        "B 应看到 path-skill：{list_b}"
+    );
+    assert!(
+        !names.contains(&"token-skill"),
+        "B 不得看到 token-skill：{list_b}"
+    );
+
+    let env_revision = add_skill_with_files(
+        &iso_a,
+        "decide-env-skill",
+        "decide-env-skill",
+        &[
+            (
+                "SKILL.md",
+                "---\nname: decide-env-skill\ndescription: Env skill\nversion: \"1.0.0\"\n---\n\nBody\n",
+            ),
+            (".env", "API_TOKEN=sm23-decide-env-marker\n"),
+        ],
+    );
+    let output = run(
+        &[
+            "library-sync-decide",
+            &env_revision,
+            "--not-sensitive",
+            "--json",
+        ],
+        &iso_a,
+    );
+    assert_eq!(output.status.code(), Some(1), "硬排除不能确认非敏感");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("不能确认为非敏感"),
+        "stderr 应说明不能确认：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = run(
+        &["library-sync-decide", "deadbeef", "--exclude", "--json"],
+        &iso_a,
+    );
+    assert_eq!(output.status.code(), Some(1), "未知前缀应失败");
+}
