@@ -352,36 +352,47 @@ fn scan_harness_copies(
         if !metadata.is_dir() && !is_link {
             continue;
         }
-        if is_link && !path.is_dir() {
-            continue;
-        }
-        if !has_skill_manifest(&path) {
-            continue;
-        }
 
-        let link = if is_link {
-            fs::read_link(&path)
-                .ok()
-                .map(|target| target.to_string_lossy().to_string())
-        } else {
-            None
-        };
+        let mut link = None;
         if is_link {
-            let canonical = fs::canonicalize(&path)?;
-            if let Some(root) = crate::isolation::root() {
-                let isolation_root = fs::canonicalize(root)?;
-                if !canonical.starts_with(isolation_root) {
-                    warnings.push(format!("{} 指向隔离根目录之外，未读取", path.display()));
+            link = fs::read_link(&path)
+                .ok()
+                .map(|target| target.to_string_lossy().to_string());
+            let canonical = match fs::canonicalize(&path) {
+                Ok(canonical) => canonical,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    warnings.push(format!("{} 无法读取，已跳过：{}", path.display(), error));
                     continue;
+                }
+            };
+            if let Some(root) = crate::isolation::root() {
+                if let Ok(isolation_root) = fs::canonicalize(root) {
+                    if !canonical.starts_with(isolation_root) {
+                        warnings.push(format!("{} 指向隔离根目录之外，未读取", path.display()));
+                        continue;
+                    }
                 }
             }
             if is_hub_or_library_link(loc, &canonical) {
                 managed += 1;
                 continue;
             }
+            if !path.is_dir() {
+                continue;
+            }
+        }
+        if !has_skill_manifest(&path) {
+            continue;
         }
 
-        let fingerprint = revision_fingerprint(&path)?;
+        let fingerprint = match revision_fingerprint(&path) {
+            Ok(fingerprint) => fingerprint,
+            Err(error) => {
+                warnings.push(format!("{} 无法读取，已跳过：{}", path.display(), error));
+                continue;
+            }
+        };
         if managed_by_state(managed_targets, &agent.id, &path)? {
             managed += 1;
             continue;
