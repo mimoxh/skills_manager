@@ -110,7 +110,7 @@ struct TargetInfo {
     name: String,
     preset: Option<AgentType>,
     custom_id: Option<String>,
-    custom_skills_path: Option<String>,
+    skills_path: Option<String>,
 }
 
 fn library_path(loc: &LegacyLocations) -> PathBuf {
@@ -450,12 +450,15 @@ fn custom_agents(loc: &LegacyLocations) -> Vec<serde_json::Value> {
 fn resolve_target(loc: &LegacyLocations, target: &str) -> AppResult<TargetInfo> {
     for preset in crate::harness::PRESET_TYPES {
         if preset.as_str() == target {
+            let skills_path = crate::harness::location_for(&preset)
+                .and_then(|location| location.skills_path)
+                .map(|path| path.to_string_lossy().to_string());
             return Ok(TargetInfo {
                 key: target.to_string(),
                 name: preset.default_name().unwrap_or(target).to_string(),
                 preset: Some(preset),
                 custom_id: None,
-                custom_skills_path: None,
+                skills_path,
             });
         }
     }
@@ -473,7 +476,7 @@ fn resolve_target(loc: &LegacyLocations, target: &str) -> AppResult<TargetInfo> 
                 .to_string(),
             preset: None,
             custom_id: Some(custom_id.to_string()),
-            custom_skills_path: agent
+            skills_path: agent
                 .get("skillsPath")
                 .and_then(|value| value.as_str())
                 .map(str::to_string),
@@ -1200,25 +1203,49 @@ fn manual_steps(
     skill_dir: &str,
     skill_name: &str,
 ) -> Vec<String> {
-    let skills_path = target
-        .custom_skills_path
-        .as_deref()
-        .unwrap_or("<skillsPath>");
-    vec![
-        "确认上方结构检查已通过。".to_string(),
+    let destination = if let Some(skills_path) = target.skills_path.as_deref() {
+        format!("{} 的技能目录 {skills_path}/{skill_dir}", target.name)
+    } else if target.preset == Some(AgentType::ClaudeCowork) {
         format!(
-            "把修订 {revision} 的内容放到 {} 的技能目录 {skills_path}/{skill_dir}（本程序不会自动写入该目录）。",
+            "{} 的技能目录（Cowork 为插件包内的 skills 目录）/{skill_dir}",
             target.name
-        ),
+        )
+    } else {
+        format!("{} 的技能目录 <skillsPath>/{skill_dir}", target.name)
+    };
+    let open_step = if target.preset.is_some() {
+        format!(
+            "在 {} 中打开技能列表（必要时重启或刷新），确认出现技能 {skill_name}，并能按说明触发。",
+            target.name
+        )
+    } else {
         format!(
             "重启或刷新 {}，确认技能 {skill_name} 出现在可用技能里，并能按说明触发。",
             target.name
-        ),
+        )
+    };
+    vec![
+        "确认上方结构检查已通过。".to_string(),
+        format!("把修订 {revision} 的内容放到 {destination}（本程序不会自动写入该目录）。"),
+        open_step,
         format!(
             "记录结果：skills-manager library-verify {revision} --target {} --manual passed|failed [--note <说明>]",
             target.custom_id.as_deref().unwrap_or(&target.key)
         ),
     ]
+}
+
+fn manual_verification_target(target: &TargetInfo) -> bool {
+    target.preset.is_none()
+        || matches!(
+            target.preset,
+            Some(AgentType::Claude)
+                | Some(AgentType::ClaudeCowork)
+                | Some(AgentType::Cursor)
+                | Some(AgentType::Trae)
+                | Some(AgentType::OpenCode)
+                | Some(AgentType::CherryStudio)
+        )
 }
 
 fn base_load(status: &str, harness: Option<&str>, reason: Option<String>) -> LoadResult {
@@ -1254,10 +1281,16 @@ pub fn verify_revision(
         )));
     }
     let target = resolve_target(loc, &request.target)?;
-    if request.manual.is_some() && target.preset.is_some() {
-        return Err(AppError::Message(
-            "人工验收只用于自定义 Harness".to_string(),
-        ));
+    if request.manual.is_some()
+        && matches!(
+            target.preset,
+            Some(AgentType::Codex) | Some(AgentType::ClaudeCode)
+        )
+    {
+        return Err(AppError::Message(format!(
+            "{} 由真实程序自动验证，不提供人工验收（人工验收只用于自定义 Harness 和不能自动验证的预设）",
+            target.name
+        )));
     }
     if let Some(manual) = &request.manual {
         if !matches!(manual.result.as_str(), "passed" | "failed") {
@@ -1273,7 +1306,7 @@ pub fn verify_revision(
     let skill_name = frontmatter_name(&content_dir).unwrap_or_else(|| skill_title.to_string());
     let skill_dir = sanitize_component(&skill_name);
 
-    if target.preset.is_none() && request.manual.is_none() {
+    if manual_verification_target(&target) && request.manual.is_none() {
         let load = base_load("manual", None, None);
         let record = VerificationRecord {
             revision: revision_text,
@@ -1318,14 +1351,11 @@ pub fn verify_revision(
             base_load("skipped", None, None),
             None,
         )
-    } else if matches!(
-        target.preset,
-        Some(AgentType::Codex) | Some(AgentType::ClaudeCode)
-    ) {
-        let kind = if target.preset == Some(AgentType::Codex) {
-            HarnessKind::Codex
-        } else {
-            HarnessKind::ClaudeCode
+    } else {
+        let kind = match target.preset {
+            Some(AgentType::Codex) => HarnessKind::Codex,
+            Some(AgentType::ClaudeCode) => HarnessKind::ClaudeCode,
+            _ => unreachable!("人工验收目标已在前面返回"),
         };
         let load = harness_load(loc, &revision_text, &content_dir, &skill_name, kind);
         let status = match load.status.as_str() {
@@ -1334,13 +1364,6 @@ pub fn verify_revision(
             _ => "unverified",
         };
         (status.to_string(), "automatic".to_string(), load, None)
-    } else {
-        (
-            "unverified".to_string(),
-            "automatic".to_string(),
-            unsupported_load("该目标暂不支持自动隔离加载"),
-            None,
-        )
     };
 
     let record = VerificationRecord {
