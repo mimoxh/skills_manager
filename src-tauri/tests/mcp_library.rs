@@ -731,3 +731,56 @@ fn undecidable_env_vars_default_to_secret() {
         "secrets 应只含三个且按字段路径排序：{secrets:?}"
     );
 }
+
+/// 资源库未初始化时所有资源库命令一律拒绝且零写入（S8；scan-mcp 同样拒绝）。
+#[test]
+fn library_commands_refuse_before_migration_and_write_nothing() {
+    let sb = sandbox();
+    // 不写中枢技能、不做迁移；放一个有一份 MCP 服务的 codex 配置。
+    write_file(
+        &sb.home.join(".codex/config.toml"),
+        "[mcp_servers.demo]\ncommand = \"demo-mcp\"\n",
+    );
+
+    for args in [
+        vec!["add-library-mcp", "--config", r#"{"mcpServers":{"x":{"command":"x"}}}"#],
+        vec!["import-mcp", "--select", "demo"],
+        vec!["list-library-mcp"],
+        vec!["scan-mcp", "--json"],
+    ] {
+        let (ok, stdout, stderr) = cli(&sb.root, &args);
+        assert!(
+            !ok,
+            "{args:?} 应拒绝：\n{stdout}{stderr}"
+        );
+        assert!(
+            stderr.contains("migration-preview"),
+            "{args:?} stderr 应含 migration-preview：\n{stderr}"
+        );
+    }
+
+    // MCP 工具返回 isError，文本含 migration-preview。
+    let results = mcp_results_allow_error(&sb.root, &[("list_library_mcp_servers", json!({}))]);
+    assert_eq!(results[0]["isError"], json!(true), "MCP 应 isError：{:#?}", results[0]);
+    assert!(
+        result_text(&results[0]).contains("migration-preview"),
+        "MCP 错误文本应含 migration-preview：{}",
+        result_text(&results[0])
+    );
+
+    // 零写入：library 不存在，机密存储无 mcp: 键。
+    assert!(
+        !sb.root.join("data/library").exists(),
+        "data/library 不应存在"
+    );
+    let secrets_path = sb.root.join("secrets/secrets.json");
+    if secrets_path.exists() {
+        let secrets: Value =
+            serde_json::from_str(&fs::read_to_string(&secrets_path).unwrap()).unwrap();
+        let obj = secrets.as_object().unwrap();
+        assert!(
+            !obj.keys().any(|k| k.starts_with("mcp:")),
+            "secrets.json 不应含 mcp: 键：{secrets}"
+        );
+    }
+}
