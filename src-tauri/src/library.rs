@@ -594,6 +594,18 @@ fn migration_failure(reason: impl std::fmt::Display) -> AppError {
     ))
 }
 
+pub(crate) fn fail_point_from(active: bool, value: Option<&str>, name: &str) -> bool {
+    active && value == Some(name)
+}
+
+fn fail_point(name: &str) -> AppResult<()> {
+    let value = std::env::var("SKILLS_MANAGER_TEST_FAIL_POINT").ok();
+    if fail_point_from(crate::isolation::is_active(), value.as_deref(), name) {
+        return Err(AppError::Message(format!("测试注入的失败：{name}")));
+    }
+    Ok(())
+}
+
 /// 确认迁移：所有拒绝都发生在第一次写入前；写入先进入 staging，最后原子 rename 提交。
 pub fn confirm_migration(
     loc: &LegacyLocations,
@@ -635,6 +647,7 @@ pub fn confirm_migration(
 
     let result = (|| -> AppResult<(usize, usize)> {
         fs::create_dir_all(&staging_library).map_err(migration_failure)?;
+        fail_point("confirm:staging").map_err(migration_failure)?;
 
         // 所有预览修订（含冲突组成员）都不可变入库；来源取该修订最小 legacyDir。
         let mut revision_sources: BTreeMap<String, String> = BTreeMap::new();
@@ -648,6 +661,7 @@ pub fn confirm_migration(
                 })
                 .or_insert_with(|| skill.legacy_dir.clone());
         }
+        let mut first_revision = true;
         for (revision, legacy_dir) in &revision_sources {
             let Some(hex) = revision.strip_prefix("sha256:") else {
                 return Err(migration_failure(format!("修订格式无效：{revision}")));
@@ -666,6 +680,10 @@ pub fn confirm_migration(
                     "修订 {revision} 重建后指纹不一致"
                 )));
             }
+            if first_revision {
+                first_revision = false;
+                fail_point("confirm:revisions").map_err(migration_failure)?;
+            }
         }
 
         let created_at = chrono::Utc::now().to_rfc3339();
@@ -682,6 +700,7 @@ pub fn confirm_migration(
             serde_json::to_string_pretty(&index)?,
         )
         .map_err(migration_failure)?;
+        fail_point("confirm:index").map_err(migration_failure)?;
 
         let harness_tags = serde_json::json!({
             "formatVersion": 1,
@@ -699,12 +718,27 @@ pub fn confirm_migration(
         }
         fs::rename(&staging_harness_tags, &harness_target).map_err(migration_failure)?;
         harness_committed = true;
+        fail_point("confirm:harness-tags").map_err(migration_failure)?;
 
         if library_target.exists() {
             return Err(migration_failure("data/library 在迁移过程中已存在"));
         }
         fs::rename(&staging_library, &library_target).map_err(migration_failure)?;
         library_committed = true;
+        fail_point("confirm:commit").map_err(migration_failure)?;
+
+        if harness_original_saved {
+            let archive_name = format!(
+                "harness-tags-replaced-{}-{}.json",
+                chrono::Utc::now().format("%Y%m%dT%H%M%SZ"),
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            );
+            fs::rename(
+                &harness_previous,
+                loc.data_dir.join("migration").join(archive_name),
+            )
+            .map_err(migration_failure)?;
+        }
         fs::remove_dir_all(&staging_root).map_err(migration_failure)?;
 
         Ok((index.skills.len(), revision_sources.len()))
@@ -763,5 +797,18 @@ pub fn migration_status(loc: &LegacyLocations) -> MigrationStatus {
         legacy_data_present: crate::legacy_migration::has_legacy_data(loc),
         needs_preview: crate::legacy_migration::needs_preview(loc),
         library,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fail_point_from;
+
+    #[test]
+    fn fail_point_requires_active_isolation_and_exact_name() {
+        assert!(!fail_point_from(false, Some("confirm:commit"), "confirm:commit"));
+        assert!(!fail_point_from(true, None, "confirm:commit"));
+        assert!(!fail_point_from(true, Some("confirm:index"), "confirm:commit"));
+        assert!(fail_point_from(true, Some("confirm:commit"), "confirm:commit"));
     }
 }
