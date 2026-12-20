@@ -902,3 +902,123 @@ fn mcp_queries_match_cli_for_recommendation_and_history() {
     drop(stdin);
     let _ = child.kill();
 }
+
+#[test]
+fn recommending_missing_targets_is_refused_without_any_change() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let v1_md =
+        "---\nname: fmt-helper\ndescription: 格式化\nversion: \"1.0.0\"\n---\n\n格式化 1.0\n";
+    let v1_dir = fix.iso.join("inbox/fmt-v1");
+    write_skill(&v1_dir, v1_md, &[]);
+    let v1_arg = v1_dir.to_string_lossy().to_string();
+    let output = run(&["library-add", &v1_arg, "--json"], &fix.iso);
+    assert_eq!(json_stdout(&output, "library-add v1")["status"], "added");
+    let (v09a_revision, _) = add_fmt_helper(&fix.iso, "fmt-v09a", "0.9.0", "格式化 0.9 甲");
+    add_fmt_helper(&fix.iso, "fmt-v09b", "0.9.0", "格式化 0.9 乙");
+    let a_revision = pdf_a_revision();
+
+    let before = full_snapshot(&fix.iso, &[]);
+    let invocations: Vec<Vec<String>> = vec![
+        // 未知 Skill。
+        vec!["library-recommend", "no-such-skill", "--version", "1.0.0"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        // 不存在的变体。
+        vec![
+            "library-recommend",
+            "fmt-helper",
+            "--variant",
+            "nope",
+            "--version",
+            "1.0.0",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        // 不存在的版本。
+        vec!["library-recommend", "fmt-helper", "--version", "9.9.9"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        // 修订不在该变体。
+        vec!["library-recommend", "fmt-helper", "--revision", &a_revision]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        // 修订不在指定版本下。
+        vec![
+            "library-recommend",
+            "fmt-helper",
+            "--version",
+            "1.0.0",
+            "--revision",
+            &v09a_revision,
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        // 版本下有多个修订却未指定 --revision。
+        vec!["library-recommend", "fmt-helper", "--version", "0.9.0"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        // 既无 --version 也无 --revision。
+        vec!["library-recommend", "fmt-helper"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        // 修订格式非法。
+        vec!["library-recommend", "fmt-helper", "--revision", "xyz"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    ];
+    for args in invocations {
+        let label = args.join(" ");
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = run(&refs, &fix.iso);
+        assert!(
+            !output.status.success(),
+            "{label} 应失败，stdout：{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(output.status.code(), Some(1), "{label} 退出码应为 1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("未做任何改动"),
+            "{label} stderr 应含「未做任何改动」：{stderr}"
+        );
+        assert_eq!(
+            full_snapshot(&fix.iso, &[]),
+            before,
+            "{label} 之后整个 iso 不得变化"
+        );
+    }
+    // 回收站拒绝（version_in_trash 接入点）待 #30 接入后覆盖。
+
+    // 迁移前：两条命令都拒绝且零写入。
+    let fresh = fixture();
+    let before = full_snapshot(&fresh.iso, &[]);
+    for args in [
+        vec!["library-history", "pdf-tools"],
+        vec!["library-recommend", "pdf-tools", "--version", "1.2.0"],
+    ] {
+        let label = args.join(" ");
+        let output = run(&args, &fresh.iso);
+        assert!(!output.status.success(), "{label} 迁移前应失败");
+        assert_eq!(output.status.code(), Some(1), "{label} 退出码应为 1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("请先完成迁移"),
+            "{label} stderr 应提示先迁移：{stderr}"
+        );
+    }
+    assert_eq!(
+        full_snapshot(&fresh.iso, &[]),
+        before,
+        "迁移前两条命令应零写入"
+    );
+}
