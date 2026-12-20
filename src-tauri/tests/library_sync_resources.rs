@@ -1517,3 +1517,109 @@ fn metadata_for_names_with_slashes_reaches_the_other_instance() {
     );
     assert_eq!(variant_summary(&show_b), variant_summary(&show_a));
 }
+
+fn configure_encrypted(iso: &Path, endpoint: &str, password: &str) {
+    let output = run_with_env(
+        &[
+            "library-sync-config",
+            "--endpoint",
+            endpoint,
+            "--bucket",
+            "nas-skills",
+            "--access-key-id-env",
+            "SM23_AK",
+            "--secret-access-key-env",
+            "SM23_SK",
+            "--encrypt",
+            "on",
+            "--password-env",
+            "SM23_PW",
+            "--json",
+        ],
+        iso,
+        &[
+            ("SM23_AK", ACCESS_KEY),
+            ("SM23_SK", SECRET_KEY),
+            ("SM23_PW", password),
+        ],
+    );
+    json_stdout(&output, "library-sync-config 加密");
+}
+
+/// 开启客户端加密时，元数据文档同样加密，桶内看不到分类、MCP 服务名等明文；同口令的对端可解密。
+#[test]
+fn encrypted_bucket_hides_metadata_and_same_password_peer_reads_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    let password = "fake-password-sm24-not-real";
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_encrypted(iso, &s3.endpoint, password);
+    }
+
+    let skill = "sm24-encrypted";
+    let base = add_skill(&iso_a, "encrypted", skill, "1.0.0", &token("sm24-enc"));
+    let category = token("sm24-enc-category");
+    add_category_locked(&iso_a, skill, &category);
+    verify_manual(&iso_a, &base, "cursor");
+    let server_name = token("sm24-enc-server");
+    add_library_mcp(
+        &iso_a,
+        &json!({"mcpServers": {server_name.clone(): {"command": "enc-mcp"}}}),
+    );
+    let report_a = sync_json(&iso_a, "A 加密同步");
+    assert_eq!(report_a["encrypted"], true, "{report_a}");
+
+    let prefix_dir = s3.bucket_dir("nas-skills").join("skills-manager-v2");
+    let meta_files = files_under(&prefix_dir.join("meta"));
+    assert_eq!(meta_files.len(), 1, "{meta_files:?}");
+    assert!(
+        meta_files[0]
+            .extension()
+            .is_some_and(|extension| extension == "bin"),
+        "加密 meta 应为 .bin：{meta_files:?}"
+    );
+    for path in files_under(&prefix_dir) {
+        if path.ends_with("format.json") {
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap();
+        for needle in [
+            category.as_str(),
+            server_name.as_str(),
+            "verification/",
+            "categories",
+            "recommended",
+        ] {
+            assert!(
+                !bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes()),
+                "{} 不得包含明文 {needle}",
+                path.display()
+            );
+        }
+    }
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(&meta_files[0]).unwrap()).is_err(),
+        "加密 meta 不得是可解析 JSON"
+    );
+
+    sync_json(&iso_b, "B 加密同步");
+    let show_b = show_json(&iso_b, skill, "B library-show");
+    assert_eq!(
+        show_b["categories"],
+        json!([{"name": category, "locked": true}])
+    );
+    let base_b = revision_entry(&show_b, &base);
+    assert_eq!(base_b["distributableTo"], json!(["cursor"]), "{base_b}");
+    let servers_b = library_mcp_list(&iso_b, "B list-library-mcp");
+    server_named(&servers_b, &server_name);
+}
