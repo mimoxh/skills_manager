@@ -160,6 +160,12 @@ function RevisionVerificationBlock({
         >
           <option value="codex">Codex</option>
           <option value="claudeCode">Claude Code</option>
+          <option value="claude">Claude</option>
+          <option value="claudeCowork">Claude Desktop Cowork</option>
+          <option value="cursor">Cursor</option>
+          <option value="trae">Trae</option>
+          <option value="opencode">OpenCode</option>
+          <option value="cherryStudio">Cherry Studio</option>
           {customAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
         </select>
         <button
@@ -201,7 +207,7 @@ function RevisionVerificationBlock({
                   onClick={() => void runVerification("passed", outcome.target)}
                   type="button"
                 >
-                  记录人工通过
+                  记录通过
                 </button>
                 <button
                   className="btn btn-secondary btn-sm"
@@ -209,7 +215,7 @@ function RevisionVerificationBlock({
                   onClick={() => void runVerification("failed", outcome.target)}
                   type="button"
                 >
-                  记录人工未通过
+                  记录未通过
                 </button>
               </div>
             </div>
