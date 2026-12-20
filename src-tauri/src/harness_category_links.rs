@@ -8,7 +8,11 @@ use crate::{
     variant_verification::canonical_target,
 };
 use serde::Serialize;
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
 
 pub struct LinkDistributionRequest {
     pub targets: Vec<String>,
@@ -98,10 +102,7 @@ fn available_categories(loc: &LegacyLocations) -> AppResult<Vec<String>> {
         .collect())
 }
 
-fn resolve_categories(
-    loc: &LegacyLocations,
-    categories: &[String],
-) -> AppResult<Vec<String>> {
+fn resolve_categories(loc: &LegacyLocations, categories: &[String]) -> AppResult<Vec<String>> {
     let available = available_categories(loc)?;
     let mut resolved = Vec::new();
     for category in categories {
@@ -122,9 +123,10 @@ fn find_entry_mut<'a>(
     store: &'a mut serde_json::Value,
     target: &str,
 ) -> Option<&'a mut serde_json::Value> {
-    store["harnessTags"].as_array_mut()?.iter_mut().find(|entry| {
-        entry["harness"].as_str() == Some(target)
-    })
+    store["harnessTags"]
+        .as_array_mut()?
+        .iter_mut()
+        .find(|entry| entry["harness"].as_str() == Some(target))
 }
 
 fn ensure_entry<'a>(store: &'a mut serde_json::Value, target: &str) -> &'a mut serde_json::Value {
@@ -150,9 +152,10 @@ fn set_string_list(entry: &mut serde_json::Value, key: &str, values: Vec<String>
 }
 
 fn link_entry(store: &serde_json::Value, target: &str) -> Option<serde_json::Value> {
-    store["harnessTags"].as_array()?.iter().find_map(|entry| {
-        (entry["harness"].as_str() == Some(target)).then(|| entry.clone())
-    })
+    store["harnessTags"]
+        .as_array()?
+        .iter()
+        .find_map(|entry| (entry["harness"].as_str() == Some(target)).then(|| entry.clone()))
 }
 
 /// 增加持续分类关联；只写 data/harness-tags.json，保留其他条目与未知字段。
@@ -228,7 +231,9 @@ fn target_name(loc: &LegacyLocations, target: &str) -> String {
 
 fn category_exists(categories: &[String], name: &str) -> bool {
     let wanted = normalize(name);
-    categories.iter().any(|category| normalize(category) == wanted)
+    categories
+        .iter()
+        .any(|category| normalize(category) == wanted)
 }
 
 fn link_view(
@@ -286,7 +291,6 @@ struct TargetLink {
     target: String,
     categories: Vec<String>,
     linked_installs: Vec<String>,
-    kept_installs: Vec<String>,
 }
 
 fn target_links(loc: &LegacyLocations, targets: &[String]) -> AppResult<Vec<TargetLink>> {
@@ -314,7 +318,6 @@ fn target_links(loc: &LegacyLocations, targets: &[String]) -> AppResult<Vec<Targ
             target: target.to_string(),
             categories: sorted_unique(string_list(entry, "linkedCategories")),
             linked_installs: sorted_unique(string_list(entry, "linkedInstalls")),
-            kept_installs: sorted_unique(string_list(entry, "keptInstalls")),
         };
         if !linked.categories.is_empty() || !linked.linked_installs.is_empty() {
             out.push(linked);
@@ -467,11 +470,279 @@ pub fn preview_link_distribution(
     }))
 }
 
+fn validate_confirmation(
+    preview: &serde_json::Value,
+    req: &LinkDistributionRequest,
+) -> AppResult<BTreeSet<String>> {
+    let expected = req
+        .preview_id
+        .as_ref()
+        .ok_or_else(|| AppError::Message("缺少 --preview-id".to_string()))?;
+    let actual = preview["previewId"].as_str().unwrap_or_default();
+    if expected != actual {
+        return Err(AppError::Message(format!(
+            "预览生成后目标目录或资源库发生了变化，预览编号已失效，需要重新确认；新的预览编号：{actual}"
+        )));
+    }
+    let items = preview["items"]
+        .as_array()
+        .ok_or_else(|| AppError::Message("关联分发预览缺少 items".to_string()))?;
+    let mut ids = BTreeSet::new();
+    for item in items {
+        if let Some(id) = item["id"].as_str() {
+            ids.insert(id.to_string());
+        }
+    }
+    for id in req.select.iter().chain(req.deselect.iter()) {
+        if !ids.contains(id) {
+            return Err(AppError::Message(format!("分发项不存在：{id}")));
+        }
+    }
+    for id in &req.select {
+        let item = items
+            .iter()
+            .find(|item| item["id"].as_str() == Some(id))
+            .expect("已校验存在");
+        if item["selectable"].as_bool() != Some(true) {
+            return Err(AppError::Message(format!("分发项不可执行，不能选择：{id}")));
+        }
+    }
+    for id in &req.deselect {
+        let item = items
+            .iter()
+            .find(|item| item["id"].as_str() == Some(id))
+            .expect("已校验存在");
+        if item["selectable"].as_bool() != Some(true) {
+            return Err(AppError::Message(format!(
+                "分发项不可执行，不能取消选择：{id}"
+            )));
+        }
+    }
+    let selected: BTreeSet<String> = items
+        .iter()
+        .filter(|item| item["defaultSelected"].as_bool() == Some(true))
+        .filter_map(|item| item["id"].as_str().map(str::to_string))
+        .chain(req.select.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .difference(&req.deselect.iter().cloned().collect())
+        .cloned()
+        .collect();
+    for conflict in preview["conflicts"].as_array().into_iter().flatten() {
+        let conflict_items: Vec<&str> = conflict["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str())
+            .collect();
+        let chosen: Vec<&&str> = conflict_items
+            .iter()
+            .filter(|id| selected.contains(**id))
+            .collect();
+        if chosen.len() != 1 {
+            let path = conflict["path"].as_str().unwrap_or_default();
+            return Err(AppError::Message(format!(
+                "目录 {} 有多个来源，必须选择其一才能继续：{}",
+                path,
+                conflict_items
+                    .iter()
+                    .map(|id| format!("--select {id}"))
+                    .collect::<Vec<_>>()
+                    .join(" 或 ")
+            )));
+        }
+    }
+    Ok(selected)
+}
+
+fn record_source_changes(loc: &LegacyLocations, items: &[serde_json::Value]) -> AppResult<()> {
+    let mut store = read_store(loc)?;
+    let mut changed = false;
+    for item in items {
+        if item["result"].as_str() != Some("succeeded") {
+            continue;
+        }
+        let Some(skill) = item["skill"].as_str() else {
+            continue;
+        };
+        let Some(target) = item["target"].as_str() else {
+            continue;
+        };
+        let action = item["action"].as_str().unwrap_or_default();
+        if !matches!(action, "install" | "remove") {
+            continue;
+        }
+        let entry = ensure_entry(&mut store, target);
+        let mut linked = string_list(entry, "linkedInstalls");
+        let kept = string_list(entry, "keptInstalls");
+        if action == "install" {
+            if !linked
+                .iter()
+                .any(|name| normalize(name) == normalize(skill))
+            {
+                linked.push(skill.to_string());
+                linked = sorted_unique(linked);
+                set_string_list(entry, "linkedInstalls", linked);
+                changed = true;
+            }
+        } else {
+            let wanted = normalize(skill);
+            let next_linked: Vec<String> = linked
+                .into_iter()
+                .filter(|name| normalize(name) != wanted)
+                .collect();
+            let next_kept: Vec<String> = kept
+                .into_iter()
+                .filter(|name| normalize(name) != wanted)
+                .collect();
+            if next_linked != string_list(entry, "linkedInstalls")
+                || next_kept != string_list(entry, "keptInstalls")
+            {
+                set_string_list(entry, "linkedInstalls", sorted_unique(next_linked));
+                set_string_list(entry, "keptInstalls", sorted_unique(next_kept));
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        write_store(loc, &store)?;
+    }
+    Ok(())
+}
+
+/// 重算整体预览并核对编号，逐 Skill 复用 #17 确认执行，最后统一写来源记录。
 pub fn confirm_link_distribution(
-    _loc: &LegacyLocations,
-    _req: &LinkDistributionRequest,
+    loc: &LegacyLocations,
+    req: &LinkDistributionRequest,
 ) -> AppResult<serde_json::Value> {
-    Err(AppError::Message(
-        "关联分发确认尚未实现，请重新生成预览".to_string(),
-    ))
+    let preview_request = LinkDistributionRequest {
+        targets: req.targets.clone(),
+        preview_id: None,
+        select: Vec::new(),
+        deselect: Vec::new(),
+    };
+    let mut overall = preview_link_distribution(loc, &preview_request)?;
+    let selected = validate_confirmation(&overall, req)?;
+    let original_items = overall["items"].as_array().cloned().unwrap_or_default();
+    let mut skills = Vec::new();
+    for item in &original_items {
+        if let Some(skill) = item["skill"].as_str() {
+            if !skills.iter().any(|existing: &String| existing == skill) {
+                skills.push(skill.to_string());
+            }
+        }
+    }
+
+    let mut confirmed_by_id: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    for skill in skills {
+        let mut targets = BTreeSet::new();
+        let mut removes = BTreeSet::new();
+        for item in original_items
+            .iter()
+            .filter(|item| item["skill"].as_str() == Some(skill.as_str()))
+        {
+            let Some(target) = item["target"].as_str() else {
+                continue;
+            };
+            if item["action"].as_str() == Some("remove") {
+                removes.insert(target.to_string());
+            } else {
+                targets.insert(target.to_string());
+            }
+        }
+        if targets.is_empty() && removes.is_empty() {
+            continue;
+        }
+        let targets: Vec<String> = targets.into_iter().collect();
+        let removes: Vec<String> = removes.into_iter().collect();
+        let per_preview = crate::distribution::preview_distribution(
+            loc,
+            &crate::distribution::DistributionRequest {
+                skill: skill.clone(),
+                targets: targets.clone(),
+                removes: removes.clone(),
+                choices: Vec::new(),
+                preview_id: None,
+                select: Vec::new(),
+                deselect: Vec::new(),
+            },
+        )?;
+        let mut select = Vec::new();
+        let mut deselect = Vec::new();
+        for item in &per_preview.items {
+            if item.action == "register" {
+                continue;
+            }
+            let is_selected = selected.contains(&item.id);
+            if is_selected && !item.default_selected {
+                select.push(item.id.clone());
+            }
+            if !is_selected && item.default_selected {
+                deselect.push(item.id.clone());
+            }
+        }
+        let confirmed = crate::distribution::confirm_distribution(
+            loc,
+            &crate::distribution::DistributionRequest {
+                skill,
+                targets,
+                removes,
+                choices: Vec::new(),
+                preview_id: Some(per_preview.preview_id),
+                select,
+                deselect,
+            },
+        )?;
+        for item in confirmed
+            .items
+            .into_iter()
+            .filter(|item| item.action != "register")
+        {
+            let id = item.id.clone();
+            let mut value = serde_json::to_value(item)?;
+            if let Some(original) = original_items
+                .iter()
+                .find(|original| original["id"].as_str() == Some(id.as_str()))
+            {
+                for key in ["skill", "linkedBy", "kept"] {
+                    value[key] = original[key].clone();
+                }
+            }
+            confirmed_by_id.insert(id, value);
+        }
+    }
+
+    let mut merged = Vec::new();
+    for original in original_items {
+        let id = original["id"].as_str().unwrap_or_default();
+        if let Some(confirmed) = confirmed_by_id.get(id) {
+            merged.push(confirmed.clone());
+        } else {
+            let mut skipped = original.clone();
+            skipped["result"] = serde_json::json!("skipped");
+            skipped["reason"] = serde_json::json!("未执行，请重新预览");
+            merged.push(skipped);
+        }
+    }
+    let succeeded = merged
+        .iter()
+        .filter(|item| item["result"].as_str() == Some("succeeded"))
+        .count();
+    let skipped = merged
+        .iter()
+        .filter(|item| item["result"].as_str() == Some("skipped"))
+        .count();
+    let failed = merged
+        .iter()
+        .filter(|item| item["result"].as_str() == Some("failed"))
+        .count();
+    record_source_changes(loc, &merged)?;
+    overall["executed"] = serde_json::json!(true);
+    overall["items"] = serde_json::json!(merged);
+    overall["summary"] = serde_json::json!({
+        "succeeded": succeeded,
+        "skipped": skipped,
+        "failed": failed,
+    });
+    overall["links"] = list_links(loc, None)?["links"].clone();
+    Ok(overall)
 }

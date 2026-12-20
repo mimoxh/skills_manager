@@ -6,7 +6,11 @@ use crate::{
     legacy_migration::LegacyLocations,
 };
 
-fn print_json_or(value: &serde_json::Value, json: bool, human: impl FnOnce(&serde_json::Value)) -> AppResult<()> {
+fn print_json_or(
+    value: &serde_json::Value,
+    json: bool,
+    human: impl FnOnce(&serde_json::Value),
+) -> AppResult<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(value)?);
     } else {
@@ -45,7 +49,11 @@ fn print_link_entry(entry: &serde_json::Value) {
     println!(
         "Harness {} 关联分类：{}",
         entry["harness"].as_str().unwrap_or(""),
-        if categories.is_empty() { "（无）".to_string() } else { categories }
+        if categories.is_empty() {
+            "（无）".to_string()
+        } else {
+            categories
+        }
     );
 }
 
@@ -107,13 +115,19 @@ pub fn harness_category_links(args: &[String]) -> AppResult<()> {
                 "  {}（{}）：{}",
                 link["targetName"].as_str().unwrap_or(""),
                 link["target"].as_str().unwrap_or(""),
-                if categories.is_empty() { "（无）".to_string() } else { categories }
+                if categories.is_empty() {
+                    "（无）".to_string()
+                } else {
+                    categories
+                }
             );
         }
     })
 }
 
-fn parse_distribution_args(args: &[String]) -> AppResult<crate::harness_category_links::LinkDistributionRequest> {
+fn parse_distribution_args(
+    args: &[String],
+) -> AppResult<crate::harness_category_links::LinkDistributionRequest> {
     let mut targets = Vec::new();
     let mut preview_id = None;
     let mut select = Vec::new();
@@ -173,7 +187,11 @@ fn print_distribution_human(preview: &serde_json::Value) {
     for item in &items {
         println!(
             "  [{}] {} → {}：{}（{}）",
-            if item["defaultSelected"].as_bool().unwrap_or(false) { "x" } else { " " },
+            if item["defaultSelected"].as_bool().unwrap_or(false) {
+                "x"
+            } else {
+                " "
+            },
             item["skill"].as_str().unwrap_or(""),
             item["targetName"].as_str().unwrap_or(""),
             item["action"].as_str().unwrap_or(""),
@@ -181,7 +199,10 @@ fn print_distribution_human(preview: &serde_json::Value) {
         );
     }
     if preview["executed"].as_bool() != Some(true) {
-        println!("确认执行请使用 --preview-id {}", preview["previewId"].as_str().unwrap_or(""));
+        println!(
+            "确认执行请使用 --preview-id {}",
+            preview["previewId"].as_str().unwrap_or("")
+        );
     }
 }
 

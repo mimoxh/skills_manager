@@ -256,7 +256,12 @@ fn uncategorized_skill_is_not_suggested_and_confirm_tracks_linked_install() {
     let preview_id = preview["previewId"].as_str().expect("previewId");
 
     let confirm_output = run(
-        &["library-link-distribute", "--preview-id", preview_id, "--json"],
+        &[
+            "library-link-distribute",
+            "--preview-id",
+            preview_id,
+            "--json",
+        ],
         &fix.iso,
     );
     let confirmed = json_stdout(&confirm_output, "library-link-distribute confirm");
@@ -306,7 +311,13 @@ fn category_links_are_local_only_and_preserve_legacy_entries() {
 
     let before_link = full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES);
     let link_output = run(
-        &["harness-category-link", "opencode", "开发", "设计", "--json"],
+        &[
+            "harness-category-link",
+            "opencode",
+            "开发",
+            "设计",
+            "--json",
+        ],
         &fix.iso,
     );
     json_stdout(&link_output, "harness-category-link");
@@ -324,7 +335,10 @@ fn category_links_are_local_only_and_preserve_legacy_entries() {
         .iter()
         .find(|entry| entry["harness"] == "codex:/x")
         .expect("旧版 Agent 键条目应保留");
-    assert_eq!(preserved, &legacy_entry, "旧版条目与未知字段应按 JSON 值保留");
+    assert_eq!(
+        preserved, &legacy_entry,
+        "旧版条目与未知字段应按 JSON 值保留"
+    );
 
     let links_output = run(&["harness-category-links", "--json"], &fix.iso);
     let links = json_stdout(&links_output, "harness-category-links");
@@ -355,7 +369,10 @@ fn category_links_are_local_only_and_preserve_legacy_entries() {
         before_unlink,
         "unlink 只能写 data/harness-tags.json"
     );
-    let links_output = run(&["harness-category-links", "--target", "opencode", "--json"], &fix.iso);
+    let links_output = run(
+        &["harness-category-links", "--target", "opencode", "--json"],
+        &fix.iso,
+    );
     let links = json_stdout(&links_output, "harness-category-links filtered");
     let opencode = links["links"]
         .as_array()
