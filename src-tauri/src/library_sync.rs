@@ -10,6 +10,7 @@ use crate::{
         LibraryVersion,
     },
     library_revisions::{revision_integrity, RevisionIntegrity},
+    library_sync_meta::{MetaItem, MetadataReportItem},
     sync::{Crypto, S3Transport, SyncTransport},
 };
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,8 @@ pub(crate) struct LibrarySyncState {
     pub(crate) decisions: BTreeMap<String, SyncDecision>,
     #[serde(default)]
     pub(crate) same_name_conflicts: Vec<SameNameConflict>,
+    #[serde(default)]
+    pub(crate) meta_base: BTreeMap<String, MetaItem>,
 }
 
 fn default_interval_minutes() -> u32 {
@@ -76,6 +79,7 @@ impl Default for LibrarySyncState {
             remote_revisions: Vec::new(),
             decisions: BTreeMap::new(),
             same_name_conflicts: Vec::new(),
+            meta_base: BTreeMap::new(),
         }
     }
 }
@@ -204,6 +208,8 @@ pub struct SyncReport {
     pub blocked: Vec<SyncBlockedItem>,
     pub excluded: Vec<SyncExcludedItem>,
     pub skipped: Vec<SyncSkippedItem>,
+    pub metadata_applied: Vec<MetadataReportItem>,
+    pub metadata_deferred: Vec<MetadataReportItem>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1422,7 +1428,7 @@ fn push_local_entries(
     index: &LibraryIndex,
     report: &mut SyncReport,
     crypto: Option<&Crypto>,
-) -> AppResult<BTreeSet<String>> {
+) -> AppResult<(BTreeSet<String>, Vec<DeviceManifestEntry>)> {
     let mut remote_keys = transport
         .list(REVISIONS_PREFIX)?
         .into_iter()
@@ -1554,11 +1560,20 @@ fn push_local_entries(
         });
     }
 
+    Ok((remote_revisions, manifest_entries))
+}
+
+fn write_device_manifest(
+    transport: &S3Transport,
+    state: &LibrarySyncState,
+    entries: Vec<DeviceManifestEntry>,
+    crypto: Option<&Crypto>,
+) -> AppResult<()> {
     let manifest = DeviceManifest {
         format_version: 1,
         device_id: state.device_id.clone(),
         updated_at: chrono::Utc::now().to_rfc3339(),
-        entries: manifest_entries,
+        entries,
     };
     let manifest_bytes = serde_json::to_string_pretty(&manifest)?.into_bytes();
     let (key, bytes) = match crypto {
@@ -1572,12 +1587,12 @@ fn push_local_entries(
         ),
     };
     transport.put(&key, &bytes)?;
-    Ok(remote_revisions)
+    Ok(())
 }
 
 fn sync_inner(
     loc: &LegacyLocations,
-    state: &LibrarySyncState,
+    state: &mut LibrarySyncState,
     resolved: &ResolvedConfig,
 ) -> AppResult<(SyncReport, BTreeSet<String>, Vec<SameNameConflict>)> {
     let transport = S3Transport::new(
@@ -1694,6 +1709,8 @@ fn sync_inner(
         blocked: Vec::new(),
         excluded: Vec::new(),
         skipped: Vec::new(),
+        metadata_applied: Vec::new(),
+        metadata_deferred: Vec::new(),
     };
     let library = loc.data_dir.join("library");
     let mut index = crate::library_revisions::read_index(loc)?;
@@ -1704,8 +1721,19 @@ fn sync_inner(
         crate::library_recommend::fill_missing_recommendations(&mut index);
         crate::library_revisions::write_index_atomic(&library, &index)?;
     }
-    let remote_revisions =
+    let (remote_revisions, manifest_entries) =
         push_local_entries(loc, &transport, state, &index, &mut report, crypto.as_ref())?;
+    let meta_base = crate::library_sync_meta::sync_metadata(
+        loc,
+        &transport,
+        state,
+        &mut index,
+        &same_name_conflicts,
+        &mut report,
+        crypto.as_ref(),
+    )?;
+    write_device_manifest(&transport, state, manifest_entries, crypto.as_ref())?;
+    state.meta_base = meta_base;
     if !report.blocked.is_empty() {
         report.status = "needsReview".to_string();
     }
@@ -2152,7 +2180,8 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
     })?;
     // 同步前刷新并保存队列：离线变更在此入队。
     refresh_and_save_queue(loc, &state)?;
-    let result = resolve_config(&state).and_then(|resolved| sync_inner(loc, &state, &resolved));
+    let result =
+        resolve_config(&state).and_then(|resolved| sync_inner(loc, &mut state, &resolved));
     let secret_values = saved_secret_values();
     let secret_refs = secret_values.iter().map(String::as_str).collect::<Vec<_>>();
 
