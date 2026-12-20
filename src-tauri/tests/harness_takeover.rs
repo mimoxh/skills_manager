@@ -414,3 +414,102 @@ fn mcp_scan_harness_skills_matches_cli_and_offers_no_takeover_tool() {
         .unwrap_or_else(|error| panic!("MCP 文本不是 JSON：{error}\n{text}"));
     assert_eq!(mcp_scan, scan_json(&iso), "MCP 文本 JSON 应与 CLI JSON 相同");
 }
+
+fn scanned_skill_with_copy<'a>(scan: &'a Value, path: &Path) -> &'a Value {
+    let path = path.to_string_lossy().to_string();
+    scan["skills"]
+        .as_array()
+        .expect("skills 应为数组")
+        .iter()
+        .find(|skill| {
+            skill["copies"]
+                .as_array()
+                .is_some_and(|copies| copies.iter().any(|copy| copy["path"] == path))
+        })
+        .unwrap_or_else(|| panic!("扫描结果缺少副本 {path}：{scan}"))
+}
+
+#[test]
+fn same_skill_in_several_harnesses_is_merged_by_fingerprint() {
+    let (_temp, iso) = fixture();
+    let codex_shared = write_codex_skill(&iso, "shared", "shared", "共享技能", "共享正文。");
+    let cursor_shared = write_harness_skill(
+        &iso,
+        "home/.cursor/skills",
+        "shared-copy",
+        "shared",
+        "共享技能",
+        "共享正文。",
+    );
+    let codex_dup = write_codex_skill(&iso, "dup", "dup", "同名甲", "甲正文。");
+    let trae_dup = write_harness_skill(
+        &iso,
+        "home/.trae/skills",
+        "dup",
+        "dup",
+        "同名甲",
+        "乙正文。",
+    );
+
+    let scan = scan_json(&iso);
+    assert_eq!(
+        scan["skills"].as_array().expect("skills 应为数组").len(),
+        3,
+        "相同内容应合并、同名不同内容应分开：{scan}"
+    );
+    let shared = scanned_skill_with_copy(&scan, &codex_shared);
+    let harness_names: Vec<&str> = shared["harnesses"]
+        .as_array()
+        .expect("harnesses 应为数组")
+        .iter()
+        .map(|harness| harness["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(harness_names, vec!["Codex", "Cursor"]);
+    assert_eq!(
+        shared["copies"].as_array().expect("copies 应为数组").len(),
+        2,
+        "合并项应有两个副本：{shared}"
+    );
+    assert_eq!(
+        shared["copies"][1]["path"],
+        cursor_shared.to_string_lossy().to_string()
+    );
+
+    let codex_dup_skill = scanned_skill_with_copy(&scan, &codex_dup);
+    let trae_dup_skill = scanned_skill_with_copy(&scan, &trae_dup);
+    assert_eq!(codex_dup_skill["name"], "dup");
+    assert_eq!(trae_dup_skill["name"], "dup");
+    assert_ne!(codex_dup_skill["id"], trae_dup_skill["id"]);
+    assert_ne!(codex_dup_skill["revision"], trae_dup_skill["revision"]);
+
+    let shared_id = shared["id"].as_str().unwrap().to_string();
+    let output = run(
+        &["harness-takeover", "--select", &shared_id, "--json"],
+        &iso,
+    );
+    let outcome = json_stdout(&output, "接管合并项");
+    assert_eq!(outcome["imported"].as_array().unwrap().len(), 1);
+    let output = run(&["library-show", "shared", "--json"], &iso);
+    let show = json_stdout(&output, "library-show shared");
+    assert_eq!(show["variants"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        show["variants"][0]["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|version| version["revisions"].as_array().unwrap().len())
+            .sum::<usize>(),
+        1,
+        "合并项入库应只有一个修订：{show}"
+    );
+
+    let scan = scan_json(&iso);
+    let shared = scanned_skill_with_copy(&scan, &codex_shared);
+    let statuses: Vec<&str> = shared["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|copy| copy["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, vec!["pendingConfirmation", "pendingConfirmation"]);
+}
