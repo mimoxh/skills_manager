@@ -183,7 +183,7 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 
 ### 变体隔离加载验证
 
-- `library-verify` 按目标验证一个不可变修订：先检查 `SKILL.md` 与 frontmatter 中的 `name` / `description`，再与同一版本的上一修订比较内容，标出新增或变化的敏感文件与可执行文件。
+- `library-verify` 按目标验证一个不可变修订：先检查 `SKILL.md` 与 frontmatter 中的 `name` / `description`，再与同一变体中上一次入库的修订比较内容，标出新增或变化的敏感文件与可执行文件。
 - Codex 与 Claude Code 目标会把修订复制到一次性隔离 HOME 中，运行真实 Harness 的离线加载探测；验证只读取技能清单或初始化事件，不执行 `SKILL.md` 内联命令或修订附带脚本。macOS 上使用 `sandbox-exec` 禁止网络并只允许写运行目录，运行目录在结束后删除。缺少可执行文件、隔离环境不可用、加载超时或输出无法识别时记为「未验证」；未验证不会覆盖已有的「通过 / 未通过」结果。
 - 其他预设目标暂不支持自动隔离加载，会记为「未验证」。自定义 Harness 返回人工验收步骤；人工放入技能目录并确认后，再用 `--manual passed|failed [--note <说明>]` 记录结果。结构检查未通过时不能记录人工通过。
 - 验证结果按「修订 × 目标」保存在 `<数据目录>\library\verifications.json`，并显示在 CLI / MCP / 桌面详情中。自定义 Harness 被移除后历史记录仍保留，并标注「本机未配置」。
