@@ -361,7 +361,30 @@ fn find_reusable_backup(backups_root: &Path, fingerprint: &str) -> Option<PathBu
                 .map(|bytes| sha256_bytes(&bytes) == expected)
                 .unwrap_or(false)
         });
-        if intact {
+        let links_intact = match manifest.get("links") {
+            None => true,
+            Some(links) => links.as_array().is_some_and(|links| {
+                links.iter().all(|link| {
+                    let Some(rel) = link.get("path").and_then(|v| v.as_str()) else {
+                        return false;
+                    };
+                    let Some(target) = link.get("target").and_then(|v| v.as_str()) else {
+                        return false;
+                    };
+                    if !skill_internal_link(rel) {
+                        return true;
+                    }
+                    let backup_link = path.join(rel);
+                    fs::symlink_metadata(&backup_link)
+                        .map(|meta| meta.file_type().is_symlink())
+                        .unwrap_or(false)
+                        && fs::read_link(&backup_link)
+                            .map(|actual| actual.to_string_lossy().as_ref() == target)
+                            .unwrap_or(false)
+                })
+            }),
+        };
+        if intact && links_intact {
             return Some(path);
         }
     }
@@ -429,6 +452,12 @@ pub(crate) fn check_isolation_containment(loc: &LegacyLocations) -> AppResult<()
     isolation::ensure_saved_paths_contained(&saved)
 }
 
+/// 技能目录内的条目（hub/<技能>/…）：其中的符号链接要原样重建到备份里，从备份构建的修订才与原件指纹一致。
+fn skill_internal_link(rel: &str) -> bool {
+    rel.strip_prefix("hub/")
+        .is_some_and(|rest| rest.split('/').count() >= 2)
+}
+
 /// 先写入 `.partial-<id>`，全部成功后 rename 为最终目录；失败删除 partial。
 /// 复制由扫描条目驱动：每个文件先校验源 sha256 仍等于扫描值（源中途变化即失败），写入后校验副本一致。
 fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf> {
@@ -457,6 +486,25 @@ fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf>
                         path: rel.clone(),
                         target: target.clone(),
                     });
+                    if skill_internal_link(rel) {
+                        if let Some(parent) = dest.parent() {
+                            fs::create_dir_all(parent).map_err(|e| backup_error(e))?;
+                        }
+                        #[cfg(unix)]
+                        {
+                            std::os::unix::fs::symlink(target, &dest)
+                                .map_err(|e| backup_error(e))?;
+                            let copied_target =
+                                fs::read_link(&dest).map_err(|e| backup_error(e))?;
+                            if copied_target.to_string_lossy() != target.as_str() {
+                                return Err(backup_error(format!("副本校验不一致：{rel}")));
+                            }
+                        }
+                        #[cfg(not(unix))]
+                        return Err(backup_error(format!(
+                            "此平台暂不支持备份技能内的符号链接 {rel} → {target}，请把它换成普通文件后重新预览"
+                        )));
+                    }
                 }
                 ScanEntry::File { abs, sha256, size } => {
                     if let Some(parent) = dest.parent() {
