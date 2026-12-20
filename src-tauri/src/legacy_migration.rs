@@ -549,6 +549,38 @@ fn tag_map(
     result
 }
 
+/// 是否有旧版数据：`data_dir/state.json` 存在，或中枢下有非点开头的条目。
+pub fn has_legacy_data(loc: &LegacyLocations) -> bool {
+    if loc.data_dir.join("state.json").exists() {
+        return true;
+    }
+    fs::read_dir(&loc.hub_dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .any(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        })
+        .unwrap_or(false)
+}
+
+/// 新版资源库是否已初始化（`data_dir/library` 目录存在；#6 迁移确认时负责创建）。
+pub fn library_initialized(loc: &LegacyLocations) -> bool {
+    loc.data_dir.join("library").is_dir()
+}
+
+/// 是否需要迁移预览：有旧版数据且新版资源库尚未初始化。
+pub fn needs_preview(loc: &LegacyLocations) -> bool {
+    has_legacy_data(loc) && !library_initialized(loc)
+}
+
+/// 桌面启动时的迁移预览检查结果。
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum MigrationStartup {
+    NotNeeded,
+    Ready { preview: MigrationPreview },
+}
+
 /// 先完整备份，再基于备份副本生成预览。备份失败返回 Err，绝不生成预览。
 pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
     check_isolation_containment(loc)?;
@@ -727,4 +759,58 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
         harness_tags,
         unrecognized,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn locations(temp: &tempfile::TempDir) -> LegacyLocations {
+        LegacyLocations {
+            data_dir: temp.path().join("data"),
+            hub_dir: temp.path().join("hub"),
+        }
+    }
+
+    #[test]
+    fn needs_preview_only_when_legacy_data_exists_and_library_missing() {
+        // 空目录：无旧版数据
+        let temp = tempfile::tempdir().unwrap();
+        let loc = locations(&temp);
+        assert!(!has_legacy_data(&loc));
+        assert!(!library_initialized(&loc));
+        assert!(!needs_preview(&loc));
+
+        // 仅 state.json：有旧版数据
+        let temp = tempfile::tempdir().unwrap();
+        let loc = locations(&temp);
+        fs::create_dir_all(&loc.data_dir).unwrap();
+        fs::write(loc.data_dir.join("state.json"), "{}").unwrap();
+        assert!(has_legacy_data(&loc));
+        assert!(needs_preview(&loc));
+
+        // 仅中枢技能目录：有旧版数据
+        let temp = tempfile::tempdir().unwrap();
+        let loc = locations(&temp);
+        fs::create_dir_all(loc.hub_dir.join("pdf-tools")).unwrap();
+        assert!(has_legacy_data(&loc));
+        assert!(needs_preview(&loc));
+
+        // 中枢只有点开头文件：不算旧版数据
+        let temp = tempfile::tempdir().unwrap();
+        let loc = locations(&temp);
+        fs::create_dir_all(&loc.hub_dir).unwrap();
+        fs::write(loc.hub_dir.join(".skill-lock.json"), "{}").unwrap();
+        assert!(!has_legacy_data(&loc));
+        assert!(!needs_preview(&loc));
+
+        // 有旧版数据但资源库已初始化：不需要预览
+        let temp = tempfile::tempdir().unwrap();
+        let loc = locations(&temp);
+        fs::create_dir_all(&loc.data_dir).unwrap();
+        fs::write(loc.data_dir.join("state.json"), "{}").unwrap();
+        fs::create_dir_all(loc.data_dir.join("library")).unwrap();
+        assert!(library_initialized(&loc));
+        assert!(!needs_preview(&loc));
+    }
 }

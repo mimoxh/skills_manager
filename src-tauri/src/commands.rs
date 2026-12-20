@@ -499,3 +499,59 @@ pub fn register_self_as_mcp(
 ) -> AppResult<Vec<McpOperationResult>> {
     service.register_self_as_mcp(&target_agent_ids)
 }
+
+/// 迁移预览模式：只提供 `get_migration_preview`，绝不构造 AppService。
+pub mod migration_mode {
+    use super::run_blocking;
+    use crate::{
+        error::{AppError, AppResult},
+        legacy_migration::{LegacyLocations, MigrationStartup, prepare_preview},
+    };
+    use std::sync::Arc;
+
+    /// 迁移预览模式的共享状态；`lock` 串行化 React StrictMode 的重复调用（第二次复用同一备份）。
+    pub struct MigrationModeState {
+        pub locations: LegacyLocations,
+        pub lock: std::sync::Mutex<()>,
+    }
+
+    /// 备份并生成预览；备份失败原样向上传播。
+    pub(crate) async fn run(state: Arc<MigrationModeState>) -> AppResult<MigrationStartup> {
+        run_blocking(move || {
+            let _guard = state
+                .lock
+                .lock()
+                .map_err(|_| AppError::Message("迁移预览锁失效".to_string()))?;
+            let preview = prepare_preview(&state.locations)?;
+            Ok(MigrationStartup::Ready { preview })
+        })
+        .await
+    }
+}
+
+/// 正常模式：恒为 NotNeeded，绝不调用 prepare_preview。
+pub mod normal_mode {
+    use crate::{error::AppResult, legacy_migration::MigrationStartup};
+
+    pub(crate) fn not_needed() -> AppResult<MigrationStartup> {
+        Ok(MigrationStartup::NotNeeded)
+    }
+}
+
+/// 桌面启动模式：两种模式都 manage 此枚举，`get_migration_preview` 按模式分派。
+/// （tauri 宏禁止同名命令共存且不支持 Option<State>，故以单一命令按启动模式分派。）
+pub enum MigrationStartupMode {
+    Migration(std::sync::Arc<migration_mode::MigrationModeState>),
+    Normal,
+}
+
+/// 唯一的 `get_migration_preview` 命令：迁移预览模式备份并生成预览；正常模式恒为 NotNeeded，绝不调用 prepare_preview。
+#[tauri::command]
+pub async fn get_migration_preview(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::legacy_migration::MigrationStartup> {
+    match mode.inner() {
+        MigrationStartupMode::Migration(state) => migration_mode::run(state.clone()).await,
+        MigrationStartupMode::Normal => normal_mode::not_needed(),
+    }
+}

@@ -355,3 +355,60 @@ export interface PendingHubSkill {
   notified: boolean;
   message?: string | null;
 }
+
+// ---- 旧版数据迁移预览（工单 #5） ----
+
+export interface MigrationBackupInfo {
+  path: string;
+  manifest: string;
+  reused: boolean;
+}
+
+export interface PreviewSource {
+  sourceUrl: string;
+  relativePath?: string | null;
+}
+
+export interface PreviewSkill {
+  legacyDir: string;
+  legacyPath: string;
+  skill: string;
+  variant: string;
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  mergedWith: string[];
+  source?: PreviewSource | null;
+}
+
+export interface PreviewCategory {
+  legacySkill: string;
+  legacyTag: string;
+  category: string;
+  locked: boolean;
+}
+
+export interface PreviewHarnessTags {
+  harness: string;
+  tags: string[];
+  localOnly: boolean;
+  linkedCategories: string[];
+}
+
+export interface PreviewUnrecognized {
+  item: string;
+  path: string;
+  reason: string;
+}
+
+export interface MigrationPreview {
+  backup: MigrationBackupInfo;
+  skills: PreviewSkill[];
+  categories: PreviewCategory[];
+  harnessTags: PreviewHarnessTags[];
+  unrecognized: PreviewUnrecognized[];
+}
+
+export type MigrationStartup =
+  | { status: "notNeeded" }
+  | { status: "ready"; preview: MigrationPreview };

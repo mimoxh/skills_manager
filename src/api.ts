@@ -30,6 +30,7 @@ import type {
   SkillUpdateResult,
   AppUpdateInfo,
   AppUpdateInstallResult,
+  MigrationStartup,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -40,6 +41,9 @@ function command<T>(name: string, args: Record<string, unknown>, fallback: () =>
 }
 
 export const api = {
+  getMigrationPreview() {
+    return command<MigrationStartup>("get_migration_preview", {}, () => ({ status: "notNeeded" }));
+  },
   getInitialData() {
     return command<InitialData>("get_initial_data", {}, () => ({
       skills: [],

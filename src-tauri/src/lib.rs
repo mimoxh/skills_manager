@@ -30,6 +30,25 @@ pub mod sync;
 pub mod util;
 
 // Library tests do not need the desktop bundle or its platform icons.
+/// 主窗口创建：两种模式共用；隔离运行时把 WebView 数据目录放进隔离根目录。
+#[cfg(not(test))]
+fn create_main_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .cloned()
+        .ok_or("缺少主窗口配置")?;
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+    if let Some(dir) = isolation::webview_data_dir() {
+        builder = builder.data_directory(dir);
+    }
+    builder.build()?;
+    Ok(())
+}
+
 #[cfg(not(test))]
 pub fn run() {
     use commands::*;
@@ -42,6 +61,32 @@ pub fn run() {
         }
     }
     app_update::cleanup_previous_update();
+    let context = tauri::generate_context!();
+
+    // 有未迁移的旧版数据时进入迁移预览模式：不构造 AppService，不写状态/中枢/Harness，不启动同步。
+    let locations = match legacy_migration::LegacyLocations::from_env() {
+        Ok(locations) => locations,
+        Err(error) => {
+            eprintln!("[skills_manager] 无法定位旧版数据: {error}");
+            std::process::exit(1);
+        }
+    };
+    if legacy_migration::needs_preview(&locations) {
+        tauri::Builder::default()
+            .plugin(tauri_plugin_dialog::init())
+            .manage(MigrationStartupMode::Migration(std::sync::Arc::new(
+                migration_mode::MigrationModeState {
+                    locations,
+                    lock: std::sync::Mutex::new(()),
+                },
+            )))
+            .setup(|app| create_main_window(app))
+            .invoke_handler(tauri::generate_handler![get_migration_preview])
+            .run(context)
+            .expect("error while running Skills Manager migration preview");
+        return;
+    }
+
     // 优雅降级：state.json 损坏等初始化失败时不 panic，打印明确提示后退出，
     // 避免桌面窗口完全不弹出且无任何说明。
     let service = match AppService::new() {
@@ -57,23 +102,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(service)
+        .manage(MigrationStartupMode::Normal)
         // 主窗口在 setup 中按配置创建，隔离运行时可把 WebView 数据目录放进隔离根目录。
-        .setup(|app| {
-            let config = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|window| window.label == "main")
-                .cloned()
-                .ok_or("缺少主窗口配置")?;
-            let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
-            if let Some(dir) = isolation::webview_data_dir() {
-                builder = builder.data_directory(dir);
-            }
-            builder.build()?;
-            Ok(())
-        })
+        .setup(|app| create_main_window(app))
         .invoke_handler(tauri::generate_handler![
             get_initial_data,
             import_skill_upload,
@@ -128,8 +159,9 @@ pub fn run() {
             get_app_version,
             check_app_update,
             install_app_update,
-            restart_app
+            restart_app,
+            get_migration_preview
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Skills Manager");
 }
