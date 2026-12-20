@@ -241,6 +241,84 @@ fn print_distribution_human(preview: &serde_json::Value) {
     }
 }
 
+fn parse_keep_args(args: &[String]) -> AppResult<(String, String, bool)> {
+    let mut skill: Option<String> = None;
+    let mut target: Option<String> = None;
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => json = true,
+            "--target" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --target 的值".into()));
+                };
+                target = Some(value.clone());
+            }
+            other if other.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{other}")))
+            }
+            other => {
+                if skill.is_some() {
+                    return Err(AppError::Message(format!("多余的位置参数：{other}")));
+                }
+                skill = Some(other.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(skill) = skill else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-install-keep <Skill> --target <目标> [--json]".into(),
+        ));
+    };
+    let Some(target) = target else {
+        return Err(AppError::Message("缺少 --target".into()));
+    };
+    Ok((skill, target, json))
+}
+
+fn print_keep_human(entry: &serde_json::Value, skill: &str, kept: bool) {
+    println!(
+        "{} {}@{}：keptInstalls = [{}]",
+        if kept { "已保留" } else { "已取消保留" },
+        skill,
+        entry["target"].as_str().unwrap_or_default(),
+        entry["keptInstalls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+}
+
+fn run_keep(args: &[String], keep: bool) -> AppResult<()> {
+    attach_console_if_needed(Some(if keep {
+        "library-install-keep"
+    } else {
+        "library-install-unkeep"
+    }));
+    let (skill, target, json) = parse_keep_args(args)?;
+    let locations = LegacyLocations::from_env()?;
+    let entry = if keep {
+        crate::harness_category_links::keep_install(&locations, &skill, &target)?
+    } else {
+        crate::harness_category_links::unkeep_install(&locations, &skill, &target)?
+    };
+    print_json_or(&entry, json, |entry| print_keep_human(entry, &skill, keep))
+}
+
+pub fn library_install_keep(args: &[String]) -> AppResult<()> {
+    run_keep(args, true)
+}
+
+pub fn library_install_unkeep(args: &[String]) -> AppResult<()> {
+    run_keep(args, false)
+}
+
 pub fn library_link_distribute(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-link-distribute"));
     let json = args.iter().any(|arg| arg == "--json");

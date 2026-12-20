@@ -221,6 +221,65 @@ pub fn unlink_categories(
     Ok(link_entry(&store, &target).expect("刚写入的关联条目"))
 }
 
+/// 手动保留某个已安装 Skill；只写 data/harness-tags.json 的 keptInstalls。
+pub fn keep_install(
+    loc: &LegacyLocations,
+    skill: &str,
+    target: &str,
+) -> AppResult<serde_json::Value> {
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    let target = canonical_target(loc, target)?;
+    let records = install_records(loc)?;
+    let Some(record) = records.iter().find(|record| {
+        normalize(&record.skill) == normalize(skill) && record.target == target
+    }) else {
+        return Err(AppError::Message(format!(
+            "{skill} 未安装到 {target}，无法手动保留"
+        )));
+    };
+    let skill_name = record.skill.clone();
+    let mut store = read_store(loc)?;
+    {
+        let entry = ensure_entry(&mut store, &target);
+        let mut kept = string_list(entry, "keptInstalls");
+        if !kept
+            .iter()
+            .any(|name| normalize(name) == normalize(&skill_name))
+        {
+            kept.push(skill_name);
+            set_string_list(entry, "keptInstalls", sorted_unique(kept));
+        }
+    }
+    write_store(loc, &store)?;
+    Ok(link_entry(&store, &target).expect("刚写入的关联条目"))
+}
+
+/// 取消手动保留；未保留视为无操作，只写 data/harness-tags.json。
+pub fn unkeep_install(
+    loc: &LegacyLocations,
+    skill: &str,
+    target: &str,
+) -> AppResult<serde_json::Value> {
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    let target = canonical_target(loc, target)?;
+    let mut store = read_store(loc)?;
+    {
+        let entry = ensure_entry(&mut store, &target);
+        let wanted = normalize(skill);
+        let kept: Vec<String> = string_list(entry, "keptInstalls")
+            .into_iter()
+            .filter(|name| normalize(name) != wanted)
+            .collect();
+        set_string_list(entry, "keptInstalls", sorted_unique(kept));
+    }
+    write_store(loc, &store)?;
+    Ok(link_entry(&store, &target).expect("刚写入的关联条目"))
+}
+
 fn target_name(loc: &LegacyLocations, target: &str) -> String {
     local_harnesses(loc)
         .into_iter()
@@ -291,6 +350,7 @@ struct TargetLink {
     target: String,
     categories: Vec<String>,
     linked_installs: Vec<String>,
+    kept_installs: Vec<String>,
 }
 
 fn target_links(loc: &LegacyLocations, targets: &[String]) -> AppResult<Vec<TargetLink>> {
@@ -318,8 +378,12 @@ fn target_links(loc: &LegacyLocations, targets: &[String]) -> AppResult<Vec<Targ
             target: target.to_string(),
             categories: sorted_unique(string_list(entry, "linkedCategories")),
             linked_installs: sorted_unique(string_list(entry, "linkedInstalls")),
+            kept_installs: sorted_unique(string_list(entry, "keptInstalls")),
         };
-        if !linked.categories.is_empty() || !linked.linked_installs.is_empty() {
+        if !linked.categories.is_empty()
+            || !linked.linked_installs.is_empty()
+            || !linked.kept_installs.is_empty()
+        {
             out.push(linked);
         }
     }
@@ -336,6 +400,43 @@ struct LinkPreviewFingerprint<'a> {
     items: &'a [serde_json::Value],
     conflicts: &'a [serde_json::Value],
     per_skill_preview_ids: &'a BTreeMap<String, String>,
+}
+
+/// 手动保留且不匹配任何关联分类的项直接由安装记录构造，不经过 per-skill 分发预览。
+fn kept_item_value(
+    loc: &LegacyLocations,
+    record: crate::library_install::InstallRecord,
+) -> serde_json::Value {
+    let harness = local_harnesses(loc)
+        .into_iter()
+        .find(|harness| harness.agent_id == record.agent_id);
+    let observed = if fs::symlink_metadata(&record.path).is_ok() {
+        "present"
+    } else {
+        "absent"
+    };
+    serde_json::json!({
+        "id": format!("{}@{}", record.skill, record.target),
+        "action": "keep",
+        "cause": "已手动保留，不受关联变化影响",
+        "target": record.target,
+        "targetName": record.target_name,
+        "agentId": record.agent_id,
+        "skillsPath": harness.map(|harness| harness.skills_path),
+        "path": record.path,
+        "status": "kept",
+        "variant": record.variant,
+        "selection": record.selection,
+        "mode": record.mode,
+        "version": record.version,
+        "revision": record.revision,
+        "observed": observed,
+        "selectable": false,
+        "defaultSelected": false,
+        "skill": record.skill,
+        "linkedBy": [],
+        "kept": true,
+    })
 }
 
 fn merge_groups(
@@ -394,6 +495,7 @@ pub fn preview_link_distribution(
     for skill in &index.skills {
         let mut targets = Vec::new();
         let mut removes = Vec::new();
+        let mut kept_records = Vec::new();
         let mut linked_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for link in &links {
             let mut matched = Vec::new();
@@ -412,17 +514,30 @@ pub fn preview_link_distribution(
                 targets.push(link.target.clone());
                 linked_by.insert(link.target.clone(), matched);
             } else {
+                let install_record = installs.iter().find(|record| {
+                    record.skill == skill.name && record.target == link.target
+                });
+                let is_kept = link
+                    .kept_installs
+                    .iter()
+                    .any(|name| normalize(name) == normalize(&skill.name));
+                if is_kept {
+                    if let Some(record) = install_record {
+                        kept_records.push(record.clone());
+                    }
+                    continue;
+                }
                 let was_link_installed = link
                     .linked_installs
                     .iter()
                     .any(|name| normalize(name) == normalize(&skill.name));
-                let has_install_record = installs.iter().any(|record| {
-                    record.skill == skill.name && record.target == link.target
-                });
-                if was_link_installed && has_install_record {
+                if was_link_installed && install_record.is_some() {
                     removes.push(link.target.clone());
                 }
             }
+        }
+        for record in kept_records {
+            items.push(kept_item_value(loc, record));
         }
         if targets.is_empty() && removes.is_empty() {
             continue;
@@ -667,10 +782,14 @@ pub fn confirm_link_distribution(
             let Some(target) = item["target"].as_str() else {
                 continue;
             };
-            if item["action"].as_str() == Some("remove") {
-                removes.insert(target.to_string());
-            } else {
-                targets.insert(target.to_string());
+            match item["action"].as_str() {
+                Some("remove") => {
+                    removes.insert(target.to_string());
+                }
+                Some("keep") => {}
+                _ => {
+                    targets.insert(target.to_string());
+                }
             }
         }
         if targets.is_empty() && removes.is_empty() {
@@ -743,7 +862,11 @@ pub fn confirm_link_distribution(
         } else {
             let mut skipped = original.clone();
             skipped["result"] = serde_json::json!("skipped");
-            skipped["reason"] = serde_json::json!("未执行，请重新预览");
+            skipped["reason"] = if original["action"].as_str() == Some("keep") {
+                serde_json::json!("已手动保留，无需执行")
+            } else {
+                serde_json::json!("未执行，请重新预览")
+            };
             merged.push(skipped);
         }
     }
