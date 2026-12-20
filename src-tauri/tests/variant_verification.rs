@@ -1067,3 +1067,94 @@ fn verification_results_visible_in_cli_and_mcp_details() {
         "人类详情应含验证行：\n{human}"
     );
 }
+
+fn verify_revision_with_env(iso: &Path, revision: &str, target: &str, env: &[(&str, &str)]) -> Value {
+    let output = run_with_env(
+        &["library-verify", revision, "--target", target, "--json"],
+        iso,
+        env,
+    );
+    json_stdout(&output, "library-verify")
+}
+
+#[test]
+fn missing_harness_or_unavailable_isolation_records_unverified() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let empty_path = fix.iso.join("empty-path");
+    fs::create_dir_all(&empty_path).unwrap();
+    let empty_path_text = empty_path.to_string_lossy().to_string();
+    let empty_env = [("PATH", empty_path_text.as_str())];
+
+    let lonely_dir = fix.iso.join("inbox/lonely-skill");
+    write_skill(
+        &lonely_dir,
+        "---\nname: lonely-skill\ndescription: Lonely.\n---\n\nL\n",
+        &[],
+    );
+    let add = add_skill(&fix.iso, &lonely_dir, None);
+    let revision = add["revision"].as_str().expect("R").to_string();
+
+    let codex_missing = verify_revision_with_env(&fix.iso, &revision, "codex", &empty_env);
+    assert_eq!(codex_missing["status"], "unverified");
+    assert_eq!(codex_missing["load"]["status"], "unverified");
+    assert_eq!(
+        codex_missing["load"]["reason"],
+        json!("未找到 Codex 可执行文件（codex），记为未验证")
+    );
+    let claude_missing = verify_revision_with_env(&fix.iso, &revision, "claudeCode", &empty_env);
+    assert_eq!(claude_missing["status"], "unverified");
+    assert_eq!(claude_missing["load"]["status"], "unverified");
+    assert_eq!(
+        claude_missing["load"]["reason"],
+        json!("未找到 Claude Code 可执行文件（claude），记为未验证")
+    );
+    let entries = verification_entries(&fix.iso, "lonely-skill", &revision);
+    assert!(entries.iter().any(|entry| entry["target"] == "codex" && entry["status"] == "unverified"));
+    assert!(entries
+        .iter()
+        .any(|entry| entry["target"] == "claudeCode" && entry["status"] == "unverified"));
+
+    let blocked_dir = fix.iso.join("inbox/blocked-skill");
+    write_skill(
+        &blocked_dir,
+        "---\nname: blocked-skill\ndescription: Blocked.\n---\n\nB\n",
+        &[],
+    );
+    let add = add_skill(&fix.iso, &blocked_dir, None);
+    let blocked_revision = add["revision"].as_str().expect("RC").to_string();
+    let verification_path = fix.iso.join("data/verification");
+    if verification_path.is_dir() {
+        fs::remove_dir_all(&verification_path).unwrap();
+    } else if verification_path.exists() {
+        fs::remove_file(&verification_path).unwrap();
+    }
+    fs::write(&verification_path, "blocking file\n").unwrap();
+    let blocked = verify_revision(&fix.iso, &blocked_revision, "codex");
+    assert_eq!(blocked["status"], "unverified");
+    assert_eq!(blocked["load"]["status"], "unverified");
+    assert!(
+        blocked["load"]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("隔离环境不可用：")),
+        "隔离不可用原因：{}",
+        blocked["load"]["reason"]
+    );
+    fs::remove_file(&verification_path).unwrap();
+
+    if on_path("codex") {
+        let passed = verify_revision(&fix.iso, &revision, "codex");
+        assert_eq!(passed["status"], "passed");
+        let missing_again = verify_revision_with_env(&fix.iso, &revision, "codex", &empty_env);
+        assert_eq!(missing_again["status"], "unverified");
+        assert_eq!(missing_again["recorded"], false);
+        let entries = verification_entries(&fix.iso, "lonely-skill", &revision);
+        let codex_entry = entries
+            .iter()
+            .find(|entry| entry["target"] == "codex")
+            .expect("codex entry");
+        assert_eq!(codex_entry["status"], "passed");
+    } else {
+        eprintln!("T8 未验证：本机没有 codex，跳过确定结果不被未验证覆盖检查");
+    }
+}
