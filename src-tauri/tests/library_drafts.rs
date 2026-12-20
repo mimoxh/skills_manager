@@ -685,6 +685,54 @@ fn external_folder_imports_as_draft_and_promotes_after_verification() {
     );
 }
 
+fn verify_manual_passed(iso: &Path, draft_id: &str, target: &str) -> Value {
+    let args = vec![
+        "draft-verify".to_string(),
+        draft_id.to_string(),
+        "--target".to_string(),
+        target.to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let output = run_owned(&args, iso);
+    let verified = json_stdout(&output, "draft-verify manual passed");
+    assert_eq!(verified["status"], json!("passed"));
+    verified
+}
+
+fn promote_variant_args(draft_id: &str, variant: &str, targets: &[&str]) -> Vec<String> {
+    let mut args = vec![
+        "draft-promote".to_string(),
+        draft_id.to_string(),
+        "--variant".to_string(),
+        variant.to_string(),
+    ];
+    for target in targets {
+        args.push("--target".to_string());
+        args.push((*target).to_string());
+    }
+    args.push("--json".to_string());
+    args
+}
+
+fn assert_zero_write_promote_refusal(
+    iso: &Path,
+    args: &[String],
+    needle: &str,
+    library_before: &BTreeMap<String, SnapEntry>,
+) {
+    let output = run_owned(args, iso);
+    assert_eq!(output.status.code(), Some(1), "draft-promote 应退出 1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(needle), "stderr 应包含 {needle}：{stderr}");
+    assert_eq!(
+        full_snapshot(&iso.join("data/library"), &[]),
+        *library_before,
+        "拒绝入库时资源库不得变化"
+    );
+}
+
 #[test]
 fn promotion_requires_at_least_one_passed_target_and_explains_why() {
     let fix = copy_fixture();
@@ -904,6 +952,172 @@ fn promotion_requires_at_least_one_passed_target_and_explains_why() {
     let promoted = json_stdout(&promote_output, "draft-promote fixed draft");
     assert_eq!(promoted["status"], "added");
     assert_eq!(promoted["skill"], "broken-skill");
+}
+
+#[test]
+fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
+    let fix = copy_fixture();
+    migrate(&fix.iso);
+    let pdf_revision = general_revision(&fix.iso, "pdf-tools");
+
+    let skills_path = fix.iso.join("home/mytool/skills");
+    let skills_path_text = skills_path.to_string_lossy().to_string();
+    let add_agent_output = run(
+        &[
+            "add-agent",
+            "custom",
+            "--name",
+            "MyTool",
+            "--path",
+            &skills_path_text,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let add_agent = json_stdout(&add_agent_output, "add-agent custom");
+    let custom_id = add_agent["id"].as_str().expect("custom id").to_string();
+
+    let draft_a = create_draft(&fix.iso, &pdf_revision);
+    let a_id = draft_a["id"].as_str().unwrap().to_string();
+    let a_path = PathBuf::from(draft_a["path"].as_str().unwrap());
+    let mut a_skill = fs::read_to_string(a_path.join("SKILL.md")).unwrap();
+    a_skill.push_str("\nA 专用变体内容。\n");
+    fs::write(a_path.join("SKILL.md"), a_skill).unwrap();
+    verify_manual_passed(&fix.iso, &a_id, "cursor");
+    verify_manual_passed(&fix.iso, &a_id, &custom_id);
+
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    assert_zero_write_promote_refusal(
+        &fix.iso,
+        &promote_variant_args(&a_id, "general", &["codex"]),
+        "通用变体",
+        &library_before,
+    );
+    assert_zero_write_promote_refusal(
+        &fix.iso,
+        &promote_variant_args(&a_id, "brand-new", &[]),
+        "至少",
+        &library_before,
+    );
+    assert_zero_write_promote_refusal(
+        &fix.iso,
+        &promote_variant_args(&a_id, "claude-only", &["claudeCode"]),
+        "均未通过",
+        &library_before,
+    );
+    assert_zero_write_promote_refusal(
+        &fix.iso,
+        &promote_variant_args(&a_id, "x", &["nosuch"]),
+        "未知的验证目标",
+        &library_before,
+    );
+
+    let promote_a = run_owned(
+        &promote_variant_args(&a_id, "desk", &["trae", "cursor", &custom_id, "cursor"]),
+        &fix.iso,
+    );
+    let promoted_a = json_stdout(&promote_a, "draft-promote A desk");
+    assert_eq!(promoted_a["status"], json!("added"));
+    let expected_targets = json!(["cursor", format!("custom:{custom_id}"), "trae"]);
+    assert_eq!(promoted_a["targets"], expected_targets);
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "library-show desk after A");
+    let desk = show["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|variant| variant["name"] == "desk")
+        .expect("desk variant");
+    assert_eq!(desk["targets"], expected_targets);
+
+    let draft_b = create_draft(&fix.iso, &pdf_revision);
+    let b_id = draft_b["id"].as_str().unwrap().to_string();
+    let b_path = PathBuf::from(draft_b["path"].as_str().unwrap());
+    let mut b_skill = fs::read_to_string(b_path.join("SKILL.md")).unwrap();
+    b_skill.push_str("\nB 专用变体内容。\n");
+    fs::write(b_path.join("SKILL.md"), b_skill).unwrap();
+    verify_manual_passed(&fix.iso, &b_id, "cursor");
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    assert_zero_write_promote_refusal(
+        &fix.iso,
+        &promote_variant_args(&b_id, "desk", &["cursor"]),
+        "--target 必须完全相同",
+        &library_before,
+    );
+    let canonical_custom = format!("custom:{custom_id}");
+    let promote_b = run_owned(
+        &promote_variant_args(&b_id, "desk", &[&canonical_custom, "trae", "cursor"]),
+        &fix.iso,
+    );
+    let promoted_b = json_stdout(&promote_b, "draft-promote B desk");
+    assert_eq!(promoted_b["status"], json!("added"));
+    assert_eq!(promoted_b["targets"], expected_targets);
+
+    let draft_c = create_draft(&fix.iso, &pdf_revision);
+    let c_id = draft_c["id"].as_str().unwrap().to_string();
+    let c_path = PathBuf::from(draft_c["path"].as_str().unwrap());
+    let mut c_skill = fs::read_to_string(c_path.join("SKILL.md")).unwrap();
+    c_skill.push_str("\nC 专用变体内容。\n");
+    fs::write(c_path.join("SKILL.md"), c_skill).unwrap();
+    verify_manual_passed(&fix.iso, &c_id, "trae");
+    let promote_c = run_owned(&promote_variant_args(&c_id, "desk", &[]), &fix.iso);
+    let promoted_c = json_stdout(&promote_c, "draft-promote C desk");
+    assert_eq!(promoted_c["status"], json!("added"));
+    assert_eq!(promoted_c["targets"], expected_targets);
+
+    // --target 不带 --variant 时作用于来源修订的默认专用变体。
+    let desk_revision = promoted_a["revision"].as_str().unwrap().to_string();
+    let draft_e = create_draft(&fix.iso, &desk_revision);
+    let e_id = draft_e["id"].as_str().unwrap().to_string();
+    let e_path = PathBuf::from(draft_e["path"].as_str().unwrap());
+    let mut e_skill = fs::read_to_string(e_path.join("SKILL.md")).unwrap();
+    e_skill.push_str("\nE 默认变体目标内容。\n");
+    fs::write(e_path.join("SKILL.md"), e_skill).unwrap();
+    verify_manual_passed(&fix.iso, &e_id, "cursor");
+    let promote_e_args = vec![
+        "draft-promote".to_string(),
+        e_id.clone(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--target".to_string(),
+        canonical_custom.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--json".to_string(),
+    ];
+    let promote_e = run_owned(&promote_e_args, &fix.iso);
+    let promoted_e = json_stdout(&promote_e, "draft-promote E default desk");
+    assert_eq!(promoted_e["status"], json!("added"));
+    assert_eq!(promoted_e["variant"], json!("desk"));
+    assert_eq!(promoted_e["targets"], expected_targets);
+    let draft_d = create_draft(&fix.iso, &pdf_revision);
+    let d_id = draft_d["id"].as_str().unwrap().to_string();
+    let d_path = PathBuf::from(draft_d["path"].as_str().unwrap());
+    let mut d_skill = fs::read_to_string(d_path.join("SKILL.md")).unwrap();
+    d_skill.push_str("\nD 通用变体内容。\n");
+    fs::write(d_path.join("SKILL.md"), d_skill).unwrap();
+    verify_manual_passed(&fix.iso, &d_id, "cursor");
+    let promote_d = run_owned(&promote_variant_args(&d_id, "general", &[]), &fix.iso);
+    let promoted_d = json_stdout(&promote_d, "draft-promote D general");
+    assert_eq!(promoted_d["status"], json!("added"));
+    assert_eq!(promoted_d["targets"], json!([]));
+
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "library-show final");
+    let desk = show["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|variant| variant["name"] == "desk")
+        .expect("desk variant");
+    assert_eq!(desk["targets"], expected_targets);
+    let general = show["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|variant| variant["name"] == "general")
+        .expect("general variant");
+    assert_eq!(general["targets"], json!([]));
 }
 
 #[test]
