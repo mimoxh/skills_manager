@@ -150,18 +150,18 @@ pub fn read_symlink_target(path: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn create_dir_symlink(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn create_dir_symlink(source: &Path, target: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_dir(source, target)
 }
 
 #[cfg(not(windows))]
-fn create_dir_symlink(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn create_dir_symlink(source: &Path, target: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(source, target)
 }
 
 /// Windows Junction：本地目录无需管理员/开发者模式。
 #[cfg(windows)]
-fn create_dir_junction(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn create_dir_junction(source: &Path, target: &Path) -> std::io::Result<()> {
     let status = Command::new("cmd")
         .arg("/C")
         .arg("mklink")
@@ -178,7 +178,7 @@ fn create_dir_junction(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn create_dir_junction(_source: &Path, _target: &Path) -> std::io::Result<()> {
+pub(crate) fn create_dir_junction(_source: &Path, _target: &Path) -> std::io::Result<()> {
     Err(std::io::Error::other("junction unsupported"))
 }
 

@@ -47,6 +47,7 @@ import type {
   CompareOutcome,
   HarnessScan,
   ImportDecision,
+  DistributionPreview,
   ImportOutcome,
   ImportScan,
   LibraryHistory,
@@ -67,7 +68,6 @@ import type {
   LibrarySyncReport,
   LibrarySyncStatusView,
   InstallListing,
-  InstallPlan,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -178,15 +178,27 @@ export const api = {
       installs: [],
     }));
   },
-  planLibraryInstall(skill: string, targets: string[], choices: Record<string, string>) {
-    return command<InstallPlan>("plan_library_install", { skill, targets, choices }, () => {
-      throw new Error("Library install planning is available in the desktop app");
+  previewDistribution(skill: string, targets: string[], removes: string[], choices: Record<string, string>) {
+    return command<DistributionPreview>("preview_distribution", { skill, targets, removes, choices }, () => {
+      throw new Error("Distribution preview is available in the desktop app");
     });
   },
-  installLibrarySkill(skill: string, targets: string[], choices: Record<string, string>) {
-    return command<InstallPlan>("install_library_skill", { skill, targets, choices }, () => {
-      throw new Error("Library skill installation is available in the desktop app");
-    });
+  confirmDistribution(
+    skill: string,
+    targets: string[],
+    removes: string[],
+    choices: Record<string, string>,
+    previewId: string,
+    select: string[],
+    deselect: string[],
+  ) {
+    return command<DistributionPreview>(
+      "confirm_distribution",
+      { skill, targets, removes, choices, previewId, select, deselect },
+      () => {
+        throw new Error("Distribution confirmation is available in the desktop app");
+      },
+    );
   },
   readLibraryRevisionFile(revision: string, path: string) {
     return command<RevisionFileText>("read_library_revision_file", { revision, path }, () => {

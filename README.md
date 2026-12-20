@@ -205,12 +205,21 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 ### 变体匹配与本机安装
 
-- `library-install <Skill> --target <目标>...` 不带 `--yes` 时只输出安装计划，不写 Harness 或安装记录；确认时加 `--yes`（可加 `--json`）。
-- 匹配规则：优先使用该 Harness 的专用变体；否则使用通用变体（`general` 或没有目标的变体，例如导入 `--decide …=variant`、迁移选「新变体」、或新版同步从其他设备拉下的变体）。同一 Harness 有多个专用变体，或有多个通用变体时，必须用 `--variant <目标>=<变体>` 明确选择；没有匹配的专用或通用变体时该目标跳过并说明原因。试用其他变体也可用 `--variant` 指定，但必须先对该目标验证通过。安装后若出现更合适的专用变体，只在本机记录和再次计划中提示，现有安装不改动。
-- 新安装默认跟随推荐版本（`follow`）；只有推荐修订指纹完整且已通过该目标验证，才允许安装。
-- 安装以复制方式写入 `<Harness 技能目录>/<Skill 名称>`；修订里指向技能目录内部的符号链接仍按原目标复制为链接，不跟随、不复制目标内容；含指向技能目录之外的链接的修订不安装，该目标在计划里为 blocked，原因中列出这些链接，JSON 中以 outsideLinks（path、target）列出，同一次安装的其他目标照常；复制后指纹与修订一致才安装；不支持符号链接的平台上安装失败并说明原因。目标目录已存在（包括接管待确认的副本）且不是本程序从资源库安装时绝不覆盖，会保留并跳过。
-- 安装记录保存在 `<数据目录>\library-installs.json`，包含目标、变体、版本、修订指纹、方式、路径与时间；该文件只属于本机，不同步，也不计入旧版备份与指纹。已登记的安装在 `harness-scan` 中算作已管理；安装目录被改动后不再算作已管理。
-- MCP 只读：`list_library_installs` 查询本机安装记录，`match_library_variants` 返回与计划模式相同的匹配结果；执行安装仍由 CLI 或桌面进行。
+- 匹配规则：优先使用该 Harness 的专用变体；否则使用通用变体（`general` 或没有目标的变体，例如导入 `--decide …=variant`、迁移选「新变体」、或新版同步从其他设备拉下的变体）。同一 Harness 有多个专用变体，或有多个通用变体时，必须用 `--variant <目标>=<变体>` 明确选择；没有匹配的专用或通用变体时该目标跳过并说明原因。试用其他变体也可用 `--variant` 指定，但必须先对该目标验证通过。安装后若出现更合适的专用变体，只在本机记录和再次预览中提示，现有安装不改动。
+- 新安装默认跟随推荐版本（`follow`）；只有推荐修订指纹完整且已通过该目标验证，才允许安装或更新。
+- 安装写入 `<Harness 技能目录>/<Skill 名称>`，分发方式与确认流程见下节「分发预览与确认」。修订里指向技能目录内部的符号链接保持原目标，不跟随、不复制目标内容；含指向技能目录之外的链接的修订不安装，该目标在预览里为 blocked，原因中列出这些链接，JSON 中以 outsideLinks（path、target）列出，同一次分发的其他目标照常。目标目录已存在（包括接管待确认的副本）且不是本程序从资源库安装时绝不覆盖，会保留并跳过。
+- 安装记录保存在 `<数据目录>\library-installs.json`，包含目标、变体、版本、修订、安装时校验指纹、方式、可选 `linkTarget`、路径与时间；该文件只属于本机，不同步，也不计入旧版备份与指纹。已登记的安装在 `harness-scan` 中算作已管理；安装目录被改动后不再算作已管理。
+
+### 分发预览与确认
+
+- `library-install <Skill> --target <目标>...` 现在永远先生成分发预览，不再接受 `--yes`；`library-distribute <Skill> [--target <目标>]... [--remove <目标>]...` 用同一结构同时覆盖新安装、跟随推荐更新和移除。预览不写 Harness 或安装记录。
+- JSON/桌面预览按 Harness 分组，每项包含动作（新安装/更新/移除/保持）、原因、状态与说明、来源/目标修订、由 `revision.json` 文件清单计算的 added/removed/modified 差异、计划分发方式、目标当前观测状态、可否选择和默认勾选状态。
+- 移除项即使可执行也默认不勾选，确认时必须用 `--select <Skill>@<目标>` 明确加入；`--deselect` 可取消默认勾选的安装或更新。
+- 多个 Harness 的可执行来源指向同一目标目录时会进入 `conflicts` 并全部默认不选；确认时每个目录必须恰好选择一个来源，否则以退出码 1 拒绝且零写入。
+- 修订内容中的符号链接若指向修订内容之外（绝对链接一律视为越界），对应安装或更新项会被阻断并列出越界链接；只指向修订内部的链接仍可正常分发。
+- 确认必须带预览中的 `--preview-id`；该编号绑定请求、资源库修订与目标目录观测状态。预览生成后目标或资源库变化会使编号失效，程序重新计算预览、拒绝执行并报告新的预览编号；伪造编号同样拒绝且零写入。
+- 分发优先创建符号链接，仅在 Windows 上尝试 Junction，最后回退复制；链接/联接和复制都先放入临时 staging 并校验修订指纹。记录中的 `method` 是实际使用的 `link`/`junction`/`copy`，`fingerprint` 是安装时校验过的内容指纹，`linkTarget` 保存创建链接/联接时的原始目标字符串。
+- MCP 只读：`list_library_installs` 查询本机安装记录，`preview_distribution` 返回与 CLI `library-distribute --json` 完全相同的预览，`match_library_variants` 保留为只读安装/更新预览入口；执行仍由 CLI 或桌面确认进行。
 
 ### 推荐版本与历史版本
 
@@ -314,7 +323,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `verify_library_revision`: 按必填参数 `revision` 与 `target` 验证资源库修订；结果与 CLI `library-verify <修订> --target <目标> --json` 一致。
 - `list_drafts`: 只读列出当前草稿；`drafts` 条目与 CLI `draft-list --json` 一致，不清理过期草稿也不写入提醒标记。
 - `list_library_installs`: 只读列出本机 Harness 与资源库安装记录；结果与 CLI `library-installs --json` 一致。
-- `match_library_variants`: 只读计算变体匹配安装计划；结果与不带 `--yes` 的 CLI `library-install ... --json` 一致，绝不执行安装。
+- `match_library_variants`: 只读计算变体匹配的安装/更新分发预览；结果与 CLI `library-install ... --json` 一致，绝不执行安装。
+- `preview_distribution`: 只读生成统一分发预览（安装、更新与 `--remove` 移除）；结果与 CLI `library-distribute --json` 一致，绝不写入。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
 - `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
@@ -420,10 +430,14 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-sync-decide <修订> --exclude
 .\SkillsManager.exe library-sync-decide <修订> --not-sensitive
 
-# 查看资源库 Skill 到本机 Harness 的安装计划（不带 --yes 不写入），确认执行并查看本机记录
-.\SkillsManager.exe library-install pdf-tools --target codex --target claudeCode
-.\SkillsManager.exe library-install pdf-tools --target codex --target claudeCode --yes --json
-.\SkillsManager.exe library-install pdf-tools --target cursor --variant cursor=cursor-b --yes
+# 预览资源库 Skill 到本机 Harness 的分发（不写 Harness），再用预览编号确认
+.\SkillsManager.exe library-install pdf-tools --target codex --target claudeCode --json
+.\SkillsManager.exe library-install pdf-tools --target codex --target claudeCode --preview-id <预览编号> --json
+.\SkillsManager.exe library-install pdf-tools --target cursor --variant cursor=cursor-b --preview-id <预览编号>
+
+# 统一预览安装/更新与移除；移除默认不勾选，需显式 select
+.\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --json
+.\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --preview-id <预览编号> --deselect pdf-tools@claudeCode --select pdf-tools@cursor --json
 .\SkillsManager.exe library-installs --json
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）

@@ -1207,12 +1207,6 @@ export interface InstallItem {
   outsideLinks?: { path: string; target: string }[];
 }
 
-export interface InstallPlan {
-  skill: string;
-  executed: boolean;
-  items: InstallItem[];
-}
-
 export interface InstallRecordView {
   skill: string;
   target: string;
@@ -1225,6 +1219,7 @@ export interface InstallRecordView {
   revision: string;
   fingerprint: string;
   method: string;
+  linkTarget?: string;
   path: string;
   installedAt: string;
   hints?: InstallHint[];
@@ -1241,4 +1236,53 @@ export interface InstallHarness {
 export interface InstallListing {
   harnesses: InstallHarness[];
   installs: InstallRecordView[];
+}
+
+export interface RevisionDiff {
+  added: string[];
+  removed: string[];
+  modified: string[];
+}
+
+export interface DistributionGroup {
+  target: string;
+  targetName: string;
+  agentId?: string;
+  skillsPath?: string;
+  items: string[];
+}
+
+export interface DistributionItem extends InstallItem {
+  id: string;
+  action: "install" | "update" | "remove" | "keep" | "register" | string;
+  cause: string;
+  fromRevision?: string;
+  diff?: RevisionDiff;
+  method?: string;
+  escapingLinks?: { path: string; target: string }[];
+  observed: string;
+  selectable: boolean;
+  defaultSelected: boolean;
+  result?: "succeeded" | "skipped" | "failed" | string;
+}
+
+export interface DistributionConflict {
+  path: string;
+  items: string[];
+}
+
+export interface DistributionSummary {
+  succeeded: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface DistributionPreview {
+  skill: string;
+  executed: boolean;
+  previewId: string;
+  groups: DistributionGroup[];
+  items: DistributionItem[];
+  conflicts: DistributionConflict[];
+  summary?: DistributionSummary;
 }

@@ -589,6 +589,35 @@ fn get_tool_definitions() -> Vec<Value> {
                 "required": ["name", "targets"]
             }
         }),
+        json!({
+            "name": "preview_distribution",
+            "description": "只读生成统一分发预览（安装、更新、移除），结果与 CLI library-distribute --json 相同；绝不执行或写入",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "资源库 Skill 名称"
+                    },
+                    "targets": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "安装/更新目标数组（可选）"
+                    },
+                    "removes": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "移除目标数组（可选）"
+                    },
+                    "choices": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" },
+                        "description": "目标到变体名的选择（可选）"
+                    }
+                },
+                "required": ["name"]
+            }
+        }),
     ]
 }
 
@@ -598,6 +627,22 @@ fn parse_targets(args: &Value, field: &str) -> Result<Option<Vec<String>>, JsonR
         .map(|value| Vec::<String>::deserialize(value))
         .transpose()
         .map_err(|_| invalid_params(&format!("参数 '{field}' 必须是字符串数组")))
+}
+
+fn parse_distribution_choices(args: &Value) -> Result<Vec<(String, String)>, JsonRpcError> {
+    let mut choices = Vec::new();
+    if let Some(value) = args.get("choices") {
+        let object = value
+            .as_object()
+            .ok_or_else(|| invalid_params("参数 'choices' 必须是对象"))?;
+        for (target, variant) in object {
+            let variant = variant
+                .as_str()
+                .ok_or_else(|| invalid_params("参数 'choices' 的值必须是变体名字符串"))?;
+            choices.push((target.clone(), variant.to_string()));
+        }
+    }
+    Ok(choices)
 }
 
 fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Value, JsonRpcError> {
@@ -1030,31 +1075,56 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .ok_or_else(|| invalid_params("缺失必填参数 'targets'"))?;
             let targets = Vec::<String>::deserialize(targets_value)
                 .map_err(|_| invalid_params("参数 'targets' 必须是字符串数组"))?;
-            let mut choices = Vec::new();
-            if let Some(value) = args.get("choices") {
-                let object = value
-                    .as_object()
-                    .ok_or_else(|| invalid_params("参数 'choices' 必须是对象"))?;
-                for (target, variant) in object {
-                    let variant = variant
-                        .as_str()
-                        .ok_or_else(|| invalid_params("参数 'choices' 的值必须是变体名字符串"))?;
-                    choices.push((target.clone(), variant.to_string()));
-                }
-            }
+            let choices = parse_distribution_choices(args)?;
             let locations =
                 crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
-            let plan = crate::library_install::plan_install(
+            let preview = crate::distribution::preview_distribution(
                 &locations,
-                &crate::library_install::InstallRequest {
+                &crate::distribution::DistributionRequest {
                     skill: name.to_string(),
                     targets,
+                    removes: Vec::new(),
                     choices,
+                    preview_id: None,
+                    select: Vec::new(),
+                    deselect: Vec::new(),
                 },
             )
             .map_err(to_jsonrpc_err)?;
             Ok(tool_success(
-                serde_json::to_string_pretty(&plan).unwrap_or_default(),
+                serde_json::to_string_pretty(&preview).unwrap_or_default(),
+            ))
+        }
+        "preview_distribution" => {
+            let name = args
+                .get("name")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'name'"))?;
+            let targets = parse_targets(args, "targets")?.unwrap_or_default();
+            let removes = parse_targets(args, "removes")?.unwrap_or_default();
+            if targets.is_empty() && removes.is_empty() {
+                return Ok(tool_error(
+                    "参数 'targets' 与 'removes' 不能都为空".to_string(),
+                ));
+            }
+            let choices = parse_distribution_choices(args)?;
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let preview = crate::distribution::preview_distribution(
+                &locations,
+                &crate::distribution::DistributionRequest {
+                    skill: name.to_string(),
+                    targets,
+                    removes,
+                    choices,
+                    preview_id: None,
+                    select: Vec::new(),
+                    deselect: Vec::new(),
+                },
+            )
+            .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&preview).unwrap_or_default(),
             ))
         }
         "verify_library_revision" => {
@@ -1177,6 +1247,18 @@ fn tool_success(text: String) -> Value {
             }
         ],
         "isError": false
+    })
+}
+
+fn tool_error(text: String) -> Value {
+    json!({
+        "content": [
+            {
+                "type": "text",
+                "text": text
+            }
+        ],
+        "isError": true
     })
 }
 

@@ -587,9 +587,7 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
         "计划不得改资源库"
     );
 
-    let mut execute_args = plan_args.clone();
-    execute_args.insert(execute_args.len() - 1, "--yes".to_string());
-    let execute_output = run_owned(&execute_args, &fix.iso);
+    let execute_output = run_install_confirmed(&plan_args, &fix.iso);
     let executed = json_stdout(&execute_output, "library-install execute");
     assert_eq!(executed["executed"], true);
     let items = executed["items"].as_array().expect("items");
@@ -645,8 +643,54 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
         assert_eq!(record["revision"], json!(expected_revision));
         assert_eq!(record["fingerprint"], json!(expected_revision));
         assert_eq!(record["mode"], "follow");
-        assert_eq!(record["method"], "copy");
+        let method = record["method"].as_str().expect("method");
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert_eq!(method, "link", "macOS/Linux 必须优先链接分发");
+        #[cfg(windows)]
+        assert!(
+            matches!(method, "link" | "junction" | "copy"),
+            "Windows 只允许 link/junction/copy：{method}"
+        );
         let path = PathBuf::from(record["path"].as_str().expect("path"));
+        let revision_content = fix
+            .iso
+            .join("data/library/revisions")
+            .join(revision_hex(expected_revision))
+            .join("content");
+        let path_metadata = fs::symlink_metadata(&path).expect("安装路径 metadata");
+        match method {
+            "link" => {
+                assert!(
+                    path_metadata.file_type().is_symlink(),
+                    "link 记录的安装路径应是符号链接"
+                );
+                assert_eq!(
+                    fs::canonicalize(&path).expect("canonical 安装路径"),
+                    fs::canonicalize(&revision_content).expect("canonical 修订内容"),
+                    "link 应指向该修订 content 目录"
+                );
+            }
+            "junction" => {
+                assert!(
+                    path_metadata.file_type().is_symlink(),
+                    "junction 记录在 Windows 上应表现为链接"
+                );
+                let link_target = fs::read_link(&path).expect("junction read_link");
+                assert_eq!(
+                    fs::canonicalize(path.parent().expect("安装路径父目录").join(link_target))
+                        .expect("canonical junction 目标"),
+                    fs::canonicalize(&revision_content).expect("canonical 修订内容"),
+                    "junction 应指向该修订 content 目录"
+                );
+            }
+            "copy" => {
+                assert!(
+                    !path_metadata.file_type().is_symlink() && path_metadata.is_dir(),
+                    "copy 记录的安装路径应是普通目录"
+                );
+            }
+            other => panic!("未知分发方式：{other}"),
+        }
         let expected_path = if target == "codex" {
             fix.iso.join("home/.codex/skills/pdf-tools")
         } else {
@@ -887,17 +931,32 @@ fn revision_content_snapshot(iso: &Path, revision: &str) -> BTreeMap<String, Sna
     )
 }
 
-fn install_args(skill: &str, targets: &[&str], yes: bool) -> Vec<String> {
+fn install_args(skill: &str, targets: &[&str], _yes: bool) -> Vec<String> {
     let mut args = vec!["library-install".to_string(), skill.to_string()];
     for target in targets {
         args.push("--target".to_string());
         args.push((*target).to_string());
     }
-    if yes {
-        args.push("--yes".to_string());
-    }
     args.push("--json".to_string());
     args
+}
+
+/// 执行意图统一走预览加编号确认：先取 previewId，再用同一组参数确认。
+fn run_install_confirmed(args: &[String], iso: &Path) -> Output {
+    let preview_output = run_owned(args, iso);
+    let preview = json_stdout(&preview_output, "library-install preview");
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("library-install 预览应含 previewId")
+        .to_string();
+    let mut confirmed = args.to_vec();
+    let json_position = confirmed
+        .iter()
+        .position(|arg| arg == "--json")
+        .expect("安装参数应含 --json");
+    confirmed.insert(json_position, "--preview-id".to_string());
+    confirmed.insert(json_position + 1, preview_id);
+    run_owned(&confirmed, iso)
 }
 
 #[test]
@@ -911,7 +970,7 @@ fn multiple_dedicated_variants_for_one_harness_require_a_choice() {
         promote_edited_draft(&fix.iso, &general, "cursor-b", "cursor", "CURSOR-B");
 
     let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
-    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
     let plan = json_stdout(&output, "library-install needsChoice");
     let items = plan["items"].as_array().expect("items");
     assert_eq!(items.len(), 1);
@@ -940,7 +999,7 @@ fn multiple_dedicated_variants_for_one_harness_require_a_choice() {
     let mut args = install_args("pdf-tools", &["cursor"], true);
     args.insert(args.len() - 1, "--variant".to_string());
     args.insert(args.len() - 1, "cursor=cursor-b".to_string());
-    let output = run_owned(&args, &fix.iso);
+    let output = run_install_confirmed(&args, &fix.iso);
     let installed = json_stdout(&output, "library-install chosen cursor-b");
     let item = &installed["items"][0];
     assert_eq!(item["status"], "installed");
@@ -1000,7 +1059,7 @@ fn harness_without_matching_variant_is_skipped_with_reason() {
     let skill = promoted["skill"].as_str().expect("skill").to_string();
     assert_eq!(skill, "ext-tool");
 
-    let output = run_owned(&install_args(&skill, &["cursor", "trae"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args(&skill, &["cursor", "trae"], true), &fix.iso);
     let result = json_stdout(&output, "library-install noMatch plus install");
     let items = result["items"].as_array().expect("items");
     assert_eq!(items.len(), 2);
@@ -1085,7 +1144,7 @@ fn trial_variant_for_unmatched_harness_requires_verification_first() {
     args.insert(args.len() - 1, "--variant".to_string());
     args.insert(args.len() - 1, "cursor=trae-only".to_string());
     let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
-    let output = run_owned(&args, &fix.iso);
+    let output = run_install_confirmed(&args, &fix.iso);
     let blocked = json_stdout(&output, "library-install trial blocked");
     let item = &blocked["items"][0];
     assert_eq!(item["status"], "blocked");
@@ -1128,7 +1187,7 @@ fn trial_variant_for_unmatched_harness_requires_verification_first() {
     let verified = json_stdout(&verify_output, "library-verify cursor manual passed");
     assert_eq!(verified["status"], "passed");
 
-    let output = run_owned(&args, &fix.iso);
+    let output = run_install_confirmed(&args, &fix.iso);
     let installed = json_stdout(&output, "library-install trial installed");
     let item = &installed["items"][0];
     assert_eq!(item["status"], "installed");
@@ -1170,7 +1229,7 @@ fn better_dedicated_variant_after_install_only_hints() {
         "passed"
     );
 
-    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
     let installed = json_stdout(&output, "library-install initial general");
     assert_eq!(installed["items"][0]["status"], "installed");
     assert_eq!(installed["items"][0]["variant"], "general");
@@ -1198,7 +1257,7 @@ fn better_dedicated_variant_after_install_only_hints() {
         "hint message 不符合：{message}"
     );
 
-    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
     let again = json_stdout(&output, "library-install alreadyInstalled");
     let item = &again["items"][0];
     assert_eq!(item["status"], "alreadyInstalled");
@@ -1243,7 +1302,6 @@ fn variant_choice_for_target_not_requested_is_rejected() {
         "trae".to_string(),
         "--variant".to_string(),
         "cursor=general".to_string(),
-        "--yes".to_string(),
     ];
     let output = run_owned(&args, &fix.iso);
     assert!(
@@ -1328,7 +1386,7 @@ fn new_install_follows_recommendation_and_record_stays_local() {
     assert_eq!(recommended, general);
     let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
 
-    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
     let installed = json_stdout(&output, "library-install sync fixture");
     let item = &installed["items"][0];
     assert_eq!(item["status"], "installed");
@@ -1444,7 +1502,7 @@ fn revision_not_verified_for_target_is_not_installed() {
     let verify_output = run_owned(&verify_args, &fix.iso);
     json_stdout(&verify_output, "library-verify pdf trae");
 
-    let output = run_owned(
+    let output = run_install_confirmed(
         &install_args("pdf-tools", &["cursor", "trae"], true),
         &fix.iso,
     );
@@ -1491,7 +1549,7 @@ fn revision_not_verified_for_target_is_not_installed() {
     assert_eq!(verified["status"], "failed");
     let installs_path = fix.iso.join("data/library-installs.json");
     let installs_before = fs::read(&installs_path).expect("install records before failed retry");
-    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
     let retry = json_stdout(&output, "library-install failed verification retry");
     assert_eq!(retry["items"][0]["status"], "blocked");
     let reason = retry["items"][0]["reason"].as_str().expect("retry reason");
@@ -1527,7 +1585,7 @@ fn revision_not_verified_for_target_is_not_installed() {
     fs::write(&content_path, bytes).unwrap();
     let installs_before =
         fs::read(&installs_path).expect("install records before tampered install");
-    let output = run_owned(&install_args("note-taker", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("note-taker", &["cursor"], true), &fix.iso);
     let tampered = json_stdout(&output, "library-install tampered revision");
     assert_eq!(tampered["items"][0]["status"], "blocked");
     let reason = tampered["items"][0]["reason"]
@@ -1602,10 +1660,9 @@ fn install_choices_on_one_machine_do_not_change_another() {
         "cursor".to_string(),
         "--variant".to_string(),
         "cursor=cursor-a".to_string(),
-        "--yes".to_string(),
         "--json".to_string(),
     ];
-    let output = run_owned(&install_a_args, &fix.iso);
+    let output = run_install_confirmed(&install_a_args, &fix.iso);
     let installed_a = json_stdout(&output, "A install cursor-a");
     assert_eq!(installed_a["items"][0]["status"], "installed");
     assert_eq!(installed_a["items"][0]["variant"], "cursor-a");
@@ -1638,10 +1695,9 @@ fn install_choices_on_one_machine_do_not_change_another() {
         "cursor".to_string(),
         "--variant".to_string(),
         "cursor=cursor-b".to_string(),
-        "--yes".to_string(),
         "--json".to_string(),
     ];
-    let output = run_owned(&install_b_args, &iso_b);
+    let output = run_install_confirmed(&install_b_args, &iso_b);
     let installed_b = json_stdout(&output, "B install cursor-b");
     assert_eq!(installed_b["items"][0]["status"], "installed");
     assert_eq!(installed_b["items"][0]["variant"], "cursor-b");
@@ -1701,7 +1757,7 @@ fn mcp_reports_install_status_and_match_results_read_only() {
     ];
     let verify_output = run_owned(&verify_args, &fix.iso);
     json_stdout(&verify_output, "library-verify cursor for MCP");
-    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
     let installed = json_stdout(&output, "library-install before MCP");
     assert_eq!(installed["items"][0]["status"], "installed");
 

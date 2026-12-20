@@ -2687,3 +2687,117 @@ select.input:focus {
   font-size: 11px;
   overflow-wrap: anywhere;
 }
+
+.distribution-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 9px;
+}
+.distribution-preview-toolbar,
+.distribution-preview-item-head,
+.distribution-preview-check,
+.distribution-preview-revisions,
+.distribution-preview-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.distribution-preview-toolbar {
+  justify-content: flex-end;
+}
+.distribution-preview-group,
+.distribution-preview-item,
+.distribution-preview-conflict {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 7px 8px;
+}
+.distribution-preview-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.distribution-preview-item {
+  background: var(--surface-alt, rgba(127, 127, 127, 0.04));
+}
+.distribution-preview-group-title,
+.distribution-preview-action,
+.distribution-preview-conflict-title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+}
+.distribution-preview-id,
+.distribution-preview-revisions code,
+.distribution-preview-conflict-title code {
+  color: var(--text-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.distribution-preview-cause {
+  margin-top: 5px;
+  color: var(--text);
+  font-size: 12px;
+}
+.distribution-preview-revisions {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.distribution-preview-diff {
+  margin-top: 5px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.distribution-preview-diff-lists {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 5px;
+}
+.distribution-preview-diff-lists code {
+  display: inline-block;
+  margin: 0 5px 3px 0;
+  font-size: 11px;
+}
+.distribution-preview-diff-label {
+  color: var(--text);
+  font-weight: 650;
+  margin-right: 5px;
+}
+.distribution-preview-choice {
+  margin-top: 5px;
+  color: var(--text);
+  font-size: 12px;
+}
+.distribution-preview-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.distribution-preview-conflict-choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 12px;
+}
+.distribution-preview-summary {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+}
+.distribution-preview-repreview {
+  margin-left: 8px;
+}
+.distribution-preview-escaping {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.distribution-preview-escaping code {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
