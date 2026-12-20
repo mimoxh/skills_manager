@@ -491,7 +491,7 @@ fn pinned_and_following_installs_only_following_is_batch_updated() {
     assert_eq!(pin_item["revision"], json!(r1));
     assert_eq!(pin_item["fromRevision"], json!(r1));
 
-    let pin_confirm_output = run_owned(&confirm_args(pin_args, pin_preview_id), &fix.iso);
+    let pin_confirm_output = run_owned(&confirm_args(pin_args, &pin_preview_id), &fix.iso);
     let pin_confirmed = json_stdout(&pin_confirm_output, "library-pin confirm");
     let pinned_item = item(&pin_confirmed, "pdf-tools@trae");
     assert_eq!(pinned_item["result"], "succeeded");
@@ -1492,4 +1492,254 @@ fn update_failure_restores_previous_link_and_copy_installs() {
     for target in ["opencode", "trae"] {
         assert_eq!(install_record(&listing, target)["revision"], json!(r2));
     }
+}
+
+fn preview_json_without_writes(args: &[String], iso: &Path, label: &str) -> Value {
+    let before = full_snapshot(iso, &CACHE_EXCLUDES);
+    let output = run_owned(args, iso);
+    let preview = json_stdout(&output, label);
+    assert_eq!(
+        full_snapshot(iso, &CACHE_EXCLUDES),
+        before,
+        "{label} 不得写入隔离根"
+    );
+    preview
+}
+
+#[test]
+fn version_operations_write_nothing_until_confirmed_and_refuse_stale_or_premigration() {
+    let fix = fixture();
+    let before_premigration = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    for args in [
+        vec!["library-update".to_string(), "--json".to_string()],
+        vec![
+            "library-pin".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "trae".to_string(),
+            "--json".to_string(),
+        ],
+        vec![
+            "library-unpin".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "trae".to_string(),
+            "--json".to_string(),
+        ],
+        vec![
+            "library-rollback".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "trae".to_string(),
+            "--version".to_string(),
+            "1.2.0".to_string(),
+            "--json".to_string(),
+        ],
+    ] {
+        let output = run_owned(&args, &fix.iso);
+        assert!(!output.status.success(), "迁移前命令应失败：{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("尚未迁移"),
+            "迁移前错误应说明尚未迁移：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let mut premigration_mcp = McpSession::start(&fix.iso);
+    let premigration_response = premigration_mcp.call_tool("preview_library_update", json!({}));
+    assert_eq!(
+        premigration_response["result"]["isError"],
+        json!(true),
+        "迁移前 MCP 工具应返回错误结果：{premigration_response}"
+    );
+    drop(premigration_mcp);
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_premigration,
+        "迁移前拒绝不得写入隔离根"
+    );
+
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    let installed = install_confirmed(&fix.iso, &["opencode", "trae"]);
+    assert_eq!(installed["executed"], true);
+    let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
+    let recommend_output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--revision",
+            &r2,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&recommend_output, "library-recommend R2");
+
+    let update_args = vec!["library-update".to_string(), "--json".to_string()];
+    preview_json_without_writes(&update_args, &fix.iso, "library-update readonly preview");
+    let pin_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--json".to_string(),
+    ];
+    let pin_preview =
+        preview_json_without_writes(&pin_args, &fix.iso, "library-pin readonly preview");
+    let pin_preview_id = pin_preview["previewId"]
+        .as_str()
+        .expect("pin previewId")
+        .to_string();
+    let rollback_args = vec![
+        "library-rollback".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--version".to_string(),
+        "1.2.0".to_string(),
+        "--json".to_string(),
+    ];
+    preview_json_without_writes(
+        &rollback_args,
+        &fix.iso,
+        "library-rollback readonly preview",
+    );
+
+    let pin_confirm_output = run_owned(&confirm_args(pin_args, &pin_preview_id), &fix.iso);
+    let pin_confirmed = json_stdout(&pin_confirm_output, "library-pin confirm for unpin setup");
+    assert_eq!(
+        item(&pin_confirmed, "pdf-tools@trae")["result"],
+        "succeeded"
+    );
+    let unpin_args = vec![
+        "library-unpin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--json".to_string(),
+    ];
+    let unpin_preview =
+        preview_json_without_writes(&unpin_args, &fix.iso, "library-unpin readonly preview");
+    let unpin_preview_id = unpin_preview["previewId"]
+        .as_str()
+        .expect("unpin previewId")
+        .to_string();
+
+    let bad_id = format!("vp-{}", "0".repeat(32));
+    let bad_id_args = vec![
+        "library-update".to_string(),
+        "--preview-id".to_string(),
+        bad_id,
+        "--json".to_string(),
+    ];
+    let before_bad_id = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let bad_id_output = run_owned(&bad_id_args, &fix.iso);
+    assert!(!bad_id_output.status.success(), "错误预览编号应失败");
+    assert!(
+        String::from_utf8_lossy(&bad_id_output.stderr).contains("预览编号已失效"),
+        "错误编号应说明失效：{}",
+        String::from_utf8_lossy(&bad_id_output.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_bad_id,
+        "错误预览编号确认不得写入"
+    );
+
+    let stale_update_preview =
+        preview_json_without_writes(&update_args, &fix.iso, "library-update stale setup preview");
+    let stale_update_preview_id = stale_update_preview["previewId"]
+        .as_str()
+        .expect("stale update previewId")
+        .to_string();
+    let unpin_confirm_output = run_owned(
+        &confirm_args(unpin_args.clone(), &unpin_preview_id),
+        &fix.iso,
+    );
+    let unpin_confirmed = json_stdout(
+        &unpin_confirm_output,
+        "library-unpin confirm for stale setup",
+    );
+    assert_eq!(
+        item(&unpin_confirmed, "pdf-tools@trae")["result"],
+        "succeeded"
+    );
+    let after_unpin = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let stale_confirm_args = confirm_args(update_args.clone(), &stale_update_preview_id);
+    let stale_output = run_owned(&stale_confirm_args, &fix.iso);
+    assert!(
+        !stale_output.status.success(),
+        "状态变化后的旧预览编号应失败"
+    );
+    assert!(
+        String::from_utf8_lossy(&stale_output.stderr).contains("预览编号已失效"),
+        "旧编号应说明失效：{}",
+        String::from_utf8_lossy(&stale_output.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        after_unpin,
+        "过期预览确认不得写入"
+    );
+
+    let pin_opencode_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "opencode".to_string(),
+        "--json".to_string(),
+    ];
+    let pin_opencode_preview = preview_json_without_writes(
+        &pin_opencode_args,
+        &fix.iso,
+        "library-pin opencode readonly preview",
+    );
+    let pin_opencode_preview_id = pin_opencode_preview["previewId"]
+        .as_str()
+        .expect("opencode pin previewId")
+        .to_string();
+    let before_cross_use = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let cross_use_args = confirm_args(update_args.clone(), &pin_opencode_preview_id);
+    let cross_use_output = run_owned(&cross_use_args, &fix.iso);
+    assert!(
+        !cross_use_output.status.success(),
+        "串用其他操作预览编号应失败"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_cross_use,
+        "串用预览编号确认不得写入"
+    );
+
+    let cli_update_preview = preview_json_without_writes(
+        &update_args,
+        &fix.iso,
+        "library-update MCP comparison preview",
+    );
+    let before_mcp = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let mut mcp = McpSession::start(&fix.iso);
+    let response = mcp.call_tool("preview_library_update", json!({}));
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    let mcp_preview = mcp_result_json(&response);
+    assert_eq!(
+        mcp_preview, cli_update_preview,
+        "MCP preview_library_update 应与 CLI 预览相同"
+    );
+    let invalid_response = mcp.call_tool("preview_library_update", json!({"targets":"trae"}));
+    assert_eq!(
+        invalid_response["error"]["code"],
+        json!(-32602),
+        "非法 targets 应返回 JSON-RPC -32602：{invalid_response}"
+    );
+    drop(mcp);
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_mcp,
+        "MCP 只读预览不得写入隔离根"
+    );
 }
