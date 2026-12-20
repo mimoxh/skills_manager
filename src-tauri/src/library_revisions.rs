@@ -10,8 +10,8 @@ use crate::{
         LibraryVariant, LibraryVersion, RevisionFile, RevisionIndex,
     },
     variant_verification::{
-        pending_targets, record_verification, revision_verifications, PendingTarget,
-        RevisionVerificationEntry, VerificationRecord,
+        pending_targets, record_verification, revision_verifications, revision_verified_for,
+        PendingTarget, RevisionVerificationEntry, VerificationRecord,
     },
 };
 use serde::Serialize;
@@ -76,6 +76,8 @@ pub struct LibraryRevisionEntry {
     pub(crate) origins: Vec<LibraryOrigin>,
     pub(crate) integrity: RevisionIntegrity,
     pub(crate) distributable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) distributable_to: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) files: Option<Vec<RevisionFile>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,6 +167,19 @@ fn revision_entry(
 ) -> LibraryRevisionEntry {
     let integrity = revision_integrity(loc, &revision.revision);
     let verifications = include_files.then(|| revision_verifications(loc, &revision.revision));
+    let distributable_to = verifications.as_ref().map(|entries| {
+        let mut targets: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry.record.status == "passed")
+            .filter(|entry| {
+                revision_distributable_to(loc, &revision.revision, &entry.record.target)
+            })
+            .map(|entry| entry.record.target.clone())
+            .collect();
+        targets.sort();
+        targets.dedup();
+        targets
+    });
     let pending_targets =
         include_files.then(|| pending_targets(loc, &revision.revision, variant_targets, general));
     LibraryRevisionEntry {
@@ -173,6 +188,7 @@ fn revision_entry(
         origins: revision.origins.clone(),
         integrity,
         distributable: integrity == RevisionIntegrity::Ok,
+        distributable_to,
         files: include_files.then(|| revision_files(loc, &revision.revision)),
         verifications,
         pending_targets,
@@ -356,6 +372,11 @@ pub fn revision_integrity(loc: &LegacyLocations, revision: &str) -> RevisionInte
 
 pub fn revision_distributable(loc: &LegacyLocations, revision: &str) -> bool {
     revision_integrity(loc, revision) == RevisionIntegrity::Ok
+}
+
+/// #16/#17 的分发决策：只有修订完好且该目标已有 passed 验证记录时才可分发。
+pub fn revision_distributable_to(loc: &LegacyLocations, revision: &str, target: &str) -> bool {
+    revision_distributable(loc, revision) && revision_verified_for(loc, revision, target)
 }
 
 fn sort_origins(origins: &mut [LibraryOrigin]) {
@@ -940,6 +961,101 @@ mod distributable_tests {
             !revision_distributable(&loc, "not-a-revision"),
             "非法指纹串不可分发"
         );
+    }
+}
+
+#[cfg(test)]
+mod distributable_to_tests {
+    use super::*;
+    use crate::variant_verification::{ContentCheck, LoadResult, StructureCheck};
+    use std::fs;
+
+    fn intact_revision_fixture() -> (tempfile::TempDir, LegacyLocations, String, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let loc = LegacyLocations {
+            data_dir: temp.path().join("data"),
+            hub_dir: temp.path().join("hub"),
+        };
+        let content = loc
+            .data_dir
+            .join("library/revisions/content-holder/content");
+        fs::create_dir_all(&content).unwrap();
+        fs::write(content.join("note.txt"), b"intact\n").unwrap();
+        let revision = revision_fingerprint(&content).unwrap();
+        let hex = revision.strip_prefix("sha256:").unwrap();
+        let revision_dir = loc.data_dir.join("library/revisions").join(hex);
+        fs::create_dir_all(&revision_dir).unwrap();
+        fs::rename(&content, revision_dir.join("content")).unwrap();
+        fs::remove_dir_all(loc.data_dir.join("library/revisions/content-holder")).unwrap();
+        fs::write(
+            revision_dir.join("revision.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "formatVersion": 1,
+                "revision": revision,
+                "files": [],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        (temp, loc, revision, revision_dir)
+    }
+
+    fn record(revision: &str, target: &str, status: &str, method: &str) -> VerificationRecord {
+        VerificationRecord {
+            revision: revision.to_string(),
+            target: target.to_string(),
+            target_name: target.to_string(),
+            status: status.to_string(),
+            method: method.to_string(),
+            structure: StructureCheck {
+                ok: true,
+                reasons: Vec::new(),
+            },
+            content: ContentCheck {
+                previous_revision: None,
+                flags: Vec::new(),
+            },
+            load: LoadResult {
+                status: "recognized".to_string(),
+                harness: None,
+                harness_version: None,
+                skills: Vec::new(),
+                reason: None,
+            },
+            note: None,
+            recorded_at: "2026-01-01T00:00:00.000Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn revision_distributable_to_requires_intact_revision_and_passed_target() {
+        let (_temp, loc, revision, revision_dir) = intact_revision_fixture();
+
+        assert!(!revision_distributable_to(&loc, &revision, "cursor"));
+
+        record_verification(&loc, &record(&revision, "cursor", "passed", "automatic")).unwrap();
+        assert!(revision_distributable_to(&loc, &revision, "cursor"));
+
+        record_verification(&loc, &record(&revision, "trae", "failed", "manual")).unwrap();
+        assert!(!revision_distributable_to(&loc, &revision, "trae"));
+
+        record_verification(
+            &loc,
+            &record(&revision, "opencode", "unverified", "automatic"),
+        )
+        .unwrap();
+        assert!(!revision_distributable_to(&loc, &revision, "opencode"));
+
+        record_verification(&loc, &record(&revision, "custom:abc", "passed", "manual")).unwrap();
+        assert!(revision_distributable_to(&loc, &revision, "custom:abc"));
+
+        fs::write(revision_dir.join("content/note.txt"), b"tampered\n").unwrap();
+        for target in ["cursor", "trae", "opencode", "custom:abc"] {
+            assert!(
+                !revision_distributable_to(&loc, &revision, target),
+                "篡改后 {target} 不可分发"
+            );
+        }
     }
 }
 

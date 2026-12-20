@@ -1100,6 +1100,28 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
                         println!("        待补验：{text}");
                     }
                 }
+                if let Some(distributable_to) = &revision.distributable_to {
+                    if distributable_to.is_empty() {
+                        println!("        可分发到：无（尚无通过验证的目标）");
+                    } else {
+                        let text = distributable_to
+                            .iter()
+                            .map(|target| {
+                                let name = revision
+                                    .verifications
+                                    .as_ref()
+                                    .and_then(|entries| {
+                                        entries.iter().find(|entry| entry.record.target == *target)
+                                    })
+                                    .map(|entry| entry.record.target_name.as_str())
+                                    .unwrap_or(target.as_str());
+                                format!("{}（{}）", name, target)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        println!("        可分发到：{text}");
+                    }
+                }
             }
         }
     }
