@@ -129,6 +129,26 @@ fn json_stdout(output: &Output, label: &str) -> Value {
         .unwrap_or_else(|error| panic!("{label} stdout 应为 JSON：{error}"))
 }
 
+
+/// 安装意图统一走预览加编号确认：先取 previewId，再用同一组参数确认。
+fn run_install_confirmed(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
+    let preview_output = run_with_env(args, iso, envs);
+    let preview = json_stdout(&preview_output, "library-install preview");
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("library-install 预览应含 previewId")
+        .to_string();
+    let mut confirmed: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    let json_position = confirmed
+        .iter()
+        .position(|arg| arg == "--json")
+        .expect("安装参数应含 --json");
+    confirmed.insert(json_position, "--preview-id".to_string());
+    confirmed.insert(json_position + 1, preview_id);
+    let refs: Vec<&str> = confirmed.iter().map(String::as_str).collect();
+    run_with_env(&refs, iso, envs)
+}
+
 struct Fixture {
     _temp: tempfile::TempDir,
     iso: PathBuf,
@@ -435,7 +455,7 @@ fn decide_variant_without_targets_counts_as_general() {
     );
 
     verify_library_manual(&fix.iso, &alt, "cursor");
-    let output = run(
+    let output = run_install_confirmed(
         &[
             "library-install",
             "pdf-tools",
@@ -443,10 +463,10 @@ fn decide_variant_without_targets_counts_as_general() {
             "cursor",
             "--variant",
             "cursor=alt",
-            "--yes",
             "--json",
         ],
         &fix.iso,
+        &[],
     );
     let executed = json_stdout(&output, "显式选择 alt 安装");
     let item = install_item(&executed, "cursor");
@@ -641,16 +661,16 @@ fn harness_entry<'a>(scan: &'a Value, harness_type: &str) -> &'a Value {
 fn registered_install_is_not_listed_as_unmanaged() {
     let (fix, general) = cursor_trae_pdf_fixture();
     verify_library_manual(&fix.iso, &general, "cursor");
-    let output = run(
+    let output = run_install_confirmed(
         &[
             "library-install",
             "pdf-tools",
             "--target",
             "cursor",
-            "--yes",
             "--json",
         ],
         &fix.iso,
+        &[("SKILLS_MANAGER_TEST_FAIL_POINT", "distribution:link")],
     );
     let installed = json_stdout(&output, "library-install registered-scan seed");
     assert_eq!(install_item(&installed, "cursor")["status"], "installed");
@@ -733,16 +753,16 @@ fn pending_takeover_directory_is_not_overwritten_by_install() {
     let show = show(&fix.iso, "pdf-tools");
     let recommended = recommended_revision(&show, "general");
     verify_library_manual(&fix.iso, &recommended, "cursor");
-    let output = run(
+    let output = run_install_confirmed(
         &[
             "library-install",
             "pdf-tools",
             "--target",
             "cursor",
-            "--yes",
             "--json",
         ],
         &fix.iso,
+        &[],
     );
     let install = json_stdout(&output, "接管待确认目录上的安装");
     let item = install_item(&install, "cursor");
@@ -830,16 +850,16 @@ fn install_records_stay_out_of_new_sync() {
 
     let general = add_pdf_general(&iso_a);
     verify_library_manual(&iso_a, &general, "cursor");
-    let output = run(
+    let output = run_install_confirmed(
         &[
             "library-install",
             "pdf-tools",
             "--target",
             "cursor",
-            "--yes",
             "--json",
         ],
         &iso_a,
+        &[],
     );
     let install = json_stdout(&output, "A library-install");
     assert_eq!(install_item(&install, "cursor")["status"], "installed");
@@ -929,16 +949,16 @@ fn symlinked_revision_installs_links_verbatim_and_sync_skips_it() {
     let detail = show(&iso, "link-skill");
     let revision = recommended_revision(&detail, "general");
     verify_library_manual(&iso, &revision, "cursor");
-    let output = run(
+    let output = run_install_confirmed(
         &[
             "library-install",
             "link-skill",
             "--target",
             "cursor",
-            "--yes",
             "--json",
         ],
         &iso,
+        &[],
     );
     let installed = json_stdout(&output, "安装带符号链接修订");
     assert_eq!(install_item(&installed, "cursor")["status"], "installed");

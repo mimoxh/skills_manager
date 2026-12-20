@@ -2097,7 +2097,7 @@ fn revision_with_escaping_symlinks_is_blocked_but_internal_links_distribute() {
         assert_eq!(entry["selectable"], false, "{target} 不可选择");
         assert_eq!(entry["defaultSelected"], false, "{target} 默认不选");
         assert_eq!(
-            entry["escapingLinks"], expected_links,
+            entry["outsideLinks"], expected_links,
             "{target} 越界链接清单"
         );
         let reason = entry["reason"].as_str().expect("blocked reason");
@@ -2176,7 +2176,7 @@ fn revision_with_escaping_symlinks_is_blocked_but_internal_links_distribute() {
     let install_item = item(&install_preview, "link-escape@trae");
     assert_eq!(install_item["status"], "blocked");
     assert_eq!(install_item["selectable"], false);
-    assert_eq!(install_item["escapingLinks"], expected_links);
+    assert_eq!(install_item["outsideLinks"], expected_links);
 
     let ok_args = distribute_skill_args("link-ok", &["trae"]);
     let ok_preview_output = run_owned(&ok_args, &fix.iso);

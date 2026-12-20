@@ -111,6 +111,26 @@ fn json_stdout(output: &Output, label: &str) -> Value {
         .unwrap_or_else(|error| panic!("{label} stdout 应为 JSON：{error}"))
 }
 
+
+/// 安装意图统一走预览加编号确认：先取 previewId，再用同一组参数确认。
+fn run_install_confirmed(args: &[&str], iso: &Path) -> Output {
+    let preview_output = run(args, iso);
+    let preview = json_stdout(&preview_output, "library-install preview");
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("library-install 预览应含 previewId")
+        .to_string();
+    let mut confirmed: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    let json_position = confirmed
+        .iter()
+        .position(|arg| arg == "--json")
+        .expect("安装参数应含 --json");
+    confirmed.insert(json_position, "--preview-id".to_string());
+    confirmed.insert(json_position + 1, preview_id);
+    let refs: Vec<&str> = confirmed.iter().map(String::as_str).collect();
+    run(&refs, iso)
+}
+
 struct Fixture {
     _temp: tempfile::TempDir,
     iso: PathBuf,
@@ -348,7 +368,7 @@ fn install_refuses_revision_with_outside_links_and_installs_other_items() {
         "安装计划不得写 Harness 目录"
     );
 
-    let output = run(
+    let output = run_install_confirmed(
         &[
             "library-install",
             "link-skill",
@@ -356,7 +376,6 @@ fn install_refuses_revision_with_outside_links_and_installs_other_items() {
             "cursor",
             "--target",
             "trae",
-            "--yes",
             "--json",
         ],
         &fix.iso,
