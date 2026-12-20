@@ -3387,9 +3387,39 @@ pub fn library_installs(args: &[String]) -> AppResult<()> {
             record.version,
             record.revision
         );
+        println!(
+            "    模式：{}",
+            if record.mode == "pinned" {
+                "固定"
+            } else {
+                "跟随推荐"
+            }
+        );
         println!("    目录 {}", record.path);
         for hint in &view.hints {
             println!("    提示：{}", hint.message);
+        }
+    }
+    println!(
+        "更新建议（共 {} 条）：",
+        listing.update_suggestions.len()
+    );
+    for suggestion in &listing.update_suggestions {
+        print!(
+            "  {} → {}：{} → {}（{}）",
+            suggestion.skill,
+            suggestion.target_name,
+            suggestion.from_version,
+            suggestion.version,
+            suggestion.revision
+        );
+        if suggestion.status == "ready" {
+            println!("可更新");
+        } else {
+            println!(
+                "被阻止：{}",
+                suggestion.reason.as_deref().unwrap_or("")
+            );
         }
     }
     Ok(())

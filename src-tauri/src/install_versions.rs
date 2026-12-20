@@ -2,8 +2,8 @@
 
 use crate::{
     distribution::{
-        execute_selected, observed_state, target_item, DistributionGroup, DistributionItem,
-        DistributionSummary,
+        execute_selected, observed_state, resolve_selection, target_item, DistributionGroup,
+        DistributionItem, DistributionSummary,
     },
     error::{AppError, AppResult},
     legacy_migration::{library_initialized, LegacyLocations},
@@ -48,6 +48,8 @@ pub struct VersionPreview {
     pub skills: Vec<String>,
     pub groups: Vec<DistributionGroup>,
     pub items: Vec<DistributionItem>,
+    #[serde(skip)]
+    pub item_skills: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<DistributionSummary>,
 }
@@ -254,7 +256,9 @@ fn finish_preview(
     skills: Vec<String>,
     targets: Vec<String>,
     items: Vec<DistributionItem>,
+    item_skills: Vec<String>,
 ) -> AppResult<VersionPreview> {
+    debug_assert_eq!(items.len(), item_skills.len());
     let mut groups = Vec::new();
     let mut seen = BTreeSet::new();
     for item in &items {
@@ -290,6 +294,7 @@ fn finish_preview(
         skills,
         groups,
         items,
+        item_skills,
         summary: None,
     })
 }
@@ -317,6 +322,7 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
     }
     let targets = normalized_targets(loc, &req.targets)?;
 
+    let mut item_skills = Vec::new();
     let items = match req.operation {
         VersionOperation::Update => {
             let skill_filter: BTreeSet<_> = skills.iter().collect();
@@ -332,9 +338,11 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
                 if !target_filter.is_empty() && !target_filter.contains(&record.target) {
                     continue;
                 }
+                let skill_name = record.skill.clone();
                 let Some(skill) = index.skills.iter().find(|skill| skill.name == record.skill)
                 else {
                     items.push(missing_skill_item(&record.skill, &record.target));
+                    item_skills.push(skill_name);
                     continue;
                 };
                 items.push(target_item(
@@ -345,24 +353,25 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
                     &record.target,
                     &choices,
                 )?);
+                item_skills.push(skill_name);
             }
             items
         }
         VersionOperation::Pin => {
             let skill = skills.first().expect("固定已校验单个 Skill");
-            targets
-                .iter()
-                .map(|target| {
-                    wrap_pin_item(
-                        skill,
-                        pin_install_item(loc, skill, &harnesses, &store, target),
-                    )
-                })
-                .collect()
+            let mut items = Vec::new();
+            for target in &targets {
+                items.push(wrap_pin_item(
+                    skill,
+                    pin_install_item(loc, skill, &harnesses, &store, target),
+                ));
+                item_skills.push(skill.clone());
+            }
+            items
         }
         _ => unreachable!("validate_request 已拒绝其他操作"),
     };
-    finish_preview(req, skills, targets, items)
+    finish_preview(req, skills, targets, items, item_skills)
 }
 
 /// 用同一组参数重新生成预览，编号一致后只执行勾选项。
@@ -379,59 +388,19 @@ pub fn confirm_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
         )));
     }
 
-    let ids: BTreeSet<String> = preview.items.iter().map(|item| item.id.clone()).collect();
-    for id in req.select.iter().chain(req.deselect.iter()) {
-        if !ids.contains(id) {
-            return Err(AppError::Message(format!("分发项不存在：{id}")));
-        }
-    }
-    for id in &req.select {
-        let item = preview
-            .items
-            .iter()
-            .find(|item| &item.id == id)
-            .expect("已校验存在");
-        if !item.selectable {
-            return Err(AppError::Message(format!("分发项不可执行，不能选择：{id}")));
-        }
-    }
-    for id in &req.deselect {
-        let item = preview
-            .items
-            .iter()
-            .find(|item| &item.id == id)
-            .expect("已校验存在");
-        if !item.selectable {
-            return Err(AppError::Message(format!(
-                "分发项不可执行，不能取消选择：{id}"
-            )));
-        }
-    }
-    let selected: BTreeSet<String> = preview
-        .items
-        .iter()
-        .filter(|item| item.default_selected)
-        .map(|item| item.id.clone())
-        .chain(req.select.iter().cloned())
-        .collect::<BTreeSet<_>>()
-        .difference(&req.deselect.iter().cloned().collect())
-        .cloned()
-        .collect();
+    let selected = resolve_selection(&preview.items, &req.select, &req.deselect)?;
 
     preview.executed = true;
-    let mut entries: Vec<(String, DistributionItem)> = std::mem::take(&mut preview.items)
+    let item_skills = std::mem::take(&mut preview.item_skills);
+    let mut entries: Vec<(String, DistributionItem)> = item_skills
         .into_iter()
-        .map(|item| {
-            let skill = item
-                .id
-                .rsplit_once('@')
-                .map(|(skill, _)| skill.to_string())
-                .unwrap_or_default();
-            (skill, item)
-        })
+        .zip(std::mem::take(&mut preview.items))
         .collect();
     let summary = execute_selected(loc, &mut entries, &selected)?;
-    preview.items = entries.into_iter().map(|(_, item)| item).collect();
+    let (executed_skills, executed_items): (Vec<String>, Vec<DistributionItem>) =
+        entries.into_iter().unzip();
+    preview.item_skills = executed_skills;
+    preview.items = executed_items;
     preview.summary = Some(summary);
     Ok(preview)
 }

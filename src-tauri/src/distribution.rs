@@ -1072,6 +1072,49 @@ pub(crate) fn execute_selected(
     })
 }
 
+/// 校验 select/deselect 并计算最终勾选集；统一分发与版本操作共用。
+pub(crate) fn resolve_selection(
+    items: &[DistributionItem],
+    select: &[String],
+    deselect: &[String],
+) -> AppResult<BTreeSet<String>> {
+    let ids: BTreeSet<String> = items.iter().map(|item| item.id.clone()).collect();
+    for id in select.iter().chain(deselect.iter()) {
+        if !ids.contains(id) {
+            return Err(AppError::Message(format!("分发项不存在：{id}")));
+        }
+    }
+    for id in select {
+        let item = items
+            .iter()
+            .find(|item| &item.id == id)
+            .expect("已校验存在");
+        if !item.selectable {
+            return Err(AppError::Message(format!("分发项不可执行，不能选择：{id}")));
+        }
+    }
+    for id in deselect {
+        let item = items
+            .iter()
+            .find(|item| &item.id == id)
+            .expect("已校验存在");
+        if !item.selectable {
+            return Err(AppError::Message(format!(
+                "分发项不可执行，不能取消选择：{id}"
+            )));
+        }
+    }
+    Ok(items
+        .iter()
+        .filter(|item| item.default_selected)
+        .map(|item| item.id.clone())
+        .chain(select.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .difference(&deselect.iter().cloned().collect())
+        .cloned()
+        .collect())
+}
+
 /// 用同一组参数重新生成预览，编号一致后只执行勾选项。
 pub fn confirm_distribution(
     loc: &LegacyLocations,
@@ -1089,44 +1132,7 @@ pub fn confirm_distribution(
         )));
     }
 
-    let ids: BTreeSet<String> = preview.items.iter().map(|item| item.id.clone()).collect();
-    for id in req.select.iter().chain(req.deselect.iter()) {
-        if !ids.contains(id) {
-            return Err(AppError::Message(format!("分发项不存在：{id}")));
-        }
-    }
-    for id in &req.select {
-        let item = preview
-            .items
-            .iter()
-            .find(|item| &item.id == id)
-            .expect("已校验存在");
-        if !item.selectable {
-            return Err(AppError::Message(format!("分发项不可执行，不能选择：{id}")));
-        }
-    }
-    for id in &req.deselect {
-        let item = preview
-            .items
-            .iter()
-            .find(|item| &item.id == id)
-            .expect("已校验存在");
-        if !item.selectable {
-            return Err(AppError::Message(format!(
-                "分发项不可执行，不能取消选择：{id}"
-            )));
-        }
-    }
-    let selected: BTreeSet<String> = preview
-        .items
-        .iter()
-        .filter(|item| item.default_selected)
-        .map(|item| item.id.clone())
-        .chain(req.select.iter().cloned())
-        .collect::<BTreeSet<_>>()
-        .difference(&req.deselect.iter().cloned().collect())
-        .cloned()
-        .collect();
+    let selected = resolve_selection(&preview.items, &req.select, &req.deselect)?;
     for conflict in &preview.conflicts {
         let chosen: Vec<&String> = conflict
             .items
