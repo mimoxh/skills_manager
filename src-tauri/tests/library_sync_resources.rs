@@ -1474,3 +1474,46 @@ fn concurrent_recommendation_changes_keep_local_and_stay_visible() {
     let show_b = show_json(&iso_b, skill, "B 再同步后 library-show");
     assert_eq!(variant(&show_b, "general")["recommended"]["revision"], r3);
 }
+
+/// 名称里带「/」的 Skill 与变体，其目标、推荐与分类同样同步到对端（元数据键不得因名称歧义错位）。
+#[test]
+fn metadata_for_names_with_slashes_reaches_the_other_instance() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let skill = "sm24/slash tools";
+    let base = add_skill(&iso_a, "slash-base", skill, "1.0.0", &token("sm24-slash"));
+    let dedicated = create_dedicated_variant(
+        &iso_a,
+        &base,
+        "cursor/beta",
+        "cursor",
+        &token("sm24-slash-variant"),
+    );
+    let category = token("sm24-slash-cat");
+    add_category_locked(&iso_a, skill, &category);
+    let report_a = sync_json(&iso_a, "A 同步");
+    assert_eq!(report_a["status"], "ok", "{report_a}");
+    let report_b = sync_json(&iso_b, "B 同步");
+    assert_eq!(
+        report_b["metadataDeferred"],
+        json!([]),
+        "不应有因名称解析失败而推迟的条目：{report_b}"
+    );
+
+    let show_a = show_json(&iso_a, skill, "A library-show");
+    let show_b = show_json(&iso_b, skill, "B library-show");
+    assert_eq!(
+        variant(&show_b, "cursor/beta")["targets"],
+        json!(["cursor"])
+    );
+    assert_eq!(
+        variant(&show_b, "cursor/beta")["recommended"]["revision"],
+        dedicated
+    );
+    assert_eq!(
+        show_b["categories"],
+        json!([{"name": category, "locked": true}])
+    );
+    assert_eq!(variant_summary(&show_b), variant_summary(&show_a));
+}
