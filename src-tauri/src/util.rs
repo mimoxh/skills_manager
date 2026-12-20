@@ -15,7 +15,7 @@ use std::{
 pub(crate) fn expand_user_path(path: &str) -> String {
     let trimmed = path.trim();
     if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = crate::isolation::home_dir() {
             let rest = trimmed[1..].trim_start_matches(['/', '\\']);
             return home.join(rest).to_string_lossy().to_string();
         }
@@ -25,9 +25,7 @@ pub(crate) fn expand_user_path(path: &str) -> String {
 
 /// 程序所在目录中的统一 Skills 仓库。
 pub fn program_skills_path() -> AppResult<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let parent = exe.parent().ok_or_else(|| AppError::Message("无法定位程序所在目录".to_string()))?;
-    Ok(parent.join("skills"))
+    Ok(crate::isolation::hub_dir()?)
 }
 
 pub fn is_legacy_universal_skills_path(path: &str) -> bool {

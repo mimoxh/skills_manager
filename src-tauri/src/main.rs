@@ -1,18 +1,45 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use skill_sync_manager_lib::{cli, isolation};
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = args.first().map(|s| s.as_str());
+
+    // 隔离校验先于一切初始化：失败时不写入任何文件。
+    if let Err(e) = isolation::enter_from_env() {
+        cli::attach_console_if_needed(command);
+        eprintln!("[skills-manager] {}", e);
+        std::process::exit(2);
+    }
+
+    if command == Some("isolation-clean") {
+        cli::attach_console_if_needed(command);
+        let Some(target) = args.get(1) else {
+            eprintln!("[skills-manager] 用法: isolation-clean <隔离根目录>");
+            std::process::exit(2);
+        };
+        match isolation::clean(std::path::Path::new(target)) {
+            Ok(()) => println!("已清理隔离根目录 {}", target),
+            Err(e) => {
+                eprintln!("[skills-manager] {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if !args.is_empty() {
         let service = match skill_sync_manager_lib::service::AppService::new() {
             Ok(s) => s,
             Err(e) => {
-                skill_sync_manager_lib::cli::attach_console_if_needed(args.first().map(|s| s.as_str()));
+                cli::attach_console_if_needed(command);
                 eprintln!("[skills-manager] 初始化失败: {}", e);
                 std::process::exit(1);
             }
         };
 
-        if let Err(e) = skill_sync_manager_lib::cli::run(service, &args) {
+        if let Err(e) = cli::run(service, &args) {
             eprintln!("[skills-manager] 错误: {}", e);
             std::process::exit(1);
         }

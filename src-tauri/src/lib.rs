@@ -9,6 +9,7 @@ pub mod cherry_studio;
 mod commands;
 pub mod error;
 pub mod hash;
+pub mod isolation;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_claude;
@@ -49,6 +50,23 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(service)
+        // 主窗口在 setup 中按配置创建，隔离运行时可把 WebView 数据目录放进隔离根目录。
+        .setup(|app| {
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .cloned()
+                .ok_or("缺少主窗口配置")?;
+            let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+            if let Some(dir) = isolation::webview_data_dir() {
+                builder = builder.data_directory(dir);
+            }
+            builder.build()?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_initial_data,
             import_skill_upload,

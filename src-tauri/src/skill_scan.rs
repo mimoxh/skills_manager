@@ -38,7 +38,7 @@ pub struct SkillLockEntry {
 }
 
 pub fn skill_lock_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".agents").join(".skill-lock.json"))
+    crate::isolation::home_dir().map(|h| h.join(".agents").join(".skill-lock.json"))
 }
 
 pub fn load_skill_lock_map() -> HashMap<String, SkillLockEntry> {

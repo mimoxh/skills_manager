@@ -4,12 +4,89 @@
 
 use crate::error::{AppError, AppResult};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 pub trait SecretStore: Send + Sync {
     fn get(&self, key: &str) -> AppResult<Option<String>>;
     fn set(&self, key: &str, value: &str) -> AppResult<()>;
     fn delete(&self, key: &str) -> AppResult<()>;
+    /// 文件型存储所在目录；系统钥匙串与内存实现返回 `None`。
+    fn location(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// 正式运行用系统钥匙串；隔离运行用隔离根目录内的文件存储，绝不触碰系统钥匙串。
+pub fn default_secret_store() -> Arc<dyn SecretStore> {
+    match crate::isolation::root() {
+        Some(root) => Arc::new(FileSecretStore::new(root.join("secrets"))),
+        None => Arc::new(KeyringSecretStore::new("skill-sync-manager")),
+    }
+}
+
+/// 隔离运行使用的文件存储：目录内一个 JSON 文件，仅供测试与验收的合成凭据。
+pub struct FileSecretStore {
+    dir: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl FileSecretStore {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir, lock: Mutex::new(()) }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.join("secrets.json")
+    }
+
+    fn read(&self) -> AppResult<HashMap<String, String>> {
+        match fs::read_to_string(self.file()) {
+            Ok(text) => Ok(serde_json::from_str(&text)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn write(&self, map: &HashMap<String, String>) -> AppResult<()> {
+        fs::create_dir_all(&self.dir)?;
+        fs::write(self.file(), serde_json::to_string_pretty(map)?)?;
+        Ok(())
+    }
+
+    fn guard(&self) -> AppResult<std::sync::MutexGuard<'_, ()>> {
+        self.lock
+            .lock()
+            .map_err(|_| AppError::Message("Secret lock poisoned".to_string()))
+    }
+}
+
+impl SecretStore for FileSecretStore {
+    fn get(&self, key: &str) -> AppResult<Option<String>> {
+        let _guard = self.guard()?;
+        Ok(self.read()?.get(key).cloned())
+    }
+
+    fn set(&self, key: &str, value: &str) -> AppResult<()> {
+        let _guard = self.guard()?;
+        let mut map = self.read()?;
+        map.insert(key.to_string(), value.to_string());
+        self.write(&map)
+    }
+
+    fn delete(&self, key: &str) -> AppResult<()> {
+        let _guard = self.guard()?;
+        let mut map = self.read()?;
+        if map.remove(key).is_some() {
+            self.write(&map)?;
+        }
+        Ok(())
+    }
+
+    fn location(&self) -> Option<PathBuf> {
+        Some(self.dir.clone())
+    }
 }
 
 /// 固定 service 名下按 key 存取的钥匙串实现。

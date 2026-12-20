@@ -21,7 +21,7 @@ impl TraeMcpAdapter {
     /// 获取默认配置文件路径
     fn default_config_path() -> Option<PathBuf> {
         // Trae 把 MCP 配置存在 %APPDATA%\Trae\User\mcp.json
-        dirs::config_dir().map(|config| config.join("Trae").join("User").join("mcp.json"))
+        crate::isolation::config_dir().map(|config| config.join("Trae").join("User").join("mcp.json"))
     }
 
     fn parse_mcp_server(name: &str, obj: &serde_json::Map<String, JsonValue>) -> McpServerConfig {

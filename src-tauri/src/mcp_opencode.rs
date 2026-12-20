@@ -22,7 +22,7 @@ impl OpenCodeMcpAdapter {
 
     /// 获取默认配置文件路径（多候选目录探测）
     fn default_config_path() -> Option<PathBuf> {
-        let home = dirs::home_dir()?;
+        let home = crate::isolation::home_dir()?;
 
         // 旧版 `~/.opencode.json`
         let legacy_home_config = home.join(".opencode.json");
@@ -31,10 +31,8 @@ impl OpenCodeMcpAdapter {
         }
 
         let mut config_dirs = Vec::new();
-        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            if !xdg.is_empty() {
-                config_dirs.push(PathBuf::from(xdg).join("opencode"));
-            }
+        if let Some(xdg) = crate::isolation::xdg_config_home() {
+            config_dirs.push(xdg.join("opencode"));
         }
         config_dirs.push(home.join(".config").join("opencode"));
 
@@ -49,8 +47,8 @@ impl OpenCodeMcpAdapter {
             }
         }
 
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            let local_dir = PathBuf::from(local_app_data).join("opencode");
+        if let Some(local_app_data) = crate::isolation::local_app_data() {
+            let local_dir = local_app_data.join("opencode");
             let local_json = local_dir.join("opencode.json");
             if local_json.exists() {
                 return Some(local_json);

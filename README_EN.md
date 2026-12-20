@@ -101,6 +101,17 @@ $env:SKILLS_MANAGER_DATA_DIR="D:\tmp\skills-manager-device-b"
 npm run desktop:dev
 ```
 
+### Isolated runs (development and acceptance)
+
+Set `SKILLS_MANAGER_ISOLATION_ROOT` to an absolute path and the desktop app, CLI and stdio MCP keep their data directory, Skills hub, home directory, every agent directory and MCP config, temp directory, WebView data and secrets inside it. Secrets never reach the OS keychain, self-update is disabled, and child processes inherit the isolated `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and temp directory. The root must be empty or carry a `.skills-manager-isolation` marker and must not overlap the real home or real agent directories; if any path escapes it, the app refuses to start without writing files.
+
+```powershell
+$env:SKILLS_MANAGER_ISOLATION_ROOT="$env:TEMP\sm-iso-a"
+.\SkillsManager.exe list-agents
+.\SkillsManager.exe isolation-clean "$env:TEMP\sm-iso-a"   # removes only a marked isolation root
+pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop isolation smoke
+```
+
 ## External Agent Integration (MCP Server & CLI)
 
 SkillsManager comes with a built-in standard stdio JSON-RPC 2.0 MCP server and Windows console CLI for AI coding agents (such as Claude Code, Claude Desktop, Cursor, Windsurf, etc.) to manage skills and MCP servers programmatically.

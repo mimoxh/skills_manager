@@ -146,7 +146,7 @@ pub struct AppStore {
     data_dir: PathBuf,
 }
 
-/// 解析应用数据目录：优先 `SKILLS_MANAGER_DATA_DIR`，否则 `%LOCALAPPDATA%/skill-sync-manager`。
+/// 解析应用数据目录：优先 `SKILLS_MANAGER_DATA_DIR`，其次隔离根目录，否则 `%LOCALAPPDATA%/skill-sync-manager`。
 /// 同机双开做同步实验时，给第二个实例设不同目录即可得到独立 `device_id`。
 pub fn resolve_data_dir_from(override_dir: Option<std::ffi::OsString>) -> PathBuf {
     if let Some(dir) = override_dir {
@@ -155,9 +155,7 @@ pub fn resolve_data_dir_from(override_dir: Option<std::ffi::OsString>) -> PathBu
             return path;
         }
     }
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("skill-sync-manager")
+    crate::isolation::default_data_dir()
 }
 
 impl AppStore {

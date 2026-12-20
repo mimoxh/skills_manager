@@ -4,7 +4,7 @@ use crate::{
     util::{effective_supports_universal, program_skills_path},
 };
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -116,8 +116,7 @@ impl AgentAdapter for DirectoryAdapter {
         }
 
         if self.agent_type == AgentType::ClaudeCowork {
-            return env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
+            return crate::isolation::local_app_data()
                 .map(|path| {
                     Self::detect_claude_cowork_profiles(
                         &path.join("Claude-3p").join("local-agent-mode-sessions"),
@@ -130,8 +129,7 @@ impl AgentAdapter for DirectoryAdapter {
             AgentType::Universal => vec![program_skills_path().ok()],
             AgentType::Codex => vec![Self::home_path(&[".codex", "skills"])],
             AgentType::Claude => vec![
-                env::var_os("APPDATA")
-                    .map(PathBuf::from)
+                crate::isolation::roaming_app_data()
                     .map(|path| path.join("Claude").join("skills")),
             ],
             AgentType::ClaudeCode => vec![Self::home_path(&[".claude", "skills"])],
@@ -140,8 +138,7 @@ impl AgentAdapter for DirectoryAdapter {
             AgentType::Trae => vec![Self::home_path(&[".trae", "skills"])],
             AgentType::Custom => vec![],
             AgentType::CherryStudio => vec![
-                env::var_os("APPDATA")
-                    .map(PathBuf::from)
+                crate::isolation::roaming_app_data()
                     .map(|path| path.join("CherryStudio").join("Data").join("Skills")),
             ],
             AgentType::OpenCode => unreachable!(),
@@ -212,7 +209,7 @@ pub fn adapter_for(profile: &AgentProfile) -> DirectoryAdapter {
 
 /// 拼接用户主目录下的路径。
 fn home_dir_path(parts: &[&str]) -> Option<PathBuf> {
-    let mut path = dirs::home_dir()?;
+    let mut path = crate::isolation::home_dir()?;
     for part in parts {
         path.push(part);
     }
@@ -222,12 +219,10 @@ fn home_dir_path(parts: &[&str]) -> Option<PathBuf> {
 /// OpenCode 全局配置目录。优先 `XDG_CONFIG_HOME/opencode`，
 /// 否则回退到 `~/.config/opencode`（Windows 上同样使用该路径）。
 fn opencode_config_dir() -> Option<PathBuf> {
-    if let Some(xdg) = env::var_os("XDG_CONFIG_HOME") {
-        if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join("opencode"));
-        }
+    if let Some(xdg) = crate::isolation::xdg_config_home() {
+        return Some(xdg.join("opencode"));
     }
-    dirs::home_dir().map(|home| home.join(".config").join("opencode"))
+    crate::isolation::home_dir().map(|home| home.join(".config").join("opencode"))
 }
 
 /// 内置 Agent 类型的默认 Skills 目录（用于新增未检测到的 Agent）。
@@ -240,11 +235,9 @@ pub fn default_skills_path(agent_type: &AgentType) -> Option<PathBuf> {
         AgentType::Cursor => home_dir_path(&[".cursor", "skills"]),
         AgentType::Trae => home_dir_path(&[".trae", "skills"]),
         AgentType::OpenCode => opencode_config_dir().map(|dir| dir.join("skills")),
-        AgentType::Claude => env::var_os("APPDATA")
-            .map(PathBuf::from)
+        AgentType::Claude => crate::isolation::roaming_app_data()
             .map(|path| path.join("Claude").join("skills")),
-        AgentType::CherryStudio => env::var_os("APPDATA")
-            .map(PathBuf::from)
+        AgentType::CherryStudio => crate::isolation::roaming_app_data()
             .map(|path| path.join("CherryStudio").join("Data").join("Skills")),
         AgentType::ClaudeCowork | AgentType::Custom => None,
     }

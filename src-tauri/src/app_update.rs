@@ -138,7 +138,16 @@ pub fn build_update_info(release: &GithubRelease, current: &str) -> AppUpdateInf
     }
 }
 
+/// 隔离运行不检查、不安装、不清理，避免替换或删除正在验证的程序。
+fn refuse_when_isolated() -> AppResult<()> {
+    if crate::isolation::is_active() {
+        return Err(AppError::Message("隔离运行中，已停用程序自更新。".into()));
+    }
+    Ok(())
+}
+
 pub fn check_app_update() -> AppResult<AppUpdateInfo> {
+    refuse_when_isolated()?;
     let release = fetch_latest_release()?;
     Ok(build_update_info(&release, current_version()))
 }
@@ -246,6 +255,9 @@ pub fn swap_executable(exe: &Path, new_bytes: &[u8]) -> AppResult<()> {
 
 /// 启动时在后台清理上次更新留下的旧 exe。重启时旧进程可能还没退出，文件仍被占用，所以短暂重试。
 pub fn cleanup_previous_update() {
+    if crate::isolation::is_active() {
+        return;
+    }
     let Ok(exe) = std::env::current_exe() else { return };
     if !sibling_with_suffix(&exe, "old").exists() && !sibling_with_suffix(&exe, "new").exists() {
         return;
@@ -273,6 +285,7 @@ pub fn cleanup_update_leftovers(exe: &Path) -> bool {
 }
 
 pub fn install_app_update() -> AppResult<AppUpdateInstallResult> {
+    refuse_when_isolated()?;
     if !can_auto_install() {
         return Err(AppError::Message(
             "当前运行形态不支持自动更新（开发构建或非 Windows），请前往发布页手动下载。".into(),

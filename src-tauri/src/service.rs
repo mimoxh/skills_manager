@@ -25,7 +25,7 @@ use crate::{
     store::{AppStore, InstallRecordInput, ManagedTargetRecord, PendingHubSkill},
     sync::{
         ensure_kdf_salt, is_local_endpoint, local_root_from_endpoint, Crypto, HubWatcher,
-        KeyringSecretStore, LocalDirTransport, S3Transport, SecretStore, SyncManager, SyncRuntime,
+        LocalDirTransport, S3Transport, SecretStore, SyncManager, SyncRuntime,
         SyncTransport, ENCRYPT_PASSWORD, SECRET_ACCESS_KEY,
     },
     util::{
@@ -148,13 +148,14 @@ pub struct AppService {
 impl AppService {
     pub fn new() -> AppResult<Self> {
         let store = Arc::new(AppStore::new()?);
-        Self::from_store(store, Arc::new(KeyringSecretStore::new("skill-sync-manager")))
+        crate::isolation::ensure_saved_agents_contained(&store.list_agents()?)?;
+        Self::from_store(store, crate::sync::secrets::default_secret_store())
     }
 
     /// 指定数据目录启动（同机双开做同步实验 / 便携实例）。
     pub fn with_data_dir(data_dir: PathBuf) -> AppResult<Self> {
         let store = Arc::new(AppStore::with_data_dir(data_dir)?);
-        Self::from_store(store, Arc::new(KeyringSecretStore::new("skill-sync-manager")))
+        Self::from_store(store, crate::sync::secrets::default_secret_store())
     }
 
     pub fn from_store(store: Arc<AppStore>, secrets: Arc<dyn SecretStore>) -> AppResult<Self> {
@@ -470,7 +471,7 @@ impl AppService {
 
             let legacy_path = existing
                 .map(|agent| PathBuf::from(expand_user_path(&agent.skills_path)))
-                .or_else(|| dirs::home_dir().map(|home| home.join(".agents").join("skills")));
+                .or_else(|| crate::isolation::home_dir().map(|home| home.join(".agents").join("skills")));
             if let Some(ref old_path) = legacy_path {
                 if Self::same_path(old_path, &skills_path) { Vec::new() }
                 else {

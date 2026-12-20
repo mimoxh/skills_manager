@@ -5,7 +5,7 @@ use crate::{
     models::AgentProfile,
 };
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -36,8 +36,7 @@ pub struct CherryStudioAdapter {
 
 impl CherryStudioAdapter {
     pub fn new() -> Option<Self> {
-        let data_dir = env::var_os("APPDATA")
-            .map(PathBuf::from)
+        let data_dir = crate::isolation::roaming_app_data()
             .map(|p| p.join("CherryStudio").join("Data"))?;
         if data_dir.exists() {
             Some(Self { data_dir })

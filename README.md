@@ -104,6 +104,17 @@ $env:SKILLS_MANAGER_DATA_DIR="D:\tmp\skills-manager-device-b"
 npm run desktop:dev
 ```
 
+### 隔离运行（开发与验收）
+
+设置 `SKILLS_MANAGER_ISOLATION_ROOT` 为一个绝对路径后，桌面、CLI 和 stdio MCP 的数据目录、技能中枢、用户主目录、全部 Agent 目录与 MCP 配置、临时目录、WebView 数据和机密都落在该目录内；机密不进系统钥匙串，自更新停用，子进程继承隔离后的 `HOME`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA` 与临时目录。根目录必须为空或带 `.skills-manager-isolation` 标记，不能与真实用户目录或真实 Agent 目录重叠；任何路径越界时程序拒绝启动且不写入文件。
+
+```powershell
+$env:SKILLS_MANAGER_ISOLATION_ROOT="$env:TEMP\sm-iso-a"
+.\SkillsManager.exe list-agents
+.\SkillsManager.exe isolation-clean "$env:TEMP\sm-iso-a"   # 只删除带标记的隔离根目录
+pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离冒烟
+```
+
 ## 外部 Agent 接入 (MCP Server & CLI)
 
 SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台 CLI 接口，方便外部 Coding Agent（如 Claude Code, Claude Desktop, Cursor, Windsurf 等）自动化管理技能和 MCP 服务。

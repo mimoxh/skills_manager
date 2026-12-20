@@ -21,7 +21,7 @@ impl ClaudeMcpAdapter {
 
     /// 获取默认配置文件路径
     fn default_config_path() -> Option<PathBuf> {
-        dirs::home_dir().map(|home| home.join(".claude.json"))
+        crate::isolation::home_dir().map(|home| home.join(".claude.json"))
     }
 
     fn parse_mcp_server(name: &str, obj: &serde_json::Map<String, JsonValue>) -> McpServerConfig {
