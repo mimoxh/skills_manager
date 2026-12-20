@@ -176,7 +176,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 确认迁移是一次性初始化：桌面点击「确认迁移」，或运行 `migration-confirm --preview-id <id> [--decide <旧目录名>=<history|variant|separate>] [--json]`。成功后新版资源库位于 `<数据目录>\library\`，本机 Harness 标签位于 `<数据目录>\harness-tags.json`；迁移只执行一次，重复确认不会重复迁移。可用 `migration-status [--json]` 查看是否已初始化、是否需要预览及来源备份。
 - 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览和确认阶段都不上传任何内容。
 - 迁移前（有旧版数据且新版资源库尚未初始化）CLI 除 `migration-preview`、`migration-confirm`、`migration-status`、`migration-rollback`、`isolation-clean` 与帮助（`--help`/`-h`/`help`）之外的命令一律以非零退出码拒绝并提示先完成迁移，不做任何改动；stdio MCP 只响应 initialize 与 tools/list，每次工具调用都返回错误，完成迁移并重启 MCP 服务后恢复正常。
-- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、草稿目录 `drafts/` 与变体验证运行目录 `verification/`。
+- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/` 与变体验证运行目录 `verification/`。
 - 回退：桌面「设置 → 数据与维护 → 旧版数据迁移」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
 
 ### 资源库多修订
@@ -200,7 +200,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - `draft-promote` 只有在当前内容至少通过一个目标验证后才能入库；全部未通过、未验证或验证后内容已变化时拒绝并列出原因，桌面入库按钮同样不可用。
 - 入库可选择通用变体或专用变体：通用变体 `general` 不限目标且不能带目标；专用变体用 `--variant <名称>`，`--target` 可重复指定一个或多个 Harness。目标保存为排序去重后的规范键：预设为预设 id，自定义 Harness 一律为 `custom:<id>`。
 - 草稿创建 7 天过期；最后 24 小时会在后续草稿命令中提醒，过期后在后续草稿命令中清理。已入库的修订不受草稿清理影响。
-- `library-show` 的修订详情显示「待补验」（`pendingTargets`）和「可分发到」（`distributableTo`）。可用 `library-verify` 在其他目标或电脑上补充验证；结果写入 `<数据目录>\library\verifications.json`，该文件位于资源库内并会随资源库同步（新的同步传输在后续工单中实现）。未通过某目标的修订不会列入该目标的可分发集合。
+- `library-show` 的修订详情显示「待补验」（`pendingTargets`）和「可分发到」（`distributableTo`）。可用 `library-verify` 在其他目标或电脑上补充验证；结果写入 `<数据目录>\library\verifications.json`，该文件位于资源库内；新版同步（S3）目前不传验证结果，接入在后续工单中实现。未通过某目标的修订不会列入该目标的可分发集合。
 - MCP 只暴露只读工具 `list_drafts`；草稿创建、导入、验证与入库仍由 CLI 或桌面执行。
 
 ### 推荐版本与历史版本
@@ -247,7 +247,8 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 ### 新版同步（S3）
 
 - 新版同步可以复用同一个桶，但只读写独立的 `skills-manager-v2/` 前缀；旧版同步的 `blobs/`、`devices/`、`_format.json` 等对象保持原样，不会被读取或改动。
-- #26 同步的内容是技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；Harness 设置、分发关系、`harness-tags.json`、`library-mcp-local.json` 也不同步。MCP 服务、推荐版本、分类与人工验收结果将在后续工单接入。
+- #26 同步的内容是技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；Harness 设置、分发关系、`harness-tags.json`、`library-mcp-local.json` 也不同步；草稿、验证运行目录、接管后待确认的登记，以及同步自己的配置、锁与待补传队列都只留在本机。专用变体的目标、推荐版本、分类、验证结果与 MCP 服务将在后续工单接入；在此之前，其他设备拉到的专用变体目标为空，修订显示未验证。
+- 下载时不自动归并同名 Skill：本机已有同名 Skill、且与远端某设备的同名项没有任何共同修订时，跳过该设备的这些修订，并在同步结果的 `skipped` 中注明「同名」，本机内容不变；同一 Skill 在其他设备上的后续修订（与本机有共同修订）照常并入。被跳过的项在 `library-sync-status` 与 MCP `get_library_sync_status` 中列为「同名冲突待处理」（`sameNameConflicts`：远端 Skill 名、本机 Skill 名、来源设备、涉及的修订、发现时间），每次成功同步后按当时情况刷新，同步失败时保留上一次的列表；处理方式由后续的双端冲突处理提供。
 - `envFile` 与 `privateKey` 属于硬排除；疑似密钥、令牌或本机路径的修订会先拦截为「待确认」，用户可查看脱敏摘录后选择「排除」或「确认非敏感」。含硬排除内容的修订不能确认为非敏感。
 - 可选客户端加密使用 Argon2id 派生密钥并以 ChaCha20-Poly1305 加密；每台设备必须使用相同口令，口令无法找回。口令不一致时同步会以「口令不一致」拒绝，且不写远端也不写本机资源库。
 - Access Key、Secret Access Key 与加密口令只保存到机密存储：正常运行使用操作系统钥匙串，隔离模式使用 `<隔离根目录>/secrets`；它们不会出现在状态文件、远端对象、stdout/stderr 或前端返回值中。
