@@ -148,7 +148,7 @@ pub struct AppService {
 impl AppService {
     pub fn new() -> AppResult<Self> {
         let store = Arc::new(AppStore::new()?);
-        crate::isolation::ensure_saved_agents_contained(&store.list_agents()?)?;
+        crate::isolation::ensure_saved_paths_contained(&store.saved_paths()?)?;
         Self::from_store(store, crate::sync::secrets::default_secret_store())
     }
 

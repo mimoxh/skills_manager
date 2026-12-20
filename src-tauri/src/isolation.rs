@@ -129,6 +129,10 @@ fn path_key(path: &Path) -> String {
 }
 
 fn is_within(path: &Path, base: &Path) -> bool {
+    // 上级跳转会让字面前缀失真，一律视为越界。
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
     let (path, base) = (path_key(path), path_key(base));
     path == base || path.starts_with(&format!("{base}/"))
 }
@@ -189,6 +193,13 @@ pub fn validate_root(root: &Path) -> AppResult<()> {
     if root.parent().is_none() {
         return Err(refuse(format!(
             "隔离根目录不得是磁盘根目录：{}",
+            root.display()
+        )));
+    }
+    // 根目录本身是联接或符号链接时，实际读写位置不受字面路径约束。
+    if fs::symlink_metadata(root).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(refuse(format!(
+            "隔离根目录本身是链接，实际位置无法保证隔离：{}",
             root.display()
         )));
     }
@@ -270,10 +281,28 @@ pub fn host_paths() -> Vec<(String, Option<PathBuf>)> {
     paths
 }
 
+/// 字面在根目录内，且经联接、符号链接解析后仍在根目录内。
+/// 取路径上最深的已存在祖先解析真实位置；根目录尚不存在时其中不可能有链接。
+fn contains(root: &Path, path: &Path) -> bool {
+    if !is_within(path, root) {
+        return false;
+    }
+    let Ok(real_root) = fs::canonicalize(root) else {
+        return true;
+    };
+    let existing = path.ancestors().find(|p| fs::symlink_metadata(p).is_ok());
+    match existing.map(fs::canonicalize) {
+        Some(Ok(real)) => real.starts_with(&real_root),
+        // 断开的链接等无法解析的情况按越界处理。
+        Some(Err(_)) => false,
+        None => true,
+    }
+}
+
 fn ensure_contained(root: &Path) -> AppResult<()> {
     let escaped: Vec<String> = host_paths()
         .into_iter()
-        .filter(|(_, path)| !path.as_deref().is_some_and(|p| is_within(p, root)))
+        .filter(|(_, path)| !path.as_deref().is_some_and(|p| contains(root, p)))
         .map(|(label, path)| match path {
             Some(path) => format!("{label}：{}", path.display()),
             None => format!("{label}：无法解析"),
@@ -340,6 +369,10 @@ fn propagate_env(root: &Path) -> AppResult<()> {
     if let Some(path) = local_app_data() {
         vars.push(("LOCALAPPDATA", path));
     }
+    // WebView2 运行时以此变量覆盖应用传入的用户数据目录：即使某个窗口漏设数据目录，也只写进隔离根目录。
+    if let Some(path) = webview_data_dir() {
+        vars.push(("WEBVIEW2_USER_DATA_FOLDER", path));
+    }
     for (name, path) in vars {
         fs::create_dir_all(&path)?;
         std::env::set_var(name, path);
@@ -360,44 +393,26 @@ pub fn clean(root: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// 已保存的 Harness 路径（技能目录与适配器配置中的路径）也必须在隔离根目录内，
-/// 防止把真实状态文件复制进隔离环境后误写真实目录。
-pub fn ensure_saved_agents_contained(agents: &[crate::models::AgentProfile]) -> AppResult<()> {
+/// 状态文件中保存的路径（Harness 目录、适配器配置、discovery 等）也必须在隔离根目录内，
+/// 防止把真实状态文件复制进隔离环境后读写真实目录。`saved` 为（说明，原始路径）。
+pub fn ensure_saved_paths_contained(saved: &[(String, String)]) -> AppResult<()> {
     let Some(root) = root() else {
         return Ok(());
     };
-    let mut escaped = Vec::new();
-    for agent in agents {
-        let mut candidates = vec![("技能目录", agent.skills_path.clone())];
-        if let Some(serde_json::Value::Object(config)) = &agent.adapter_config {
-            for (key, value) in config {
-                if let Some(text) = value.as_str() {
-                    if key.to_lowercase().contains("path") || key.to_lowercase().contains("root") {
-                        candidates.push((key.as_str(), text.to_string()));
-                    }
-                }
-            }
-        }
-        for (label, raw) in candidates {
-            if raw.trim().is_empty() {
-                continue;
-            }
-            let path = PathBuf::from(crate::util::expand_user_path(&raw));
-            if !path.is_absolute() || !is_within(&path, &root) {
-                escaped.push(format!(
-                    "{}（{}）{label}：{}",
-                    agent.name,
-                    agent.id,
-                    path.display()
-                ));
-            }
-        }
-    }
+    let escaped: Vec<String> = saved
+        .iter()
+        .filter(|(_, raw)| !raw.trim().is_empty())
+        .filter_map(|(label, raw)| {
+            let path = PathBuf::from(crate::util::expand_user_path(raw));
+            (!path.is_absolute() || !contains(&root, &path))
+                .then(|| format!("{label}：{}", path.display()))
+        })
+        .collect();
     if escaped.is_empty() {
         return Ok(());
     }
     Err(refuse(format!(
-        "已保存的 Harness 路径越出隔离根目录 {}：\n  {}",
+        "状态文件中保存的路径越出隔离根目录 {}：\n  {}",
         root.display(),
         escaped.join("\n  ")
     )))
@@ -407,4 +422,20 @@ pub fn ensure_saved_agents_contained(agents: &[crate::models::AgentProfile]) -> 
 /// 隔离时显式放进隔离数据目录，因为框架默认位置走系统已知文件夹，不受环境变量影响。
 pub fn webview_data_dir() -> Option<PathBuf> {
     root().map(|root| root.join("data").join("webview"))
+}
+
+/// 桌面能否以隔离模式运行（`os` 取 `std::env::consts::OS`）。只有能把 WebView 数据目录放进
+/// 隔离根目录的平台才允许；其余平台无法保证隔离，必须拒绝。
+pub fn desktop_isolation_support(os: &str) -> AppResult<()> {
+    match os {
+        "windows" => Ok(()),
+        "macos" => Err(refuse(
+            "macOS 的 WKWebView 不支持指定数据目录，框架提供的数据存储仍位于真实用户资料库下，\
+             无法保证桌面隔离；CLI 与 stdio MCP 仍可隔离运行"
+                .into(),
+        )),
+        other => Err(refuse(format!(
+            "{other} 上的桌面 WebView 隔离尚未验证，无法保证隔离；CLI 与 stdio MCP 仍可隔离运行"
+        ))),
+    }
 }

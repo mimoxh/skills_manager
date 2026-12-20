@@ -34,6 +34,12 @@ pub fn run() {
     use commands::*;
     use service::AppService;
 
+    if isolation::is_active() {
+        if let Err(error) = isolation::desktop_isolation_support(std::env::consts::OS) {
+            eprintln!("[skills_manager] {error}");
+            std::process::exit(2);
+        }
+    }
     app_update::cleanup_previous_update();
     // 优雅降级：state.json 损坏等初始化失败时不 panic，打印明确提示后退出，
     // 避免桌面窗口完全不弹出且无任何说明。

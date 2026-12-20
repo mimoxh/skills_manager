@@ -103,7 +103,7 @@ npm run desktop:dev
 
 ### Isolated runs (development and acceptance)
 
-Set `SKILLS_MANAGER_ISOLATION_ROOT` to an absolute path and the desktop app, CLI and stdio MCP keep their data directory, Skills hub, home directory, every agent directory and MCP config, temp directory, WebView data and secrets inside it. Secrets never reach the OS keychain, self-update is disabled, and child processes inherit the isolated `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and temp directory. The root must be empty or carry a `.skills-manager-isolation` marker and must not overlap the real home or real agent directories; if any path escapes it, the app refuses to start without writing files.
+Set `SKILLS_MANAGER_ISOLATION_ROOT` to an absolute path and the desktop app, CLI and stdio MCP keep their data directory, Skills hub, home directory, every agent directory and MCP config, temp directory, WebView data and secrets inside it. Secrets never reach the OS keychain, self-update is disabled, and child processes inherit the isolated `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and temp directory. The root must be empty or carry a `.skills-manager-isolation` marker and must not overlap the real home or real agent directories, and must not itself be a link; if any path escapes it, the app refuses to start without writing files. Paths saved in the state file, paths that climb out with `..`, and directories that junctions or symlinks point outside count as escapes too. On macOS, WKWebView cannot keep its data inside the root, so the desktop app refuses to start in isolated mode; the CLI and stdio MCP are unaffected.
 
 ```powershell
 $env:SKILLS_MANAGER_ISOLATION_ROOT="$env:TEMP\sm-iso-a"

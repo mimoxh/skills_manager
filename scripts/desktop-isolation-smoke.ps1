@@ -43,6 +43,27 @@ try {
         if ($proc.HasExited) { $failures.Add("桌面程序提前退出，退出码 $($proc.ExitCode)"); break }
         Start-Sleep -Milliseconds 500
     }
+    # 系统边界证据：WebView2 浏览器进程实际使用的用户数据目录必须在隔离根目录内。
+    $exeName = [IO.Path]::GetFileName($Exe)
+    $webviews = @()
+    $wvDeadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $wvDeadline -and -not $webviews) {
+        $webviews = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" |
+            Where-Object { $_.CommandLine -and $_.CommandLine.Contains("--webview-exe-name=$exeName") -and $_.CommandLine.Contains('--user-data-dir=') })
+        if (-not $webviews) { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $webviews) { $failures.Add('没有观察到本程序的 WebView2 浏览器进程') }
+    $checked = 0
+    foreach ($wv in $webviews) {
+        if ($wv.CommandLine -match '--user-data-dir="?([^"]+?)"?(\s--|$)') {
+            $dir = $Matches[1]
+            $checked++
+            if (-not $dir.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $failures.Add("WebView2 进程 #$($wv.ProcessId) 的用户数据目录越出隔离根目录：$dir") }
+        }
+    }
+    if ($webviews -and $checked -eq 0) { $failures.Add('未能从 WebView2 进程命令行解析出用户数据目录') }
+    if ($checked) { Write-Host "观察到 $($webviews.Count) 个 WebView2 进程，核对了其中 $checked 个的用户数据目录" }
+    if (-not (Test-Path (Join-Path $webview 'EBWebView'))) { $failures.Add('WebView2 未在隔离根目录内生成 EBWebView 配置') }
     if (-not (Test-Path $state)) { $failures.Add('隔离数据目录中没有生成状态文件（前端未完成初始化）') }
     if (-not (Test-Path $webview)) { $failures.Add('WebView 数据目录没有落在隔离根目录内') }
     if (Test-Path $state) {

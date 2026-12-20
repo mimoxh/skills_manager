@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 
@@ -298,6 +298,63 @@ impl AppStore {
         state.agent_tags.remove(agent_id);
         drop(state);
         self.save()
+    }
+
+    /// 状态文件中保存的全部本机路径（说明，原始路径），供隔离运行做越界检查。
+    pub fn saved_paths(&self) -> AppResult<Vec<(String, String)>> {
+        let state = self.lock_synced()?;
+        let mut paths = Vec::new();
+        for agent in &state.agents {
+            let owner = format!("Agent {}（{}）", agent.name, agent.id);
+            paths.push((format!("{owner} 技能目录"), agent.skills_path.clone()));
+            if let Some(serde_json::Value::Object(config)) = &agent.adapter_config {
+                for (key, value) in config {
+                    let key_lower = key.to_lowercase();
+                    if let (Some(text), true) = (
+                        value.as_str(),
+                        key_lower.contains("path") || key_lower.contains("root"),
+                    ) {
+                        paths.push((format!("{owner} {key}"), text.to_string()));
+                    }
+                }
+            }
+        }
+        for target in &state.managed_targets {
+            paths.push((
+                format!("分发目标 {} → {}", target.dir_name, target.agent_id),
+                target.target_path.clone(),
+            ));
+        }
+        for entry in &state.discovery_paths {
+            paths.push((format!("discovery {}", entry.label), entry.path.clone()));
+        }
+        for install in &state.installs {
+            paths.push((
+                format!("安装记录 {} → {}", install.skill_id, install.agent_id),
+                install.target_path.clone(),
+            ));
+        }
+        for operation in &state.operations {
+            let owner = format!("操作记录 #{} {}", operation.id, operation.skill_id);
+            paths.push((format!("{owner} 目标"), operation.target_path.clone()));
+            if let Some(backup) = &operation.backup_path {
+                paths.push((format!("{owner} 备份"), backup.clone()));
+            }
+        }
+        for source in &state.catalog_sources {
+            if let Some(cache) = &source.cache_path {
+                paths.push((format!("仓库源 {} 缓存", source.name), cache.clone()));
+            }
+            if Path::new(&source.url).is_absolute() {
+                paths.push((format!("仓库源 {} 本地地址", source.name), source.url.clone()));
+            }
+        }
+        for (dir_name, record) in &state.skill_sources {
+            if Path::new(&record.source_url).is_absolute() {
+                paths.push((format!("技能来源 {dir_name}"), record.source_url.clone()));
+            }
+        }
+        Ok(paths)
     }
 
     pub fn list_agents(&self) -> AppResult<Vec<AgentProfile>> {
