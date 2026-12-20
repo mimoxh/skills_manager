@@ -890,7 +890,7 @@ fn create_git_skill_repo(iso: &Path, marker: &str) -> String {
 }
 
 fn revision_origins<'a>(value: &'a Value, revision: &str) -> Option<&'a Value> {
-    if value["revision"] == revision {
+    if value["revision"] == revision && value["origins"].is_array() {
         return Some(&value["origins"]);
     }
     if let Some(items) = value.as_array() {
