@@ -484,6 +484,14 @@ fn get_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "scan_harness_skills",
+            "description": "扫描各 Harness 中尚未管理的技能（只读，按修订指纹合并；接管请用 CLI harness-takeover 或桌面）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
             "name": "list_library_categories",
             "description": "列出新版资源库的分类、各分类的 Skill 计数与锁定计数（只读）",
             "inputSchema": {
@@ -941,6 +949,19 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             let locations =
                 crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
             match crate::library_import::scan_import(&locations, source) {
+                Ok(scan) => Ok(tool_success(
+                    serde_json::to_string_pretty(&scan).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
+        }
+        "scan_harness_skills" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::harness_takeover::scan_harness(&locations) {
                 Ok(scan) => Ok(tool_success(
                     serde_json::to_string_pretty(&scan).unwrap_or_default(),
                 )),
