@@ -517,6 +517,11 @@ pub fn plan_install(loc: &LegacyLocations, req: &InstallRequest) -> AppResult<In
     let mut choices = BTreeMap::new();
     for (target, variant) in &req.choices {
         let canonical = canonical_target(loc, target)?;
+        if !targets.contains(&canonical) {
+            return Err(AppError::Message(format!(
+                "--variant 指定的目标 {canonical} 不在 --target 中"
+            )));
+        }
         if !skill.variants.iter().any(|entry| &entry.name == variant) {
             return Err(AppError::Message(format!(
                 "Skill {} 没有变体：{variant}",
@@ -578,6 +583,7 @@ fn install_one(
     let target_path = PathBuf::from(target_path);
     let id = uuid::Uuid::new_v4().simple().to_string();
     let staging = skills_path.join(format!(".skills-manager-install-{}", &id[..8]));
+    let mut target_appeared = false;
     let result = (|| -> AppResult<()> {
         fs::create_dir_all(&skills_path)?;
         crate::library::copy_content_tree(&revision_content_dir(loc, &revision), &staging)?;
@@ -587,9 +593,19 @@ fn install_one(
                 "副本指纹校验不一致：预期 {revision}，实际 {fingerprint}"
             )));
         }
+        if fs::symlink_metadata(&target_path).is_ok() {
+            target_appeared = true;
+            return Ok(());
+        }
         fs::rename(&staging, &target_path)?;
         Ok(())
     })();
+    if target_appeared {
+        let _ = fs::remove_dir_all(&staging);
+        item.status = "skipped".to_string();
+        item.reason = Some("目标目录已存在且不是本程序从资源库安装的，已保留并跳过".to_string());
+        return None;
+    }
     if let Err(error) = result {
         let _ = fs::remove_dir_all(&staging);
         item.status = "failed".to_string();
