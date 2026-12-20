@@ -9,6 +9,7 @@ pub mod cherry_studio;
 mod commands;
 pub mod error;
 pub mod hash;
+pub mod harness;
 pub mod isolation;
 pub mod legacy_migration;
 pub mod manifest;

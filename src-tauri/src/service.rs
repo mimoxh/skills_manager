@@ -9,6 +9,7 @@ use crate::{
     cherry_studio::CherryStudioAdapter,
     error::{AppError, AppResult},
     hash::{copy_dir_all, hash_dir, is_symlink_path, read_symlink_target, remove_dir_or_symlink, symlink_or_copy_dir},
+    harness::{HarnessPreset, HarnessStatus, PresetDetection, PRESET_TYPES},
     manifest::{read_skill, scan_repository, scan_skill_md_only, synthesize_manifest_from_skill_md},
     mcp_service::McpService,
     models::{
@@ -300,6 +301,80 @@ impl AppService {
             }
             Ok(agents)
         }
+    }
+
+    fn harness_scan_enabled(&self) -> bool {
+        #[cfg(test)]
+        {
+            false
+        }
+        #[cfg(not(test))]
+        {
+            self.demo_hub_path.is_none()
+        }
+    }
+
+    pub fn list_harness_presets(&self) -> AppResult<Vec<HarnessPreset>> {
+        let agents = self.list_agents()?;
+        let locations = crate::harness::current_preset_locations();
+        let scan_enabled = self.harness_scan_enabled();
+        let mut presets = Vec::new();
+        for agent_type in PRESET_TYPES {
+            let location = locations
+                .iter()
+                .find(|location| location.agent_type == agent_type);
+            let detection = if scan_enabled {
+                location.map(crate::harness::detect).unwrap_or(PresetDetection {
+                    profiles: Vec::new(),
+                    error: None,
+                })
+            } else {
+                PresetDetection {
+                    profiles: Vec::new(),
+                    error: None,
+                }
+            };
+            let matching: Vec<&AgentProfile> = agents
+                .iter()
+                .filter(|agent| agent.agent_type == agent_type)
+                .collect();
+            let status = if detection.error.is_some() {
+                HarnessStatus::Unreadable
+            } else if !detection.profiles.is_empty() {
+                HarnessStatus::Detected
+            } else if !matching.is_empty() {
+                HarnessStatus::Added
+            } else {
+                HarnessStatus::NotDetected
+            };
+            let first_agent = matching.first().copied();
+            let skills_path = first_agent
+                .map(|agent| agent.skills_path.clone())
+                .or_else(|| {
+                    location
+                        .and_then(|location| location.skills_path.as_ref())
+                        .map(|path| path.to_string_lossy().to_string())
+                });
+            let mcp_config_path = first_agent
+                .and_then(crate::mcp_service::mcp_config_path_for)
+                .map(|path| path.to_string_lossy().to_string())
+                .or_else(|| {
+                    location
+                        .and_then(|location| location.mcp_config_path.as_ref())
+                        .map(|path| path.to_string_lossy().to_string())
+                });
+            presets.push(HarnessPreset {
+                name: agent_type.default_name().unwrap_or_default().to_string(),
+                in_main_list: status != HarnessStatus::NotDetected,
+                agent_ids: matching.iter().map(|agent| agent.id.clone()).collect(),
+                skills_path,
+                mcp_config_path,
+                message: detection.error,
+                agent_type,
+                status,
+            });
+        }
+        Ok(presets)
     }
 
     pub fn get_initial_data(&self) -> AppResult<InitialData> {

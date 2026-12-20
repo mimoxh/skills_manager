@@ -107,6 +107,29 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 println!("{:<15} {:<25} {:<10} {:<30}", a.id, a.name, hub_str, a.skills_path);
             }
         }
+        "harness-presets" | "presets" => {
+            let presets = service.list_harness_presets()?;
+            if rest.iter().any(|arg| arg == "--json") {
+                println!("{}", serde_json::to_string_pretty(&presets)?);
+            } else {
+                let main: Vec<_> = presets.iter().filter(|preset| preset.in_main_list).collect();
+                let menu: Vec<_> = presets.iter().filter(|preset| !preset.in_main_list).collect();
+                println!("主列表中的预设 Harness ({} 个):", main.len());
+                for preset in &main {
+                    println!("- {} [{}]", preset.name, serde_json::to_string(&preset.status)?.trim_matches('"'));
+                    println!("  技能目录: {}", preset.skills_path.as_deref().unwrap_or("无"));
+                    println!("  MCP 配置: {}", preset.mcp_config_path.as_deref().unwrap_or("无"));
+                    if let Some(message) = &preset.message {
+                        println!("  异常: {}", message);
+                    }
+                }
+                println!("「添加」菜单中的预设 Harness（未检测到，可用 add-agent 手动添加，{} 个）:", menu.len());
+                for preset in &menu {
+                    println!("- {} [{}]", preset.name, serde_json::to_string(&preset.status)?.trim_matches('"'));
+                    println!("  默认技能目录: {}", preset.skills_path.as_deref().unwrap_or("无"));
+                }
+            }
+        }
         "list-skills" | "skills" => {
             let skills = service.scan_agent_skills()?;
             println!("已安装的 Skills 列表 (共 {} 个):", skills.len());
@@ -335,6 +358,7 @@ fn print_help() {
     println!("  skills-manager                  启动桌面 GUI 界面");
     println!("  skills-manager mcp              以 MCP Server 模式运行 (stdio 协议，供 Agent 调用)");
     println!("  skills-manager list-agents      列出所有受管理的 Agent 与中枢目录");
+    println!("  skills-manager harness-presets  列出预设 Harness 的主列表与添加菜单（别名 presets，支持 --json）");
     println!("  skills-manager list-skills      列出所有已安装技能及状态");
     println!("  skills-manager inspect <source> 探测 GitHub 仓库或本地目录中的 Skills/MCP");
     println!("  skills-manager install <source> 安装技能（默认交互式提问目标目录，支持 GitHub URL）");

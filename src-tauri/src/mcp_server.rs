@@ -241,6 +241,14 @@ fn get_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "list_harness_presets",
+            "description": "列出 8 个预设 Harness 的识别状态、主列表归属、默认技能目录与 MCP 配置位置",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
             "name": "list_skills",
             "description": "列出所有已安装的技能及其在各 Agent 中的分布与版本",
             "inputSchema": {
@@ -420,6 +428,10 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 })
                 .collect();
             Ok(tool_success(serde_json::to_string_pretty(&list).unwrap_or_default()))
+        }
+        "list_harness_presets" => {
+            let presets = service.list_harness_presets().map_err(to_jsonrpc_err)?;
+            Ok(tool_success(serde_json::to_string_pretty(&presets).unwrap_or_default()))
         }
         "list_skills" => {
             let skills = service.scan_agent_skills().map_err(to_jsonrpc_err)?;
