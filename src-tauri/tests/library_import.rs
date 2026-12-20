@@ -1098,3 +1098,81 @@ fn zip_with_traversal_or_absolute_entries_is_refused_without_writing_files() {
         );
     }
 }
+
+#[test]
+fn git_failure_or_no_skills_leaves_library_unchanged_with_reason() {
+    let fix = three_skill_fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+    let git_home = fix.iso.join("githome");
+
+    let readme_repo = fix.iso.join("inbox/readme-repo");
+    init_git_repo(&readme_repo, &git_home);
+    write_repo_file(&readme_repo, "README.md", "readme\n");
+    commit_git_repo(&readme_repo, &git_home);
+    let readme_url = file_url(&readme_repo);
+
+    let empty_folder = fix.iso.join("inbox/empty-folder");
+    fs::create_dir_all(&empty_folder).unwrap();
+    let empty_zip = fix.iso.join("inbox/empty.zip");
+    write_zip_file(&empty_zip, &[("README.md", b"readme\n")]);
+
+    let outside_repo = fix._temp.path().join("outside-repo");
+    init_git_repo(&outside_repo, &git_home);
+    write_repo_file(
+        &outside_repo,
+        "SKILL.md",
+        "---\nname: outside\n---\n\noutside\n",
+    );
+    commit_git_repo(&outside_repo, &git_home);
+
+    let cases: Vec<(String, Vec<&str>)> = vec![
+        (
+            file_url(&fix.iso.join("inbox/missing-repo")),
+            vec!["Git 拉取失败", "资源库未改动"],
+        ),
+        (readme_url.clone(), vec!["未在来源中发现技能"]),
+        (
+            empty_folder.to_string_lossy().to_string(),
+            vec!["未在来源中发现技能"],
+        ),
+        (
+            empty_zip.to_string_lossy().to_string(),
+            vec!["未在来源中发现技能"],
+        ),
+        (
+            format!("{readme_url}/tree/main/no-such-dir"),
+            vec!["仓库中不存在子目录"],
+        ),
+        (file_url(&outside_repo), vec!["隔离根目录"]),
+        ("not-a-source-xyz".to_string(), vec!["来源不存在"]),
+    ];
+
+    for (source, fragments) in cases {
+        for args in [
+            vec!["library-scan", source.as_str()],
+            vec!["library-import", source.as_str(), "--select", "x"],
+        ] {
+            let before = full_snapshot(&fix.iso, &[]);
+            let output = run(&args, &fix.iso);
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{args:?} 应退出 1：{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            for fragment in &fragments {
+                assert!(
+                    stderr.contains(fragment),
+                    "{args:?} stderr 应含「{fragment}」：{stderr}"
+                );
+            }
+            assert_eq!(
+                before,
+                full_snapshot(&fix.iso, &[]),
+                "{args:?} 失败不得改动隔离根目录"
+            );
+        }
+    }
+}
