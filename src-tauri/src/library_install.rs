@@ -61,6 +61,8 @@ pub struct InstallItem {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<InstallHint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside_links: Vec<crate::library::OutsideLink>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -362,6 +364,7 @@ fn plan_item(
         candidates: Vec::new(),
         reason: None,
         hints: Vec::new(),
+        outside_links: Vec::new(),
     };
 
     let matching: Vec<&LocalHarness> = harnesses
@@ -494,6 +497,32 @@ fn plan_item(
         item.status = status;
         item.reason = reason;
         return item;
+    }
+
+    match crate::library::outside_symlinks(&revision_content_dir(loc, &recommended.revision)) {
+        Err(error) => {
+            item.status = "blocked".to_string();
+            item.reason = Some(format!(
+                "无法检查修订 {} 中的符号链接，不安装：{error}",
+                recommended.revision
+            ));
+            return item;
+        }
+        Ok(outside_links) if !outside_links.is_empty() => {
+            let links = outside_links
+                .iter()
+                .map(|link| format!("{} → {}", link.path, link.target))
+                .collect::<Vec<_>>()
+                .join("、");
+            item.status = "blocked".to_string();
+            item.reason = Some(format!(
+                "修订 {} 含指向修订内容之外的符号链接，安装后 {} 会读到技能目录之外的内容，不安装：{links}",
+                recommended.revision, item.target_name
+            ));
+            item.outside_links = outside_links;
+            return item;
+        }
+        Ok(_) => {}
     }
 
     let skills_path = PathBuf::from(&harness.skills_path);

@@ -10,9 +10,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ffi::OsString,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 use walkdir::WalkDir;
 
@@ -706,6 +707,107 @@ pub(crate) fn copy_content_tree(source: &Path, content: &Path) -> AppResult<Vec<
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutsideLink {
+    pub path: String,
+    pub target: String,
+}
+
+/// 在技能目录内逐段词法解析路径：遇到符号链接就按相对目标继续，绝不访问 root 之外。
+pub(crate) fn symlink_stays_inside(root: &Path, relative: &str) -> bool {
+    let mut pending: VecDeque<OsString> = VecDeque::new();
+    for component in Path::new(relative).components() {
+        pending.push_back(component.as_os_str().to_os_string());
+    }
+    let mut current: Vec<OsString> = Vec::new();
+    let mut hops = 0usize;
+
+    while let Some(part) = pending.pop_front() {
+        let Some(component) = Path::new(&part).components().next() else {
+            continue;
+        };
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if current.pop().is_none() {
+                    return false;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+            Component::Normal(part) => {
+                current.push(part.to_os_string());
+                let mut candidate = root.to_path_buf();
+                for segment in &current {
+                    candidate.push(segment);
+                }
+                let Ok(meta) = fs::symlink_metadata(&candidate) else {
+                    continue;
+                };
+                if !meta.file_type().is_symlink() {
+                    continue;
+                }
+                hops += 1;
+                if hops > 40 {
+                    return false;
+                }
+                let Ok(target) = fs::read_link(&candidate) else {
+                    return false;
+                };
+                if target.is_absolute()
+                    || target.components().any(|component| {
+                        matches!(component, Component::RootDir | Component::Prefix(_))
+                    })
+                {
+                    return false;
+                }
+                current.pop();
+                let target_parts: Vec<OsString> = target
+                    .components()
+                    .map(|component| component.as_os_str().to_os_string())
+                    .collect();
+                for part in target_parts.into_iter().rev() {
+                    pending.push_front(part);
+                }
+            }
+        }
+    }
+    true
+}
+
+/// 列出内容树中解析后越出内容目录的符号链接；不跟随链接读取目标内容。
+pub(crate) fn outside_symlinks(content: &Path) -> AppResult<Vec<OutsideLink>> {
+    let mut links = Vec::new();
+    let skip_git = |entry: &walkdir::DirEntry| {
+        !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
+    };
+    for entry in WalkDir::new(content)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(skip_git)
+    {
+        let entry = entry.map_err(|error| AppError::Message(error.to_string()))?;
+        if !entry.file_type().is_symlink() {
+            continue;
+        }
+        let relative = entry
+            .path()
+            .strip_prefix(content)
+            .map_err(|error| AppError::Message(error.to_string()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !symlink_stays_inside(content, &relative) {
+            let target = fs::read_link(entry.path())?.to_string_lossy().to_string();
+            links.push(OutsideLink {
+                path: relative,
+                target,
+            });
+        }
+    }
+    links.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(links)
 }
 
 /// 复制一个修订内容（跳过 .git）并写 revision.json；返回文件数。

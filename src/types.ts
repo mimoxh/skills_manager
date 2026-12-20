@@ -1204,6 +1204,7 @@ export interface InstallItem {
   candidates?: string[];
   reason?: string;
   hints?: InstallHint[];
+  outsideLinks?: { path: string; target: string }[];
 }
 
 export interface InstallPlan {
