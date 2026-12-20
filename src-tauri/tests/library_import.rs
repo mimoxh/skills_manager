@@ -1263,3 +1263,57 @@ fn import_never_touches_harness_directories() {
         "导入不得创建 data/state.json"
     );
 }
+
+#[test]
+fn file_url_outside_isolation_is_refused_even_when_git_would_append_suffix() {
+    let fix = three_skill_fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+    let git_home = fix.iso.join("githome");
+
+    let outside_root = fix._temp.path().join("outside-bare");
+    let source_repo = outside_root.join("source-repo");
+    init_git_repo(&source_repo, &git_home);
+    write_repo_file(
+        &source_repo,
+        "outside-skill/SKILL.md",
+        "---\nname: outside-skill\n---\n\noutside\n",
+    );
+    commit_git_repo(&source_repo, &git_home);
+    let source_arg = source_repo.to_string_lossy().to_string();
+    let bare_arg = outside_root
+        .join("outside.git")
+        .to_string_lossy()
+        .to_string();
+    git_ok(&["clone", "--bare", &source_arg, &bare_arg], &git_home);
+    let missing_without_suffix = outside_root.join("outside");
+    assert!(
+        !missing_without_suffix.exists(),
+        "不带 .git 的路径本身应不存在"
+    );
+    let url = file_url(&missing_without_suffix);
+
+    for args in [
+        vec!["library-scan", url.as_str()],
+        vec!["library-import", url.as_str(), "--select", "x"],
+    ] {
+        let before = full_snapshot(&fix.iso, &[]);
+        let output = run(&args, &fix.iso);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{args:?} 应退出 1：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("隔离根目录"),
+            "{args:?} stderr 应含隔离根目录提示：{stderr}"
+        );
+        assert_eq!(
+            before,
+            full_snapshot(&fix.iso, &[]),
+            "{args:?} 失败不得改动隔离根目录"
+        );
+    }
+}
