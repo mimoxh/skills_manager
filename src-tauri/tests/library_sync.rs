@@ -650,3 +650,154 @@ fn encrypted_bucket_hides_plaintext_and_same_password_decrypts() {
         );
     }
 }
+
+fn assert_failed_sync_zero_writes(
+    iso: &Path,
+    s3_root: &Path,
+    s3: &LocalS3,
+    expected_stderr: &str,
+    leaked_passwords: &[&str],
+    label: &str,
+) {
+    let remote_before = full_snapshot(s3_root, &[]);
+    let library_before = full_snapshot(&iso.join("data/library"), &[]);
+    let request_count = s3.requests().len();
+    let output = run(&["library-sync", "--json"], iso);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{label} 应退出 1：stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(expected_stderr),
+        "{label} stderr 应包含 {expected_stderr}：{stderr}"
+    );
+    for password in leaked_passwords {
+        assert!(
+            !stdout.contains(password) && !stderr.contains(password),
+            "{label} 输出不得泄露口令 {password}：stdout={stdout} stderr={stderr}"
+        );
+    }
+    assert_eq!(
+        remote_before,
+        full_snapshot(s3_root, &[]),
+        "{label} 整个 S3 根目录必须逐字节不变"
+    );
+    let requests = s3.requests();
+    assert!(
+        !requests[request_count..]
+            .iter()
+            .any(|request| matches!(request.op.as_str(), "PutObject" | "DeleteObject")),
+        "{label} 不得产生写请求：{:?}",
+        &requests[request_count..]
+    );
+    assert_eq!(
+        library_before,
+        full_snapshot(&iso.join("data/library"), &[]),
+        "{label} 本机 data/library 必须逐字节不变"
+    );
+}
+
+#[test]
+fn wrong_password_or_encryption_mismatch_never_touches_remote() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3_root = temp.path().join("s3");
+    let s3 = LocalS3::start(
+        &s3_root,
+        &["nas-skills", "plain-bucket"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        configure_ok(
+            iso,
+            &s3.endpoint,
+            "nas-skills",
+            &["--encrypt", "on", "--password-env", "SM23_PW"],
+            &[("SM23_PW", "fake-pass-sm23-p1")],
+        );
+    }
+    let revision = add_skill(&iso_a, "encrypted-a", "pdf-tools", "1.2.0", "s4-encrypted");
+    assert_eq!(sync_json(&iso_a, "A 加密同步")["status"], "ok");
+
+    let iso_c = isolated_instance(temp.path(), "iso-c");
+    configure_ok(
+        &iso_c,
+        &s3.endpoint,
+        "nas-skills",
+        &["--encrypt", "on", "--password-env", "SM23_PW"],
+        &[("SM23_PW", "fake-pass-sm23-other")],
+    );
+    add_skill(
+        &iso_c,
+        "wrong-password-c",
+        "wrong-password-skill",
+        "1.0.0",
+        "s4-c",
+    );
+    assert_failed_sync_zero_writes(
+        &iso_c,
+        &s3_root,
+        &s3,
+        "口令不一致",
+        &["fake-pass-sm23-p1", "fake-pass-sm23-other"],
+        "错误口令",
+    );
+
+    let iso_d = isolated_instance(temp.path(), "iso-d");
+    configure_ok(
+        &iso_d,
+        &s3.endpoint,
+        "nas-skills",
+        &["--encrypt", "off"],
+        &[],
+    );
+    add_skill(&iso_d, "plaintext-d", "plaintext-skill", "1.0.0", "s4-d");
+    assert_failed_sync_zero_writes(&iso_d, &s3_root, &s3, "已加密", &[], "明文客户端访问加密桶");
+
+    let iso_e = isolated_instance(temp.path(), "iso-e");
+    configure_ok(
+        &iso_e,
+        &s3.endpoint,
+        "plain-bucket",
+        &["--encrypt", "off"],
+        &[],
+    );
+    add_skill(&iso_e, "plain-e", "plain-skill", "1.0.0", "s4-e");
+    assert_eq!(sync_json(&iso_e, "E 明文同步")["status"], "ok");
+
+    let iso_f = isolated_instance(temp.path(), "iso-f");
+    configure_ok(
+        &iso_f,
+        &s3.endpoint,
+        "plain-bucket",
+        &["--encrypt", "on", "--password-env", "SM23_PW"],
+        &[("SM23_PW", "fake-pass-sm23-p1")],
+    );
+    add_skill(&iso_f, "encrypted-f", "encrypted-skill", "1.0.0", "s4-f");
+    assert_failed_sync_zero_writes(
+        &iso_f,
+        &s3_root,
+        &s3,
+        "未加密",
+        &["fake-pass-sm23-p1"],
+        "加密客户端访问明文桶",
+    );
+
+    let report_b = sync_json(&iso_b, "B 正确口令同步");
+    assert_eq!(report_b["status"], "ok", "正控 B 应同步成功：{report_b}");
+    assert!(
+        report_b["downloaded"]
+            .as_array()
+            .expect("downloaded 应为数组")
+            .iter()
+            .any(|item| placement_matches(item, "pdf-tools", "general", "1.2.0", &revision)),
+        "正控 B 应看到 A 的修订：{report_b}"
+    );
+}
