@@ -8,8 +8,9 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -1889,4 +1890,138 @@ fn credentials_and_password_live_only_in_the_secret_store() {
         );
     }
     assert_eq!(status_before["hasPassword"], true, "首次状态应显示已有口令");
+}
+
+fn mcp_roundtrip(
+    stdin: &mut impl Write,
+    stdout: &mut BufReader<std::process::ChildStdout>,
+    request: Value,
+) -> Value {
+    writeln!(stdin, "{request}").unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    let read = stdout.read_line(&mut line).unwrap();
+    assert!(read > 0, "MCP 响应意外结束");
+    serde_json::from_str(&line).unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}\n{line}"))
+}
+
+fn mcp_tools_and_sync_status(iso: &Path) -> (Vec<Value>, Value) {
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    mcp_roundtrip(
+        &mut stdin,
+        &mut stdout,
+        serde_json::json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"sm23-library-sync-test","version":"0"}}}),
+    );
+    let tools_response = mcp_roundtrip(
+        &mut stdin,
+        &mut stdout,
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+    );
+    let tools = tools_response["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tools/list 缺少 tools：{tools_response}"))
+        .clone();
+    let call_response = mcp_roundtrip(
+        &mut stdin,
+        &mut stdout,
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_library_sync_status","arguments":{}}}),
+    );
+    let result = if call_response["result"].is_null() {
+        serde_json::json!({"isError": true, "content": [{"type":"text","text":call_response["error"]["message"].as_str().unwrap_or("")}]})
+    } else {
+        call_response["result"].clone()
+    };
+    drop(stdin);
+    let status = child.wait().expect("等待 MCP 退出失败");
+    assert!(status.success(), "MCP 进程退出状态失败：{status}");
+    (tools, result)
+}
+
+#[test]
+fn mcp_exposes_read_only_sync_status_matching_cli() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso = isolated_instance(temp.path(), "iso-a");
+    configure_ok(&iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+
+    let token = format!("ghp_{}", "a".repeat(36));
+    let source = iso.join("inbox/token-skill");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: token-skill\ndescription: token skill\nversion: \"1.0.0\"\n---\n\nBody\n",
+    )
+    .unwrap();
+    fs::write(source.join("notes.md"), format!("token: {token}\n")).unwrap();
+    let source_arg = source.to_string_lossy().to_string();
+    let output = run(&["library-add", &source_arg, "--json"], &iso);
+    json_stdout(&output, "token skill library-add");
+    add_skill(&iso, "clean-skill", "clean-skill", "1.0.0", "s9-clean");
+
+    let report = sync_json(&iso, "首次同步");
+    assert_eq!(report["status"], "needsReview", "应有待审修订：{report}");
+    assert_eq!(
+        report["uploaded"]
+            .as_array()
+            .expect("uploaded 应为数组")
+            .len(),
+        1,
+        "clean-skill 应已同步：{report}"
+    );
+
+    let (tools, result) = mcp_tools_and_sync_status(&iso);
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"get_library_sync_status"),
+        "tools/list 应包含 get_library_sync_status：{names:?}"
+    );
+    let sync_tool_names: Vec<&&str> = names
+        .iter()
+        .filter(|name| name.contains("library_sync"))
+        .collect();
+    assert_eq!(
+        sync_tool_names,
+        vec![&"get_library_sync_status"],
+        "MCP 不得暴露其他 library_sync 工具：{names:?}"
+    );
+    assert_ne!(result["isError"], true, "MCP 状态工具不应报错：{result}");
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("MCP 状态结果缺少文本：{result}"));
+    let mcp_json: Value = serde_json::from_str(text)
+        .unwrap_or_else(|error| panic!("MCP 状态文本不是 JSON：{error}\n{text}"));
+
+    let output = run(&["library-sync-status", "--json"], &iso);
+    let cli_json = json_stdout(&output, "MCP 对照 library-sync-status");
+    assert_eq!(
+        mcp_json, cli_json,
+        "MCP 状态 JSON 必须与紧随其后的 CLI JSON 完全一致"
+    );
+    assert!(
+        cli_json["pendingReview"]
+            .as_array()
+            .expect("pendingReview 应为数组")
+            .iter()
+            .any(|item| item["skill"] == "token-skill"),
+        "状态应包含待审 token-skill：{cli_json}"
+    );
 }
