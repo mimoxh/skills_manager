@@ -124,6 +124,15 @@ fn run_owned(args: &[String], iso: &Path) -> Output {
     run(&refs, iso)
 }
 
+fn run_at(args: &[&str], iso: &Path, now: &str) -> Output {
+    run_with_env(args, iso, &[("SKILLS_MANAGER_TEST_NOW", now)])
+}
+
+fn run_owned_at(args: &[String], iso: &Path, now: &str) -> Output {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_at(&refs, iso, now)
+}
+
 fn json_stdout(output: &Output, label: &str) -> Value {
     assert!(
         output.status.success(),
@@ -330,6 +339,15 @@ fn draft_dir_names(iso: &Path) -> std::collections::BTreeSet<String> {
     fs::read_dir(root)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect()
+}
+
+fn json_ids(value: &Value, key: &str) -> std::collections::BTreeSet<String> {
+    value[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} 应为数组"))
+        .iter()
+        .map(|item| item["id"].as_str().expect("id").to_string())
         .collect()
 }
 
@@ -664,6 +682,218 @@ fn external_folder_imports_as_draft_and_promotes_after_verification() {
         draft_dir_names(&fix.iso),
         drafts_before,
         "失败的 draft-import 不得新增 drafts 目录"
+    );
+}
+
+#[test]
+fn drafts_expire_after_seven_days_with_prior_notice_and_cleanup_keeps_promoted_revisions() {
+    const T0: &str = "2026-01-01T00:00:00Z";
+    const T0_PLUS_3D: &str = "2026-01-04T00:00:00Z";
+    const T0_PLUS_3D2H: &str = "2026-01-04T02:00:00Z";
+    const T0_PLUS_5D: &str = "2026-01-06T00:00:00Z";
+    const T0_PLUS_6D1H: &str = "2026-01-07T01:00:00Z";
+    const T0_PLUS_7D1M: &str = "2026-01-08T00:01:00Z";
+    const T0_PLUS_9D1H: &str = "2026-01-10T01:00:00Z";
+    const T0_PLUS_11D: &str = "2026-01-12T00:00:00Z";
+
+    let fix = copy_fixture();
+    migrate(&fix.iso);
+    let pdf_revision = general_revision(&fix.iso, "pdf-tools");
+    let note_revision = general_revision(&fix.iso, "note-taker");
+
+    let create_a = run_at(
+        &["draft-create", "--from", &pdf_revision, "--json"],
+        &fix.iso,
+        T0,
+    );
+    let draft_a = json_stdout(&create_a, "draft-create A");
+    let a_id = draft_a["id"].as_str().unwrap().to_string();
+    let a_path = PathBuf::from(draft_a["path"].as_str().unwrap());
+    let mut a_skill = fs::read_to_string(a_path.join("SKILL.md")).unwrap();
+    a_skill.push_str("\n过期清理后仍应保留的已入库内容。\n");
+    fs::write(a_path.join("SKILL.md"), a_skill).unwrap();
+    let verify_a_args = vec![
+        "draft-verify".to_string(),
+        a_id.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_a = run_owned_at(&verify_a_args, &fix.iso, T0);
+    assert_eq!(
+        json_stdout(&verify_a, "draft-verify A")["status"],
+        json!("passed")
+    );
+    let promote_a = run_at(&["draft-promote", &a_id, "--json"], &fix.iso, T0);
+    let promoted_a = json_stdout(&promote_a, "draft-promote A");
+    assert_eq!(promoted_a["status"], json!("added"));
+    let promoted_revision = promoted_a["revision"].as_str().unwrap().to_string();
+    assert_ne!(promoted_revision, pdf_revision);
+
+    let inbox = fix.iso.join("inbox/imported-expiry");
+    fs::create_dir_all(&inbox).unwrap();
+    fs::write(
+        inbox.join("SKILL.md"),
+        "---\nname: imported-expiry\ndescription: 过期导入\n---\n\n# Imported\n",
+    )
+    .unwrap();
+    let inbox_arg = inbox.to_string_lossy().to_string();
+    let import_b = run_at(&["draft-import", &inbox_arg, "--json"], &fix.iso, T0);
+    let draft_b = json_stdout(&import_b, "draft-import B");
+    let b_id = draft_b["id"].as_str().unwrap().to_string();
+
+    // C 比 D 晚两小时创建：否则第 6 步提醒 D 的 sweep 也会把 C 一并提醒，
+    // 无法构造“已过期但从未提醒”的情形。
+    let create_c = run_at(
+        &["draft-create", "--from", &note_revision, "--json"],
+        &fix.iso,
+        T0_PLUS_3D2H,
+    );
+    let c_id = json_stdout(&create_c, "draft-create C")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let create_d = run_at(
+        &["draft-create", "--from", &pdf_revision, "--json"],
+        &fix.iso,
+        T0_PLUS_3D,
+    );
+    let d_id = json_stdout(&create_d, "draft-create D")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let draft_root = fix.iso.join("data/drafts");
+    let all_ids: std::collections::BTreeSet<_> =
+        [&a_id, &b_id, &c_id, &d_id].into_iter().cloned().collect();
+
+    let list_output = run_at(&["draft-list", "--json"], &fix.iso, T0_PLUS_5D);
+    let list = json_stdout(&list_output, "draft-list T+5d");
+    assert_eq!(json_ids(&list, "drafts"), all_ids, "T+5d 应仍有四个草稿");
+    assert!(
+        list["drafts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|draft| draft["expiringSoon"] == false),
+        "T+5d 不应进入提醒窗口：{list}"
+    );
+    assert_eq!(list["notices"], json!([]));
+    assert_eq!(list["cleaned"], json!([]));
+
+    let list_output = run_at(&["draft-list", "--json"], &fix.iso, T0_PLUS_6D1H);
+    let list = json_stdout(&list_output, "draft-list T+6d1h");
+    assert_eq!(
+        json_ids(&list, "notices"),
+        [&a_id, &b_id].into_iter().cloned().collect(),
+        "T+6d1h 只应提醒 A/B"
+    );
+    assert!(
+        list["notices"].as_array().unwrap().iter().all(|notice| {
+            notice["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("将于") && message.contains("自动清理"))
+        }),
+        "提醒消息应说明自动清理：{}",
+        list["notices"]
+    );
+    assert_eq!(list["cleaned"], json!([]));
+    assert!(draft_root.join(&a_id).is_dir());
+    assert!(draft_root.join(&b_id).is_dir());
+
+    let library_snapshot = full_snapshot(&fix.iso.join("data/library"), &[]);
+
+    let list_output = run_at(&["draft-list", "--json"], &fix.iso, T0_PLUS_7D1M);
+    let list = json_stdout(&list_output, "draft-list T+7d1m");
+    assert_eq!(
+        json_ids(&list, "cleaned"),
+        [&a_id, &b_id].into_iter().cloned().collect(),
+        "过期且此前已提醒的 A/B 应被清理"
+    );
+    assert!(!draft_root.join(&a_id).exists());
+    assert!(!draft_root.join(&b_id).exists());
+    assert!(draft_root.join(&c_id).is_dir());
+    assert!(draft_root.join(&d_id).is_dir());
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_snapshot,
+        "草稿清理不得改变已入库资源库"
+    );
+    let show_output = run_at(
+        &["library-show", "pdf-tools", "--json"],
+        &fix.iso,
+        T0_PLUS_7D1M,
+    );
+    let show = json_stdout(&show_output, "library-show after cleanup");
+    let promoted_entry = revision_entry(&show, &promoted_revision);
+    assert_eq!(promoted_entry["integrity"], "ok");
+    assert_eq!(promoted_entry["distributable"], true);
+    assert!(promoted_entry["verifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|record| {
+            record["target"] == "cursor"
+                && record["status"] == "passed"
+                && record["method"] == "manual"
+        }));
+    let original_entry = revision_entry(&show, &pdf_revision);
+    assert_eq!(original_entry["integrity"], "ok");
+    assert_eq!(original_entry["distributable"], true);
+
+    let verify_d_args = vec![
+        "draft-verify".to_string(),
+        d_id.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_d = run_owned_at(&verify_d_args, &fix.iso, T0_PLUS_9D1H);
+    assert!(
+        verify_d.status.success(),
+        "draft-verify D 应成功：{}",
+        String::from_utf8_lossy(&verify_d.stderr)
+    );
+    serde_json::from_str::<Value>(&String::from_utf8_lossy(&verify_d.stdout))
+        .expect("draft-verify stdout 应为 JSON");
+    let stderr = String::from_utf8_lossy(&verify_d.stderr);
+    assert!(stderr.contains(&d_id), "stderr 应包含 D id：{stderr}");
+    assert!(
+        stderr.contains("自动清理"),
+        "stderr 应提示自动清理：{stderr}"
+    );
+
+    let first_output = run_at(&["draft-list", "--json"], &fix.iso, T0_PLUS_11D);
+    let first = json_stdout(&first_output, "draft-list first T+11d");
+    assert_eq!(
+        json_ids(&first, "notices"),
+        [c_id.clone()].into_iter().collect()
+    );
+    assert_eq!(
+        json_ids(&first, "cleaned"),
+        [d_id.clone()].into_iter().collect()
+    );
+    assert!(draft_root.join(&c_id).is_dir(), "首次过期只提醒，不删除 C");
+    assert!(!draft_root.join(&d_id).exists(), "D 已被提醒过，应删除");
+
+    let second_output = run_at(&["draft-list", "--json"], &fix.iso, T0_PLUS_11D);
+    let second = json_stdout(&second_output, "draft-list second T+11d");
+    assert_eq!(
+        json_ids(&second, "cleaned"),
+        [c_id.clone()].into_iter().collect()
+    );
+    assert!(!draft_root.join(&c_id).exists());
+    assert!(
+        !draft_root.join(&a_id).exists() && !draft_root.join(&b_id).exists(),
+        "data/drafts 不得残留 A/B"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_snapshot,
+        "全部草稿清理后资源库仍应逐字节不变"
     );
 }
 
