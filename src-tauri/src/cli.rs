@@ -875,6 +875,8 @@ pub fn print_help() {
     println!("    --json                        以 JSON 输出结果");
     println!("  skills-manager draft-import <文件夹> 将外部文件夹导入为可编辑草稿");
     println!("    --json                        以 JSON 输出草稿");
+    println!("  skills-manager draft-list       列出草稿并执行过期提醒/清理");
+    println!("    --json                        以 JSON 输出草稿与清理结果");
     println!("  skills-manager draft-create --from <修订> 从资源库修订创建可编辑草稿");
     println!("    --json                        以 JSON 输出草稿");
     println!("  skills-manager draft-verify <id> --target <目标> 验证草稿当前内容");
@@ -1281,6 +1283,64 @@ pub fn library_verify(args: &[String]) -> AppResult<()> {
     Ok(())
 }
 
+fn sweep_before_draft_command(
+    locations: &crate::legacy_migration::LegacyLocations,
+    emit_stderr: bool,
+) -> crate::library_drafts::SweepReport {
+    match crate::library_drafts::sweep_drafts(locations, crate::library_drafts::draft_now()) {
+        Ok(report) => {
+            if emit_stderr {
+                for notice in &report.notices {
+                    eprintln!("提示：{}", notice.message);
+                }
+                for cleaned in &report.cleaned {
+                    eprintln!("已清理过期草稿 {}（{}）", cleaned.id, cleaned.name);
+                }
+            }
+            report
+        }
+        Err(error) => {
+            eprintln!("警告：草稿过期清理失败：{error}");
+            crate::library_drafts::SweepReport::default()
+        }
+    }
+}
+
+/// 列出草稿，并执行过期提醒与清理。
+pub fn draft_list(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("draft-list"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for value in args {
+        if value != "--json" {
+            return Err(AppError::Message(format!("未知参数：{value}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let sweep = sweep_before_draft_command(&locations, false);
+    let outcome = crate::library_drafts::list_drafts(
+        &locations,
+        crate::library_drafts::draft_now(),
+        sweep,
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        for draft in &outcome.drafts {
+            println!(
+                "草稿 {}（{}）：{}，过期时间 {}",
+                draft.id, draft.name, draft.path, draft.expires_at
+            );
+        }
+        for notice in &outcome.notices {
+            println!("提示：{}", notice.message);
+        }
+        for cleaned in &outcome.cleaned {
+            println!("已清理过期草稿 {}（{}）", cleaned.id, cleaned.name);
+        }
+    }
+    Ok(())
+}
+
 /// 将外部文件夹导入为可编辑草稿。
 pub fn draft_import(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("draft-import"));
@@ -1306,6 +1366,7 @@ pub fn draft_import(args: &[String]) -> AppResult<()> {
         ));
     };
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    sweep_before_draft_command(&locations, true);
     let outcome = crate::library_drafts::import_folder(&locations, std::path::Path::new(&folder))?;
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
@@ -1341,6 +1402,7 @@ pub fn draft_create(args: &[String]) -> AppResult<()> {
         ));
     };
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    sweep_before_draft_command(&locations, true);
     let outcome = crate::library_drafts::create_from_revision(&locations, &revision)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
@@ -1404,6 +1466,7 @@ pub fn draft_verify(args: &[String]) -> AppResult<()> {
         return Err(AppError::Message("--note 只能配合 --manual 使用".into()));
     }
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    sweep_before_draft_command(&locations, true);
     let outcome = crate::library_drafts::verify_draft(
         &locations,
         &id,
@@ -1489,6 +1552,7 @@ pub fn draft_promote(args: &[String]) -> AppResult<()> {
         ));
     }
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    sweep_before_draft_command(&locations, true);
     let outcome = crate::library_drafts::promote_draft(
         &locations,
         &crate::library_drafts::PromoteRequest {

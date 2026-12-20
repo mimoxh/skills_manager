@@ -249,7 +249,7 @@ fn check_structure(content_dir: &Path) -> StructureCheck {
     }
 }
 
-fn frontmatter_name(content_dir: &Path) -> Option<String> {
+pub(crate) fn frontmatter_name(content_dir: &Path) -> Option<String> {
     let text = fs::read_to_string(content_dir.join("SKILL.md")).ok()?;
     parse_frontmatter(&text)
         .ok()?

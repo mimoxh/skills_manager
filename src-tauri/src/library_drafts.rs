@@ -11,12 +11,12 @@ use crate::{
         PreparedAddRequest, RevisionIntegrity,
     },
     variant_verification::{
-        content_check_from_files, evaluate_content, read_revision_index, scan_content_files,
-        validate_target, ManualVerdict, VerificationOutcome, VerificationRecord,
-        VerificationSubject,
+        content_check_from_files, evaluate_content, frontmatter_name, read_revision_index,
+        scan_content_files, validate_target, ManualVerdict, VerificationOutcome,
+        VerificationRecord, VerificationSubject,
     },
 };
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -91,8 +91,64 @@ pub struct PromoteOutcome {
     pub(crate) new_variant: bool,
 }
 
-fn draft_now() -> chrono::DateTime<Utc> {
-    Utc::now()
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftNotice {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) expires_at: String,
+    pub(crate) message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanedDraft {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) expires_at: String,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepReport {
+    pub(crate) notices: Vec<DraftNotice>,
+    pub(crate) cleaned: Vec<CleanedDraft>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftListItem {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) created_at: String,
+    pub(crate) expires_at: String,
+    pub(crate) expiring_soon: bool,
+    pub(crate) source: DraftSource,
+    pub(crate) fingerprint: String,
+    pub(crate) passed_targets: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftListOutcome {
+    pub(crate) drafts: Vec<DraftListItem>,
+    pub(crate) notices: Vec<DraftNotice>,
+    pub(crate) cleaned: Vec<CleanedDraft>,
+}
+
+pub(crate) fn test_now_from(active: bool, value: Option<&str>) -> Option<DateTime<Utc>> {
+    if !active {
+        return None;
+    }
+    value
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|time| time.with_timezone(&Utc))
+}
+
+pub(crate) fn draft_now() -> DateTime<Utc> {
+    let value = std::env::var("SKILLS_MANAGER_TEST_NOW").ok();
+    test_now_from(crate::isolation::is_active(), value.as_deref()).unwrap_or_else(Utc::now)
 }
 
 fn now_text(time: chrono::DateTime<Utc>) -> String {
@@ -142,6 +198,148 @@ fn read_draft(loc: &LegacyLocations, id: &str) -> AppResult<(PathBuf, DraftFile)
         return Err(AppError::Message(format!("草稿元数据无效：{id}")));
     }
     Ok((dir, draft))
+}
+
+fn parse_time(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|time| time.with_timezone(&Utc))
+}
+
+fn draft_display_name(content_dir: &std::path::Path, draft: &DraftFile, id: &str) -> String {
+    frontmatter_name(content_dir)
+        .or_else(|| match &draft.source {
+            DraftSource::Revision { skill, .. } => Some(skill.clone()),
+            DraftSource::Folder { .. } => None,
+        })
+        .unwrap_or_else(|| id.to_string())
+}
+
+fn draft_notice(id: &str, name: &str, expires_at: &str) -> DraftNotice {
+    DraftNotice {
+        id: id.to_string(),
+        name: name.to_string(),
+        expires_at: expires_at.to_string(),
+        message: format!("草稿 {id}（{name}）将于 {expires_at} 自动清理，如需保留请尽快入库"),
+    }
+}
+
+/// 清理前 24 小时开始提醒；已提醒过的过期草稿在后续 sweep 中删除。
+pub fn sweep_drafts(loc: &LegacyLocations, now: DateTime<Utc>) -> AppResult<SweepReport> {
+    let root = drafts_root(loc);
+    let mut report = SweepReport::default();
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+        Err(error) => return Err(error.into()),
+    };
+    let mut dirs = entries.collect::<Result<Vec<_>, _>>()?;
+    dirs.sort_by_key(|entry| entry.file_name());
+    for entry in dirs {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        if !valid_id(&id) {
+            continue;
+        }
+        let Ok((dir, mut draft)) = read_draft(loc, &id) else {
+            continue;
+        };
+        let Some(expires_at) = parse_time(&draft.expires_at) else {
+            continue;
+        };
+        let warning_start = expires_at - Duration::hours(24);
+        let name = draft_display_name(&dir.join("content"), &draft, &id);
+        if now >= expires_at && draft.warned_at.is_some() {
+            fs::remove_dir_all(&dir)?;
+            report.cleaned.push(CleanedDraft {
+                id,
+                name,
+                expires_at: draft.expires_at,
+            });
+        } else if now >= warning_start {
+            if draft.warned_at.is_none() {
+                draft.warned_at = Some(now_text(now));
+                write_draft_atomic(&dir, &draft)?;
+            }
+            report
+                .notices
+                .push(draft_notice(&id, &name, &draft.expires_at));
+        }
+    }
+    Ok(report)
+}
+
+/// 只读列出当前草稿；sweep 结果由调用方传入，保持命令输出与本次清理一致。
+pub fn list_drafts(
+    loc: &LegacyLocations,
+    now: DateTime<Utc>,
+    sweep: SweepReport,
+) -> AppResult<DraftListOutcome> {
+    let root = drafts_root(loc);
+    let mut drafts = Vec::new();
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DraftListOutcome {
+                drafts,
+                notices: sweep.notices,
+                cleaned: sweep.cleaned,
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut dirs = entries.collect::<Result<Vec<_>, _>>()?;
+    dirs.sort_by_key(|entry| entry.file_name());
+    for entry in dirs {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        if !valid_id(&id) {
+            continue;
+        }
+        let Ok((dir, draft)) = read_draft(loc, &id) else {
+            continue;
+        };
+        let Some(expires_at) = parse_time(&draft.expires_at) else {
+            continue;
+        };
+        let content_dir = dir.join("content");
+        let Ok(fingerprint) = revision_fingerprint(&content_dir) else {
+            continue;
+        };
+        let mut passed_targets = draft
+            .verifications
+            .iter()
+            .filter(|record| record.revision == fingerprint && record.status == "passed")
+            .map(|record| record.target.clone())
+            .collect::<Vec<_>>();
+        passed_targets.sort();
+        passed_targets.dedup();
+        let warning_start = expires_at - Duration::hours(24);
+        drafts.push(DraftListItem {
+            name: draft_display_name(&content_dir, &draft, &id),
+            path: std::path::absolute(&content_dir)?
+                .to_string_lossy()
+                .to_string(),
+            created_at: draft.created_at,
+            expires_at: draft.expires_at.clone(),
+            expiring_soon: now >= warning_start && now < expires_at,
+            source: draft.source,
+            fingerprint,
+            passed_targets,
+            id,
+        });
+    }
+    Ok(DraftListOutcome {
+        drafts,
+        notices: sweep.notices,
+        cleaned: sweep.cleaned,
+    })
 }
 
 fn read_library_index(loc: &LegacyLocations) -> AppResult<LibraryIndex> {
@@ -566,4 +764,18 @@ pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResu
         new_skill: outcome.new_skill,
         new_variant: outcome.new_variant,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_now_from;
+
+    #[test]
+    fn test_now_requires_active_isolation_and_valid_rfc3339() {
+        let valid = "2026-01-01T00:00:00Z";
+        assert_eq!(test_now_from(false, Some(valid)), None);
+        assert_eq!(test_now_from(true, None), None);
+        assert_eq!(test_now_from(true, Some("not-a-time")), None);
+        assert!(test_now_from(true, Some(valid)).is_some());
+    }
 }

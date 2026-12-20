@@ -114,6 +114,14 @@ fn main() {
         return;
     }
 
+    if command == Some("draft-list") {
+        if let Err(e) = cli::draft_list(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("draft-create") {
         if let Err(e) = cli::draft_create(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);
