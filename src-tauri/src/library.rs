@@ -41,7 +41,11 @@ pub struct ConfirmRequest {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "status", rename_all = "camelCase")]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ConfirmOutcome {
     Migrated {
         library: String,
