@@ -212,6 +212,11 @@ pub fn run() {
             set_library_recommended,
             scan_library_import,
             import_library_skills,
+            get_library_sync_status,
+            save_library_sync_config,
+            test_library_sync_connection,
+            run_library_sync,
+            decide_library_sync_revision,
             request_migration_rollback
         ])
         .run(context)

@@ -699,3 +699,114 @@ export interface ImportOutcome {
   source: ImportSource;
   imported: ImportedSkill[];
 }
+
+export interface LibrarySyncConfigView {
+  endpoint: string | null;
+  bucket: string | null;
+  region: string;
+  encrypt: boolean;
+  prefix: string;
+  hasAccessKeyId: boolean;
+  hasSecretAccessKey: boolean;
+  hasPassword: boolean;
+}
+
+export interface LibrarySyncConfigInput {
+  endpoint: string;
+  bucket: string;
+  region: string;
+  encrypt: boolean;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  password?: string;
+  clearPassword?: boolean;
+}
+
+export interface LibrarySyncFinding {
+  rule: string;
+  path: string;
+  line?: number | null;
+  reason: string;
+  excerpt: string;
+}
+
+export interface LibrarySyncBlockedItem {
+  revision: string;
+  skill: string;
+  variant: string;
+  version: string;
+  findings: LibrarySyncFinding[];
+}
+
+export interface LibrarySyncExcludedItem {
+  revision: string;
+  skill: string;
+  variant: string;
+  version: string;
+  reason: string;
+}
+
+export interface LibrarySyncPlacement {
+  skill: string;
+  variant: string;
+  version: string;
+  revision: string;
+}
+
+export interface LibrarySyncSkippedItem {
+  revision: string;
+  skill: string;
+  reason: string;
+}
+
+export interface LibrarySyncReport {
+  status: string;
+  prefix: string;
+  encrypted: boolean;
+  uploaded: LibrarySyncPlacement[];
+  downloaded: LibrarySyncPlacement[];
+  blocked: LibrarySyncBlockedItem[];
+  excluded: LibrarySyncExcludedItem[];
+  skipped: LibrarySyncSkippedItem[];
+}
+
+export interface LibrarySyncDecisionView {
+  revision: string;
+  decision: string;
+  decidedAt: string;
+}
+
+export interface LibrarySyncStatusView {
+  configured: boolean;
+  endpoint: string | null;
+  bucket: string | null;
+  region: string;
+  encrypt: boolean;
+  prefix: string;
+  hasAccessKeyId: boolean;
+  hasSecretAccessKey: boolean;
+  hasPassword: boolean;
+  deviceId: string;
+  lastRunAt?: string | null;
+  lastError?: string | null;
+  lastResult?: unknown;
+  pendingReview: LibrarySyncBlockedItem[];
+  excludedRevisions: LibrarySyncExcludedItem[];
+  decisions: LibrarySyncDecisionView[];
+}
+
+export interface LibrarySyncConnectionCheck {
+  status: "ok" | "failed" | "skipped" | string;
+  message: string;
+}
+
+export interface LibrarySyncConnectionReport {
+  ok: boolean;
+  endpoint: string;
+  bucket: string;
+  checks: {
+    address: LibrarySyncConnectionCheck;
+    credentials: LibrarySyncConnectionCheck;
+    bucket: LibrarySyncConnectionCheck;
+  };
+}

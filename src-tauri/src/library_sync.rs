@@ -336,9 +336,47 @@ fn config_view(
     })
 }
 
-pub(crate) fn configure_library_sync(
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySyncConfigInput {
+    pub endpoint: Option<String>,
+    pub bucket: Option<String>,
+    pub region: Option<String>,
+    pub encrypt: Option<bool>,
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<String>,
+    pub password: Option<String>,
+    pub clear_password: Option<bool>,
+}
+
+#[derive(Default)]
+struct DirectSyncConfigOptions {
+    endpoint: Option<String>,
+    bucket: Option<String>,
+    region: Option<String>,
+    access_key_id: Option<String>,
+    secret_access_key: Option<String>,
+    encrypt: Option<bool>,
+    password: Option<String>,
+    clear_password: bool,
+}
+
+impl DirectSyncConfigOptions {
+    fn modifies_anything(&self) -> bool {
+        self.endpoint.is_some()
+            || self.bucket.is_some()
+            || self.region.is_some()
+            || self.access_key_id.is_some()
+            || self.secret_access_key.is_some()
+            || self.encrypt.is_some()
+            || self.password.is_some()
+            || self.clear_password
+    }
+}
+
+fn configure_library_sync_values(
     loc: &LegacyLocations,
-    options: &SyncConfigOptions,
+    options: DirectSyncConfigOptions,
 ) -> AppResult<SyncConfigView> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {
@@ -352,7 +390,7 @@ pub(crate) fn configure_library_sync(
         return config_view(&state, store.as_ref());
     }
 
-    if options.clear_password && options.password_env.is_some() {
+    if options.clear_password && options.password.is_some() {
         return Err(AppError::Message(
             "--clear-password 不能同时指定 --password-env，未做任何改动".to_string(),
         ));
@@ -379,17 +417,9 @@ pub(crate) fn configure_library_sync(
         }
     }
 
-    let access_key = options
-        .access_key_id_env
-        .as_deref()
-        .map(env_value)
-        .transpose()?;
-    let secret_key = options
-        .secret_access_key_env
-        .as_deref()
-        .map(env_value)
-        .transpose()?;
-    let password = options.password_env.as_deref().map(env_value).transpose()?;
+    let access_key = options.access_key_id;
+    let secret_key = options.secret_access_key;
+    let password = options.password;
 
     let endpoint = options.endpoint.clone().or(state.endpoint.clone());
     let bucket = options.bucket.clone().or(state.bucket.clone());
@@ -439,6 +469,68 @@ pub(crate) fn configure_library_sync(
     state.encrypt = encrypt;
     save_state(loc, &state)?;
     config_view(&state, store.as_ref())
+}
+
+fn nonempty_input(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
+}
+
+/// 桌面设置页直接以表单值保存配置；机密只进机密存储，返回值只含 has* 布尔位。
+pub(crate) fn save_library_sync_config(
+    loc: &LegacyLocations,
+    input: LibrarySyncConfigInput,
+) -> AppResult<SyncConfigView> {
+    configure_library_sync_values(
+        loc,
+        DirectSyncConfigOptions {
+            endpoint: nonempty_input(input.endpoint),
+            bucket: nonempty_input(input.bucket),
+            region: nonempty_input(input.region),
+            access_key_id: nonempty_input(input.access_key_id),
+            secret_access_key: nonempty_input(input.secret_access_key),
+            encrypt: input.encrypt,
+            password: nonempty_input(input.password),
+            clear_password: input.clear_password.unwrap_or(false),
+        },
+    )
+}
+
+pub(crate) fn configure_library_sync(
+    loc: &LegacyLocations,
+    options: &SyncConfigOptions,
+) -> AppResult<SyncConfigView> {
+    if !options.modifies_anything() {
+        return configure_library_sync_values(loc, DirectSyncConfigOptions::default());
+    }
+    if options.clear_password && options.password_env.is_some() {
+        return Err(AppError::Message(
+            "--clear-password 不能同时指定 --password-env，未做任何改动".to_string(),
+        ));
+    }
+    let access_key = options
+        .access_key_id_env
+        .as_deref()
+        .map(env_value)
+        .transpose()?;
+    let secret_key = options
+        .secret_access_key_env
+        .as_deref()
+        .map(env_value)
+        .transpose()?;
+    let password = options.password_env.as_deref().map(env_value).transpose()?;
+    configure_library_sync_values(
+        loc,
+        DirectSyncConfigOptions {
+            endpoint: options.endpoint.clone(),
+            bucket: options.bucket.clone(),
+            region: options.region.clone(),
+            access_key_id: access_key,
+            secret_access_key: secret_key,
+            encrypt: options.encrypt,
+            password,
+            clear_password: options.clear_password,
+        },
+    )
 }
 
 struct ResolvedConfig {

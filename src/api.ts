@@ -47,6 +47,12 @@ import type {
   LibraryRecommendOutcome,
   LibrarySkillEntry,
   RevisionFileText,
+  LibrarySyncConfigInput,
+  LibrarySyncConfigView,
+  LibrarySyncConnectionReport,
+  LibrarySyncDecisionView,
+  LibrarySyncReport,
+  LibrarySyncStatusView,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -133,6 +139,31 @@ export const api = {
   importLibrarySkills(source: string, paths: string[]) {
     return command<ImportOutcome>("import_library_skills", { source, paths }, () => {
       throw new Error("Library import is available in the desktop app");
+    });
+  },
+  getLibrarySyncStatus() {
+    return command<LibrarySyncStatusView>("get_library_sync_status", {}, () => {
+      throw new Error("Library sync status is available in the desktop app");
+    });
+  },
+  saveLibrarySyncConfig(input: LibrarySyncConfigInput) {
+    return command<LibrarySyncConfigView>("save_library_sync_config", { input }, () => {
+      throw new Error("Saving library sync config is available in the desktop app");
+    });
+  },
+  testLibrarySyncConnection(input: LibrarySyncConfigInput) {
+    return command<LibrarySyncConnectionReport>("test_library_sync_connection", { input }, () => {
+      throw new Error("Library sync connection test is available in the desktop app");
+    });
+  },
+  runLibrarySync() {
+    return command<LibrarySyncReport>("run_library_sync", {}, () => {
+      throw new Error("Library sync is available in the desktop app");
+    });
+  },
+  decideLibrarySyncRevision(revision: string, decision: "exclude" | "notSensitive") {
+    return command<LibrarySyncDecisionView>("decide_library_sync_revision", { revision, decision }, () => {
+      throw new Error("Library sync decisions are available in the desktop app");
     });
   },
   getInitialData() {
