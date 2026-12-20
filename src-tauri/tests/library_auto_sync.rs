@@ -529,3 +529,88 @@ fn watcher_syncs_once_on_startup() {
         "B downloaded 应包含修订 {revision}：{report_b}"
     );
 }
+
+#[test]
+fn library_change_triggers_one_sync_within_coalescing_window() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        configure_ok(iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    }
+
+    let mut watcher = Watcher::spawn_with(&iso_a, &[("SKILLS_MANAGER_TEST_SYNC_DEBOUNCE_MS", "3000")]);
+    watcher.wait_event(
+        |event| event["event"] == "syncFinished" && event["trigger"] == "startup",
+        Duration::from_secs(20),
+    );
+
+    let device = device_id(&iso_a);
+    let baseline_puts = device_puts(&s3, &device);
+    let t0 = Instant::now();
+
+    let mut revisions = Vec::new();
+    for index in 1..=3 {
+        revisions.push(add_skill(
+            &iso_a,
+            &format!("change-skill-{index}"),
+            &format!("change-skill-{index}"),
+            "1.2.0",
+            &format!("sm25-change-{index}"),
+        ));
+    }
+
+    let started = watcher.wait_event(
+        |event| event["event"] == "syncStarted" && event["trigger"] == "change",
+        Duration::from_secs(13),
+    );
+    let started_at = Instant::now();
+    assert!(
+        started_at.duration_since(t0) <= Duration::from_millis(3000 + 5000),
+        "change 同步应在合并窗口到期后很快开始：{started}"
+    );
+    let finished = watcher.wait_event(
+        |event| event["event"] == "syncFinished" && event["trigger"] == "change",
+        Duration::from_secs(10),
+    );
+    assert_eq!(
+        finished["uploaded"].as_u64(),
+        Some(3),
+        "合并窗口内 3 个修订应一次上传：{finished}"
+    );
+
+    watcher.collect_for(Duration::from_millis(9000));
+    let change_starts = watcher.count_seen(|event| {
+        event["event"] == "syncStarted" && event["trigger"] == "change"
+    });
+    assert_eq!(
+        change_starts, 1,
+        "合并窗口内多次变更应只触发一次 change 同步：{:?}",
+        watcher.seen()
+    );
+    assert_eq!(
+        device_puts(&s3, &device),
+        baseline_puts + 1,
+        "change 同步应只再写一次设备清单"
+    );
+    drop(watcher);
+
+    let output = run(&["library-sync", "--json"], &iso_b);
+    let report_b = json_stdout(&output, "B library-sync");
+    let downloaded = report_b["downloaded"].as_array().expect("downloaded 应为数组");
+    for (index, revision) in revisions.iter().enumerate() {
+        let skill = format!("change-skill-{}", index + 1);
+        assert!(
+            downloaded
+                .iter()
+                .any(|item| placement_matches(item, &skill, "general", "1.2.0", revision)),
+            "B downloaded 应包含 {skill} 修订 {revision}：{report_b}"
+        );
+    }
+}
