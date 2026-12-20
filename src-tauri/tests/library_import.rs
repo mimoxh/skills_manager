@@ -546,3 +546,236 @@ fn zip_import_scans_like_folder_and_keeps_archive_bytes() {
     assert_eq!(recommended["revision"], revision["revision"]);
     assert_eq!(recommended["mode"], "auto");
 }
+
+fn file_url(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) && !text.starts_with('/') {
+        format!("file:///{text}")
+    } else {
+        format!("file://{text}")
+    }
+}
+
+fn git_output(args: &[&str], git_home: &Path) -> Output {
+    fs::create_dir_all(git_home).unwrap();
+    let gitconfig = git_home.join(".gitconfig");
+    if !gitconfig.exists() {
+        fs::write(&gitconfig, "").unwrap();
+    }
+    Command::new("git")
+        .args(args)
+        .env("HOME", git_home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &gitconfig)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .expect("启动 git 失败")
+}
+
+fn git_ok(args: &[&str], git_home: &Path) -> String {
+    let output = git_output(args, git_home);
+    assert!(
+        output.status.success(),
+        "git {:?} 应成功：{}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn write_repo_file(repo: &Path, relative: &str, content: &str) {
+    let path = repo.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn init_git_repo(repo: &Path, git_home: &Path) {
+    fs::create_dir_all(repo).unwrap();
+    git_ok(
+        &[
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            &repo.to_string_lossy(),
+        ],
+        git_home,
+    );
+}
+
+fn commit_git_repo(repo: &Path, git_home: &Path) -> String {
+    let repo_arg = repo.to_string_lossy().to_string();
+    git_ok(&["-C", &repo_arg, "add", "."], git_home);
+    git_ok(
+        &[
+            "-C",
+            &repo_arg,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+        git_home,
+    );
+    git_ok(&["-C", &repo_arg, "rev-parse", "HEAD"], git_home)
+}
+
+fn git_fixture() -> (Fixture, PathBuf, String, String) {
+    let fix = three_skill_fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+    let git_home = fix.iso.join("githome");
+    let repo = fix.iso.join("inbox/skills-repo");
+    init_git_repo(&repo, &git_home);
+    write_repo_file(
+        &repo,
+        "skills/galpha/SKILL.md",
+        "---\nname: galpha\ndescription: G Alpha\nversion: \"0.3.0\"\n---\n\nG Alpha 正文。\n",
+    );
+    write_repo_file(
+        &repo,
+        "skills/gbeta/SKILL.md",
+        "---\nname: gbeta\n---\n\nG Beta 正文。\n",
+    );
+    write_repo_file(
+        &repo,
+        "other/gdelta/SKILL.md",
+        "---\nname: gdelta\n---\n\nG Delta 正文。\n",
+    );
+    let sha = commit_git_repo(&repo, &git_home);
+    let url = file_url(&repo);
+    (fix, repo, sha, url)
+}
+
+#[test]
+fn git_url_with_repo_subdirectory_imports_from_local_repository() {
+    let (fix, _repo, sha, url) = git_fixture();
+    let before = full_snapshot(&fix.iso, &[]);
+
+    let output = run(&["library-scan", &url, "--json"], &fix.iso);
+    let scan = json_stdout(&output, "library-scan git root");
+    assert_eq!(
+        scan["source"],
+        json!({
+            "kind": "git",
+            "input": url,
+            "location": url,
+            "ref": null,
+            "subpath": null,
+            "commit": sha,
+        })
+    );
+    let paths: Vec<&str> = scan["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .map(|skill| skill["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["other/gdelta", "skills/galpha", "skills/gbeta"]);
+    let alpha = scan["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["path"] == "skills/galpha")
+        .expect("galpha");
+    assert_eq!(alpha["location"], json!(format!("{url}!/skills/galpha")));
+
+    let tree_url = format!("{url}/tree/main/skills");
+    let output = run(&["library-scan", &tree_url, "--json"], &fix.iso);
+    let scan = json_stdout(&output, "library-scan git tree");
+    assert_eq!(
+        scan["source"],
+        json!({
+            "kind": "git",
+            "input": tree_url,
+            "location": url,
+            "ref": "main",
+            "subpath": "skills",
+            "commit": sha,
+        })
+    );
+    let paths: Vec<&str> = scan["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .map(|skill| skill["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["galpha", "gbeta"]);
+    let alpha = &scan["skills"].as_array().unwrap()[0];
+    assert_eq!(alpha["location"], json!(format!("{url}!/skills/galpha")));
+
+    let blob_url = format!("{url}/blob/main/skills/gbeta/SKILL.md");
+    let output = run(&["library-scan", &blob_url, "--json"], &fix.iso);
+    let scan = json_stdout(&output, "library-scan git blob");
+    assert_eq!(
+        scan["source"],
+        json!({
+            "kind": "git",
+            "input": blob_url,
+            "location": url,
+            "ref": "main",
+            "subpath": "skills/gbeta",
+            "commit": sha,
+        })
+    );
+    assert_eq!(
+        scan["skills"],
+        json!([
+            {
+                "path": ".",
+                "name": "gbeta",
+                "description": null,
+                "version": null,
+                "location": format!("{url}!/skills/gbeta"),
+                "selected": false,
+                "existingSkill": null,
+            }
+        ])
+    );
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &[]),
+        "三次 Git 扫描不得写入任何内容"
+    );
+    let before_import = full_snapshot(&fix.iso, &["data/library"]);
+
+    let output = run(
+        &["library-import", &tree_url, "--select", "galpha", "--json"],
+        &fix.iso,
+    );
+    let outcome = json_stdout(&output, "library-import git galpha");
+    assert_eq!(outcome["imported"].as_array().expect("imported").len(), 1);
+    assert_eq!(outcome["imported"][0]["status"], "added");
+    assert_eq!(outcome["imported"][0]["newSkill"], true);
+    assert_eq!(
+        before_import,
+        full_snapshot(&fix.iso, &["data/library"]),
+        "除 data/library 外不得有变化或 tmp 残留"
+    );
+
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "Git 导入后 library-list");
+    let names: Vec<&str> = list["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["galpha"]);
+
+    let output = run(&["library-show", "galpha", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show galpha");
+    let revision = assert_single_revision_show(&show, "0.3.0", false);
+    assert_eq!(
+        revision["origins"],
+        json!([{ "source": {"sourceUrl": url, "relativePath": "skills/galpha", "ref": "main", "commit": sha} }])
+    );
+    let recommended = &general_variant(&show)["recommended"];
+    assert_eq!(recommended["version"], "0.3.0");
+    assert_eq!(recommended["revision"], revision["revision"]);
+    assert_eq!(recommended["mode"], "auto");
+}
