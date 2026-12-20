@@ -171,7 +171,7 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 - Confirming the migration is a one-time initialization: click "Confirm migration" in the desktop preview, or run `migration-confirm --preview-id <id> [--decide <legacy dir>=<history|variant|separate>] [--json]`. The new library is created at `<data directory>\library\`, and local Harness tags at `<data directory>\harness-tags.json`; migration runs only once and repeated confirmation does not migrate again. Use `migration-status [--json]` to check initialization, whether a preview is needed, and the source backup.
 - Unchanged legacy data reuses the existing complete backup instead of backing up again; if the backup fails, no preview is produced and the reason is shown. "Cancel and quit" leaves legacy data, the old hub and every Harness directory and config byte-identical; preview and confirmation never upload anything.
 - Before migration (legacy data present, new library not initialized) every CLI command except `migration-preview`, `migration-confirm`, `migration-status`, `migration-rollback`, `isolation-clean` and help (`--help`/`-h`/`help`) exits non-zero with a hint to finish migration first and changes nothing; the stdio MCP server answers initialize and tools/list but every tool call returns an error until migration is done and the server is restarted.
-- Fresh installs (no legacy data) initialize an empty library automatically on the first ordinary command or desktop launch; no migration is needed and no rollback is offered. The backup and fingerprint exclude the new version's own local files: `catalog-index.sqlite` (including `-wal`/`-shm`), `harness-verifications.json`, `library-mcp-local.json` and the variant verification run directory `verification/`.
+- Fresh installs (no legacy data) initialize an empty library automatically on the first ordinary command or desktop launch; no migration is needed and no rollback is offered. The backup and fingerprint exclude the new version's own local files: `catalog-index.sqlite` (including `-wal`/`-shm`), `harness-verifications.json`, `library-mcp-local.json`, the drafts directory `drafts/` and the variant verification run directory `verification/`.
 - Rollback: use **Settings → Data & maintenance → Legacy data migration** in the desktop app to request rollback and restart, or run `migration-rollback [--yes] [--json]`. Without `--yes` it only shows the plan and writes nothing; with `--yes` it restores legacy data and the old hub from the backup. The new library and local Harness tags move into a rollback archive under `<data directory>\migration\rollbacks\` and the library is marked uninitialized. If any step fails, moves are undone in reverse order. Backups and rollback archives are never cleaned automatically; delete them yourself when they are no longer needed.
 
 ### Multi-revision library
@@ -186,6 +186,17 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 - For Codex and Claude Code, the revision is copied into a one-shot isolated HOME and the real Harness runs an offline load probe. Verification only reads the skill list or initialization event; it does not execute inline commands in `SKILL.md` or scripts bundled in the revision. On macOS, `sandbox-exec` denies networking and only allows writes inside the run directory, which is deleted afterwards. A missing executable, unavailable isolation environment, load timeout, or unrecognized output is recorded as "unverified"; an unverified result never overwrites an existing passed/failed result.
 - The other six presets — Claude, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio — show manual acceptance steps and record manual pass/fail results like custom Harnesses; after copying the skill yourself and confirming it, record the result with `--manual passed|failed [--note <note>]`. MCP only returns the pending outcome and steps for these targets, without writing a record. A manual pass cannot be recorded when the structure check failed. Codex and Claude Code remain automatic-only and do not offer manual acceptance.
 - Results are stored per revision × target in `<data directory>\library\verifications.json` and shown in CLI, MCP, and desktop details. If a custom Harness is removed, its history remains and is marked "not configured on this machine".
+
+### Drafts and variants
+
+- Drafts are local-only editable copies under `<data directory>\drafts\`; they belong only to this machine, are never synchronized, and are excluded from legacy backups and fingerprints.
+- `draft-create --from <revision>` copies a library revision into an editable draft, while `draft-import <folder>` imports an external folder as a draft; files in the draft content path can be edited directly.
+- `draft-verify <id> --target <target>` runs the same structure, content-diff, isolated-load, and manual-acceptance checks as `library-verify` for the current draft content. Records are tied to the current content fingerprint; after further edits, older records are marked as needing verification again.
+- `draft-promote` can import only when the current content has passed at least one target. If every target failed, is unverified, or was verified before the content changed, promotion is refused with the reasons listed; the desktop promote button is disabled in the same situation.
+- Promotion can create a general or dedicated variant: the `general` variant is target-independent and cannot carry targets; a dedicated variant uses `--variant <name>` and repeatable `--target` values for one or more Harnesses. Targets are stored as sorted, deduplicated canonical keys: preset ids for presets, and always `custom:<id>` for custom Harnesses.
+- Drafts expire seven days after creation. A later draft command shows a notice during the final 24 hours, and a still-later draft command cleans expired drafts. Promoted revisions are unaffected by draft cleanup.
+- `library-show` revision details show "pending supplementary verification" (`pendingTargets`) and "distributable to" (`distributableTo`). Use `library-verify` to supplement verification for other targets or on another computer; results are written to `<data directory>\library\verifications.json`, which lives inside the library and is synchronized with it (the new sync transport itself is a later ticket). A revision that failed a target is not distributable to that target.
+- MCP exposes only the read-only `list_drafts` tool; creating, importing, verifying, and promoting drafts remain CLI or desktop operations.
 
 ### MCP library
 
@@ -231,6 +242,7 @@ Add to your agent's MCP configuration file:
 - `list_library_skills`: list Skills, variants, versions, revisions, origins, and integrity in the new library; the result matches CLI `library-list --json`.
 - `get_library_skill`: show one library Skill's detail and file list using the required `name` parameter; the result matches CLI `library-show <name> --json`.
 - `verify_library_revision`: verify a library revision using the required `revision` and `target` parameters; the result matches CLI `library-verify <revision> --target <target> --json`.
+- `list_drafts`: read-only list of current drafts; `drafts` entries match CLI `draft-list --json`, without cleaning expired drafts or writing notice markers.
 
 ### 2. CLI Usage
 
@@ -278,6 +290,16 @@ Add to your agent's MCP configuration file:
 # Verify isolated loading for Codex; record manual acceptance for a preset or custom Harness
 .\SkillsManager.exe library-verify <revision> --target codex --json
 .\SkillsManager.exe library-verify <revision> --target <custom Harness id> --manual passed --note "Confirmed in the target"
+
+# Create/import drafts and list or inspect them
+.\SkillsManager.exe draft-create --from <revision> --json
+.\SkillsManager.exe draft-import <folder> --json
+.\SkillsManager.exe draft-list --json
+.\SkillsManager.exe draft-show <draft id> --json
+
+# Verify the current draft content, then promote it as a general or dedicated variant
+.\SkillsManager.exe draft-verify <draft id> --target cursor --manual passed --note "Confirmed in Cursor"
+.\SkillsManager.exe draft-promote <draft id> --variant desk --target cursor --target trae --json
 
 # Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
 .\SkillsManager.exe scan-mcp --json

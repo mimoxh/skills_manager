@@ -174,7 +174,7 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 - 确认迁移是一次性初始化：桌面点击「确认迁移」，或运行 `migration-confirm --preview-id <id> [--decide <旧目录名>=<history|variant|separate>] [--json]`。成功后新版资源库位于 `<数据目录>\library\`，本机 Harness 标签位于 `<数据目录>\harness-tags.json`；迁移只执行一次，重复确认不会重复迁移。可用 `migration-status [--json]` 查看是否已初始化、是否需要预览及来源备份。
 - 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览和确认阶段都不上传任何内容。
 - 迁移前（有旧版数据且新版资源库尚未初始化）CLI 除 `migration-preview`、`migration-confirm`、`migration-status`、`migration-rollback`、`isolation-clean` 与帮助（`--help`/`-h`/`help`）之外的命令一律以非零退出码拒绝并提示先完成迁移，不做任何改动；stdio MCP 只响应 initialize 与 tools/list，每次工具调用都返回错误，完成迁移并重启 MCP 服务后恢复正常。
-- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json` 与变体验证运行目录 `verification/`。
+- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、草稿目录 `drafts/` 与变体验证运行目录 `verification/`。
 - 回退：桌面「设置 → 数据与维护 → 旧版数据迁移」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
 
 ### 资源库多修订
@@ -189,6 +189,17 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 - Codex 与 Claude Code 目标会把修订复制到一次性隔离 HOME 中，运行真实 Harness 的离线加载探测；验证只读取技能清单或初始化事件，不执行 `SKILL.md` 内联命令或修订附带脚本。macOS 上使用 `sandbox-exec` 禁止网络并只允许写运行目录，运行目录在结束后删除。缺少可执行文件、隔离环境不可用、加载超时或输出无法识别时记为「未验证」；未验证不会覆盖已有的「通过 / 未通过」结果。
 - Claude、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 6 个预设与自定义 Harness 一样返回人工验收步骤；人工放入技能目录并确认后，再用 `--manual passed|failed [--note <说明>]` 记录结果。MCP 对这些目标只返回待人工验收与步骤，不写入记录。结构检查未通过时不能记录人工通过。Codex 与 Claude Code 仍只由真实程序自动验证，不提供人工验收。
 - 验证结果按「修订 × 目标」保存在 `<数据目录>\library\verifications.json`，并显示在 CLI / MCP / 桌面详情中。自定义 Harness 被移除后历史记录仍保留，并标注「本机未配置」。
+
+### 草稿与变体
+
+- 草稿是本机临时编辑副本，保存在 `<数据目录>\drafts\`；只在当前电脑使用，永远不同步，也不计入旧版备份与指纹。
+- `draft-create --from <修订>` 从资源库修订复制可编辑草稿，`draft-import <文件夹>` 将外部文件夹导入为草稿；草稿内容路径中的文件可直接编辑。
+- `draft-verify <id> --target <目标>` 对当前草稿执行与 `library-verify` 相同的结构、内容差异和隔离加载/人工验收检查；验证记录按当前内容指纹保存，内容再编辑后旧记录标记为需要重新验证。
+- `draft-promote` 只有在当前内容至少通过一个目标验证后才能入库；全部未通过、未验证或验证后内容已变化时拒绝并列出原因，桌面入库按钮同样不可用。
+- 入库可选择通用变体或专用变体：通用变体 `general` 不限目标且不能带目标；专用变体用 `--variant <名称>`，`--target` 可重复指定一个或多个 Harness。目标保存为排序去重后的规范键：预设为预设 id，自定义 Harness 一律为 `custom:<id>`。
+- 草稿创建 7 天过期；最后 24 小时会在后续草稿命令中提醒，过期后在后续草稿命令中清理。已入库的修订不受草稿清理影响。
+- `library-show` 的修订详情显示「待补验」（`pendingTargets`）和「可分发到」（`distributableTo`）。可用 `library-verify` 在其他目标或电脑上补充验证；结果写入 `<数据目录>\library\verifications.json`，该文件位于资源库内并会随资源库同步（新的同步传输在后续工单中实现）。未通过某目标的修订不会列入该目标的可分发集合。
+- MCP 只暴露只读工具 `list_drafts`；草稿创建、导入、验证与入库仍由 CLI 或桌面执行。
 
 ### MCP 资源库
 
@@ -234,6 +245,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_library_skills`: 查询新版资源库中的 Skill、变体、版本、修订、来源与完整性；结果与 CLI `library-list --json` 一致。
 - `get_library_skill`: 按参数 `name` 查询一个资源库 Skill 的详情与文件清单；结果与 CLI `library-show <名称> --json` 一致。
 - `verify_library_revision`: 按必填参数 `revision` 与 `target` 验证资源库修订；结果与 CLI `library-verify <修订> --target <目标> --json` 一致。
+- `list_drafts`: 只读列出当前草稿；`drafts` 条目与 CLI `draft-list --json` 一致，不清理过期草稿也不写入提醒标记。
 
 ### 2. 命令行 CLI 用法
 
@@ -281,6 +293,16 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 按 Codex 目标隔离加载验证；预设或自定义 Harness 记录人工验收
 .\SkillsManager.exe library-verify <修订> --target codex --json
 .\SkillsManager.exe library-verify <修订> --target <自定义 Harness id> --manual passed --note "已在目标中确认"
+
+# 创建/导入草稿，查看草稿列表与详情
+.\SkillsManager.exe draft-create --from <修订> --json
+.\SkillsManager.exe draft-import <文件夹> --json
+.\SkillsManager.exe draft-list --json
+.\SkillsManager.exe draft-show <草稿 id> --json
+
+# 验证草稿当前内容，并入库为通用或专用变体
+.\SkillsManager.exe draft-verify <草稿 id> --target cursor --manual passed --note "已在 Cursor 中确认"
+.\SkillsManager.exe draft-promote <草稿 id> --variant desk --target cursor --target trae --json
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json
