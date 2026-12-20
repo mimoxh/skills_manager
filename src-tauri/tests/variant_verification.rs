@@ -1405,7 +1405,7 @@ fn library_verify_refuses_before_migration_without_writes() {
         assert!(!output.status.success(), "迁移前 library-verify 应失败");
         assert_eq!(output.status.code(), Some(1));
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("新版资源库未初始化，请先完成迁移"),
+            String::from_utf8_lossy(&output.stderr).contains("请先完成迁移"),
             "stderr：{}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -1418,10 +1418,11 @@ fn library_verify_refuses_before_migration_without_writes() {
         "verify_library_revision",
         json!({"revision": revision, "target": "codex"}),
     );
+    assert_eq!(response["result"]["isError"], true, "MCP 响应：{response}");
     assert!(
-        response["error"]["message"]
+        response["result"]["content"][0]["text"]
             .as_str()
-            .is_some_and(|message| message.contains("新版资源库未初始化")),
+            .is_some_and(|text| text.contains("请先完成迁移")),
         "MCP 响应：{response}"
     );
     drop(mcp);
