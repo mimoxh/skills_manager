@@ -880,6 +880,7 @@ pub fn print_help() {
         "  skills-manager library-import <来源> --select <路径>... 导入勾选技能（支持 --json）"
     );
     println!("  skills-manager library-sync-config  显示或保存新版 S3 同步配置（凭据只从环境变量读取，支持 --json）");
+    println!("  skills-manager library-sync-test    测试新版同步地址、凭据与桶权限（支持 --json）");
     println!("  skills-manager library-sync         手动执行一次新版资源库同步（先拉后推，支持 --json）");
     println!("  skills-manager library-sync-status  查看新版同步状态与待确认敏感内容（支持 --json）");
     println!("  skills-manager library-sync-decide <修订> (--exclude | --not-sensitive) 记录敏感内容决定（支持 --json）");
@@ -1449,6 +1450,39 @@ pub fn library_sync_config(args: &[String]) -> AppResult<()> {
             if view.has_secret_access_key { "已保存" } else { "未保存" },
             if view.has_password { "已保存" } else { "未保存" }
         );
+    }
+    Ok(())
+}
+
+/// 测试新版同步地址、凭据与桶权限。
+pub fn library_sync_test(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-test"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let report = crate::library_sync::test_connection(&locations, None)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        let label = |status: &str| match status {
+            "ok" => "正常",
+            "failed" => "失败",
+            _ => "跳过",
+        };
+        for (name, check) in [
+            ("地址", &report.checks.address),
+            ("凭据", &report.checks.credentials),
+            ("桶", &report.checks.bucket),
+        ] {
+            println!("{}：{} — {}", name, label(&check.status), check.message);
+        }
+    }
+    if !report.ok {
+        return Err(AppError::Message("新版同步连接测试未通过".to_string()));
     }
     Ok(())
 }

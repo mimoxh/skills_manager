@@ -138,6 +138,14 @@ fn main() {
         return;
     }
 
+    if command == Some("library-sync-test") {
+        if let Err(e) = cli::library_sync_test(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("library-sync") {
         if let Err(e) = cli::library_sync(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);

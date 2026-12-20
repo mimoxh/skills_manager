@@ -204,6 +204,40 @@ pub struct SyncStatusView {
     pub decisions: Vec<SyncDecisionView>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionInput {
+    pub endpoint: String,
+    pub bucket: String,
+    pub region: Option<String>,
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionCheck {
+    pub status: String,
+    pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionChecks {
+    pub address: ConnectionCheck,
+    pub credentials: ConnectionCheck,
+    pub bucket: ConnectionCheck,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionReport {
+    pub ok: bool,
+    pub endpoint: String,
+    pub bucket: String,
+    pub checks: ConnectionChecks,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceManifest {
@@ -414,6 +448,205 @@ struct ResolvedConfig {
     access_key_id: String,
     secret_access_key: String,
     password: Option<String>,
+}
+
+fn connection_check(status: &str, message: impl Into<String>) -> ConnectionCheck {
+    ConnectionCheck {
+        status: status.to_string(),
+        message: message.into(),
+    }
+}
+
+fn skipped_check(reason: &str) -> ConnectionCheck {
+    connection_check("skipped", format!("因{reason}未执行"))
+}
+
+fn parse_s3_error(text: &str) -> (bool, Option<u16>, Option<String>) {
+    if text.starts_with("S3 请求失败:") {
+        return (true, None, None);
+    }
+    let Some(rest) = text.strip_prefix("S3 返回 ") else {
+        return (false, None, None);
+    };
+    let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    let status = digits.parse::<u16>().ok();
+    let code = text.find("<Code>").and_then(|start| {
+        let code_start = start + "<Code>".len();
+        text[code_start..]
+            .find("</Code>")
+            .map(|end| text[code_start..code_start + end].to_string())
+    });
+    (false, status, code)
+}
+
+fn s3_code_or_unknown(code: Option<&str>) -> &str {
+    code.unwrap_or("Unknown")
+}
+
+/// 用已保存配置或表单覆盖值测试地址、凭据与桶权限；不保存任何输入。
+pub(crate) fn test_connection(
+    loc: &LegacyLocations,
+    input_override: Option<&ConnectionInput>,
+) -> AppResult<ConnectionReport> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let state = load_state(loc)?.unwrap_or_default();
+    let store = crate::sync::secrets::default_secret_store();
+    let saved_access_key = store.get(ACCESS_KEY_ID_KEY)?;
+    let saved_secret_key = store.get(SECRET_ACCESS_KEY_KEY)?;
+
+    let endpoint = input_override
+        .map(|input| input.endpoint.trim().trim_end_matches('/').to_string())
+        .or_else(|| state.endpoint.clone())
+        .unwrap_or_default();
+    let bucket = input_override
+        .map(|input| input.bucket.trim().to_string())
+        .or_else(|| state.bucket.clone())
+        .unwrap_or_default();
+    let region = input_override
+        .and_then(|input| input.region.clone())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| state.region.clone());
+    let access_key_id = input_override
+        .and_then(|input| input.access_key_id.clone())
+        .filter(|value| !value.is_empty())
+        .or(saved_access_key)
+        .unwrap_or_default();
+    let secret_access_key = input_override
+        .and_then(|input| input.secret_access_key.clone())
+        .filter(|value| !value.is_empty())
+        .or(saved_secret_key)
+        .unwrap_or_default();
+
+    if endpoint.is_empty() || bucket.is_empty() {
+        return Err(AppError::Message(
+            "新版同步未配置：缺少 endpoint 或 bucket".to_string(),
+        ));
+    }
+
+    let secrets = [access_key_id.as_str(), secret_access_key.as_str()];
+    let finish =
+        |address: ConnectionCheck, credentials: ConnectionCheck, bucket_check: ConnectionCheck| {
+            let ok =
+                address.status == "ok" && credentials.status == "ok" && bucket_check.status == "ok";
+            ConnectionReport {
+                ok,
+                endpoint: endpoint.clone(),
+                bucket: bucket.clone(),
+                checks: ConnectionChecks {
+                    address,
+                    credentials,
+                    bucket: bucket_check,
+                },
+            }
+        };
+
+    if access_key_id.is_empty() || secret_access_key.is_empty() {
+        return Ok(finish(
+            skipped_check("凭据检查"),
+            connection_check("failed", "未保存访问密钥/私有访问密钥"),
+            skipped_check("凭据检查"),
+        ));
+    }
+    if !valid_endpoint(&endpoint) {
+        return Ok(finish(
+            connection_check("failed", "地址格式无效：只接受 http:// 或 https:// 地址"),
+            skipped_check("地址检查"),
+            skipped_check("地址检查"),
+        ));
+    }
+
+    let transport = S3Transport::new(
+        &endpoint,
+        &bucket,
+        &region,
+        &access_key_id,
+        &secret_access_key,
+    )?;
+    match transport.list(PREFIX) {
+        Ok(_) => {
+            let probe_key = format!("{PREFIX}.probe/{}", uuid::Uuid::new_v4().simple());
+            match transport
+                .put(&probe_key, b"")
+                .and_then(|()| transport.delete(&probe_key))
+            {
+                Ok(()) => Ok(finish(
+                    connection_check("ok", "地址连接正常"),
+                    connection_check("ok", "凭据有效"),
+                    connection_check("ok", "桶存在且具有读写权限"),
+                )),
+                Err(error) => {
+                    let raw = error.to_string();
+                    let (_, status, code) = parse_s3_error(&raw);
+                    let text = redact_external(&raw, &secrets);
+                    let detail = match (status, code.as_deref()) {
+                        (Some(status), Some(code)) => format!("S3 返回 {status}（{code}）"),
+                        (Some(status), None) => format!("S3 返回 {status}"),
+                        _ => text.clone(),
+                    };
+                    Ok(finish(
+                        connection_check("ok", "地址连接正常"),
+                        connection_check("ok", "凭据有效"),
+                        connection_check(
+                            "failed",
+                            format!("对桶 {bucket} 没有写入权限（{detail}）"),
+                        ),
+                    ))
+                }
+            }
+        }
+        Err(error) => {
+            let raw = error.to_string();
+            let (transport_error, status, code) = parse_s3_error(&raw);
+            let text = redact_external(&raw, &secrets);
+            if transport_error || status.is_none() {
+                return Ok(finish(
+                    connection_check("failed", format!("无法连接到 {endpoint}：{text}")),
+                    skipped_check("地址检查"),
+                    skipped_check("地址检查"),
+                ));
+            }
+            let code_text = s3_code_or_unknown(code.as_deref()).to_string();
+            let credential_codes = [
+                "InvalidAccessKeyId",
+                "SignatureDoesNotMatch",
+                "NotSignedUp",
+                "InvalidClientTokenId",
+                "AuthorizationHeaderMalformed",
+                "InvalidToken",
+                "ExpiredToken",
+            ];
+            if status == Some(403) && credential_codes.contains(&code_text.as_str()) {
+                return Ok(finish(
+                    connection_check("ok", "地址连接正常"),
+                    connection_check("failed", format!("凭据无效（{code_text}）")),
+                    skipped_check("凭据检查"),
+                ));
+            }
+            let bucket_message = if status == Some(404) && code_text == "NoSuchBucket" {
+                format!("桶 {bucket} 不存在")
+            } else if status == Some(403)
+                && matches!(code_text.as_str(), "AccessDenied" | "AllAccessDisabled")
+            {
+                format!("无权访问桶 {bucket}（{code_text}）")
+            } else {
+                format!(
+                    "桶检查失败：S3 返回 {}（{}）",
+                    status.expect("status 已校验"),
+                    code_text
+                )
+            };
+            Ok(finish(
+                connection_check("ok", "地址连接正常"),
+                connection_check("ok", "凭据有效"),
+                connection_check("failed", bucket_message),
+            ))
+        }
+    }
 }
 
 fn resolve_config(state: &LibrarySyncState) -> AppResult<ResolvedConfig> {
