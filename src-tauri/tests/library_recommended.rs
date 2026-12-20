@@ -1,0 +1,266 @@
+//! 工单 12：推荐版本与历史版本管理。只通过真实程序调用；子进程只设置隔离根目录。
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const MARKER: &str = ".skills-manager-isolation";
+
+const PDF_SKILL_MD: &str =
+    "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n";
+const NOTE_SKILL_MD: &str = "---\nname: note-taker\ndescription: 笔记\n---\n\n# Note\n";
+
+/// 预先创建隔离入场每次启动都会创建的空目录，使快照只反映被测行为本身。
+fn isolation_scaffold(iso: &Path) {
+    for dir in [
+        "home",
+        "data",
+        "hub",
+        "tmp",
+        "secrets",
+        "home/.config",
+        "home/.local/share",
+        "home/.cache",
+        "data/webview",
+    ] {
+        fs::create_dir_all(iso.join(dir)).unwrap();
+    }
+    if cfg!(windows) {
+        fs::create_dir_all(iso.join("home/AppData/Roaming")).unwrap();
+        fs::create_dir_all(iso.join("home/AppData/Local")).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+/// 不跟随符号链接的完整快照：文件 → 字节，符号链接 → 链接目标，目录 → 标记。
+fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
+    fn walk(dir: &Path, root: &Path, exclude: &[&str], out: &mut BTreeMap<String, SnapEntry>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
+            {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if meta.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if meta.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
+fn write_skill(root: &Path, skill_md: &str, extra: &[(&str, &str)]) {
+    fs::create_dir_all(root).unwrap();
+    fs::write(root.join("SKILL.md"), skill_md).unwrap();
+    for (rel, content) in extra {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+}
+
+fn write_hub_skill(iso: &Path, dir_name: &str, skill_md: &str, extra: &[(&str, &str)]) {
+    write_skill(&iso.join("hub").join(dir_name), skill_md, extra);
+}
+
+fn run(args: &[&str], iso: &Path) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT");
+    command.output().expect("启动程序失败")
+}
+
+fn json_stdout(output: &Output, label: &str) -> Value {
+    assert!(
+        output.status.success(),
+        "{label} 退出码应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .unwrap_or_else(|e| panic!("{label} stdout 应为 JSON：{e}"))
+}
+
+/// 按 DESIGN.md 规格直接计算预期修订指纹（不调用产品代码）。
+fn spec_fingerprint(entries: &[(&str, &[u8])]) -> String {
+    let mut sorted: Vec<(&str, &[u8])> = entries.to_vec();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    let mut hasher = Sha256::new();
+    for (rel, content) in sorted {
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(content);
+        hasher.update(b"\0");
+    }
+    format!("sha256:{:x}", hasher.finalize())
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+
+    write_hub_skill(&iso, "pdf-tools", PDF_SKILL_MD, &[]);
+    write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
+
+    write_skill(&iso.join("home/.codex/skills/pdf-tools"), PDF_SKILL_MD, &[]);
+    write_skill(&iso.join("home/.claude/skills/note-taker"), NOTE_SKILL_MD, &[]);
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let state = json!({
+        "agents": [{
+            "id": codex_id,
+            "name": "Codex",
+            "type": "codex",
+            "skillsPath": codex_skills.to_string_lossy(),
+        }],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "agentTags": { codex_id.clone(): ["工作"] },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    Fixture { iso, _temp: temp }
+}
+
+fn migrate(iso: &Path) {
+    let preview_output = run(&["migration-preview", "--json"], iso);
+    let preview = json_stdout(&preview_output, "migration-preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let confirm_output = run(
+        &["migration-confirm", "--preview-id", preview_id, "--json"],
+        iso,
+    );
+    let confirm = json_stdout(&confirm_output, "migration-confirm");
+    assert_eq!(confirm["status"], "migrated");
+}
+
+fn general_variant<'a>(show: &'a Value, skill: &str) -> &'a Value {
+    show["variants"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{skill} 应有 variants"))
+        .iter()
+        .find(|variant| variant["name"] == "general")
+        .unwrap_or_else(|| panic!("{skill} 应有 general 变体"))
+}
+
+#[test]
+fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leaves_harness_untouched()
+ {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let fmt_v1_md = "---\nname: fmt-helper\ndescription: 格式化\nversion: \"1.0.0\"\n---\n\n格式化 1.0\n";
+    let fmt_v1 = fix.iso.join("inbox/fmt-v1");
+    write_skill(&fmt_v1, fmt_v1_md, &[]);
+    let fmt_v1_revision = spec_fingerprint(&[("SKILL.md", fmt_v1_md.as_bytes())]);
+    let fmt_v1_arg = fmt_v1.to_string_lossy().to_string();
+    let output = run(&["library-add", &fmt_v1_arg, "--json"], &fix.iso);
+    let added = json_stdout(&output, "library-add fmt-v1");
+    assert_eq!(added["status"], "added");
+    assert_eq!(added["newSkill"], true);
+
+    let fmt_v09_md = "---\nname: fmt-helper\ndescription: 格式化\nversion: \"0.9.0\"\n---\n\n格式化 0.9\n";
+    let fmt_v09 = fix.iso.join("inbox/fmt-v09");
+    write_skill(&fmt_v09, fmt_v09_md, &[]);
+    let fmt_v09_revision = spec_fingerprint(&[("SKILL.md", fmt_v09_md.as_bytes())]);
+    let fmt_v09_arg = fmt_v09.to_string_lossy().to_string();
+    let output = run(
+        &["library-add", &fmt_v09_arg, "--skill", "fmt-helper", "--json"],
+        &fix.iso,
+    );
+    let added = json_stdout(&output, "library-add fmt-v09");
+    assert_eq!(added["status"], "added");
+
+    let output = run(&["library-show", "fmt-helper", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show fmt-helper");
+    let recommended = &general_variant(&show, "fmt-helper")["recommended"];
+    assert_eq!(
+        recommended["version"], "1.0.0",
+        "补录较早版本不得推进推荐：{recommended}"
+    );
+    assert_eq!(recommended["revision"], json!(fmt_v1_revision));
+    assert_eq!(recommended["mode"], "auto");
+
+    let before = full_snapshot(&fix.iso, &["data/library/library.json"]);
+    let t0 = chrono::Utc::now();
+
+    let output = run(
+        &["library-recommend", "fmt-helper", "--version", "0.9.0", "--json"],
+        &fix.iso,
+    );
+    let outcome = json_stdout(&output, "library-recommend fmt-helper");
+    let t1 = chrono::Utc::now();
+    assert_eq!(outcome["status"], "changed", "改选输出：{outcome}");
+    assert_eq!(outcome["previous"]["version"], "1.0.0");
+    assert_eq!(outcome["recommended"]["version"], "0.9.0");
+    assert_eq!(outcome["recommended"]["revision"], json!(fmt_v09_revision));
+    assert_eq!(outcome["recommended"]["mode"], "manual");
+
+    let output = run(&["library-show", "fmt-helper", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show fmt-helper 改选后");
+    let recommended = &general_variant(&show, "fmt-helper")["recommended"];
+    assert_eq!(recommended["version"], "0.9.0");
+    assert_eq!(recommended["revision"], json!(fmt_v09_revision));
+    assert_eq!(recommended["mode"], "manual");
+    let set_at = recommended["setAt"].as_str().expect("setAt 应为字符串");
+    let set_time = chrono::DateTime::parse_from_rfc3339(set_at).expect("setAt 应可解析为 RFC3339");
+    let tolerance = chrono::Duration::seconds(1);
+    assert!(
+        set_time >= t0 - tolerance && set_time <= t1 + tolerance,
+        "setAt {set_at} 应在 {t0} 与 {t1} 之间"
+    );
+
+    let after = full_snapshot(&fix.iso, &["data/library/library.json"]);
+    assert_eq!(
+        after, before,
+        "改选推荐只应改动 library.json，Harness、state.json、中枢均不得变化"
+    );
+}
