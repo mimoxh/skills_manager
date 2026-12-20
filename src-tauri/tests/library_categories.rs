@@ -1,0 +1,184 @@
+//! 工单 #20：技能分类体系与手动锁定。只通过真实程序调用；子进程只设置隔离根目录。
+
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const MARKER: &str = ".skills-manager-isolation";
+
+/// 预先创建隔离入场每次启动都会创建的空目录，使快照只反映被测行为本身。
+fn isolation_scaffold(iso: &Path) {
+    for dir in [
+        "home",
+        "data",
+        "hub",
+        "tmp",
+        "secrets",
+        "home/.config",
+        "home/.local/share",
+        "home/.cache",
+        "data/webview",
+    ] {
+        fs::create_dir_all(iso.join(dir)).unwrap();
+    }
+    if cfg!(windows) {
+        fs::create_dir_all(iso.join("home/AppData/Roaming")).unwrap();
+        fs::create_dir_all(iso.join("home/AppData/Local")).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+/// 不跟随符号链接的完整快照：文件 → 字节，符号链接 → 链接目标，目录 → 标记。
+fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
+    fn walk(dir: &Path, root: &Path, exclude: &[&str], out: &mut BTreeMap<String, SnapEntry>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
+            {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if meta.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if meta.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
+fn write_skill(root: &Path, name: &str) {
+    fs::create_dir_all(root).unwrap();
+    fs::write(
+        root.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: 测试技能 {name}\n---\n\n正文。\n"),
+    )
+    .unwrap();
+}
+
+fn write_hub_skill(iso: &Path, name: &str) {
+    write_skill(&iso.join("hub").join(name), name);
+}
+
+fn run(args: &[&str], iso: &Path) -> Output {
+    Command::new(BIN)
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .output()
+        .expect("启动程序失败")
+}
+
+fn json_stdout(output: &Output, label: &str) -> Value {
+    assert!(
+        output.status.success(),
+        "{label} 退出码应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .unwrap_or_else(|e| panic!("{label} stdout 应为 JSON：{e}"))
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+}
+
+/// 全新安装：运行一次 library-list 触发空资源库自动初始化。
+fn fresh_fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    let output = run(&["library-list", "--json"], &iso);
+    let listing = json_stdout(&output, "library-list 初始化");
+    assert_eq!(listing["initialized"], true);
+    assert_eq!(listing["skills"], json!([]));
+    Fixture { iso, _temp: temp }
+}
+
+/// 把 iso 内 inbox 文件夹作为新 Skill 入库。
+fn add_skill(iso: &Path, name: &str) {
+    let folder = iso.join("inbox").join(name);
+    write_skill(&folder, name);
+    let arg = folder.to_string_lossy().to_string();
+    let output = run(&["library-add", &arg, "--json"], iso);
+    let added = json_stdout(&output, "library-add");
+    assert_eq!(added["status"], "added");
+}
+
+#[test]
+fn s1_set_two_categories_locks_skill() {
+    let fix = fresh_fixture();
+    add_skill(&fix.iso, "alpha-skill");
+    add_skill(&fix.iso, "beta-skill");
+
+    let output = run(
+        &[
+            "library-category-set",
+            "alpha-skill",
+            "--category",
+            "开发",
+            "--category",
+            "效率",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let set = json_stdout(&output, "library-category-set");
+    assert_eq!(set["status"], "updated");
+    assert_eq!(set["skill"], "alpha-skill");
+    assert_eq!(set["categories"], json!(["开发", "效率"]));
+    assert_eq!(set["locked"], true);
+
+    let output = run(&["library-show", "alpha-skill", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show alpha-skill");
+    let names: Vec<&str> = show["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["开发", "效率"]);
+    for entry in show["categories"].as_array().unwrap() {
+        assert_eq!(entry["locked"], true, "手动设置后每个条目都应锁定");
+    }
+    assert_eq!(show["categoriesLocked"], true);
+
+    let output = run(&["library-show", "beta-skill", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show beta-skill");
+    assert_eq!(show["categories"], json!([]));
+    assert_eq!(show["categoriesLocked"], false);
+}
