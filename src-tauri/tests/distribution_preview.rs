@@ -220,13 +220,12 @@ fn install_confirmed(iso: &Path, targets: &[&str]) -> Value {
     args.push("--json".to_string());
     let preview_output = run_owned(&args, iso);
     let preview = json_stdout(&preview_output, "library-install preview");
-    let Some(preview_id) = preview["previewId"].as_str() else {
-        args.insert(args.len() - 1, "--yes".to_string());
-        let output = run_owned(&args, iso);
-        return json_stdout(&output, "library-install legacy confirm");
-    };
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("library-install 预览应含 previewId")
+        .to_string();
     args.insert(args.len() - 1, "--preview-id".to_string());
-    args.insert(args.len() - 1, preview_id.to_string());
+    args.insert(args.len() - 1, preview_id);
     let confirm_output = run_owned(&args, iso);
     json_stdout(&confirm_output, "library-install confirm")
 }

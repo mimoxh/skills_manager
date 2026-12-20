@@ -8,6 +8,7 @@ pub mod cherry_studio;
 #[cfg(not(test))]
 mod commands;
 pub mod custom_harness;
+pub mod distribution;
 pub mod error;
 pub mod hash;
 pub mod harness;
@@ -217,8 +218,8 @@ pub fn run() {
             verify_draft,
             promote_draft,
             list_library_installs,
-            plan_library_install,
-            install_library_skill,
+            preview_distribution,
+            confirm_distribution,
             read_library_revision_file,
             get_library_skill_history,
             set_library_recommended,

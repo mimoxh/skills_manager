@@ -6,7 +6,8 @@ use crate::{
         DraftDetail, DraftListOutcome, DraftShow, PromoteOutcome, PromoteRequest, SweepReport,
     },
     library_import::{ImportOutcome, ImportScan},
-    library_install::{InstallListing, InstallPlan, InstallRequest},
+    distribution::DistributionPreview,
+    library_install::InstallListing,
     library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
@@ -881,44 +882,57 @@ pub async fn list_library_installs(
     run_blocking(move || crate::library_install::list_installs(&locations, skill.as_deref())).await
 }
 
-/// 正常模式下只读计算资源库 Skill 到本机 Harness 的安装计划。
+/// 正常模式下只读生成统一分发预览。
 #[tauri::command]
-pub async fn plan_library_install(
+pub async fn preview_distribution(
     skill: String,
     targets: Vec<String>,
+    removes: Vec<String>,
     choices: std::collections::BTreeMap<String, String>,
     mode: State<'_, MigrationStartupMode>,
-) -> AppResult<InstallPlan> {
+) -> AppResult<DistributionPreview> {
     let locations = draft_locations(mode.inner())?;
     run_blocking(move || {
-        crate::library_install::plan_install(
+        crate::distribution::preview_distribution(
             &locations,
-            &InstallRequest {
+            &crate::distribution::DistributionRequest {
                 skill,
                 targets,
+                removes,
                 choices: choices.into_iter().collect(),
+                preview_id: None,
+                select: Vec::new(),
+                deselect: Vec::new(),
             },
         )
     })
     .await
 }
 
-/// 正常模式下执行资源库 Skill 到本机 Harness 的独立安装。
+/// 正常模式下按预览编号确认统一分发。
 #[tauri::command]
-pub async fn install_library_skill(
+pub async fn confirm_distribution(
     skill: String,
     targets: Vec<String>,
+    removes: Vec<String>,
     choices: std::collections::BTreeMap<String, String>,
+    preview_id: String,
+    select: Vec<String>,
+    deselect: Vec<String>,
     mode: State<'_, MigrationStartupMode>,
-) -> AppResult<InstallPlan> {
+) -> AppResult<DistributionPreview> {
     let locations = draft_locations(mode.inner())?;
     run_blocking(move || {
-        crate::library_install::execute_install(
+        crate::distribution::confirm_distribution(
             &locations,
-            &InstallRequest {
+            &crate::distribution::DistributionRequest {
                 skill,
                 targets,
+                removes,
                 choices: choices.into_iter().collect(),
+                preview_id: Some(preview_id),
+                select,
+                deselect,
             },
         )
     })

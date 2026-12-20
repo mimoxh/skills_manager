@@ -11,7 +11,6 @@ use crate::{
     models::{AgentProfile, AgentType},
     variant_verification::canonical_target,
 };
-use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -85,6 +84,8 @@ pub struct InstallRecord {
     pub revision: String,
     pub fingerprint: String,
     pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_target: Option<String>,
     pub path: String,
     pub installed_at: String,
 }
@@ -117,19 +118,19 @@ pub struct InstallListing {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct InstallStore {
-    format_version: u32,
+pub(crate) struct InstallStore {
+    pub(crate) format_version: u32,
     #[serde(default)]
-    installs: Vec<InstallRecord>,
+    pub(crate) installs: Vec<InstallRecord>,
 }
 
 #[derive(Clone)]
-struct LocalHarness {
-    target: String,
-    target_name: String,
-    agent_id: String,
-    skills_path: String,
-    agent_type: AgentType,
+pub(crate) struct LocalHarness {
+    pub(crate) target: String,
+    pub(crate) target_name: String,
+    pub(crate) agent_id: String,
+    pub(crate) skills_path: String,
+    pub(crate) agent_type: AgentType,
 }
 
 fn library_path(loc: &LegacyLocations) -> PathBuf {
@@ -146,7 +147,7 @@ fn uninitialized_error() -> AppError {
     )
 }
 
-fn read_store(loc: &LegacyLocations) -> AppResult<InstallStore> {
+pub(crate) fn read_store(loc: &LegacyLocations) -> AppResult<InstallStore> {
     match fs::read_to_string(store_path(loc)) {
         Ok(text) => serde_json::from_str(&text)
             .map_err(|error| AppError::Message(format!("安装记录无法解析：{error}"))),
@@ -158,7 +159,7 @@ fn read_store(loc: &LegacyLocations) -> AppResult<InstallStore> {
     }
 }
 
-fn write_store(loc: &LegacyLocations, store: &InstallStore) -> AppResult<()> {
+pub(crate) fn write_store(loc: &LegacyLocations, store: &InstallStore) -> AppResult<()> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let temporary = loc
         .data_dir
@@ -196,7 +197,7 @@ fn state_agents(loc: &LegacyLocations) -> Vec<AgentProfile> {
 }
 
 /// 本机 Harness = state.json 配置 ∪ 内置适配器现场检测；按 id 去重，排除 Universal。
-fn local_harnesses(loc: &LegacyLocations) -> Vec<LocalHarness> {
+pub(crate) fn local_harnesses(loc: &LegacyLocations) -> Vec<LocalHarness> {
     let mut by_id = BTreeMap::new();
     for agent in state_agents(loc) {
         by_id.entry(agent.id.clone()).or_insert(agent);
@@ -229,7 +230,7 @@ fn local_harnesses(loc: &LegacyLocations) -> Vec<LocalHarness> {
         .collect()
 }
 
-fn sanitize_component(name: &str) -> String {
+pub(crate) fn sanitize_component(name: &str) -> String {
     let sanitized: String = name
         .chars()
         .map(|ch| {
@@ -279,7 +280,7 @@ fn hints_for(
     }]
 }
 
-fn target_display_name(target: &str) -> String {
+pub(crate) fn target_display_name(target: &str) -> String {
     crate::harness::PRESET_TYPES
         .iter()
         .find(|preset| preset.as_str() == target)
@@ -288,14 +289,14 @@ fn target_display_name(target: &str) -> String {
         .to_string()
 }
 
-fn unsupported_harness(agent_type: &AgentType) -> bool {
+pub(crate) fn unsupported_harness(agent_type: &AgentType) -> bool {
     matches!(
         agent_type,
         AgentType::ClaudeCowork | AgentType::CherryStudio
     )
 }
 
-fn contained_in_isolation(path: &Path) -> bool {
+pub(crate) fn contained_in_isolation(path: &Path) -> bool {
     let Some(root) = isolation::root() else {
         return true;
     };
@@ -316,7 +317,7 @@ fn contained_in_isolation(path: &Path) -> bool {
     }
 }
 
-fn revision_content_dir(loc: &LegacyLocations, revision: &str) -> PathBuf {
+pub(crate) fn revision_content_dir(loc: &LegacyLocations, revision: &str) -> PathBuf {
     library_path(loc)
         .join("revisions")
         .join(revision.strip_prefix("sha256:").unwrap_or(revision))
@@ -327,7 +328,40 @@ fn selection_error(reason: impl Into<String>) -> (String, Option<String>) {
     ("blocked".to_string(), Some(reason.into()))
 }
 
-fn plan_item(
+/// 安装记录与本机路径当前状态是否一致（copy 校验内容指纹；link/junction 校验链接节点与目标指纹）。
+pub(crate) fn record_matches_disk(record: &InstallRecord) -> bool {
+    let path = Path::new(&record.path);
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    match record.method.as_str() {
+        "copy" => {
+            meta.is_dir()
+                && !meta.file_type().is_symlink()
+                && revision_fingerprint(path)
+                    .map(|fingerprint| fingerprint == record.fingerprint)
+                    .unwrap_or(false)
+        }
+        "link" | "junction" => {
+            if !meta.file_type().is_symlink() {
+                return false;
+            }
+            let Some(link_target) = &record.link_target else {
+                return false;
+            };
+            let read_target = fs::read_link(path)
+                .map(|target| target.to_string_lossy().to_string())
+                .unwrap_or_default();
+            read_target == *link_target
+                && revision_fingerprint(Path::new(link_target))
+                    .map(|fingerprint| fingerprint == record.fingerprint)
+                    .unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn plan_item(
     loc: &LegacyLocations,
     skill: &crate::library::LibrarySkill,
     harnesses: &[LocalHarness],
@@ -395,6 +429,38 @@ fn plan_item(
         item.revision = Some(record.revision.clone());
         item.path = Some(record.path.clone());
         item.hints = hints_for(&record.variant, &item.target_name, &specialized);
+
+        if record.mode == "follow" {
+            if let Some(variant) = skill
+                .variants
+                .iter()
+                .find(|variant| variant.name == record.variant)
+            {
+                if let Some(recommended) = effective_recommendation(variant) {
+                    if recommended.revision != record.revision {
+                        item.version = Some(recommended.version.clone());
+                        item.revision = Some(recommended.revision.clone());
+                        if !record_matches_disk(record) {
+                            item.status = "blocked".to_string();
+                            item.reason = Some(
+                                "已安装目录与安装记录不一致（可能被本机修改），暂不更新".to_string(),
+                            );
+                            return item;
+                        }
+                        if !revision_distributable_to(loc, &recommended.revision, target) {
+                            item.status = "blocked".to_string();
+                            item.reason = Some(format!(
+                                "修订 {} 未通过 {} 的验证（或修订不完整），不更新",
+                                recommended.revision, item.target_name
+                            ));
+                            return item;
+                        }
+                        item.status = "ready".to_string();
+                        return item;
+                    }
+                }
+            }
+        }
         return item;
     }
 
@@ -550,114 +616,6 @@ pub fn plan_install(loc: &LegacyLocations, req: &InstallRequest) -> AppResult<In
         executed: false,
         items,
     })
-}
-
-fn install_one(
-    loc: &LegacyLocations,
-    skill: &str,
-    item: &mut InstallItem,
-) -> Option<InstallRecord> {
-    let (
-        Some(skills_path),
-        Some(target_path),
-        Some(revision),
-        Some(variant),
-        Some(selection),
-        Some(version),
-        Some(agent_id),
-    ) = (
-        item.skills_path.clone(),
-        item.path.clone(),
-        item.revision.clone(),
-        item.variant.clone(),
-        item.selection.clone(),
-        item.version.clone(),
-        item.agent_id.clone(),
-    )
-    else {
-        item.status = "failed".to_string();
-        item.reason = Some("安装计划不完整".to_string());
-        return None;
-    };
-    let skills_path = PathBuf::from(skills_path);
-    let target_path = PathBuf::from(target_path);
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let staging = skills_path.join(format!(".skills-manager-install-{}", &id[..8]));
-    let mut target_appeared = false;
-    let result = (|| -> AppResult<()> {
-        fs::create_dir_all(&skills_path)?;
-        crate::library::copy_content_tree(&revision_content_dir(loc, &revision), &staging)?;
-        let fingerprint = revision_fingerprint(&staging)?;
-        if fingerprint != revision {
-            return Err(AppError::Message(format!(
-                "副本指纹校验不一致：预期 {revision}，实际 {fingerprint}"
-            )));
-        }
-        if fs::symlink_metadata(&target_path).is_ok() {
-            target_appeared = true;
-            return Ok(());
-        }
-        fs::rename(&staging, &target_path)?;
-        Ok(())
-    })();
-    if target_appeared {
-        let _ = fs::remove_dir_all(&staging);
-        item.status = "skipped".to_string();
-        item.reason = Some("目标目录已存在且不是本程序从资源库安装的，已保留并跳过".to_string());
-        return None;
-    }
-    if let Err(error) = result {
-        let _ = fs::remove_dir_all(&staging);
-        item.status = "failed".to_string();
-        item.reason = Some(format!("安装失败：{error}"));
-        return None;
-    }
-    item.status = "installed".to_string();
-    item.reason = None;
-    Some(InstallRecord {
-        skill: skill.to_string(),
-        target: item.target.clone(),
-        target_name: item.target_name.clone(),
-        agent_id,
-        variant,
-        selection,
-        mode: "follow".to_string(),
-        version,
-        revision: revision.clone(),
-        fingerprint: revision,
-        method: "copy".to_string(),
-        path: target_path.to_string_lossy().to_string(),
-        installed_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-    })
-}
-
-/// 执行安装计划中的 ready 项；单项失败不阻断其他项。
-pub fn execute_install(loc: &LegacyLocations, req: &InstallRequest) -> AppResult<InstallPlan> {
-    let mut plan = plan_install(loc, req)?;
-    plan.executed = true;
-    let mut store = read_store(loc)?;
-    let mut installed = Vec::new();
-    for item in &mut plan.items {
-        if item.status != "ready" {
-            continue;
-        }
-        if let Some(record) = install_one(loc, &req.skill, item) {
-            installed.push(record);
-        }
-    }
-    if !installed.is_empty() {
-        for record in installed {
-            store.installs.retain(|existing| {
-                !(existing.skill == record.skill && existing.agent_id == record.agent_id)
-            });
-            store.installs.push(record);
-        }
-        store
-            .installs
-            .sort_by(|a, b| (&a.skill, &a.agent_id).cmp(&(&b.skill, &b.agent_id)));
-        write_store(loc, &store)?;
-    }
-    Ok(plan)
 }
 
 fn harness_view(harness: &LocalHarness) -> InstallHarness {
