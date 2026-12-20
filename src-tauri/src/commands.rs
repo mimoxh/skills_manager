@@ -821,9 +821,13 @@ pub async fn import_library_skills(
     run_blocking(move || crate::library_import::import_selected(&locations, &source, &paths)).await
 }
 
-fn category_locations(mode: &MigrationStartupMode) -> AppResult<crate::legacy_migration::LegacyLocations> {
+fn category_locations(
+    mode: &MigrationStartupMode,
+) -> AppResult<crate::legacy_migration::LegacyLocations> {
     match mode {
-        MigrationStartupMode::Migration(_) => Err(AppError::Message("迁移预览模式下不可用".to_string())),
+        MigrationStartupMode::Migration(_) => {
+            Err(AppError::Message("迁移预览模式下不可用".to_string()))
+        }
         MigrationStartupMode::Normal { locations, .. } => Ok(locations.clone()),
     }
 }

@@ -881,7 +881,9 @@ pub fn print_help() {
     );
     println!("  skills-manager library-categories 列出分类与计数（支持 --json）");
     println!("  skills-manager library-category-add <名称> 新增分类（支持 --json）");
-    println!("  skills-manager library-category-rename <旧名称> <新名称> 重命名分类（支持 --json）");
+    println!(
+        "  skills-manager library-category-rename <旧名称> <新名称> 重命名分类（支持 --json）"
+    );
     println!("  skills-manager library-category-delete <名称> [--yes] 删除分类（不影响 Skill 本身，支持 --json）");
     println!("  skills-manager library-category-set <Skill> (--category <分类>... | --none) 手动设置分类并锁定（支持 --json）");
     println!("  skills-manager library-category-unlock <Skill> 解锁分类（支持 --json）");
@@ -1501,14 +1503,19 @@ fn single_name_arg(args: &[String], usage: &str) -> AppResult<(String, bool)> {
 /// 新增分类：重名拒绝且零写入。
 pub fn library_category_add(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-category-add"));
-    let (name, json) =
-        single_name_arg(args, "用法: skills-manager library-category-add <名称> [--json]")?;
+    let (name, json) = single_name_arg(
+        args,
+        "用法: skills-manager library-category-add <名称> [--json]",
+    )?;
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let outcome = crate::library_categories::add_category(&locations, &name)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
     } else {
-        println!("已添加分类「{}」", outcome["category"].as_str().unwrap_or(""));
+        println!(
+            "已添加分类「{}」",
+            outcome["category"].as_str().unwrap_or("")
+        );
     }
     Ok(())
 }
@@ -1630,9 +1637,7 @@ pub fn library_category_set(args: &[String]) -> AppResult<()> {
         ));
     };
     if none == !categories.is_empty() {
-        return Err(AppError::Message(
-            "--category 与 --none 只能二选一".into(),
-        ));
+        return Err(AppError::Message("--category 与 --none 只能二选一".into()));
     }
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let outcome = crate::library_categories::set_skill_categories(&locations, &skill, &categories)?;
@@ -1661,8 +1666,10 @@ pub fn library_category_set(args: &[String]) -> AppResult<()> {
 /// 解锁分类：分类保留，自动分类可再次覆盖。
 pub fn library_category_unlock(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-category-unlock"));
-    let (name, json) =
-        single_name_arg(args, "用法: skills-manager library-category-unlock <Skill> [--json]")?;
+    let (name, json) = single_name_arg(
+        args,
+        "用法: skills-manager library-category-unlock <Skill> [--json]",
+    )?;
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let outcome = crate::library_categories::unlock_skill_categories(&locations, &name)?;
     if json {

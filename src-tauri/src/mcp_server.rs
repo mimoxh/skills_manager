@@ -855,7 +855,9 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false);
             if category.is_some() && uncategorized {
-                return Err(invalid_params("参数 'category' 与 'uncategorized' 只能二选一"));
+                return Err(invalid_params(
+                    "参数 'category' 与 'uncategorized' 只能二选一",
+                ));
             }
             let filter = if uncategorized {
                 crate::library_categories::CategoryFilter::Uncategorized
