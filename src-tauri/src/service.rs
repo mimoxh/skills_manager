@@ -1067,6 +1067,7 @@ impl AppService {
 
     pub fn remove_agent(&self, agent_id: &str) -> AppResult<()> {
         self.store.remove_agent(agent_id)?;
+        crate::custom_harness::remove_harness_verifications(&self.store.data_dir(), agent_id)?;
         self.invalidate_installed_cache();
         Ok(())
     }
