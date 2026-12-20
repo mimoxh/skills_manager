@@ -1361,11 +1361,8 @@ pub fn draft_list(args: &[String]) -> AppResult<()> {
     }
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let sweep = sweep_before_draft_command(&locations, false);
-    let outcome = crate::library_drafts::list_drafts(
-        &locations,
-        crate::library_drafts::draft_now(),
-        sweep,
-    )?;
+    let outcome =
+        crate::library_drafts::list_drafts(&locations, crate::library_drafts::draft_now(), sweep)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
     } else {
@@ -1411,11 +1408,8 @@ pub fn draft_show(args: &[String]) -> AppResult<()> {
     };
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     sweep_before_draft_command(&locations, true);
-    let outcome = crate::library_drafts::show_draft(
-        &locations,
-        &id,
-        crate::library_drafts::draft_now(),
-    )?;
+    let outcome =
+        crate::library_drafts::show_draft(&locations, &id, crate::library_drafts::draft_now())?;
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
         return Ok(());

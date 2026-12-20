@@ -634,9 +634,10 @@ pub(crate) fn add_prepared_to_library(
                     .origins
                     .iter()
                     .any(|item| item.folder.as_deref() == Some(folder.as_str())),
-                None => existing.origins.iter().any(|item| {
-                    item.folder.is_none() && item.derived_from == origin.derived_from
-                }),
+                None => existing
+                    .origins
+                    .iter()
+                    .any(|item| item.folder.is_none() && item.derived_from == origin.derived_from),
             };
             if !already_recorded {
                 existing.origins.push(origin.clone());

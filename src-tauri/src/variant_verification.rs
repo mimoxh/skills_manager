@@ -178,7 +178,10 @@ fn revision_dir(loc: &LegacyLocations, revision: &str) -> PathBuf {
         .join(revision_hex(revision))
 }
 
-pub(crate) fn read_revision_index(loc: &LegacyLocations, revision: &str) -> AppResult<RevisionIndex> {
+pub(crate) fn read_revision_index(
+    loc: &LegacyLocations,
+    revision: &str,
+) -> AppResult<RevisionIndex> {
     let text = fs::read_to_string(revision_dir(loc, revision).join("revision.json"))
         .map_err(|error| AppError::Message(format!("修订索引不可读：{error}")))?;
     serde_json::from_str(&text)
@@ -428,7 +431,9 @@ pub(crate) fn content_check_from_files(
 }
 
 /// 计算一个内容目录当前的修订文件清单（路径、sha256、大小），跳过 .git；符号链接按链接目标哈希。
-pub(crate) fn scan_content_files(content_dir: &Path) -> AppResult<Vec<crate::library::RevisionFile>> {
+pub(crate) fn scan_content_files(
+    content_dir: &Path,
+) -> AppResult<Vec<crate::library::RevisionFile>> {
     let mut files = Vec::new();
     let skip_git = |entry: &walkdir::DirEntry| {
         !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
@@ -637,7 +642,10 @@ fn write_store_atomic(library: &Path, store: &VerificationStore) -> AppResult<()
     result.map_err(Into::into)
 }
 
-pub(crate) fn record_verification(loc: &LegacyLocations, record: &VerificationRecord) -> AppResult<bool> {
+pub(crate) fn record_verification(
+    loc: &LegacyLocations,
+    record: &VerificationRecord,
+) -> AppResult<bool> {
     let library = library_path(loc);
     let _lock = StoreLock::acquire(&library)?;
     let mut store = read_store(loc)?;
@@ -1369,8 +1377,8 @@ pub(crate) fn evaluate_content(
     let content_dir = subject.content_dir.clone();
     let structure = check_structure(&content_dir);
     let content = subject.content.clone();
-    let skill_name = frontmatter_name(&content_dir)
-        .unwrap_or_else(|| subject.fallback_skill_name.clone());
+    let skill_name =
+        frontmatter_name(&content_dir).unwrap_or_else(|| subject.fallback_skill_name.clone());
     let skill_dir = sanitize_component(&skill_name);
 
     if manual_verification_target(&target) && manual.is_none() {
@@ -1419,13 +1427,7 @@ pub(crate) fn evaluate_content(
             Some(AgentType::ClaudeCode) => HarnessKind::ClaudeCode,
             _ => unreachable!("人工验收目标已在前面返回"),
         };
-        let load = harness_load(
-            loc,
-            &subject.fingerprint,
-            &content_dir,
-            &skill_name,
-            kind,
-        );
+        let load = harness_load(loc, &subject.fingerprint, &content_dir, &skill_name, kind);
         let status = match load.status.as_str() {
             "recognized" => "passed",
             "notRecognized" => "failed",
@@ -1485,12 +1487,7 @@ pub fn verify_revision(
         subject_label: format!("修订 {revision_text}"),
         record_command: format!("skills-manager library-verify {revision_text}"),
     };
-    let mut outcome = evaluate_content(
-        loc,
-        &subject,
-        &request.target,
-        request.manual.as_ref(),
-    )?;
+    let mut outcome = evaluate_content(loc, &subject, &request.target, request.manual.as_ref())?;
     if outcome.steps.is_none() {
         outcome.recorded = record_verification(loc, &outcome.record)?;
     }
