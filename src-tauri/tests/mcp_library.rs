@@ -405,3 +405,52 @@ fn manual_json_adds_stdio_http_and_sse_servers() {
     assert_eq!(by_name("remote-sse")["transport"], json!("sse"));
     assert_eq!(by_name("remote-sse")["origin"], json!("manual"));
 }
+
+/// 手填 JSON 的格式与语义错误必须指出具体位置；任一非法则零写入（S3）。
+#[test]
+fn manual_json_errors_point_to_the_exact_location() {
+    let sb = sandbox();
+    init_library(&sb.root);
+
+    let reject = |config: &str, expect: &str| {
+        let (ok, stdout, stderr) = cli(&sb.root, &["add-library-mcp", "--config", config]);
+        assert!(!ok, "应拒绝 {config}：\n{stdout}{stderr}");
+        assert!(
+            stderr.contains(expect),
+            "stderr 应包含 {expect:?}：\n{stderr}"
+        );
+    };
+
+    // 语法错误：第 3 行。
+    reject(
+        "{\n  \"mcpServers\": {\n    \"bad\": ,\n  }\n}\n",
+        "第 3 行",
+    );
+    // 不支持的传输类型。
+    reject(
+        r#"{"mcpServers":{"bad":{"type":"websocket","url":"https://x.invalid"}}}"#,
+        "mcpServers.bad.type",
+    );
+    // args 非字符串元素。
+    reject(
+        r#"{"mcpServers":{"bad":{"command":"x","args":[1]}}}"#,
+        "mcpServers.bad.args[0]",
+    );
+    // url 协议非法。
+    reject(
+        r#"{"mcpServers":{"bad":{"type":"http","url":"ftp://x.invalid"}}}"#,
+        "mcpServers.bad.url",
+    );
+    // 全有或全无：bad 非法时 ok 也不入库。
+    reject(
+        r#"{"mcpServers":{"ok":{"command":"x"},"bad":{"type":"sse"}}}"#,
+        "mcpServers.bad",
+    );
+
+    let list = cli_json(&sb.root, &["list-library-mcp"]);
+    assert_eq!(
+        list.as_array().map(|a| a.len()),
+        Some(0),
+        "资源库应保持为空：{list}"
+    );
+}
