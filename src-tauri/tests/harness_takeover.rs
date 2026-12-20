@@ -184,3 +184,144 @@ fn takeover_one_of_two_codex_skills_adds_exactly_one_library_skill_and_leaves_co
         "接管后 Codex 目录必须逐字节不变"
     );
 }
+
+fn write_harness_skill(
+    iso: &Path,
+    harness_dir: &str,
+    dir_name: &str,
+    name: &str,
+    description: &str,
+    body: &str,
+) -> PathBuf {
+    let dir = iso.join(harness_dir).join(dir_name);
+    write_skill(&dir, name, description, body);
+    dir
+}
+
+fn add_custom_harness(iso: &Path, name: &str, skills_dir: &Path) -> String {
+    let path = skills_dir.to_string_lossy().to_string();
+    let output = run(&["add-agent", "custom", "--name", name, "--path", &path], iso);
+    assert!(
+        output.status.success(),
+        "add-agent custom 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = run(&["list-agents", "--json"], iso);
+    let agents = json_stdout(&output, "list-agents");
+    agents
+        .as_array()
+        .expect("list-agents 应为数组")
+        .iter()
+        .find(|agent| agent["name"] == name)
+        .unwrap_or_else(|| panic!("list-agents 缺少 {name}：{agents}"))["id"]
+        .as_str()
+        .expect("自定义 Harness id 应为字符串")
+        .to_string()
+}
+
+fn scan_harness_entry<'a>(scan: &'a Value, name: &str) -> &'a Value {
+    scan["harnesses"]
+        .as_array()
+        .expect("harnesses 应为数组")
+        .iter()
+        .find(|harness| harness["name"] == name)
+        .unwrap_or_else(|| panic!("扫描结果缺少 Harness {name}：{scan}"))
+}
+
+#[test]
+fn scan_lists_unmanaged_skills_per_harness_with_name_description_and_harness() {
+    let (_temp, iso) = fixture();
+    let alpha_dir = write_codex_skill(&iso, "alpha", "alpha", "Alpha 技能", "Alpha 正文。");
+    let beta_dir = write_harness_skill(
+        &iso,
+        "home/.claude/skills",
+        "beta",
+        "beta",
+        "Beta 技能",
+        "Beta 正文。",
+    );
+    let acme_skills = iso.join("home/tools/acme/skills");
+    let gamma_dir = acme_skills.join("gamma");
+    write_skill(&gamma_dir, "gamma", "Gamma 技能", "Gamma 正文。");
+    add_custom_harness(&iso, "Acme", &acme_skills);
+
+    let hidden = iso.join("home/.codex/skills/.hidden-skill");
+    write_skill(&hidden, "hidden", "隐藏技能", "不应列出。");
+    fs::create_dir_all(iso.join("home/.codex/skills/notes")).unwrap();
+    fs::write(iso.join("home/.codex/skills/notes/readme.txt"), "不是技能").unwrap();
+
+    let managed_source = iso.join("inbox/managed-skill");
+    write_skill(&managed_source, "managed-skill", "受管技能", "受管正文。");
+    let managed_source_text = managed_source.to_string_lossy().to_string();
+    let codex_skills = iso.join("home/.codex/skills");
+    let codex_id = format!("codex:{}", codex_skills.to_string_lossy());
+    let output = run(
+        &["install", &managed_source_text, "--target", &codex_id, "-y"],
+        &iso,
+    );
+    assert!(
+        output.status.success(),
+        "install 受管副本应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let before = full_snapshot(&iso.join("home"), &[]);
+    let scan = scan_json(&iso);
+    for (name, path, harness_type) in [
+        ("Codex", codex_skills.to_string_lossy().to_string(), "codex"),
+        (
+            "Claude Code",
+            iso.join("home/.claude/skills").to_string_lossy().to_string(),
+            "claudeCode",
+        ),
+        ("Acme", acme_skills.to_string_lossy().to_string(), "custom"),
+    ] {
+        let harness = scan_harness_entry(&scan, name);
+        assert_eq!(harness["skillsPath"], path);
+        assert_eq!(harness["type"], harness_type);
+        assert_eq!(harness["status"], "ok");
+    }
+    assert_eq!(scan_harness_entry(&scan, "Codex")["managed"], 1);
+
+    let skills = scan["skills"].as_array().expect("skills 应为数组");
+    assert_eq!(skills.len(), 3, "隐藏/无清单/受管副本不应列出：{scan}");
+    for (name, description, harness_name, path) in [
+        ("alpha", "Alpha 技能", "Codex", alpha_dir.to_string_lossy().to_string()),
+        (
+            "beta",
+            "Beta 技能",
+            "Claude Code",
+            beta_dir.to_string_lossy().to_string(),
+        ),
+        ("gamma", "Gamma 技能", "Acme", gamma_dir.to_string_lossy().to_string()),
+    ] {
+        let skill = scanned_skill(&scan, name);
+        assert_eq!(skill["description"], description);
+        assert_eq!(skill["harnesses"][0]["name"], harness_name);
+        assert_eq!(skill["copies"][0]["path"], path);
+        assert_eq!(skill["copies"][0]["status"], "unmanaged");
+        assert_eq!(skill["selected"], false);
+        assert!(skill["existingSkill"].is_null(), "{name} 不应有同名：{scan}");
+        assert!(skill["inLibrary"].is_null(), "{name} 不应已在库：{scan}");
+    }
+
+    let output = run(&["harness-scan"], &iso);
+    assert!(
+        output.status.success(),
+        "harness-scan 人类输出应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let human = String::from_utf8_lossy(&output.stdout);
+    for text in [
+        "alpha", "Alpha 技能", "Codex", "beta", "Beta 技能", "Claude Code", "gamma",
+        "Gamma 技能", "Acme",
+    ] {
+        assert!(human.contains(text), "人类输出缺少 {text}：\n{human}");
+    }
+    assert!(!human.contains("hidden-skill"), "隐藏目录不应出现在人类输出：\n{human}");
+    assert_eq!(
+        before,
+        full_snapshot(&iso.join("home"), &[]),
+        "扫描后 home 必须逐字节不变"
+    );
+}
