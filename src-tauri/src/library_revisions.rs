@@ -207,11 +207,7 @@ fn skill_entry(
 pub fn list_library(loc: &LegacyLocations) -> AppResult<LibraryListing> {
     let path = library_path(loc);
     if !library_initialized(loc) {
-        return Ok(LibraryListing {
-            initialized: false,
-            path: None,
-            skills: Vec::new(),
-        });
+        return Err(uninitialized_error());
     }
     let index = read_index(loc)?;
     let skills = index
