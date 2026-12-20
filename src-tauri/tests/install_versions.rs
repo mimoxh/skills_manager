@@ -297,6 +297,14 @@ fn install_record<'a>(listing: &'a Value, target: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("缺少 {target} 安装记录：{listing}"))
 }
 
+fn update_suggestion<'a>(listing: &'a Value, target: &str) -> Option<&'a Value> {
+    listing["updateSuggestions"]
+        .as_array()
+        .expect("updateSuggestions")
+        .iter()
+        .find(|suggestion| suggestion["target"] == target)
+}
+
 fn list_installs(iso: &Path) -> Value {
     let output = run(&["library-installs", "--json"], iso);
     json_stdout(&output, "library-installs")
@@ -607,12 +615,11 @@ fn follow_install_gets_update_suggestion_and_pinned_does_not() {
     assert_eq!(item(&pinned, "pdf-tools@trae")["result"], "succeeded");
 
     let initial_listing = list_installs(&fix.iso);
-    for record in initial_listing["installs"].as_array().expect("installs") {
-        assert!(
-            record.get("updateSuggestion").is_none(),
-            "推荐未变化时不应有 updateSuggestion：{record}"
-        );
-    }
+    assert_eq!(
+        initial_listing["updateSuggestions"],
+        json!([]),
+        "推荐未变化时更新建议应为空数组"
+    );
 
     let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
     let recommend_output = run(
@@ -631,32 +638,42 @@ fn follow_install_gets_update_suggestion_and_pinned_does_not() {
 
     let before_readonly = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
     let listing = list_installs(&fix.iso);
-    let opencode = install_record(&listing, "opencode");
-    assert_eq!(
-        opencode["updateSuggestion"],
-        json!({"version":"1.3.0","revision":r2,"status":"ready"}),
-        "opencode 更新建议：{opencode}"
-    );
+    let suggestions = listing["updateSuggestions"]
+        .as_array()
+        .expect("updateSuggestions");
+    assert_eq!(suggestions.len(), 2, "更新建议数量：{listing}");
+    let opencode = update_suggestion(&listing, "opencode").expect("opencode 更新建议");
+    assert_eq!(opencode["version"], "1.3.0");
+    assert_eq!(opencode["revision"], json!(r2));
+    assert_eq!(opencode["fromRevision"], json!(r1));
+    assert_eq!(opencode["fromVersion"], "1.2.0");
+    assert_eq!(opencode["status"], "ready");
     assert!(
-        opencode["updateSuggestion"].get("reason").is_none(),
+        opencode.get("reason").is_none(),
         "ready 更新建议不应有 reason：{opencode}"
     );
-    let cursor = install_record(&listing, "cursor");
-    assert_eq!(cursor["updateSuggestion"]["status"], "blocked");
-    assert_eq!(cursor["updateSuggestion"]["revision"], json!(r2));
+    let cursor = update_suggestion(&listing, "cursor").expect("cursor 更新建议");
+    assert_eq!(cursor["status"], "blocked");
+    assert_eq!(cursor["revision"], json!(r2));
     assert!(
-        cursor["updateSuggestion"]["reason"]
+        cursor["reason"]
             .as_str()
             .expect("cursor 更新建议原因")
             .contains("未通过"),
         "cursor 更新建议：{cursor}"
     );
+    assert!(
+        update_suggestion(&listing, "trae").is_none(),
+        "pinned 记录不应有更新建议：{listing}"
+    );
     let trae = install_record(&listing, "trae");
     assert_eq!(trae["mode"], "pinned");
-    assert!(
-        trae.get("updateSuggestion").is_none(),
-        "pinned 记录不应有 updateSuggestion：{trae}"
-    );
+    for record in listing["installs"].as_array().expect("installs") {
+        assert!(
+            record.get("updateSuggestion").is_none(),
+            "记录视图上不应有 updateSuggestion：{record}"
+        );
+    }
 
     let human_output = run(&["library-installs"], &fix.iso);
     assert!(
@@ -665,7 +682,10 @@ fn follow_install_gets_update_suggestion_and_pinned_does_not() {
         String::from_utf8_lossy(&human_output.stderr)
     );
     let human = String::from_utf8_lossy(&human_output.stdout);
-    assert!(human.contains("更新建议"), "人类输出缺少更新建议：{human}");
+    assert!(
+        human.contains("更新建议（共 2 条）"),
+        "人类输出缺少更新建议汇总：{human}"
+    );
     assert!(human.contains("固定"), "人类输出缺少固定模式：{human}");
 
     let mut mcp = McpSession::start(&fix.iso);
