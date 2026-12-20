@@ -731,7 +731,19 @@ fn update_placed(
         cleanup_staging(&placement.staging);
         return Err(error.into());
     }
-    crate::hash::remove_dir_or_symlink(&old)?;
+    if let Err(error) = crate::hash::remove_dir_or_symlink(&old) {
+        let rollback = (|| -> AppResult<()> {
+            crate::hash::remove_dir_or_symlink(&target)?;
+            fs::rename(&old, &target)?;
+            Ok(())
+        })();
+        return Err(match rollback {
+            Ok(()) => AppError::Message(format!("清理旧安装失败，已恢复原状：{error}")),
+            Err(rollback_error) => AppError::Message(format!(
+                "清理旧安装失败：{error}；恢复原状也失败：{rollback_error}"
+            )),
+        });
+    }
     Ok(placement)
 }
 
@@ -743,7 +755,16 @@ fn remove_copy(item: &DistributionItem) -> AppResult<()> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let trash = parent.join(format!(".skills-manager-remove-{}", &id[..8]));
     fs::rename(&target, &trash)?;
-    crate::hash::remove_dir_or_symlink(&trash)
+    if let Err(error) = crate::hash::remove_dir_or_symlink(&trash) {
+        let rollback = fs::rename(&trash, &target);
+        return Err(match rollback {
+            Ok(()) => AppError::Message(format!("删除移除暂存失败，已恢复原状：{error}")),
+            Err(rollback_error) => AppError::Message(format!(
+                "删除移除暂存失败：{error}；恢复原状也失败：{rollback_error}"
+            )),
+        });
+    }
+    Ok(())
 }
 
 fn confirm_takeover_registration(_item: &DistributionItem) -> AppResult<()> {
