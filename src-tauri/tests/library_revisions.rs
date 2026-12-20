@@ -361,3 +361,89 @@ fn duplicate_content_yields_one_revision_and_same_version_different_content_stay
         "应有一行同时含 B 完整指纹和 pdf-b 路径：\n{human}"
     );
 }
+
+#[test]
+fn same_name_without_skill_is_refused_and_new_name_creates_skill() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let library = fix.iso.join("data/library");
+
+    let inbox = fix.iso.join("inbox");
+    let same_name = inbox.join("same-name");
+    write_skill(
+        &same_name,
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n同名新内容。\n",
+        &[],
+    );
+    let before = full_snapshot(&library, &[]);
+    let same_name_arg = same_name.to_string_lossy().to_string();
+    let output = run(&["library-add", &same_name_arg, "--json"], &fix.iso);
+    assert!(!output.status.success(), "同名不带 --skill 应失败");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("不会自动合并同名技能"), "stderr：{stderr}");
+    assert_eq!(full_snapshot(&library, &[]), before, "拒绝后资源库不应变化");
+
+    let upper_name = inbox.join("upper-name");
+    write_skill(
+        &upper_name,
+        "---\nname: PDF-Tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n大小写同名。\n",
+        &[],
+    );
+    let before = full_snapshot(&library, &[]);
+    let upper_name_arg = upper_name.to_string_lossy().to_string();
+    let output = run(&["library-add", &upper_name_arg, "--json"], &fix.iso);
+    assert!(!output.status.success(), "大小写同名不带 --skill 应失败");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("不会自动合并同名技能"), "stderr：{stderr}");
+    assert_eq!(full_snapshot(&library, &[]), before, "拒绝后资源库不应变化");
+
+    let brand_new = inbox.join("brand-new");
+    write_skill(
+        &brand_new,
+        "---\nname: brand-new\ndescription: 新技能\n---\n\n全新内容。\n",
+        &[],
+    );
+    let brand_new_arg = brand_new.to_string_lossy().to_string();
+    let output = run(&["library-add", &brand_new_arg, "--json"], &fix.iso);
+    let added = json_stdout(&output, "library-add brand-new");
+    assert_eq!(added["status"], "added");
+    assert_eq!(added["skill"], "brand-new");
+    assert_eq!(added["newSkill"], true);
+    assert_eq!(added["version"], "1.0.0");
+    assert_eq!(added["versionInferred"], true);
+
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "library-list");
+    let names: Vec<&str> = list["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["brand-new", "note-taker", "pdf-tools"]);
+    let brand = list["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == "brand-new")
+        .expect("brand-new");
+    assert_eq!(brand["categories"], json!([]));
+    assert_eq!(brand["variants"].as_array().unwrap().len(), 1);
+    assert_eq!(brand["variants"][0]["name"], "general");
+
+    let before = full_snapshot(&library, &[]);
+    let output = run(
+        &[
+            "library-add",
+            &brand_new_arg,
+            "--skill",
+            "no-such",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "--skill no-such 应失败");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("资源库中没有名为"), "stderr：{stderr}");
+    assert_eq!(full_snapshot(&library, &[]), before, "拒绝后资源库不应变化");
+}
