@@ -304,19 +304,45 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
     let backup = create_backup(loc)?;
 
     let mut skills = Vec::new();
+    let mut unrecognized = Vec::new();
     let backup_hub = backup.join("hub");
     if backup_hub.is_dir() {
-        let mut dirs: Vec<PathBuf> = fs::read_dir(&backup_hub)?
+        let mut entries: Vec<PathBuf> = fs::read_dir(&backup_hub)?
             .filter_map(|entry| entry.ok().map(|e| e.path()))
-            .filter(|path| path.is_dir())
             .filter(|path| {
+                // 点开头的项（如 .skill-lock.json）不是技能，静默保留在备份中。
                 !path
                     .file_name()
                     .map(|n| n.to_string_lossy().starts_with('.'))
                     .unwrap_or(false)
             })
             .collect();
-        dirs.sort();
+        entries.sort();
+        let mut dirs = Vec::new();
+        for entry in entries {
+            let name = entry.file_name().unwrap().to_string_lossy().to_string();
+            let original = loc.hub_dir.join(&name).to_string_lossy().to_string();
+            if !entry.is_dir() {
+                unrecognized.push(PreviewUnrecognized {
+                    item: format!("hub/{name}"),
+                    path: original,
+                    reason: "不是技能目录".to_string(),
+                });
+                continue;
+            }
+            let has_manifest = ["SKILL.md", "skill.json", "skill.yaml", "skill.yml"]
+                .iter()
+                .any(|manifest| entry.join(manifest).exists());
+            if !has_manifest {
+                unrecognized.push(PreviewUnrecognized {
+                    item: format!("hub/{name}"),
+                    path: original,
+                    reason: "缺少 SKILL.md 或 skill.json".to_string(),
+                });
+                continue;
+            }
+            dirs.push(entry);
+        }
         for dir in dirs {
             let legacy_dir = dir.file_name().unwrap().to_string_lossy().to_string();
             let (title, version, _description, _readme) =
@@ -354,39 +380,104 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
 
     let mut categories = Vec::new();
     let mut harness_tags = Vec::new();
+    let original_state_path = loc
+        .data_dir
+        .join("state.json")
+        .to_string_lossy()
+        .to_string();
     let state_path = backup.join("data").join("state.json");
     if let Ok(text) = fs::read_to_string(&state_path) {
-        if let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(map) = state.get("skillTags").and_then(|v| v.as_object()) {
-                for (key, tags) in map {
-                    if let Some(tags) = tags.as_array() {
-                        for tag in tags.iter().filter_map(|t| t.as_str()) {
-                            categories.push(PreviewCategory {
-                                legacy_skill: key.clone(),
-                                legacy_tag: tag.to_string(),
-                                category: tag.to_string(),
-                                locked: true,
-                            });
+        match serde_json::from_str::<serde_json::Value>(&text) {
+            Err(error) => unrecognized.push(PreviewUnrecognized {
+                item: "state.json".to_string(),
+                path: original_state_path.clone(),
+                reason: format!("无法解析：{error}"),
+            }),
+            Ok(state) => {
+                // 逐字段宽松取值：形状错误的项列入 unrecognized，合法部分仍映射，绝不静默丢弃。
+                if let Some(value) = state.get("skillTags") {
+                    match value.as_object() {
+                        None => unrecognized.push(PreviewUnrecognized {
+                            item: "skillTags".to_string(),
+                            path: original_state_path.clone(),
+                            reason: "应为对象".to_string(),
+                        }),
+                        Some(map) => {
+                            for (key, tags) in map {
+                                match tags.as_array() {
+                                    None => unrecognized.push(PreviewUnrecognized {
+                                        item: format!("skillTags.{key}"),
+                                        path: original_state_path.clone(),
+                                        reason: "应为字符串数组".to_string(),
+                                    }),
+                                    Some(tags) => {
+                                        let mut bad = false;
+                                        for tag in tags {
+                                            match tag.as_str() {
+                                                Some(tag) => categories.push(PreviewCategory {
+                                                    legacy_skill: key.clone(),
+                                                    legacy_tag: tag.to_string(),
+                                                    category: tag.to_string(),
+                                                    locked: true,
+                                                }),
+                                                None => bad = true,
+                                            }
+                                        }
+                                        if bad {
+                                            unrecognized.push(PreviewUnrecognized {
+                                                item: format!("skillTags.{key}"),
+                                                path: original_state_path.clone(),
+                                                reason: "应为字符串数组".to_string(),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-            }
-            if let Some(map) = state.get("agentTags").and_then(|v| v.as_object()) {
-                for (agent, tags) in map {
-                    let tags: Vec<String> = tags
-                        .as_array()
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|t| t.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    harness_tags.push(PreviewHarnessTags {
-                        harness: agent.clone(),
-                        tags,
-                        local_only: true,
-                        linked_categories: Vec::new(),
-                    });
+                if let Some(value) = state.get("agentTags") {
+                    match value.as_object() {
+                        None => unrecognized.push(PreviewUnrecognized {
+                            item: "agentTags".to_string(),
+                            path: original_state_path.clone(),
+                            reason: "应为对象".to_string(),
+                        }),
+                        Some(map) => {
+                            for (agent, tags) in map {
+                                match tags.as_array() {
+                                    None => unrecognized.push(PreviewUnrecognized {
+                                        item: format!("agentTags.{agent}"),
+                                        path: original_state_path.clone(),
+                                        reason: "应为字符串数组".to_string(),
+                                    }),
+                                    Some(arr) => {
+                                        let mut bad = false;
+                                        let mut tags = Vec::new();
+                                        for tag in arr {
+                                            match tag.as_str() {
+                                                Some(tag) => tags.push(tag.to_string()),
+                                                None => bad = true,
+                                            }
+                                        }
+                                        if bad {
+                                            unrecognized.push(PreviewUnrecognized {
+                                                item: format!("agentTags.{agent}"),
+                                                path: original_state_path.clone(),
+                                                reason: "应为字符串数组".to_string(),
+                                            });
+                                        }
+                                        harness_tags.push(PreviewHarnessTags {
+                                            harness: agent.clone(),
+                                            tags,
+                                            local_only: true,
+                                            linked_categories: Vec::new(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -403,6 +494,6 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
         skills,
         categories,
         harness_tags,
-        unrecognized: Vec::new(),
+        unrecognized,
     })
 }
