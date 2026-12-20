@@ -339,7 +339,32 @@ pub fn revision_distributable(loc: &LegacyLocations, revision: &str) -> bool {
 }
 
 fn sort_origins(origins: &mut [LibraryOrigin]) {
-    origins.sort_by(|a, b| (&a.legacy_dir, &a.folder).cmp(&(&b.legacy_dir, &b.folder)));
+    origins.sort_by(|a, b| {
+        (
+            &a.legacy_dir,
+            &a.folder,
+            a.source.as_ref().map(|source| &source.source_url),
+            a.source
+                .as_ref()
+                .and_then(|source| source.relative_path.as_ref()),
+            a.archive.as_ref().map(|archive| &archive.path),
+            a.archive
+                .as_ref()
+                .and_then(|archive| archive.entry.as_ref()),
+        )
+            .cmp(&(
+                &b.legacy_dir,
+                &b.folder,
+                b.source.as_ref().map(|source| &source.source_url),
+                b.source
+                    .as_ref()
+                    .and_then(|source| source.relative_path.as_ref()),
+                b.archive.as_ref().map(|archive| &archive.path),
+                b.archive
+                    .as_ref()
+                    .and_then(|archive| archive.entry.as_ref()),
+            ))
+    });
 }
 
 fn sort_index(index: &mut LibraryIndex) {
@@ -464,6 +489,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
         legacy_dir: None,
         source: None,
         folder: Some(folder.clone()),
+        archive: None,
     });
 
     let normalized = crate::util::normalize_title(&title);

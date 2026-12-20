@@ -896,6 +896,24 @@ fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {
     for folder in origins.iter().filter_map(|origin| origin.folder.as_deref()) {
         parts.push(format!("文件夹 {folder}"));
     }
+    for source in origins.iter().filter_map(|origin| origin.source.as_ref()) {
+        let relative = source.relative_path.as_deref().unwrap_or(".");
+        let mut text = format!("Git {} · {relative}", source.source_url);
+        if source.git_ref.is_some() || source.commit.is_some() {
+            let reference = source.git_ref.as_deref().unwrap_or("默认分支");
+            let commit = source
+                .commit
+                .as_deref()
+                .map(|commit| commit.chars().take(12).collect::<String>())
+                .unwrap_or_else(|| "未知提交".to_string());
+            text.push_str(&format!("（{reference} @ {commit}）"));
+        }
+        parts.push(text);
+    }
+    for archive in origins.iter().filter_map(|origin| origin.archive.as_ref()) {
+        let entry = archive.entry.as_deref().unwrap_or(".");
+        parts.push(format!("ZIP {} · {entry}", archive.path));
+    }
     if parts.is_empty() {
         "来源未知".to_string()
     } else {

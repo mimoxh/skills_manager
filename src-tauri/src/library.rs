@@ -155,6 +155,13 @@ pub(crate) struct LibraryRevision {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct ArchiveOrigin {
+    pub(crate) path: String,
+    pub(crate) entry: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryOrigin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) legacy_dir: Option<String>,
@@ -162,6 +169,8 @@ pub(crate) struct LibraryOrigin {
     pub(crate) source: Option<PreviewSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) archive: Option<ArchiveOrigin>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -356,9 +365,35 @@ fn origins_for_dirs(preview: &MigrationPreview, legacy_dirs: &[String]) -> Vec<L
                 .find(|skill| skill.legacy_dir == *legacy_dir)
                 .and_then(|skill| skill.source.clone()),
             folder: None,
+            archive: None,
         })
         .collect();
-    origins.sort_by(|a, b| (&a.legacy_dir, &a.folder).cmp(&(&b.legacy_dir, &b.folder)));
+    origins.sort_by(|a, b| {
+        (
+            &a.legacy_dir,
+            &a.folder,
+            a.source.as_ref().map(|source| &source.source_url),
+            a.source
+                .as_ref()
+                .and_then(|source| source.relative_path.as_ref()),
+            a.archive.as_ref().map(|archive| &archive.path),
+            a.archive
+                .as_ref()
+                .and_then(|archive| archive.entry.as_ref()),
+        )
+            .cmp(&(
+                &b.legacy_dir,
+                &b.folder,
+                b.source.as_ref().map(|source| &source.source_url),
+                b.source
+                    .as_ref()
+                    .and_then(|source| source.relative_path.as_ref()),
+                b.archive.as_ref().map(|archive| &archive.path),
+                b.archive
+                    .as_ref()
+                    .and_then(|archive| archive.entry.as_ref()),
+            ))
+    });
     origins
 }
 

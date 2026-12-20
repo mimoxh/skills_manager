@@ -2,25 +2,19 @@
 
 use crate::{
     error::{AppError, AppResult},
-    legacy_migration::{library_initialized, LegacyLocations},
-    library::LibraryOrigin,
+    legacy_migration::{library_initialized, LegacyLocations, PreviewSource},
+    library::{ArchiveOrigin, LibraryOrigin},
     library_revisions::{has_skill_manifest, read_index, source_within_isolation, AddOutcome},
 };
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Cursor,
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportScan {
-    pub source: ImportSource,
-    pub skills: Vec<ImportCandidate>,
-}
-
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportSource {
     pub kind: String,
@@ -34,6 +28,13 @@ pub struct ImportSource {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ImportScan {
+    pub source: ImportSource,
+    pub skills: Vec<ImportCandidate>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportCandidate {
     pub path: String,
     pub name: String,
@@ -42,6 +43,10 @@ pub struct ImportCandidate {
     pub location: String,
     pub selected: bool,
     pub existing_skill: Option<String>,
+    #[serde(skip)]
+    pub(crate) real_dir: PathBuf,
+    #[serde(skip)]
+    pub(crate) container_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -59,13 +64,30 @@ pub struct ImportedSkill {
     pub outcome: AddOutcome,
 }
 
+struct ImportTempDir {
+    root: PathBuf,
+}
+
+impl Drop for ImportTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+struct PreparedSource {
+    source: ImportSource,
+    scan_root: PathBuf,
+    scan_prefix: Option<String>,
+    _temp: Option<ImportTempDir>,
+}
+
 fn absolute_string(path: &Path) -> AppResult<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().to_string())
 }
 
-fn scan_directories(root: &Path) -> AppResult<Vec<(String, PathBuf)>> {
+fn scan_directories(root: &Path) -> Vec<(String, PathBuf)> {
     if has_skill_manifest(root) {
-        return Ok(vec![(".".to_string(), root.to_path_buf())]);
+        return vec![(".".to_string(), root.to_path_buf())];
     }
 
     fn walk(current: &Path, root: &Path, depth: usize, found: &mut Vec<(String, PathBuf)>) {
@@ -103,7 +125,7 @@ fn scan_directories(root: &Path) -> AppResult<Vec<(String, PathBuf)>> {
     let mut found = Vec::new();
     walk(root, root, 0, &mut found);
     found.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(found)
+    found
 }
 
 fn looks_like_git_url(input: &str) -> bool {
@@ -120,7 +142,7 @@ fn looks_like_git_url(input: &str) -> bool {
     {
         return true;
     }
-    let scp_like = input
+    input
         .split_once('@')
         .and_then(|(user, rest)| {
             (!user.is_empty() && !user.contains('/'))
@@ -128,69 +150,107 @@ fn looks_like_git_url(input: &str) -> bool {
                 .and_then(|rest| rest.split_once(':'))
                 .filter(|(host, path)| !host.is_empty() && !host.contains('/') && !path.is_empty())
         })
-        .is_some();
-    scp_like
+        .is_some()
 }
 
-fn folder_scan(loc: &LegacyLocations, input: &str, root: &Path) -> AppResult<ImportScan> {
-    source_within_isolation(root)?;
-    let location = absolute_string(root)?;
-    let index = read_index(loc)?;
-    let mut skills = Vec::new();
-    for (relative, directory) in scan_directories(&PathBuf::from(&location))? {
-        let (name, version, description, _) =
-            crate::skill_scan::read_agent_skill_info(&directory, false);
-        let normalized = crate::util::normalize_title(&name);
-        let existing_skill = index
-            .skills
-            .iter()
-            .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
-            .map(|skill| skill.name.clone());
-        skills.push(ImportCandidate {
-            path: relative,
-            name,
-            description,
-            version,
-            location: absolute_string(&directory)?,
-            selected: false,
-            existing_skill,
-        });
-    }
-    skills.sort_by(|a, b| a.path.cmp(&b.path));
-    if skills.is_empty() {
+fn create_temp_dir(leaf: &str) -> AppResult<(ImportTempDir, PathBuf)> {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let root = std::env::temp_dir().join(format!("skills-manager-import-{}", &id[..8]));
+    let target = root.join(leaf);
+    fs::create_dir_all(&target)?;
+    Ok((ImportTempDir { root }, target))
+}
+
+fn zip_entry_is_unsafe(normalized: &str) -> bool {
+    normalized.starts_with('/')
+        || normalized
+            .as_bytes()
+            .get(1)
+            .is_some_and(|byte| *byte == b':')
+            && normalized
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| byte.is_ascii_alphabetic())
+        || normalized.split('/').any(|part| part == "..")
+        || normalized.contains('\0')
+}
+
+fn zip_file_stem(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("archive")
+        .to_string()
+}
+
+fn prepare_zip(input: &str, path: &Path) -> AppResult<PreparedSource> {
+    const MAX_ZIP_BYTES: u64 = 100 * 1024 * 1024;
+
+    source_within_isolation(path)?;
+    let location = absolute_string(path)?;
+    if fs::metadata(path)?.len() > MAX_ZIP_BYTES {
         return Err(AppError::Message(
-            "未在来源中发现技能（识别规则：目录含 SKILL.md、skill.json、skill.yaml 或 skill.yml）；资源库未改动"
-                .to_string(),
+            "ZIP 文件超过 100 MiB 上限；资源库未改动".to_string(),
         ));
     }
-    Ok(ImportScan {
+    let bytes = fs::read(path)?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice()))
+        .map_err(|_| AppError::Message("来源文件不是有效的 ZIP".to_string()))?;
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index(index)
+            .map_err(|_| AppError::Message("来源文件不是有效的 ZIP".to_string()))?;
+        let raw = String::from_utf8_lossy(file.name_raw()).to_string();
+        let normalized = raw.replace('\\', "/");
+        if zip_entry_is_unsafe(&normalized) || file.enclosed_name().is_none() {
+            return Err(AppError::Message(format!(
+                "ZIP 含不安全的条目（路径穿越或绝对路径）：{raw}；未写出任何文件，资源库未改动"
+            )));
+        }
+    }
+
+    let (temp, scan_root) = create_temp_dir(&zip_file_stem(path))?;
+    crate::sync::unpack_zip_to_dir(&bytes, &scan_root)?;
+    Ok(PreparedSource {
         source: ImportSource {
-            kind: "folder".to_string(),
+            kind: "zip".to_string(),
             input: input.to_string(),
             location,
             git_ref: None,
             subpath: None,
             commit: None,
         },
-        skills,
+        scan_root,
+        scan_prefix: None,
+        _temp: Some(temp),
     })
 }
 
-/// 只读扫描导入来源；当前切片实现文件夹，ZIP/Git 明确拒绝。
-pub fn scan_import(loc: &LegacyLocations, input: &str) -> AppResult<ImportScan> {
-    if !library_initialized(loc) {
-        return Err(AppError::Message(
-            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
-        ));
-    }
+fn prepare_folder(input: &str, path: &Path) -> AppResult<PreparedSource> {
+    source_within_isolation(path)?;
+    let location = absolute_string(path)?;
+    Ok(PreparedSource {
+        source: ImportSource {
+            kind: "folder".to_string(),
+            input: input.to_string(),
+            location: location.clone(),
+            git_ref: None,
+            subpath: None,
+            commit: None,
+        },
+        scan_root: PathBuf::from(location),
+        scan_prefix: None,
+        _temp: None,
+    })
+}
+
+fn prepare_source(input: &str) -> AppResult<PreparedSource> {
     let path = Path::new(input);
     if path.is_dir() {
-        return folder_scan(loc, input, path);
+        return prepare_folder(input, path);
     }
     if path.is_file() {
-        return Err(AppError::Message(
-            "ZIP 来源尚未实现；资源库未改动".to_string(),
-        ));
+        return prepare_zip(input, path);
     }
     if looks_like_git_url(input) {
         return Err(AppError::Message(
@@ -202,13 +262,121 @@ pub fn scan_import(loc: &LegacyLocations, input: &str) -> AppResult<ImportScan> 
     )))
 }
 
+fn join_container_path(prefix: Option<&str>, relative: &str) -> Option<String> {
+    match (prefix, relative) {
+        (Some(prefix), ".") => Some(prefix.to_string()),
+        (None, ".") => None,
+        (Some(prefix), relative) => Some(format!("{prefix}/{relative}")),
+        (None, relative) => Some(relative.to_string()),
+    }
+}
+
+fn container_location(base: &str, container_path: Option<&str>) -> String {
+    container_path.map_or_else(
+        || base.to_string(),
+        |relative| format!("{base}!/{relative}"),
+    )
+}
+
+fn scan_prepared(loc: &LegacyLocations, input: &str) -> AppResult<(ImportScan, PreparedSource)> {
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let prepared = prepare_source(input)?;
+    let index = read_index(loc)?;
+    let mut skills = Vec::new();
+    for (relative, directory) in scan_directories(&prepared.scan_root) {
+        let (name, version, description, _) =
+            crate::skill_scan::read_agent_skill_info(&directory, false);
+        let normalized = crate::util::normalize_title(&name);
+        let existing_skill = index
+            .skills
+            .iter()
+            .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+            .map(|skill| skill.name.clone());
+        let container_path = join_container_path(prepared.scan_prefix.as_deref(), &relative);
+        let location = if prepared.source.kind == "folder" {
+            absolute_string(&directory)?
+        } else {
+            container_location(&prepared.source.location, container_path.as_deref())
+        };
+        skills.push(ImportCandidate {
+            path: relative,
+            name,
+            description,
+            version,
+            location,
+            selected: false,
+            existing_skill,
+            real_dir: directory,
+            container_path,
+        });
+    }
+    skills.sort_by(|a, b| a.path.cmp(&b.path));
+    if skills.is_empty() {
+        return Err(AppError::Message(
+            "未在来源中发现技能（识别规则：目录含 SKILL.md、skill.json、skill.yaml 或 skill.yml）；资源库未改动"
+                .to_string(),
+        ));
+    }
+    Ok((
+        ImportScan {
+            source: prepared.source.clone(),
+            skills,
+        },
+        prepared,
+    ))
+}
+
+/// 只读扫描导入来源。
+pub fn scan_import(loc: &LegacyLocations, input: &str) -> AppResult<ImportScan> {
+    Ok(scan_prepared(loc, input)?.0)
+}
+
+fn origin_for(candidate: &ImportCandidate, source: &ImportSource) -> LibraryOrigin {
+    match source.kind.as_str() {
+        "zip" => LibraryOrigin {
+            legacy_dir: None,
+            source: None,
+            folder: None,
+            archive: Some(ArchiveOrigin {
+                path: source.location.clone(),
+                entry: candidate.container_path.clone(),
+            }),
+        },
+        "git" => LibraryOrigin {
+            legacy_dir: None,
+            source: Some(PreviewSource {
+                source_url: source.location.clone(),
+                relative_path: candidate.container_path.clone(),
+                git_ref: source.git_ref.clone(),
+                commit: source.commit.clone(),
+            }),
+            folder: None,
+            archive: None,
+        },
+        _ => LibraryOrigin {
+            legacy_dir: None,
+            source: None,
+            folder: Some(
+                std::path::absolute(&candidate.real_dir)
+                    .map(|path| path.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| candidate.real_dir.to_string_lossy().to_string()),
+            ),
+            archive: None,
+        },
+    }
+}
+
 /// 重新扫描来源并只导入勾选项；预检失败时整体拒绝、零写入。
 pub fn import_selected(
     loc: &LegacyLocations,
     input: &str,
     selected: &[String],
 ) -> AppResult<ImportOutcome> {
-    let scan = scan_import(loc, input)?;
+    let (scan, prepared) = scan_prepared(loc, input)?;
     if selected.is_empty() {
         return Err(AppError::Message(
             "未勾选任何技能，未导入任何内容；先用 library-scan 查看扫描结果".to_string(),
@@ -268,18 +436,12 @@ pub fn import_selected(
 
     let mut imported = Vec::new();
     for skill in chosen {
-        let source = PathBuf::from(&skill.location);
-        let origin = LibraryOrigin {
-            legacy_dir: None,
-            source: None,
-            folder: Some(skill.location.clone()),
-        };
         let outcome = crate::library_revisions::add_to_library(
             loc,
             &crate::library_revisions::AddRequest {
-                source,
+                source: skill.real_dir.clone(),
                 skill: None,
-                origin: Some(origin),
+                origin: Some(origin_for(skill, &prepared.source)),
             },
         )?;
         imported.push(ImportedSkill {
