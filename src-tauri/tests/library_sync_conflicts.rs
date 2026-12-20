@@ -556,3 +556,188 @@ fn resolving_metadata_conflicts_converges_both_instances() {
         );
     }
 }
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::Stdio;
+
+fn mcp_roundtrip(
+    stdin: &mut impl Write,
+    stdout: &mut BufReader<std::process::ChildStdout>,
+    request: Value,
+) -> Value {
+    writeln!(stdin, "{request}").unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    let read = stdout.read_line(&mut line).unwrap();
+    assert!(read > 0, "MCP 响应意外结束");
+    serde_json::from_str(&line).unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}\n{line}"))
+}
+
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+fn mcp_start(iso: &Path) -> McpSession {
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    mcp_roundtrip(
+        &mut stdin,
+        &mut stdout,
+        serde_json::json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"sm26-conflict-test","version":"0"}}}),
+    );
+    McpSession {
+        child,
+        stdin,
+        stdout,
+        next_id: 1,
+    }
+}
+
+impl McpSession {
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        mcp_roundtrip(
+            &mut self.stdin,
+            &mut self.stdout,
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+        )
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.request(
+            "tools/call",
+            serde_json::json!({"name": name, "arguments": arguments}),
+        )
+    }
+
+    fn finish(mut self) {
+        drop(self.stdin);
+        let status = self.child.wait().expect("等待 MCP 退出失败");
+        assert!(status.success(), "MCP 进程退出状态失败：{status}");
+    }
+}
+
+fn mcp_payload(response: &Value, label: &str) -> Value {
+    let result = if response["result"].is_null() {
+        panic!("{label} 不应是 JSON-RPC 错误：{response}")
+    } else {
+        response["result"].clone()
+    };
+    assert_ne!(result["isError"], true, "{label} 不应报错：{result}");
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{label} 缺少文本：{result}"));
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("{label} 文本不是 JSON：{error}\n{text}"))
+}
+
+/// MCP 只读冲突工具（#29）：list/get 与 CLI 输出一致；不提供任何解决入口；未知 id 报错。
+#[test]
+fn mcp_lists_conflicts_read_only_and_matches_cli() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let skill = "sm26-mcpconf";
+    add_skill(&iso_a, "sm26-mcpconf-r1", skill, "1.0.0", &token("sm26-mcpconf-r1"));
+    let r2 = add_skill_with_override(
+        &iso_a,
+        "sm26-mcpconf-r2",
+        skill,
+        "1.1.0",
+        &token("sm26-mcpconf-r2"),
+        Some(skill),
+    );
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+
+    recommend(&iso_a, skill, "general", &r2);
+    let r3 = add_skill_with_override(
+        &iso_b,
+        "sm26-mcpconf-r3",
+        skill,
+        "1.2.0",
+        &token("sm26-mcpconf-r3"),
+        Some(skill),
+    );
+    recommend(&iso_b, skill, "general", &r3);
+
+    sync_json(&iso_a, "A 改后同步");
+    sync_json(&iso_b, "B 改后同步");
+    sync_json(&iso_a, "A 再同步");
+
+    let recommended_id = format!("variant/{}/general/recommended", skill);
+    let cli_list = conflicts_json(&iso_a, "A CLI 冲突列表");
+    assert_eq!(cli_list["conflictCount"], 1, "{cli_list}");
+    let output = run(&["library-sync-conflict", &recommended_id, "--json"], &iso_a);
+    let cli_detail = json_stdout(&output, "A CLI 冲突详情");
+
+    let mut session = mcp_start(&iso_a);
+    let tools_response = session.request("tools/list", serde_json::json!({}));
+    let tools = tools_response["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tools/list 缺少 tools：{tools_response}"));
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"list_library_sync_conflicts"),
+        "tools/list 应包含 list_library_sync_conflicts：{names:?}"
+    );
+    assert!(
+        names.contains(&"get_library_sync_conflict"),
+        "tools/list 应包含 get_library_sync_conflict：{names:?}"
+    );
+    for name in &names {
+        assert!(
+            !name.contains("resolve"),
+            "MCP 不得提供解决入口：{names:?}"
+        );
+    }
+    let conflict_tools: Vec<&&str> = names
+        .iter()
+        .filter(|name| name.contains("conflict"))
+        .collect();
+    assert_eq!(
+        conflict_tools,
+        vec![&"list_library_sync_conflicts", &"get_library_sync_conflict"],
+        "冲突相关工具只应有这两个只读工具：{names:?}"
+    );
+
+    let list_response = session.call_tool("list_library_sync_conflicts", serde_json::json!({}));
+    let mcp_list = mcp_payload(&list_response, "MCP 冲突列表");
+    assert_eq!(mcp_list, cli_list, "MCP 列表应与 CLI 一致");
+
+    let detail_response = session.call_tool(
+        "get_library_sync_conflict",
+        serde_json::json!({"id": recommended_id}),
+    );
+    let mcp_detail = mcp_payload(&detail_response, "MCP 冲突详情");
+    assert_eq!(mcp_detail, cli_detail, "MCP 详情应与 CLI 一致");
+
+    let missing_args = session.call_tool("get_library_sync_conflict", serde_json::json!({}));
+    let missing_error = missing_args["result"]["isError"] == true || !missing_args["error"].is_null();
+    assert!(missing_error, "缺失 id 应报错：{missing_args}");
+
+    let unknown = session.call_tool(
+        "get_library_sync_conflict",
+        serde_json::json!({"id": "no-such-id"}),
+    );
+    let unknown_error = unknown["result"]["isError"] == true || !unknown["error"].is_null();
+    assert!(unknown_error, "未知 id 应报错：{unknown}");
+
+    session.finish();
+}
