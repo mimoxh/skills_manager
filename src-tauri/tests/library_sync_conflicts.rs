@@ -1684,7 +1684,8 @@ fn same_name_conflict_resolved_as_separate_converges_both_ends() {
     let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
 
     let a1 = add_skill(&iso_a, "sm26-same-a-src", "sm26-same", "1.0.0", &token("sm26-same-a1"));
-    add_category_locked(&iso_a, "sm26-same", &token("sm26-same-cat"));
+    let cat_a = token("sm26-same-cat");
+    add_category_locked(&iso_a, "sm26-same", &cat_a);
     let b1 = add_skill(&iso_b, "sm26-same-b-src", "sm26-same", "1.0.0", &token("sm26-same-b1"));
     assert_ne!(a1, b1);
     add_skill(&iso_a, "sm26-side-r1", "sm26-side", "1.0.0", &token("sm26-side-r1"));
@@ -1761,7 +1762,6 @@ fn same_name_conflict_resolved_as_separate_converges_both_ends() {
     sync_json(&iso_b, "B 再同步");
     sync_json(&iso_a, "A 再同步");
 
-    let cat_a = token("sm26-same-cat");
     for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
         let show_main = show_json(iso, "sm26-same", &format!("{label} library-show sm26-same"));
         let summary_main = structural_summary(&show_main);
@@ -1811,4 +1811,140 @@ fn same_name_conflict_resolved_as_separate_converges_both_ends() {
     let summary_a_new = structural_summary(&show_json(&iso_a, "sm26-same-a", "A sm26-same-a"));
     let summary_b_new = structural_summary(&show_json(&iso_b, "sm26-same-a", "B sm26-same-a"));
     assert_eq!(summary_a_new, summary_b_new, "两端 sm26-same-a 结构应一致");
+}
+
+/// 同名冲突选择新变体（#29 DESIGN §4）：远端支并入本机同名 Skill 的新变体，两端收敛。
+#[test]
+fn same_name_conflict_resolved_as_variant_converges_both_ends() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let a1 = add_skill(&iso_a, "sm26-var-a-src", "sm26-var", "1.0.0", &token("sm26-var-a1"));
+    let b1 = add_skill(&iso_b, "sm26-var-b-src", "sm26-var", "1.0.0", &token("sm26-var-b1"));
+    assert_ne!(a1, b1);
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+    sync_json(&iso_a, "A 再同步");
+
+    let id = samename_conflict_id(&conflicts_json(&iso_b, "B 冲突列表"), "B");
+    let existing = run_owned(&decide_args(&id, "variant:general"), &iso_b);
+    assert!(
+        !existing.status.success(),
+        "variant 目标已存在应被拒绝：{}",
+        String::from_utf8_lossy(&existing.stdout)
+    );
+    let decide = run_owned(&decide_args(&id, "variant:alt"), &iso_b);
+    let outcome = json_stdout(&decide, "B --decide variant");
+    assert_eq!(outcome["choice"], json!("variant"), "{outcome}");
+    assert_eq!(outcome["name"], json!("alt"), "{outcome}");
+
+    sync_json(&iso_b, "B 决定后同步");
+    sync_json(&iso_a, "A 同步");
+    sync_json(&iso_b, "B 再同步");
+    sync_json(&iso_a, "A 再同步");
+
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        let show = show_json(iso, "sm26-var", &format!("{label} library-show sm26-var"));
+        let summary = structural_summary(&show);
+        let general = variant(&show, "general");
+        assert!(
+            general.to_string().contains(&b1),
+            "{label} general 应含 b1：{summary}"
+        );
+        assert!(
+            !general.to_string().contains(&a1),
+            "{label} general 不应含 a1：{summary}"
+        );
+        let alt = variant(&show, "alt");
+        assert!(
+            alt.to_string().contains(&a1),
+            "{label} alt 应含 a1：{summary}"
+        );
+        assert!(
+            !alt.to_string().contains(&b1),
+            "{label} alt 不应含 b1：{summary}"
+        );
+        assert_eq!(
+            conflicts_json(iso, &format!("{label} 最终冲突"))["conflictCount"],
+            json!(0),
+            "{label} 冲突应清零"
+        );
+        assert_eq!(
+            sync_status(iso, &format!("{label} 最终状态"))["sameNameConflictCount"],
+            json!(0),
+            "{label} 同名冲突应清零"
+        );
+    }
+    let summary_a = structural_summary(&show_json(&iso_a, "sm26-var", "A sm26-var"));
+    let summary_b = structural_summary(&show_json(&iso_b, "sm26-var", "B sm26-var"));
+    assert_eq!(summary_a, summary_b, "两端 sm26-var 结构应一致");
+}
+
+/// 同名冲突选择历史版本（#29 DESIGN §4）：远端支按原版本号并入本机同名变体，两端收敛。
+#[test]
+fn same_name_conflict_resolved_as_history_converges_both_ends() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let a1 = add_skill(&iso_a, "sm26-hist-a-src", "sm26-hist", "1.0.0", &token("sm26-hist-a1"));
+    let b1 = add_skill(&iso_b, "sm26-hist-b-src", "sm26-hist", "2.0.0", &token("sm26-hist-b1"));
+    assert_ne!(a1, b1);
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+    sync_json(&iso_a, "A 再同步");
+
+    let id = samename_conflict_id(&conflicts_json(&iso_b, "B 冲突列表"), "B");
+    let missing = run_owned(&decide_args(&id, "history:nope"), &iso_b);
+    assert!(
+        !missing.status.success(),
+        "history 目标变体不存在应被拒绝：{}",
+        String::from_utf8_lossy(&missing.stdout)
+    );
+    let decide = run_owned(&decide_args(&id, "history"), &iso_b);
+    let outcome = json_stdout(&decide, "B --decide history");
+    assert_eq!(outcome["choice"], json!("history"), "{outcome}");
+    assert_eq!(outcome["name"], json!("general"), "{outcome}");
+
+    sync_json(&iso_b, "B 决定后同步");
+    sync_json(&iso_a, "A 同步");
+    sync_json(&iso_b, "B 再同步");
+    sync_json(&iso_a, "A 再同步");
+
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        let show = show_json(iso, "sm26-hist", &format!("{label} library-show sm26-hist"));
+        let summary = structural_summary(&show);
+        assert_eq!(
+            summary.as_array().expect("variants 数组").len(),
+            1,
+            "{label} 应只有一个变体：{summary}"
+        );
+        assert_eq!(
+            summary[0]["name"],
+            json!("general"),
+            "{label} 变体应为 general：{summary}"
+        );
+        assert_eq!(
+            summary[0]["versions"]["1.0.0"],
+            json!([a1.clone()]),
+            "{label} 1.0.0 应为 a1：{summary}"
+        );
+        assert_eq!(
+            summary[0]["versions"]["2.0.0"],
+            json!([b1.clone()]),
+            "{label} 2.0.0 应为 b1：{summary}"
+        );
+        assert_eq!(
+            conflicts_json(iso, &format!("{label} 最终冲突"))["conflictCount"],
+            json!(0),
+            "{label} 冲突应清零"
+        );
+        assert_eq!(
+            sync_status(iso, &format!("{label} 最终状态"))["sameNameConflictCount"],
+            json!(0),
+            "{label} 同名冲突应清零"
+        );
+    }
+    let summary_a = structural_summary(&show_json(&iso_a, "sm26-hist", "A sm26-hist"));
+    let summary_b = structural_summary(&show_json(&iso_b, "sm26-hist", "B sm26-hist"));
+    assert_eq!(summary_a, summary_b, "两端 sm26-hist 结构应一致");
 }
