@@ -596,64 +596,143 @@ fn recommended_text(item: &InstallItem) -> String {
     item.revision.clone().unwrap_or_default()
 }
 
-fn stage_copy(loc: &LegacyLocations, skills_path: &Path, revision: &str) -> AppResult<PathBuf> {
+struct Placement {
+    staging: PathBuf,
+    method: String,
+    link_target: Option<String>,
+}
+
+fn validate_linked_placement(staging: &Path, source: &Path, revision: &str) -> AppResult<()> {
+    let actual = fs::canonicalize(staging)?;
+    let expected = fs::canonicalize(source)?;
+    if actual != expected {
+        return Err(AppError::Message(format!(
+            "链接目标校验不一致：预期 {}，实际 {}",
+            expected.display(),
+            actual.display()
+        )));
+    }
+    let fingerprint = revision_fingerprint(source)?;
+    if fingerprint != revision {
+        return Err(AppError::Message(format!(
+            "链接源指纹校验不一致：预期 {revision}，实际 {fingerprint}"
+        )));
+    }
+    Ok(())
+}
+
+fn cleanup_staging(path: &Path) {
+    let _ = crate::hash::remove_dir_or_symlink(path);
+}
+
+fn stage_placement(
+    loc: &LegacyLocations,
+    skills_path: &Path,
+    revision: &str,
+) -> AppResult<Placement> {
     fs::create_dir_all(skills_path)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let staging = skills_path.join(format!(".skills-manager-install-{}", &id[..8]));
-    let result = (|| -> AppResult<PathBuf> {
-        crate::library::copy_content_tree(&revision_content_dir(loc, revision), &staging)?;
+    let source = revision_content_dir(loc, revision);
+    let result = (|| -> AppResult<Placement> {
+        if contained_in_isolation(&source) {
+            if crate::library::fail_point("distribution:link").is_ok() {
+                match crate::hash::create_dir_symlink(&source, &staging) {
+                    Ok(()) => match validate_linked_placement(&staging, &source, revision) {
+                        Ok(()) => {
+                            return Ok(Placement {
+                                staging: staging.clone(),
+                                method: "link".to_string(),
+                                link_target: Some(source.to_string_lossy().to_string()),
+                            })
+                        }
+                        Err(_) => {
+                            cleanup_staging(&staging);
+                        }
+                    },
+                    Err(_) => {}
+                }
+            }
+            if crate::library::fail_point("distribution:junction").is_ok() {
+                match crate::hash::create_dir_junction(&source, &staging) {
+                    Ok(()) => match validate_linked_placement(&staging, &source, revision) {
+                        Ok(()) => {
+                            return Ok(Placement {
+                                staging: staging.clone(),
+                                method: "junction".to_string(),
+                                link_target: Some(source.to_string_lossy().to_string()),
+                            })
+                        }
+                        Err(_) => {
+                            cleanup_staging(&staging);
+                        }
+                    },
+                    Err(_) => {}
+                }
+            }
+        }
+        crate::library::copy_content_tree(&source, &staging)?;
         let fingerprint = revision_fingerprint(&staging)?;
         if fingerprint != revision {
             return Err(AppError::Message(format!(
                 "副本指纹校验不一致：预期 {revision}，实际 {fingerprint}"
             )));
         }
-        Ok(staging.clone())
+        Ok(Placement {
+            staging: staging.clone(),
+            method: "copy".to_string(),
+            link_target: None,
+        })
     })();
     if result.is_err() {
-        let _ = fs::remove_dir_all(&staging);
+        cleanup_staging(&staging);
     }
     result
 }
 
-fn install_copy(
+fn install_placed(
     loc: &LegacyLocations,
     item: &DistributionItem,
     revision: &str,
-) -> AppResult<Option<String>> {
+) -> AppResult<(Placement, Option<String>)> {
     let skills_path = PathBuf::from(item.install.skills_path.as_deref().unwrap_or_default());
     let target = PathBuf::from(item.install.path.as_deref().unwrap_or_default());
-    let staging = stage_copy(loc, &skills_path, revision)?;
+    let placement = stage_placement(loc, &skills_path, revision)?;
     if fs::symlink_metadata(&target).is_ok() {
-        let _ = fs::remove_dir_all(&staging);
-        return Ok(Some(
-            "目标目录已存在且不是本程序从资源库安装的，已保留并跳过".to_string(),
+        cleanup_staging(&placement.staging);
+        return Ok((
+            placement,
+            Some("目标目录已存在且不是本程序从资源库安装的，已保留并跳过".to_string()),
         ));
     }
-    if let Err(error) = fs::rename(&staging, &target) {
-        let _ = fs::remove_dir_all(&staging);
+    if let Err(error) = fs::rename(&placement.staging, &target) {
+        cleanup_staging(&placement.staging);
         return Err(error.into());
     }
-    Ok(None)
+    Ok((placement, None))
 }
 
-fn update_copy(loc: &LegacyLocations, item: &DistributionItem, revision: &str) -> AppResult<()> {
+fn update_placed(
+    loc: &LegacyLocations,
+    item: &DistributionItem,
+    revision: &str,
+) -> AppResult<Placement> {
     let skills_path = PathBuf::from(item.install.skills_path.as_deref().unwrap_or_default());
     let target = PathBuf::from(item.install.path.as_deref().unwrap_or_default());
-    let staging = stage_copy(loc, &skills_path, revision)?;
+    let placement = stage_placement(loc, &skills_path, revision)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let old = skills_path.join(format!(".skills-manager-old-{}", &id[..8]));
     fs::rename(&target, &old).map_err(|error| {
-        let _ = fs::remove_dir_all(&staging);
+        cleanup_staging(&placement.staging);
         AppError::from(error)
     })?;
-    if let Err(error) = fs::rename(&staging, &target) {
+    if let Err(error) = fs::rename(&placement.staging, &target) {
         let _ = fs::rename(&old, &target);
-        let _ = fs::remove_dir_all(&staging);
+        cleanup_staging(&placement.staging);
         return Err(error.into());
     }
     crate::hash::remove_dir_or_symlink(&old)?;
-    Ok(())
+    Ok(placement)
 }
 
 fn remove_copy(item: &DistributionItem) -> AppResult<()> {
@@ -686,12 +765,16 @@ fn execute_item(
         return None;
     }
     let revision = item.install.revision.clone();
+    let mut placement = None;
     let outcome = match item.action.as_str() {
         "install" => {
             let revision = revision.clone().unwrap_or_default();
-            match install_copy(loc, item, &revision) {
-                Ok(None) => Ok("installed"),
-                Ok(Some(reason)) => {
+            match install_placed(loc, item, &revision) {
+                Ok((placed, None)) => {
+                    placement = Some(placed);
+                    Ok("installed")
+                }
+                Ok((_placed, Some(reason))) => {
                     item.install.status = "skipped".to_string();
                     item.install.reason = Some(reason);
                     item.result = Some("skipped".to_string());
@@ -702,7 +785,13 @@ fn execute_item(
         }
         "update" => {
             let revision = revision.clone().unwrap_or_default();
-            update_copy(loc, item, &revision).map(|()| "updated")
+            match update_placed(loc, item, &revision) {
+                Ok(placed) => {
+                    placement = Some(placed);
+                    Ok("updated")
+                }
+                Err(error) => Err(error),
+            }
         }
         "remove" => remove_copy(item).map(|()| "removed"),
         "register" => confirm_takeover_registration(item).map(|()| "installed"),
@@ -713,8 +802,15 @@ fn execute_item(
             item.install.status = status.to_string();
             item.install.reason = None;
             item.result = Some("succeeded".to_string());
+            let method = placement
+                .as_ref()
+                .map(|placement| placement.method.clone())
+                .unwrap_or_else(|| "copy".to_string());
+            let link_target = placement
+                .as_ref()
+                .and_then(|placement| placement.link_target.clone());
             if matches!(item.action.as_str(), "install" | "update") {
-                item.method = Some("copy".to_string());
+                item.method = Some(method.clone());
             }
             if item.action == "remove" {
                 return None;
@@ -735,8 +831,8 @@ fn execute_item(
                 version: item.install.version.clone().unwrap_or_default(),
                 fingerprint: revision.clone(),
                 revision,
-                method: "copy".to_string(),
-                link_target: None,
+                method,
+                link_target,
                 path: item.install.path.clone().unwrap_or_default(),
                 installed_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             })

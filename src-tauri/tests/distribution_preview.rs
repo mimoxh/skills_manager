@@ -344,6 +344,28 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
 
     let installed = install_confirmed(&fix.iso, &["trae", "cursor"]);
     assert_eq!(installed["executed"], true);
+    for target in ["trae", "cursor"] {
+        let entry = item(&installed, &format!("pdf-tools@{target}"));
+        assert_eq!(
+            entry["result"], "succeeded",
+            "{target} 初始安装：{installed}"
+        );
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert_eq!(
+            entry["method"], "link",
+            "{target} 初始安装方式：{installed}"
+        );
+        #[cfg(windows)]
+        assert!(
+            matches!(entry["method"].as_str(), "link" | "junction" | "copy"),
+            "{target} 初始安装方式：{installed}"
+        );
+    }
+    assert_eq!(
+        full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]),
+        revision_content_snapshot(&fix.iso, &r1),
+        "cursor 初始安装后应能读取 R1 内容"
+    );
     let trae_records_before = run(&["library-installs", "--json"], &fix.iso);
     let trae_records_before = json_stdout(&trae_records_before, "library-installs before");
 
@@ -404,12 +426,7 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
     let first_args = confirm_args(
         distribute_args(true),
         preview_id,
-        &[
-            "--deselect",
-            "pdf-tools@trae",
-            "--select",
-            "pdf-tools@cursor",
-        ],
+        &["--deselect", "pdf-tools@trae"],
     );
     let first_output = run_owned(&first_args, &fix.iso);
     let first = json_stdout(&first_output, "library-distribute first confirm");
