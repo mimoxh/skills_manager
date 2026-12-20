@@ -99,6 +99,8 @@ pub const PRESET_TYPES: [AgentType; 8] = [
 fn appdata<'a>(os: &str, roots: &'a PlatformRoots) -> Option<&'a PathBuf> {
     if os == "windows" {
         roots.roaming_app_data.as_ref()
+    } else if os == "macos" {
+        roots.app_support.as_ref()
     } else {
         None
     }
@@ -107,6 +109,8 @@ fn appdata<'a>(os: &str, roots: &'a PlatformRoots) -> Option<&'a PathBuf> {
 fn localdata<'a>(os: &str, roots: &'a PlatformRoots) -> Option<&'a PathBuf> {
     if os == "windows" {
         roots.local_app_data.as_ref()
+    } else if os == "macos" {
+        roots.app_support.as_ref()
     } else {
         None
     }
