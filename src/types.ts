@@ -897,3 +897,62 @@ export interface CategoryRenameOutcome {
   to: string;
   skills: string[];
 }
+
+export interface InstallHint {
+  kind: string;
+  variants: string[];
+  message: string;
+}
+
+export interface InstallItem {
+  target: string;
+  targetName: string;
+  agentId?: string;
+  skillsPath?: string;
+  path?: string;
+  status: string;
+  variant?: string;
+  selection?: string;
+  mode?: string;
+  version?: string;
+  revision?: string;
+  candidates?: string[];
+  reason?: string;
+  hints?: InstallHint[];
+}
+
+export interface InstallPlan {
+  skill: string;
+  executed: boolean;
+  items: InstallItem[];
+}
+
+export interface InstallRecordView {
+  skill: string;
+  target: string;
+  targetName: string;
+  agentId: string;
+  variant: string;
+  selection: string;
+  mode: string;
+  version: string;
+  revision: string;
+  fingerprint: string;
+  method: string;
+  path: string;
+  installedAt: string;
+  hints?: InstallHint[];
+}
+
+export interface InstallHarness {
+  target: string;
+  targetName: string;
+  agentId: string;
+  skillsPath: string;
+  supported: boolean;
+}
+
+export interface InstallListing {
+  harnesses: InstallHarness[];
+  installs: InstallRecordView[];
+}

@@ -56,6 +56,8 @@ import type {
   DraftListOutcome,
   DraftShow,
   PromoteOutcome,
+  InstallListing,
+  InstallPlan,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -158,6 +160,22 @@ export const api = {
   promoteDraft(id: string, skill: string | undefined, variant: string | undefined, targets: string[]) {
     return command<PromoteOutcome>("promote_draft", { id, skill, variant, targets }, () => {
       throw new Error("Draft promotion is available in the desktop app");
+    });
+  },
+  listLibraryInstalls(skill?: string) {
+    return command<InstallListing>("list_library_installs", { skill: skill ?? null }, () => ({
+      harnesses: [],
+      installs: [],
+    }));
+  },
+  planLibraryInstall(skill: string, targets: string[], choices: Record<string, string>) {
+    return command<InstallPlan>("plan_library_install", { skill, targets, choices }, () => {
+      throw new Error("Library install planning is available in the desktop app");
+    });
+  },
+  installLibrarySkill(skill: string, targets: string[], choices: Record<string, string>) {
+    return command<InstallPlan>("install_library_skill", { skill, targets, choices }, () => {
+      throw new Error("Library skill installation is available in the desktop app");
     });
   },
   readLibraryRevisionFile(revision: string, path: string) {
