@@ -200,6 +200,15 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 - 导入只写新版资源库，不改动任何 Harness、`state.json` 或旧中枢。隔离模式下，文件夹、ZIP 与 `file://` Git 的本地来源都必须位于隔离根目录内。
 - MCP 只提供 `scan_library_import`（结果与 `library-scan --json` 相同），不提供导入工具；导入请用 CLI 或桌面。`library-add` 保留为把单个文件夹加入资源库（可用 `--skill` 归入已有 Skill）的底层命令。
 
+### 新版同步（S3）
+
+- 新版同步可以复用同一个桶，但只读写独立的 `skills-manager-v2/` 前缀；旧版同步的 `blobs/`、`devices/`、`_format.json` 等对象保持原样，不会被读取或改动。
+- #26 同步的内容是技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；Harness 设置、分发关系、`harness-tags.json`、`library-mcp-local.json` 也不同步。MCP 服务、推荐版本、分类与人工验收结果将在后续工单接入。
+- `envFile` 与 `privateKey` 属于硬排除；疑似密钥、令牌或本机路径的修订会先拦截为「待确认」，用户可查看脱敏摘录后选择「排除」或「确认非敏感」。含硬排除内容的修订不能确认为非敏感。
+- 可选客户端加密使用 Argon2id 派生密钥并以 ChaCha20-Poly1305 加密；每台设备必须使用相同口令，口令无法找回。口令不一致时同步会以「口令不一致」拒绝，且不写远端也不写本机资源库。
+- Access Key、Secret Access Key 与加密口令只保存到机密存储：正常运行使用操作系统钥匙串，隔离模式使用 `<隔离根目录>/secrets`；它们不会出现在状态文件、远端对象、stdout/stderr 或前端返回值中。
+- `library-sync-test` 分别报告地址、凭据、桶三项检查，便于区分网络不通、密钥错误、桶不存在、无权限或没有写权限。当前新版同步只支持手动触发，尚无后台自动同步。
+
 ### MCP 资源库
 
 - MCP 资源库集中保存可分享的 MCP 服务定义（一个服务一个文件，位于 `<数据目录>\library\mcp\servers\`），需先通过迁移预览与 `migration-confirm` 初始化新版资源库；未初始化时 `scan-mcp`、`import-mcp`、`add-library-mcp`、`list-library-mcp` 与 MCP 工具 `list_library_mcp_servers` 一律拒绝且不写任何文件。
@@ -245,6 +254,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `get_library_skill`: 按参数 `name` 查询一个资源库 Skill 的详情与文件清单；结果与 CLI `library-show <名称> --json` 一致。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
+- `get_library_sync_status`: 只读查看新版 S3 同步状态、待确认敏感内容与用户决定；结果与 CLI `library-sync-status --json` 一致。
 
 ### 2. 命令行 CLI 用法
 
@@ -292,6 +302,20 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-import <来源> --select <路径> [--select <路径>] [--json]
 .\SkillsManager.exe library-history pdf-tools --json
 .\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
+
+# 配置新版 S3 同步（凭据与口令只从指定环境变量读取；--encrypt/--password-env 可选）
+.\SkillsManager.exe library-sync-config --endpoint https://s3.example.com --bucket nas-skills --access-key-id-env SM_AK --secret-access-key-env SM_SK --encrypt on --password-env SM_SYNC_PASSWORD
+
+# 分别测试地址、凭据与桶权限
+.\SkillsManager.exe library-sync-test
+
+# 手动执行一次新版同步 / 查看状态与待确认敏感内容
+.\SkillsManager.exe library-sync
+.\SkillsManager.exe library-sync-status --json
+
+# 对一个待确认修订记录排除或非敏感决定
+.\SkillsManager.exe library-sync-decide <修订> --exclude
+.\SkillsManager.exe library-sync-decide <修订> --not-sensitive
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json

@@ -197,6 +197,15 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 - Import writes only the new library and never modifies any Harness, `state.json`, or the legacy hub. In isolated mode, local folder, ZIP, and `file://` Git sources must be inside the isolation root.
 - MCP only exposes `scan_library_import` (the result matches `library-scan --json`) and no import tool; use the CLI or desktop app to import. `library-add` remains the low-level command for adding one folder to the library (optionally with `--skill` to place it under an existing Skill).
 
+### New-version sync (S3)
+
+- New-version sync can reuse the same bucket but reads and writes only the separate `skills-manager-v2/` prefix; legacy sync objects such as `blobs/`, `devices/`, and `_format.json` are left untouched.
+- In #26, sync covers skill revision contents plus each revision's skill / variant / version placement. Origin metadata is sanitized before storage and does not contain local paths. Environment files, private keys, suspected secret values, and local user paths are kept out of synced content; Harness settings, distribution relationships, `harness-tags.json`, and `library-mcp-local.json` are not synced either. MCP services, recommendations, categories, and verification results will arrive in later tickets.
+- `envFile` and `privateKey` matches are hard exclusions. Revisions with suspected tokens, keys, or local paths are first held as "pending review"; the user can inspect masked excerpts and then choose "exclude" or "confirm not sensitive". Hard-excluded revisions cannot be confirmed as non-sensitive.
+- Optional client-side encryption derives a key with Argon2id and encrypts content with ChaCha20-Poly1305. Every device must use the same password, and the password cannot be recovered. A wrong password refuses the sync with `口令不一致` (`password mismatch`) and writes neither to the remote nor to the local library.
+- The access key, secret access key, and encryption password live only in the secret store: the OS keychain in normal mode and `<isolation root>/secrets` in isolation mode. They never appear in state files, remote objects, stdout/stderr, or values returned to the frontend.
+- `library-sync-test` reports three checks separately — address, credentials, and bucket — so connection failures, bad keys, missing buckets, access denial, and missing write permission are distinguishable. New-version sync is currently manual-only; there is no background automatic sync yet.
+
 ### MCP library
 
 - The MCP library stores shareable MCP server definitions (one file per server under `<data directory>\library\mcp\servers\`). It requires the new library to be initialized through the migration preview and `migration-confirm` first; before that, `scan-mcp`, `import-mcp`, `add-library-mcp`, `list-library-mcp` and the MCP tool `list_library_mcp_servers` all refuse and write nothing.
@@ -242,6 +251,7 @@ Add to your agent's MCP configuration file:
 - `get_library_skill`: show one library Skill's detail and file list using the required `name` parameter; the result matches CLI `library-show <name> --json`.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
+- `get_library_sync_status`: read-only view of new-version S3 sync status, pending sensitive-content review, and user decisions; the result matches CLI `library-sync-status --json`.
 
 ### 2. CLI Usage
 
@@ -289,6 +299,20 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-import <source> --select <path> [--select <path>] [--json]
 .\SkillsManager.exe library-history pdf-tools --json
 .\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
+
+# Configure new-version S3 sync (credentials and password are read only from the named environment variables; --encrypt/--password-env are optional)
+.\SkillsManager.exe library-sync-config --endpoint https://s3.example.com --bucket nas-skills --access-key-id-env SM_AK --secret-access-key-env SM_SK --encrypt on --password-env SM_SYNC_PASSWORD
+
+# Test address, credentials, and bucket permission separately
+.\SkillsManager.exe library-sync-test
+
+# Run one manual new-version sync / show status and pending sensitive-content review
+.\SkillsManager.exe library-sync
+.\SkillsManager.exe library-sync-status --json
+
+# Record an exclude or not-sensitive decision for a pending revision
+.\SkillsManager.exe library-sync-decide <revision> --exclude
+.\SkillsManager.exe library-sync-decide <revision> --not-sensitive
 
 # Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
 .\SkillsManager.exe scan-mcp --json
