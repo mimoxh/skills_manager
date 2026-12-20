@@ -1086,6 +1086,43 @@ fn placement_has_revision(index: &LibraryIndex, entry: &DeviceManifestEntry) -> 
         })
 }
 
+fn skill_has_any_revision(skill: &LibrarySkill, revisions: &BTreeSet<String>) -> bool {
+    skill.variants.iter().any(|variant| {
+        variant.versions.iter().any(|version| {
+            version
+                .revisions
+                .iter()
+                .any(|revision| revisions.contains(&revision.revision))
+        })
+    })
+}
+
+fn blocked_same_name_skills(
+    index: &LibraryIndex,
+    entries: &[DeviceManifestEntry],
+) -> BTreeMap<String, String> {
+    let mut remote_revisions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in entries {
+        remote_revisions
+            .entry(crate::util::normalize_title(&entry.skill))
+            .or_default()
+            .insert(entry.revision.clone());
+    }
+    let mut blocked = BTreeMap::new();
+    for (normalized, revisions) in remote_revisions {
+        if let Some(local) = index
+            .skills
+            .iter()
+            .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+        {
+            if !skill_has_any_revision(local, &revisions) {
+                blocked.insert(normalized, local.name.clone());
+            }
+        }
+    }
+    blocked
+}
+
 fn upsert_remote_entry(index: &mut LibraryIndex, entry: &DeviceManifestEntry) {
     let normalized = crate::util::normalize_title(&entry.skill);
     let skill_position = match index
@@ -1254,8 +1291,20 @@ fn pull_remote_entries(
                     continue;
                 }
             };
+        let blocked_names = blocked_same_name_skills(index, &manifest.entries);
         for mut entry in manifest.entries {
             entry.origins = entry.origins.iter().filter_map(sanitize_origin).collect();
+            let normalized = crate::util::normalize_title(&entry.skill);
+            if let Some(local_name) = blocked_names.get(&normalized) {
+                report.skipped.push(SyncSkippedItem {
+                    revision: entry.revision.clone(),
+                    skill: entry.skill.clone(),
+                    reason: format!(
+                        "本机已有同名 Skill「{local_name}」，与远端设备的同名项没有共同修订，未自动归并"
+                    ),
+                });
+                continue;
+            }
             if placement_has_revision(index, &entry) {
                 continue;
             }
