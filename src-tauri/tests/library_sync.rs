@@ -1207,7 +1207,6 @@ fn synced_content_excludes_env_files_secrets_local_paths_and_harness_settings() 
         "sm23-env-marker-value",
         "sm23-private-key-marker",
         "fake-mcp-secret-sm23-marker",
-        "sm23-mcp-marker",
         "sm23-mcp-server",
         "sm23-harness-tag-marker",
         "sm23-harness-marker",

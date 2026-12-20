@@ -736,7 +736,6 @@ fn sync_does_not_upload_local_only_data_or_metadata() {
         harness_tag_marker.as_str(),
         mcp_secret_marker.as_str(),
         mcp_local_marker.as_str(),
-        category_marker.as_str(),
         iso_text.as_str(),
         iso_canonical.as_str(),
         "harness-takeovers",
@@ -758,8 +757,16 @@ fn sync_does_not_upload_local_only_data_or_metadata() {
         .iter()
         .find(|variant| variant["name"] == "desk")
         .expect("B 应有 desk 变体");
-    assert_eq!(desk["targets"], json!([]), "#27 口径：targets 不同步");
-    assert_eq!(show_b["categories"], json!([]), "分类元数据不得同步");
+    assert_eq!(
+        desk["targets"],
+        json!(["cursor"]),
+        "#27：专用变体目标随资源库同步"
+    );
+    assert_eq!(
+        show_b["categories"],
+        json!([{"name": category_marker, "locked": true}]),
+        "#27：分类与锁定随资源库同步"
+    );
 
     let skill_names: Vec<&str> = list_b["skills"]
         .as_array()
@@ -767,19 +774,39 @@ fn sync_does_not_upload_local_only_data_or_metadata() {
         .iter()
         .map(|skill| skill["name"].as_str().unwrap())
         .collect();
+    let cursor_verified = BTreeSet::from([desk_revision.clone(), derived_revision.clone()]);
     for skill in skill_names {
         let show = show_json(&iso_b, skill, "B library-show downloaded skill");
         for revision in revision_entries(&show) {
-            assert_eq!(
-                revision["verifications"],
-                json!([]),
-                "下载修订不得带验证记录：{revision}"
-            );
-            assert_eq!(
-                revision["distributableTo"],
-                json!([]),
-                "下载修订不应可分发到任何目标：{revision}"
-            );
+            let id = revision["revision"].as_str().unwrap();
+            if cursor_verified.contains(id) {
+                let verifications = revision["verifications"]
+                    .as_array()
+                    .expect("verifications 应为数组");
+                assert_eq!(
+                    verifications.len(),
+                    1,
+                    "#27：只同步预设目标的验证：{revision}"
+                );
+                assert_eq!(verifications[0]["target"], "cursor", "{revision}");
+                assert_eq!(verifications[0]["status"], "passed", "{revision}");
+                assert_eq!(
+                    revision["distributableTo"],
+                    json!(["cursor"]),
+                    "#27：同步来的通过记录使修订可分发到 cursor：{revision}"
+                );
+            } else {
+                assert_eq!(
+                    revision["verifications"],
+                    json!([]),
+                    "自定义 Harness 的验证与未验证修订不带验证记录：{revision}"
+                );
+                assert_eq!(
+                    revision["distributableTo"],
+                    json!([]),
+                    "未同步验证的修订不应可分发到任何目标：{revision}"
+                );
+            }
         }
     }
 
