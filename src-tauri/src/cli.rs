@@ -875,6 +875,8 @@ pub fn print_help() {
     println!("    --version <版本>               设为推荐的版本");
     println!("    --revision <修订>              设为推荐的修订（可为唯一前缀）");
     println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager library-scan <来源> 扫描可导入技能（只读，支持 --json）");
+    println!("  skills-manager library-import <来源> --select <路径>... 导入勾选技能（支持 --json）");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -1108,6 +1110,7 @@ pub fn library_add(args: &[String]) -> AppResult<()> {
         &crate::library_revisions::AddRequest {
             source: std::path::PathBuf::from(source),
             skill,
+            origin: None,
         },
     )?;
     if json {
@@ -1258,6 +1261,100 @@ pub fn library_recommend(args: &[String]) -> AppResult<()> {
             "已改选推荐为 {} {}（手动改选）",
             outcome.recommended.version, outcome.recommended.revision
         );
+    }
+    Ok(())
+}
+
+/// 只读扫描统一导入来源，列出名称、简介、位置与同名冲突；不写资源库。
+pub fn library_scan(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-scan"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut source: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if source.is_some() {
+                    return Err(AppError::Message(format!("多余的来源参数：{value}")));
+                }
+                source = Some(value.to_string());
+            }
+        }
+    }
+    let Some(source) = source else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-scan <来源> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let scan = crate::library_import::scan_import(&locations, &source)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&scan)?);
+        return Ok(());
+    }
+    for skill in &scan.skills {
+        let description = skill.description.as_deref().unwrap_or("-");
+        let existing = skill
+            .existing_skill
+            .as_ref()
+            .map(|name| format!("（资源库已有同名 Skill「{name}」，不能直接导入）"))
+            .unwrap_or_default();
+        println!("[ ] {}  {}  {}{}", skill.path, skill.name, description, existing);
+        println!("  来源 {}", skill.location);
+    }
+    println!("提示：library-import <来源> --select <路径>");
+    Ok(())
+}
+
+/// 统一导入入口：重新扫描来源，只把显式勾选的路径入库。
+pub fn library_import(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-import"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut source: Option<String> = None;
+    let mut selected = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--select" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --select 的值".into()));
+                };
+                selected.push(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if source.is_some() {
+                    return Err(AppError::Message(format!("多余的来源参数：{value}")));
+                }
+                source = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(source) = source else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-import <来源> --select <路径> [--select <路径>]... [--json]"
+                .into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_import::import_selected(&locations, &source, &selected)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        for item in &outcome.imported {
+            println!(
+                "已导入 {} → Skill {} 修订 {}",
+                item.path, item.outcome.skill, item.outcome.revision
+            );
+        }
     }
     Ok(())
 }

@@ -92,6 +92,7 @@ pub struct AddOutcome {
 pub struct AddRequest {
     pub source: PathBuf,
     pub skill: Option<String>,
+    pub(crate) origin: Option<LibraryOrigin>,
 }
 
 #[derive(Serialize)]
@@ -384,7 +385,7 @@ pub(crate) fn write_index_atomic(library: &std::path::Path, index: &LibraryIndex
     result
 }
 
-fn source_within_isolation(source: &std::path::Path) -> AppResult<()> {
+pub(crate) fn source_within_isolation(source: &std::path::Path) -> AppResult<()> {
     let Some(root) = crate::isolation::root() else {
         return Ok(());
     };
@@ -404,7 +405,7 @@ fn source_within_isolation(source: &std::path::Path) -> AppResult<()> {
     Ok(())
 }
 
-fn has_skill_manifest(source: &std::path::Path) -> bool {
+pub(crate) fn has_skill_manifest(source: &std::path::Path) -> bool {
     ["SKILL.md", "skill.json", "skill.yaml", "skill.yml"]
         .iter()
         .any(|name| source.join(name).is_file())
@@ -459,11 +460,11 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
     let folder = std::path::absolute(&request.source)?
         .to_string_lossy()
         .to_string();
-    let origin = LibraryOrigin {
+    let origin = request.origin.clone().unwrap_or(LibraryOrigin {
         legacy_dir: None,
         source: None,
         folder: Some(folder.clone()),
-    };
+    });
 
     let normalized = crate::util::normalize_title(&title);
     let mut new_skill = false;
@@ -548,11 +549,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
                 )));
             }
             duplicate = true;
-            if !existing
-                .origins
-                .iter()
-                .any(|item| item.folder.as_deref() == Some(folder.as_str()))
-            {
+            if !existing.origins.iter().any(|item| item == &origin) {
                 existing.origins.push(origin.clone());
                 sort_origins(&mut existing.origins);
                 sort_index(&mut index);

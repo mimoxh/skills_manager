@@ -153,7 +153,7 @@ pub(crate) struct LibraryRevision {
     pub(crate) origins: Vec<LibraryOrigin>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryOrigin {
     #[serde(default, skip_serializing_if = "Option::is_none")]

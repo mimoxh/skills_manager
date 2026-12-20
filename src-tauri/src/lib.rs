@@ -14,6 +14,7 @@ pub mod harness;
 pub mod isolation;
 pub mod legacy_migration;
 pub mod library;
+pub mod library_import;
 pub mod library_revisions;
 pub mod library_recommend;
 pub mod manifest;

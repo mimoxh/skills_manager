@@ -1,0 +1,294 @@
+//! 统一技能导入入口：扫描文件夹/ZIP/Git 来源，并按勾选项入库。
+
+use crate::{
+    error::{AppError, AppResult},
+    legacy_migration::{library_initialized, LegacyLocations},
+    library::LibraryOrigin,
+    library_revisions::{has_skill_manifest, read_index, source_within_isolation, AddOutcome},
+};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportScan {
+    pub source: ImportSource,
+    pub skills: Vec<ImportCandidate>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSource {
+    pub kind: String,
+    pub input: String,
+    pub location: String,
+    #[serde(rename = "ref")]
+    pub git_ref: Option<String>,
+    pub subpath: Option<String>,
+    pub commit: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCandidate {
+    pub path: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub version: Option<String>,
+    pub location: String,
+    pub selected: bool,
+    pub existing_skill: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOutcome {
+    pub source: ImportSource,
+    pub imported: Vec<ImportedSkill>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedSkill {
+    pub path: String,
+    #[serde(flatten)]
+    pub outcome: AddOutcome,
+}
+
+fn absolute_string(path: &Path) -> AppResult<String> {
+    Ok(std::path::absolute(path)?.to_string_lossy().to_string())
+}
+
+fn scan_directories(root: &Path) -> AppResult<Vec<(String, PathBuf)>> {
+    if has_skill_manifest(root) {
+        return Ok(vec![(".".to_string(), root.to_path_buf())]);
+    }
+
+    fn walk(current: &Path, root: &Path, depth: usize, found: &mut Vec<(String, PathBuf)>) {
+        if depth > 3 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(current) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name == "node_modules" || name == "target" || name == "dist"
+            {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(root) else {
+                continue;
+            };
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            if has_skill_manifest(&path) {
+                found.push((relative, path));
+            } else {
+                walk(&path, root, depth + 1, found);
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    walk(root, root, 0, &mut found);
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(found)
+}
+
+fn looks_like_git_url(input: &str) -> bool {
+    if input.starts_with('-')
+        || input
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return false;
+    }
+    if ["file://", "https://", "http://", "ssh://", "git://"]
+        .iter()
+        .any(|prefix| input.starts_with(prefix))
+    {
+        return true;
+    }
+    let scp_like = input
+        .split_once('@')
+        .and_then(|(user, rest)| {
+            (!user.is_empty() && !user.contains('/'))
+                .then_some(rest)
+                .and_then(|rest| rest.split_once(':'))
+                .filter(|(host, path)| !host.is_empty() && !host.contains('/') && !path.is_empty())
+        })
+        .is_some();
+    scp_like
+}
+
+fn folder_scan(loc: &LegacyLocations, input: &str, root: &Path) -> AppResult<ImportScan> {
+    source_within_isolation(root)?;
+    let location = absolute_string(root)?;
+    let index = read_index(loc)?;
+    let mut skills = Vec::new();
+    for (relative, directory) in scan_directories(&PathBuf::from(&location))? {
+        let (name, version, description, _) =
+            crate::skill_scan::read_agent_skill_info(&directory, false);
+        let normalized = crate::util::normalize_title(&name);
+        let existing_skill = index
+            .skills
+            .iter()
+            .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+            .map(|skill| skill.name.clone());
+        skills.push(ImportCandidate {
+            path: relative,
+            name,
+            description,
+            version,
+            location: absolute_string(&directory)?,
+            selected: false,
+            existing_skill,
+        });
+    }
+    skills.sort_by(|a, b| a.path.cmp(&b.path));
+    if skills.is_empty() {
+        return Err(AppError::Message(
+            "未在来源中发现技能（识别规则：目录含 SKILL.md、skill.json、skill.yaml 或 skill.yml）；资源库未改动"
+                .to_string(),
+        ));
+    }
+    Ok(ImportScan {
+        source: ImportSource {
+            kind: "folder".to_string(),
+            input: input.to_string(),
+            location,
+            git_ref: None,
+            subpath: None,
+            commit: None,
+        },
+        skills,
+    })
+}
+
+/// 只读扫描导入来源；当前切片实现文件夹，ZIP/Git 明确拒绝。
+pub fn scan_import(loc: &LegacyLocations, input: &str) -> AppResult<ImportScan> {
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let path = Path::new(input);
+    if path.is_dir() {
+        return folder_scan(loc, input, path);
+    }
+    if path.is_file() {
+        return Err(AppError::Message(
+            "ZIP 来源尚未实现；资源库未改动".to_string(),
+        ));
+    }
+    if looks_like_git_url(input) {
+        return Err(AppError::Message(
+            "Git 来源尚未实现；资源库未改动".to_string(),
+        ));
+    }
+    Err(AppError::Message(format!(
+        "来源不存在，也不是可识别的 Git URL：{input}"
+    )))
+}
+
+/// 重新扫描来源并只导入勾选项；预检失败时整体拒绝、零写入。
+pub fn import_selected(
+    loc: &LegacyLocations,
+    input: &str,
+    selected: &[String],
+) -> AppResult<ImportOutcome> {
+    if selected.is_empty() {
+        return Err(AppError::Message(
+            "未勾选任何技能，未导入任何内容；先用 library-scan 查看扫描结果".to_string(),
+        ));
+    }
+    let scan = scan_import(loc, input)?;
+    let wanted: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+    let available: BTreeSet<&str> = scan
+        .skills
+        .iter()
+        .map(|skill| skill.path.as_str())
+        .collect();
+    let unknown: Vec<&str> = wanted.difference(&available).copied().collect();
+    if !unknown.is_empty() {
+        return Err(AppError::Message(format!(
+            "勾选路径不在扫描结果中：{}；可选路径：{}；资源库未改动",
+            unknown.join("、"),
+            scan.skills
+                .iter()
+                .map(|skill| skill.path.as_str())
+                .collect::<Vec<_>>()
+                .join("、")
+        )));
+    }
+
+    let chosen: Vec<&ImportCandidate> = scan
+        .skills
+        .iter()
+        .filter(|skill| wanted.contains(skill.path.as_str()))
+        .collect();
+    let mut existing = Vec::new();
+    for skill in &chosen {
+        if let Some(name) = &skill.existing_skill {
+            existing.push(format!("{}（{}）", name, skill.path));
+        }
+    }
+    if !existing.is_empty() {
+        return Err(AppError::Message(format!(
+            "资源库已有同名 Skill{}；导入不会自动合并同名技能，未做任何改动",
+            existing
+                .iter()
+                .map(|item| format!("「{item}」"))
+                .collect::<Vec<_>>()
+                .join("、")
+        )));
+    }
+
+    let mut names: BTreeMap<String, &str> = BTreeMap::new();
+    for skill in &chosen {
+        let normalized = crate::util::normalize_title(&skill.name);
+        if let Some(previous) = names.insert(normalized, &skill.path) {
+            return Err(AppError::Message(format!(
+                "勾选项之间存在规范化同名 Skill「{}」（{}、{}），未做任何改动",
+                skill.name, previous, skill.path
+            )));
+        }
+    }
+
+    let mut imported = Vec::new();
+    for skill in chosen {
+        let source = PathBuf::from(&skill.location);
+        let origin = LibraryOrigin {
+            legacy_dir: None,
+            source: None,
+            folder: Some(skill.location.clone()),
+        };
+        let outcome = crate::library_revisions::add_to_library(
+            loc,
+            &crate::library_revisions::AddRequest {
+                source,
+                skill: None,
+                origin: Some(origin),
+            },
+        )?;
+        imported.push(ImportedSkill {
+            path: skill.path.clone(),
+            outcome,
+        });
+    }
+    Ok(ImportOutcome {
+        source: scan.source,
+        imported,
+    })
+}
