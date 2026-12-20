@@ -1,0 +1,349 @@
+//! 工单 #24「MCP 资源库与导入」验收测试：通过真实程序的 CLI（T2）与 stdio MCP（T3）。
+//!
+//! 每个测试新建带隔离标记的根目录，只在隔离用户目录中合成 Harness、MCP 配置；
+//! 子进程只设置隔离根目录，不读写真实用户目录。密钥一律使用明显虚构的值。
+
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const MARKER: &str = ".skills-manager-isolation";
+
+struct Sandbox {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+}
+
+fn sandbox() -> Sandbox {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("iso");
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(root.join(MARKER), "").unwrap();
+    Sandbox {
+        _temp: temp,
+        root,
+        home,
+    }
+}
+
+fn write_file(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().to_string()
+}
+
+/// 运行真实程序的 CLI，返回（是否成功，stdout，stderr）。
+fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
+    let output = Command::new(BIN)
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", root)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .output()
+        .expect("启动 CLI 失败");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn cli_json(root: &Path, args: &[&str]) -> Value {
+    let mut args = args.to_vec();
+    args.push("--json");
+    let (ok, stdout, stderr) = cli(root, &args);
+    assert!(ok, "CLI {:?} 失败：\n{stdout}{stderr}", args);
+    serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("CLI {:?} 的输出不是 JSON：{e}\n{stdout}", args))
+}
+
+/// 以真实程序启动 stdio MCP，依次调用工具并返回完整 result；关闭 stdin 后进程必须正常退出。
+/// `assert_success` 为 false 时不检查 isError（用于拒绝场景）。
+fn mcp_results_impl(root: &Path, calls: &[(&str, Value)], assert_success: bool) -> Vec<Value> {
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", root)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("MCP 响应不是 JSON：{e}\n{line}"))
+    };
+    call(
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"mcp-library-test","version":"0"}}}),
+    );
+    let mut results = Vec::new();
+    for (index, (name, arguments)) in calls.iter().enumerate() {
+        let response = call(
+            json!({"jsonrpc":"2.0","id":index + 1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+        );
+        let result = if response["result"].is_null() {
+            // JSON-RPC 级错误：包装成 isError 形式交给断言
+            json!({"isError": true, "content": [{"type": "text", "text": response["error"]["message"].as_str().unwrap_or("")}]})
+        } else {
+            response["result"].clone()
+        };
+        if assert_success {
+            assert_ne!(
+                result["isError"],
+                json!(true),
+                "MCP {name} 返回错误：{result}"
+            );
+        }
+        results.push(result);
+    }
+    drop(call);
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "MCP 进程退出状态失败：{status}");
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("stdin 关闭后 MCP 进程未退出");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    results
+}
+
+fn mcp_results(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
+    mcp_results_impl(root, calls, true)
+}
+
+fn mcp_results_allow_error(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
+    mcp_results_impl(root, calls, false)
+}
+
+fn result_text(result: &Value) -> &str {
+    result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("MCP 结果缺少文本：{result}"))
+}
+
+fn result_json(result: &Value) -> Value {
+    serde_json::from_str(result_text(result))
+        .unwrap_or_else(|e| panic!("MCP 文本不是 JSON：{e}\n{}", result_text(result)))
+}
+
+/// 写入最小中枢技能并完成 migration-preview / migration-confirm，初始化新版资源库。
+fn init_library(root: &Path) {
+    write_file(
+        &root.join("hub/demo/SKILL.md"),
+        "---\nname: demo\ndescription: 占位技能\n---\n\n# Demo\n",
+    );
+    let preview = cli_json(root, &["migration-preview"]);
+    let preview_id = preview["previewId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("migration-preview 缺少 previewId：{preview}"));
+    let confirm = cli_json(root, &["migration-confirm", "--preview-id", preview_id]);
+    assert_eq!(
+        confirm["status"], "migrated",
+        "migration-confirm 未迁移：{confirm}"
+    );
+    assert!(
+        root.join("data/library").is_dir(),
+        "迁移后 data/library 应存在"
+    );
+}
+
+/// 按 type 从 list-agents 找 agent id。
+fn agent_id(root: &Path, agent_type: &str) -> String {
+    let agents = cli_json(root, &["list-agents"]);
+    agents
+        .as_array()
+        .unwrap_or_else(|| panic!("list-agents 不是数组：{agents}"))
+        .iter()
+        .find(|agent| agent["type"] == agent_type)
+        .unwrap_or_else(|| panic!("list-agents 缺少 type={agent_type}：{agents:#?}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// 收集目录下所有文件的相对路径与文本内容（用于密钥泄漏扫描）。
+fn files_text_under(root: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
+        if !dir.exists() {
+            return;
+        }
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else if path.is_file() {
+                if let Ok(content) = fs::read_to_string(&path) {
+                    out.push((
+                        path.strip_prefix(root).unwrap().to_string_lossy().to_string(),
+                        content,
+                    ));
+                }
+            }
+        }
+    }
+    walk(root, root, &mut out);
+    out
+}
+
+const CODEX_CONFIG_S1: &str = r#"# 合成 Codex 配置（测试用，含无关键与注释）
+model = "o3"
+
+[mcp_servers.github]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+
+[mcp_servers.github.env]
+GITHUB_PERSONAL_ACCESS_TOKEN = "ghp_FAKE_sm21_codex_0000"
+LOG_LEVEL = "info"
+"#;
+
+const CLAUDE_CONFIG_S1: &str = r#"{"numStartups":3,"mcpServers":{"search":{"type":"http","url":"https://mcp.example.invalid/mcp","headers":{"Authorization":"Bearer FAKE-sm21-claude-token-1111"}}}}"#;
+
+const FAKE_CODEX_TOKEN: &str = "ghp_FAKE_sm21_codex_0000";
+const FAKE_CLAUDE_TOKEN: &str = "FAKE-sm21-claude-token-1111";
+
+fn write_s1_configs(sb: &Sandbox) -> (PathBuf, PathBuf) {
+    let codex_config = sb.home.join(".codex/config.toml");
+    write_file(&codex_config, CODEX_CONFIG_S1);
+    let claude_config = sb.home.join(".claude.json");
+    write_file(&claude_config, CLAUDE_CONFIG_S1);
+    (codex_config, claude_config)
+}
+
+#[test]
+fn scan_and_import_from_codex_and_claude_code_keeps_only_placeholders_and_leaves_configs_untouched()
+{
+    let sb = sandbox();
+    init_library(&sb.root);
+    let (codex_config, claude_config) = write_s1_configs(&sb);
+    let codex_before = fs::read(&codex_config).unwrap();
+    let claude_before = fs::read(&claude_config).unwrap();
+
+    // 扫描：列出两个候选，输出不得包含真实密钥值。
+    let (ok, scan_stdout, scan_stderr) = cli(&sb.root, &["scan-mcp", "--json"]);
+    assert!(ok, "scan-mcp 失败：\n{scan_stdout}{scan_stderr}");
+    let scan: Value = serde_json::from_str(scan_stdout.trim()).unwrap();
+    let candidates = scan["candidates"]
+        .as_array()
+        .unwrap_or_else(|| panic!("scan-mcp 缺少 candidates：{scan}"));
+    let names: Vec<&str> = candidates
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"github") && names.contains(&"search"),
+        "候选应包含 github 与 search：{names:?}"
+    );
+
+    // 导入两个候选。
+    let (ok, import_stdout, import_stderr) = cli(
+        &sb.root,
+        &["import-mcp", "--select", "github", "--select", "search", "--json"],
+    );
+    assert!(ok, "import-mcp 失败：\n{import_stdout}{import_stderr}");
+    let import: Value = serde_json::from_str(import_stdout.trim()).unwrap();
+    let imported: Vec<&str> = import["imported"]
+        .as_array()
+        .unwrap_or_else(|| panic!("imported 缺失：{import}"))
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        imported.contains(&"github") && imported.contains(&"search"),
+        "应导入 github 与 search：{imported:?}"
+    );
+
+    // 资源库文件只含占位符。
+    let github_file = sb.root.join("data/library/mcp/servers/github.json");
+    let github: Value = serde_json::from_str(
+        &fs::read_to_string(&github_file).unwrap_or_else(|e| panic!("读取 {github_file:?} 失败：{e}")),
+    )
+    .unwrap();
+    assert_eq!(
+        github["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"],
+        json!("<secret:env.GITHUB_PERSONAL_ACCESS_TOKEN>")
+    );
+    assert_eq!(github["env"]["LOG_LEVEL"], json!("info"));
+    assert_eq!(
+        github["secrets"],
+        json!(["env.GITHUB_PERSONAL_ACCESS_TOKEN"])
+    );
+    assert_eq!(github["origin"], json!("scan"));
+
+    let search_file = sb.root.join("data/library/mcp/servers/search.json");
+    let search: Value = serde_json::from_str(
+        &fs::read_to_string(&search_file).unwrap_or_else(|e| panic!("读取 {search_file:?} 失败：{e}")),
+    )
+    .unwrap();
+    assert_eq!(
+        search["headers"]["Authorization"],
+        json!("<secret:headers.Authorization>")
+    );
+    assert_eq!(search["transport"], json!("http"));
+
+    // 真实值只出现在 iso/secrets/ 内；任何 CLI 输出不得包含。
+    for (label, output) in [
+        ("scan stdout", &scan_stdout),
+        ("scan stderr", &scan_stderr),
+        ("import stdout", &import_stdout),
+        ("import stderr", &import_stderr),
+    ] {
+        assert!(
+            !output.contains(FAKE_CODEX_TOKEN) && !output.contains(FAKE_CLAUDE_TOKEN),
+            "{label} 不得包含真实密钥值"
+        );
+    }
+    for (rel, content) in files_text_under(&sb.root) {
+        if rel.starts_with("secrets/") || rel.starts_with("secrets\\") {
+            continue;
+        }
+        assert!(
+            !content.contains(FAKE_CODEX_TOKEN) && !content.contains(FAKE_CLAUDE_TOKEN),
+            "{rel} 不得包含真实密钥值"
+        );
+    }
+
+    // 机密存储映射到真实值。
+    let secrets: Value = serde_json::from_str(
+        &fs::read_to_string(sb.root.join("secrets/secrets.json")).expect("secrets.json"),
+    )
+    .unwrap();
+    assert_eq!(
+        secrets["mcp:github:env.GITHUB_PERSONAL_ACCESS_TOKEN"],
+        json!(FAKE_CODEX_TOKEN)
+    );
+    assert_eq!(
+        secrets["mcp:search:headers.Authorization"],
+        json!(FAKE_CLAUDE_TOKEN)
+    );
+
+    // Harness 配置文件逐字节不变。
+    assert_eq!(fs::read(&codex_config).unwrap(), codex_before, "codex 配置被改动");
+    assert_eq!(
+        fs::read(&claude_config).unwrap(),
+        claude_before,
+        "claude 配置被改动"
+    );
+}
