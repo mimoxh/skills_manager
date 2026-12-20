@@ -84,8 +84,8 @@ export function MigrationPreviewView({ preview, error }: MigrationPreviewViewPro
                     {preview.skills.map((skill) => (
                       <tr key={skill.legacyDir}>
                         <td style={tdStyle}>{skill.legacyDir}</td>
-                        <td style={tdStyle}>{skill.skill}</td>
-                        <td style={tdStyle}>通用</td>
+                        <td style={tdStyle}>{skill.skill ?? `同名待决定（组 ${skill.pendingGroup}）`}</td>
+                        <td style={tdStyle}>{skill.variant === null ? "—" : skill.variant === "general" ? "通用" : skill.variant}</td>
                         <td style={tdStyle}>
                           {skill.versionInferred ? `未标注，按 ${skill.version}` : skill.version}
                         </td>

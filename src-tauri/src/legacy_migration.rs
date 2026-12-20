@@ -9,8 +9,10 @@ use crate::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use walkdir::WalkDir;
 
@@ -34,6 +36,7 @@ impl LegacyLocations {
 pub struct MigrationPreview {
     pub backup: BackupInfo,
     pub skills: Vec<PreviewSkill>,
+    pub name_conflicts: Vec<PreviewNameConflict>,
     pub categories: Vec<PreviewCategory>,
     pub harness_tags: Vec<PreviewHarnessTags>,
     pub unrecognized: Vec<PreviewUnrecognized>,
@@ -52,8 +55,9 @@ pub struct BackupInfo {
 pub struct PreviewSkill {
     pub legacy_dir: String,
     pub legacy_path: String,
-    pub skill: String,
-    pub variant: String,
+    pub skill: Option<String>,
+    pub variant: Option<String>,
+    pub pending_group: Option<String>,
     pub version: String,
     pub version_inferred: bool,
     pub revision: String,
@@ -66,6 +70,56 @@ pub struct PreviewSkill {
 pub struct PreviewSource {
     pub source_url: String,
     pub relative_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewNameConflict {
+    pub group: String,
+    pub title: String,
+    pub options: Vec<String>,
+    pub members: Vec<PreviewConflictMember>,
+    pub diffs: Vec<PreviewConflictDiff>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewConflictMember {
+    pub revision: String,
+    pub primary: bool,
+    pub version: String,
+    pub version_inferred: bool,
+    pub legacy_dirs: Vec<String>,
+    pub sources: Vec<PreviewConflictSource>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewConflictSource {
+    pub legacy_dir: String,
+    pub legacy_path: String,
+    pub source: Option<PreviewSource>,
+    pub source_updated_at: Option<String>,
+    pub modified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewConflictDiff {
+    pub base: String,
+    pub other: String,
+    pub other_legacy_dir: String,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub modified: Vec<PreviewModifiedDiff>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewModifiedDiff {
+    pub path: String,
+    pub summary: String,
+    pub line_diff: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -485,6 +539,382 @@ fn revision_fingerprint(dir: &Path) -> AppResult<String> {
     Ok(format!("sha256:{:x}", hasher.finalize()))
 }
 
+/// 原中枢目录内文件最新修改时间（只读 metadata），RFC3339 UTC。
+fn latest_modified_at(dir: &Path) -> Option<String> {
+    let mut latest: Option<SystemTime> = None;
+    for entry in WalkDir::new(dir).follow_links(false).into_iter().flatten() {
+        if entry.file_type().is_dir() {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if latest.map(|current| modified > current).unwrap_or(true) {
+            latest = Some(modified);
+        }
+    }
+    latest.map(|time| {
+        chrono::DateTime::<chrono::Utc>::from(time)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    })
+}
+
+/// 收集技能修订内容：跳过 .git，符号链接用 link:<target> 作为比较字节。
+fn revision_content_map(dir: &Path) -> AppResult<BTreeMap<String, Vec<u8>>> {
+    let mut result = BTreeMap::new();
+    let skip_git = |entry: &walkdir::DirEntry| {
+        !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
+    };
+    for entry in WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(skip_git)
+    {
+        let entry = entry.map_err(|e| AppError::Message(e.to_string()))?;
+        let path = entry.path();
+        if path == dir {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(dir)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if entry.file_type().is_symlink() {
+            let target = fs::read_link(path)?;
+            result.insert(
+                relative,
+                format!("link:{}", target.to_string_lossy()).into_bytes(),
+            );
+        } else if entry.file_type().is_file() {
+            result.insert(relative, fs::read(path)?);
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineOp {
+    Equal,
+    Delete,
+    Insert,
+}
+
+/// 自写 LCS 行级差异操作序列。
+fn lcs_line_ops(old_lines: &[String], new_lines: &[String]) -> Vec<LineOp> {
+    let rows = old_lines.len() + 1;
+    let cols = new_lines.len() + 1;
+    let mut dp = vec![vec![0usize; cols]; rows];
+    for i in (0..old_lines.len()).rev() {
+        for j in (0..new_lines.len()).rev() {
+            dp[i][j] = if old_lines[i] == new_lines[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let mut ops = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < old_lines.len() && j < new_lines.len() {
+        if old_lines[i] == new_lines[j] {
+            ops.push(LineOp::Equal);
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            ops.push(LineOp::Delete);
+            i += 1;
+        } else {
+            ops.push(LineOp::Insert);
+            j += 1;
+        }
+    }
+    while i < old_lines.len() {
+        ops.push(LineOp::Delete);
+        i += 1;
+    }
+    while j < new_lines.len() {
+        ops.push(LineOp::Insert);
+        j += 1;
+    }
+    ops
+}
+
+struct UnifiedLine {
+    op: LineOp,
+    old_line: Option<usize>,
+    new_line: Option<usize>,
+    text: String,
+}
+
+/// 统一 diff：上下文 2 行，相邻上下文重叠的改动并入同一 hunk。
+fn unified_line_diff(old_text: &str, new_text: &str) -> (usize, usize, String) {
+    let old_lines: Vec<String> = old_text.lines().map(str::to_string).collect();
+    let new_lines: Vec<String> = new_text.lines().map(str::to_string).collect();
+    let ops = lcs_line_ops(&old_lines, &new_lines);
+    let added = ops.iter().filter(|op| **op == LineOp::Insert).count();
+    let removed = ops.iter().filter(|op| **op == LineOp::Delete).count();
+
+    let mut events = Vec::new();
+    let (mut old_index, mut new_index) = (0usize, 0usize);
+    for op in ops {
+        let event = match op {
+            LineOp::Equal => {
+                let event = UnifiedLine {
+                    op,
+                    old_line: Some(old_index + 1),
+                    new_line: Some(new_index + 1),
+                    text: old_lines[old_index].clone(),
+                };
+                old_index += 1;
+                new_index += 1;
+                event
+            }
+            LineOp::Delete => {
+                let event = UnifiedLine {
+                    op,
+                    old_line: Some(old_index + 1),
+                    new_line: None,
+                    text: old_lines[old_index].clone(),
+                };
+                old_index += 1;
+                event
+            }
+            LineOp::Insert => {
+                let event = UnifiedLine {
+                    op,
+                    old_line: None,
+                    new_line: Some(new_index + 1),
+                    text: new_lines[new_index].clone(),
+                };
+                new_index += 1;
+                event
+            }
+        };
+        events.push(event);
+    }
+
+    let change_indexes: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.op != LineOp::Equal)
+        .map(|(index, _)| index)
+        .collect();
+    let mut clusters: Vec<(usize, usize)> = Vec::new();
+    for index in change_indexes {
+        if let Some(last) = clusters.last_mut() {
+            // 相隔不超过 4 行上下文时两个 hunk 会重叠，合并。
+            if index <= last.1 + 5 {
+                last.1 = index;
+                continue;
+            }
+        }
+        clusters.push((index, index));
+    }
+
+    let mut output = String::new();
+    for (first, last) in clusters {
+        let start = first.saturating_sub(2);
+        let end = (last + 2).min(events.len().saturating_sub(1));
+        let range = &events[start..=end];
+        let old_count = range
+            .iter()
+            .filter(|line| line.op != LineOp::Insert)
+            .count();
+        let new_count = range
+            .iter()
+            .filter(|line| line.op != LineOp::Delete)
+            .count();
+        let old_start = range
+            .iter()
+            .find_map(|line| line.old_line)
+            .unwrap_or(old_lines.len() + 1);
+        let new_start = range
+            .iter()
+            .find_map(|line| line.new_line)
+            .unwrap_or(new_lines.len() + 1);
+        output.push_str(&format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+        ));
+        for line in range {
+            let prefix = match line.op {
+                LineOp::Equal => ' ',
+                LineOp::Delete => '-',
+                LineOp::Insert => '+',
+            };
+            output.push(prefix);
+            output.push_str(&line.text);
+            output.push('\n');
+        }
+    }
+    (added, removed, output)
+}
+
+fn modified_file_diff(path: &str, old_bytes: &[u8], new_bytes: &[u8]) -> PreviewModifiedDiff {
+    const TEXT_LIMIT: usize = 256 * 1024;
+    if old_bytes.len() <= TEXT_LIMIT
+        && new_bytes.len() <= TEXT_LIMIT
+        && std::str::from_utf8(old_bytes).is_ok()
+        && std::str::from_utf8(new_bytes).is_ok()
+    {
+        let old_text = std::str::from_utf8(old_bytes).unwrap();
+        let new_text = std::str::from_utf8(new_bytes).unwrap();
+        let (added, removed, line_diff) = unified_line_diff(old_text, new_text);
+        PreviewModifiedDiff {
+            path: path.to_string(),
+            summary: format!("+{added} -{removed} 行"),
+            line_diff: Some(line_diff),
+        }
+    } else {
+        PreviewModifiedDiff {
+            path: path.to_string(),
+            summary: format!(
+                "二进制或过大文件，{} → {} 字节",
+                old_bytes.len(),
+                new_bytes.len()
+            ),
+            line_diff: None,
+        }
+    }
+}
+
+/// 比较两个修订的文件集合，路径均按字典序。
+fn conflict_diff(
+    backup_hub: &Path,
+    base_dir: &str,
+    other_dir: &str,
+    base_revision: &str,
+    other_revision: &str,
+) -> AppResult<PreviewConflictDiff> {
+    let base = revision_content_map(&backup_hub.join(base_dir))?;
+    let other = revision_content_map(&backup_hub.join(other_dir))?;
+    let added: Vec<String> = other
+        .keys()
+        .filter(|path| !base.contains_key(*path))
+        .cloned()
+        .collect();
+    let removed: Vec<String> = base
+        .keys()
+        .filter(|path| !other.contains_key(*path))
+        .cloned()
+        .collect();
+    let mut modified = Vec::new();
+    for (path, base_bytes) in &base {
+        let Some(other_bytes) = other.get(path) else {
+            continue;
+        };
+        if base_bytes != other_bytes {
+            modified.push(modified_file_diff(path, base_bytes, other_bytes));
+        }
+    }
+    Ok(PreviewConflictDiff {
+        base: base_revision.to_string(),
+        other: other_revision.to_string(),
+        other_legacy_dir: other_dir.to_string(),
+        added,
+        removed,
+        modified,
+    })
+}
+
+/// 构造同名待决定组：成员按各自最小 legacyDir 字典序，第一个是 primary。
+fn build_name_conflict(
+    group: &str,
+    indexes: &[usize],
+    skills: &[PreviewSkill],
+    backup_hub: &Path,
+    loc: &LegacyLocations,
+    state: Option<&serde_json::Value>,
+) -> AppResult<PreviewNameConflict> {
+    let mut by_revision: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for index in indexes {
+        by_revision
+            .entry(skills[*index].revision.clone())
+            .or_default()
+            .push(*index);
+    }
+    let mut revision_groups: Vec<(String, Vec<usize>)> = by_revision.into_iter().collect();
+    revision_groups.sort_by(|(_, a), (_, b)| {
+        let amin = a
+            .iter()
+            .map(|i| skills[*i].legacy_dir.as_str())
+            .min()
+            .unwrap_or("");
+        let bmin = b
+            .iter()
+            .map(|i| skills[*i].legacy_dir.as_str())
+            .min()
+            .unwrap_or("");
+        amin.cmp(bmin)
+    });
+
+    let mut members = Vec::new();
+    for (member_index, (revision, member_indexes)) in revision_groups.iter().enumerate() {
+        let mut legacy_dirs: Vec<String> = member_indexes
+            .iter()
+            .map(|index| skills[*index].legacy_dir.clone())
+            .collect();
+        legacy_dirs.sort();
+        let first_index = member_indexes[0];
+        let first = &skills[first_index];
+        let sources = legacy_dirs
+            .iter()
+            .map(|legacy_dir| {
+                let record = state
+                    .and_then(|state| state.get("skillSources"))
+                    .and_then(|value| value.as_object())
+                    .and_then(|map| map.get(legacy_dir));
+                let original_dir = loc.hub_dir.join(legacy_dir);
+                PreviewConflictSource {
+                    legacy_dir: legacy_dir.clone(),
+                    legacy_path: original_dir.to_string_lossy().to_string(),
+                    source: record.and_then(parse_source_record),
+                    source_updated_at: record
+                        .and_then(|value| value.get("updatedAt"))
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string),
+                    modified_at: latest_modified_at(&original_dir),
+                }
+            })
+            .collect();
+        members.push(PreviewConflictMember {
+            revision: revision.clone(),
+            primary: member_index == 0,
+            version: first.version.clone(),
+            version_inferred: first.version_inferred,
+            legacy_dirs,
+            sources,
+        });
+    }
+
+    let primary_dir = members[0].legacy_dirs[0].clone();
+    let mut diffs = Vec::new();
+    for member in members.iter().skip(1) {
+        diffs.push(conflict_diff(
+            backup_hub,
+            &primary_dir,
+            &member.legacy_dirs[0],
+            &members[0].revision,
+            &member.revision,
+        )?);
+    }
+
+    let title = revision_groups
+        .first()
+        .and_then(|(_, indexes)| indexes.first())
+        .and_then(|index| skills[*index].skill.clone())
+        .unwrap_or_else(|| group.to_string());
+    Ok(PreviewNameConflict {
+        group: group.to_string(),
+        title,
+        options: vec!["history".into(), "variant".into(), "separate".into()],
+        members,
+        diffs,
+    })
+}
+
 /// 从 skillSources 项提取来源：必须是含字符串 sourceUrl 的对象，否则为 None（由调用方记入 unrecognized）。
 fn parse_source_record(value: &serde_json::Value) -> Option<PreviewSource> {
     let object = value.as_object()?;
@@ -590,6 +1020,15 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
         Some(path) => (path, true),
         None => (create_backup(loc, &scan)?, false),
     };
+    preview_from_backup(loc, &backup, reused)
+}
+
+/// 从一份完整备份重建预览；prepare_preview 与确认迁移共用。
+pub(crate) fn preview_from_backup(
+    loc: &LegacyLocations,
+    backup: &Path,
+    reused: bool,
+) -> AppResult<MigrationPreview> {
     let state_value = fs::read_to_string(backup.join("data").join("state.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
@@ -645,8 +1084,9 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
             skills.push(PreviewSkill {
                 legacy_dir: legacy_dir.clone(),
                 legacy_path: loc.hub_dir.join(&legacy_dir).to_string_lossy().to_string(),
-                skill: title,
-                variant: "general".to_string(),
+                skill: Some(title),
+                variant: Some("general".to_string()),
+                pending_group: None,
                 version,
                 version_inferred,
                 revision: revision_fingerprint(&dir)?,
@@ -672,6 +1112,41 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
             .collect();
         merged.sort();
         skills[index].merged_with = merged;
+    }
+
+    // 同一规范化标题下出现多个不同修订时，不自动归并：整组保留为同名待决定。
+    let mut title_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, skill) in skills.iter().enumerate() {
+        if let Some(title) = &skill.skill {
+            title_groups
+                .entry(crate::util::normalize_title(title))
+                .or_default()
+                .push(index);
+        }
+    }
+    let mut name_conflicts = Vec::new();
+    for (group, indexes) in title_groups {
+        let distinct: std::collections::BTreeSet<&str> = indexes
+            .iter()
+            .map(|index| skills[*index].revision.as_str())
+            .collect();
+        if distinct.len() < 2 {
+            continue;
+        }
+        let conflict = build_name_conflict(
+            &group,
+            &indexes,
+            &skills,
+            &backup_hub,
+            loc,
+            state_value.as_ref(),
+        )?;
+        for index in indexes {
+            skills[index].skill = None;
+            skills[index].variant = None;
+            skills[index].pending_group = Some(group.clone());
+        }
+        name_conflicts.push(conflict);
     }
 
     let mut categories = Vec::new();
@@ -755,6 +1230,7 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
             reused,
         },
         skills,
+        name_conflicts,
         categories,
         harness_tags,
         unrecognized,

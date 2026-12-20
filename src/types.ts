@@ -372,13 +372,54 @@ export interface PreviewSource {
 export interface PreviewSkill {
   legacyDir: string;
   legacyPath: string;
-  skill: string;
-  variant: string;
+  skill: string | null;
+  variant: string | null;
+  pendingGroup: string | null;
   version: string;
   versionInferred: boolean;
   revision: string;
   mergedWith: string[];
   source?: PreviewSource | null;
+}
+
+export interface PreviewConflictSource {
+  legacyDir: string;
+  legacyPath: string;
+  source?: PreviewSource | null;
+  sourceUpdatedAt?: string | null;
+  modifiedAt?: string | null;
+}
+
+export interface PreviewConflictMember {
+  revision: string;
+  primary: boolean;
+  version: string;
+  versionInferred: boolean;
+  legacyDirs: string[];
+  sources: PreviewConflictSource[];
+}
+
+export interface PreviewModifiedDiff {
+  path: string;
+  summary: string;
+  lineDiff?: string | null;
+}
+
+export interface PreviewConflictDiff {
+  base: string;
+  other: string;
+  otherLegacyDir: string;
+  added: string[];
+  removed: string[];
+  modified: PreviewModifiedDiff[];
+}
+
+export interface PreviewNameConflict {
+  group: string;
+  title: string;
+  options: ("history" | "variant" | "separate")[];
+  members: PreviewConflictMember[];
+  diffs: PreviewConflictDiff[];
 }
 
 export interface PreviewCategory {
@@ -404,6 +445,7 @@ export interface PreviewUnrecognized {
 export interface MigrationPreview {
   backup: MigrationBackupInfo;
   skills: PreviewSkill[];
+  nameConflicts: PreviewNameConflict[];
   categories: PreviewCategory[];
   harnessTags: PreviewHarnessTags[];
   unrecognized: PreviewUnrecognized[];

@@ -98,30 +98,44 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
         "list-agents" | "agents" => {
             let agents = service.list_agents()?;
             println!("已配置的 Agent 列表 (共 {} 个):", agents.len());
-            println!("{:<15} {:<25} {:<10} {:<30}", "ID", "名称", "中枢状态", "Skills 路径");
+            println!(
+                "{:<15} {:<25} {:<10} {:<30}",
+                "ID", "名称", "中枢状态", "Skills 路径"
+            );
             println!("{}", "-".repeat(80));
             for a in agents {
                 let is_hub = a.agent_type == crate::models::AgentType::Universal
                     || crate::util::is_universal_skills_path(&a.skills_path);
                 let hub_str = if is_hub { "Universal 中枢" } else { "常规" };
-                println!("{:<15} {:<25} {:<10} {:<30}", a.id, a.name, hub_str, a.skills_path);
+                println!(
+                    "{:<15} {:<25} {:<10} {:<30}",
+                    a.id, a.name, hub_str, a.skills_path
+                );
             }
         }
         "list-skills" | "skills" => {
             let skills = service.scan_agent_skills()?;
             println!("已安装的 Skills 列表 (共 {} 个):", skills.len());
-            println!("{:<25} {:<10} {:<20} {:<25}", "标题", "版本", "中枢托管", "已安装 Agent");
+            println!(
+                "{:<25} {:<10} {:<20} {:<25}",
+                "标题", "版本", "中枢托管", "已安装 Agent"
+            );
             println!("{}", "-".repeat(80));
             for s in skills {
                 let ver = s.best_copy.version.unwrap_or_else(|| "1.0.0".to_string());
                 let hub_str = if s.is_universal { "是" } else { "否" };
                 let agents_str = s.installed_agent_ids.join(", ");
-                println!("{:<25} {:<10} {:<20} {:<25}", s.title, ver, hub_str, agents_str);
+                println!(
+                    "{:<25} {:<10} {:<20} {:<25}",
+                    s.title, ver, hub_str, agents_str
+                );
             }
         }
         "inspect" => {
             if rest.is_empty() {
-                return Err(AppError::Message("用法: skills-manager inspect <github-url 或本地路径>".into()));
+                return Err(AppError::Message(
+                    "用法: skills-manager inspect <github-url 或本地路径>".into(),
+                ));
             }
             let url = &rest[0];
             println!("正在探测来源: {}", url);
@@ -131,7 +145,11 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             if !insp.skills.is_empty() {
                 println!("\n包含 Skills ({} 个):", insp.skills.len());
                 for s in &insp.skills {
-                    println!("  - {} (版本: {})", s.title, s.version.as_deref().unwrap_or("1.0.0"));
+                    println!(
+                        "  - {} (版本: {})",
+                        s.title,
+                        s.version.as_deref().unwrap_or("1.0.0")
+                    );
                     if !s.description.is_empty() {
                         println!("    简介: {}", s.description);
                     }
@@ -146,7 +164,9 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
         }
         "install" => {
             if rest.is_empty() {
-                return Err(AppError::Message("用法: skills-manager install <source> [--target <agent_id...>]".into()));
+                return Err(AppError::Message(
+                    "用法: skills-manager install <source> [--target <agent_id...>]".into(),
+                ));
             }
             let source = &rest[0];
             let mut target_agents = Vec::new();
@@ -166,7 +186,9 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                     }
                     "--to-hub" => {}
                     "--no-hub" => {
-                        return Err(AppError::Message("已取消仅本机安装；Skill 必须保存到中枢。".into()));
+                        return Err(AppError::Message(
+                            "已取消仅本机安装；Skill 必须保存到中枢。".into(),
+                        ));
                     }
                     "--conflict" => {
                         idx += 1;
@@ -191,7 +213,11 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 let inspection = service.inspect_remote_source(source)?;
                 println!("已识别到来自 '{}' 的技能:", source);
                 for s in &inspection.skills {
-                    println!("  - {} (v{})", s.title, s.version.as_deref().unwrap_or("1.0.0"));
+                    println!(
+                        "  - {} (v{})",
+                        s.title,
+                        s.version.as_deref().unwrap_or("1.0.0")
+                    );
                 }
 
                 if non_interactive {
@@ -199,7 +225,11 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 } else {
                     println!("\n请选择要安装到的 Agent 目录：");
                     for (i, a) in inspection.available_agents.iter().enumerate() {
-                        let hint = if a.is_hub { " [推荐: Universal 中枢]" } else { "" };
+                        let hint = if a.is_hub {
+                            " [推荐: Universal 中枢]"
+                        } else {
+                            ""
+                        };
                         println!("  [{}] {} ({}){}", i + 1, a.name, a.id, hint);
                     }
                     print!("输入序号 (多个以逗号分隔，直接回车仅保存到中枢): ");
@@ -214,7 +244,8 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                         for part in input_trimmed.split(',') {
                             if let Ok(num) = part.trim().parse::<usize>() {
                                 if num >= 1 && num <= inspection.available_agents.len() {
-                                    target_agents.push(inspection.available_agents[num - 1].id.clone());
+                                    target_agents
+                                        .push(inspection.available_agents[num - 1].id.clone());
                                 }
                             } else {
                                 // 允许直接输入 agent id
@@ -241,14 +272,18 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                     .as_deref()
                     .map(|value| format!(" / {value}"))
                     .unwrap_or_default();
-                println!("  [{}{}] {} -> {}", r.action, method, r.skill_id, r.target_path);
+                println!(
+                    "  [{}{}] {} -> {}",
+                    r.action, method, r.skill_id, r.target_path
+                );
                 println!("    {}", r.message);
             }
         }
         "uninstall" => {
             if rest.is_empty() {
                 return Err(AppError::Message(
-                    "用法: skills-manager uninstall <skill_id> [--target <agent_id...>] [--all]".into(),
+                    "用法: skills-manager uninstall <skill_id> [--target <agent_id...>] [--all]"
+                        .into(),
                 ));
             }
             let skill_id = &rest[0];
@@ -316,7 +351,10 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             let status = service.sync_now()?;
             println!("✓ 同步执行完成: 设备 ID: {}", status.device_id);
             if status.pending_conflicts > 0 {
-                println!("! 存在 {} 个待处理的同步冲突，请在桌面端查看并解决。", status.pending_conflicts);
+                println!(
+                    "! 存在 {} 个待处理的同步冲突，请在桌面端查看并解决。",
+                    status.pending_conflicts
+                );
             }
         }
         _ => {
@@ -333,11 +371,15 @@ fn print_help() {
     println!("Skills Manager CLI & MCP - 集中管理与同步 Agent Skills 和 MCP 服务\n");
     println!("用法:");
     println!("  skills-manager                  启动桌面 GUI 界面");
-    println!("  skills-manager mcp              以 MCP Server 模式运行 (stdio 协议，供 Agent 调用)");
+    println!(
+        "  skills-manager mcp              以 MCP Server 模式运行 (stdio 协议，供 Agent 调用)"
+    );
     println!("  skills-manager list-agents      列出所有受管理的 Agent 与中枢目录");
     println!("  skills-manager list-skills      列出所有已安装技能及状态");
     println!("  skills-manager inspect <source> 探测 GitHub 仓库或本地目录中的 Skills/MCP");
-    println!("  skills-manager install <source> 安装技能（默认交互式提问目标目录，支持 GitHub URL）");
+    println!(
+        "  skills-manager install <source> 安装技能（默认交互式提问目标目录，支持 GitHub URL）"
+    );
     println!("    --target <id...>              指定目标 Agent ID（先用 list-agents 查询）");
     println!("    --to-hub                      兼容旧用法；Skill 始终先保存到中枢");
     println!("    --conflict <overwrite|skip|rename> 冲突策略");
@@ -359,7 +401,10 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
         return Ok(());
     }
     if preview.backup.reused {
-        println!("沿用已有完整备份：{}（旧版数据未变化）", preview.backup.path);
+        println!(
+            "沿用已有完整备份：{}（旧版数据未变化）",
+            preview.backup.path
+        );
     } else {
         println!("已备份旧版数据：{}", preview.backup.path);
     }
@@ -372,23 +417,37 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
         let merged = if s.merged_with.is_empty() {
             String::new()
         } else {
-            format!("（与 {} 内容相同，合并为同一修订）", s.merged_with.join("、"))
+            format!(
+                "（与 {} 内容相同，合并为同一修订）",
+                s.merged_with.join("、")
+            )
         };
-        println!(
-            "  {} → Skill {} / 变体 通用 / 版本 {} / 修订 {}{}",
-            s.legacy_dir,
-            s.skill,
-            s.version,
-            s.revision.chars().take(19).collect::<String>(),
-            merged
-        );
+        let revision = s.revision.chars().take(19).collect::<String>();
+        if let Some(group) = &s.pending_group {
+            println!(
+                "  {} → 同名待决定（组 {}）/ 版本 {} / 修订 {}{}",
+                s.legacy_dir, group, s.version, revision, merged
+            );
+        } else {
+            println!(
+                "  {} → Skill {} / 变体 通用 / 版本 {} / 修订 {}{}",
+                s.legacy_dir,
+                s.skill.as_deref().unwrap_or(""),
+                s.version,
+                revision,
+                merged
+            );
+        }
     }
     println!("分类映射（锁定）：");
     if preview.categories.is_empty() {
         println!("  （无）");
     }
     for c in &preview.categories {
-        println!("  {}：{} → 分类 {}（锁定）", c.legacy_skill, c.legacy_tag, c.category);
+        println!(
+            "  {}：{} → 分类 {}（锁定）",
+            c.legacy_skill, c.legacy_tag, c.category
+        );
     }
     println!("本机 Harness 标签（保留在本机，不关联分类）：");
     if preview.harness_tags.is_empty() {
@@ -396,6 +455,52 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
     }
     for h in &preview.harness_tags {
         println!("  {}：{}", h.harness, h.tags.join(", "));
+    }
+    println!("同名待决定（确认迁移时需逐组选择 history / variant / separate）：");
+    if preview.name_conflicts.is_empty() {
+        println!("  （无）");
+    }
+    for conflict in &preview.name_conflicts {
+        println!("  组 {}：", conflict.group);
+        for (index, member) in conflict.members.iter().enumerate() {
+            println!(
+                "    [{}] {} 版本 {} 修订 {}{}",
+                index + 1,
+                member.legacy_dirs.join("、"),
+                member.version,
+                member.revision.chars().take(19).collect::<String>(),
+                if member.primary { "（主）" } else { "" }
+            );
+            for source in &member.sources {
+                println!(
+                    "      来源：{}；来源记录 {}；修改时间 {}",
+                    source.legacy_path,
+                    source
+                        .source
+                        .as_ref()
+                        .map(|source| source.source_url.as_str())
+                        .unwrap_or("无"),
+                    source.modified_at.as_deref().unwrap_or("未知")
+                );
+            }
+        }
+        for diff in &conflict.diffs {
+            println!(
+                "    与主修订的差异 {}：新增 {} 个、删除 {} 个、修改 {} 个文件",
+                diff.other_legacy_dir,
+                diff.added.len(),
+                diff.removed.len(),
+                diff.modified.len()
+            );
+            for modified in &diff.modified {
+                println!("      {}：{}", modified.path, modified.summary);
+                if let Some(line_diff) = &modified.line_diff {
+                    for line in line_diff.lines() {
+                        println!("        {line}");
+                    }
+                }
+            }
+        }
     }
     println!("无法识别的项（原样保留在备份中）：");
     if preview.unrecognized.is_empty() {
