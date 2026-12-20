@@ -694,11 +694,13 @@ export interface ImportedSkill {
   versionInferred: boolean;
   revision: string;
   newSkill: boolean;
+  decision: string | null;
 }
 
 export interface ImportOutcome {
   source: ImportSource;
   imported: ImportedSkill[];
+  pending: PendingImport[];
 }
 
 export interface CategoryCount {
@@ -742,4 +744,60 @@ export interface CategoryRenameOutcome {
   from: string;
   to: string;
   skills: string[];
+}
+
+export interface CompareOutcome {
+  source: ImportSource;
+  items: CompareItem[];
+}
+
+export interface CompareItem {
+  path: string;
+  name: string;
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  location: string;
+  origin: LibraryOrigin;
+  existingSkill: string;
+  identical: IdenticalRevision | null;
+  options: string[];
+  suggested: {
+    variant: string;
+    separate: string;
+  };
+  comparisons: VariantComparison[];
+}
+
+export interface VariantComparison {
+  variant: string;
+  targets: string[];
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  importedAt: string;
+  origins: LibraryOrigin[];
+  integrity: "ok" | "mismatch" | "missing";
+  added: string[];
+  removed: string[];
+  modified: PreviewModifiedDiff[];
+}
+
+export interface IdenticalRevision {
+  variant: string;
+  version: string;
+  revision: string;
+}
+
+export interface ImportDecision {
+  path: string;
+  choice: "history" | "variant" | "separate";
+  name?: string | null;
+}
+
+export interface PendingImport {
+  path: string;
+  name: string;
+  existingSkill: string;
+  options: string[];
 }

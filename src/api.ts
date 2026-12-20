@@ -44,6 +44,8 @@ import type {
   CategoryListing,
   CategoryRenameOutcome,
   SkillCategoriesOutcome,
+  CompareOutcome,
+  ImportDecision,
   ImportOutcome,
   ImportScan,
   LibraryHistory,
@@ -134,9 +136,14 @@ export const api = {
       throw new Error("Library import scan is available in the desktop app");
     });
   },
-  importLibrarySkills(source: string, paths: string[]) {
-    return command<ImportOutcome>("import_library_skills", { source, paths }, () => {
+  importLibrarySkills(source: string, paths: string[], decisions?: ImportDecision[]) {
+    return command<ImportOutcome>("import_library_skills", { source, paths, decisions: decisions ?? null }, () => {
       throw new Error("Library import is available in the desktop app");
+    });
+  },
+  compareLibraryImport(source: string, paths?: string[]) {
+    return command<CompareOutcome>("compare_library_import", { source, paths: paths ?? null }, () => {
+      throw new Error("Library import comparison is available in the desktop app");
     });
   },
   listLibraryCategories() {

@@ -3,6 +3,7 @@ import { api } from "../../api";
 import { handleCardActivation } from "../../lib/utils";
 import type {
   CategoryListing,
+  CompareItem,
   ImportScan,
   LibraryHistory,
   LibraryListing,
@@ -19,6 +20,13 @@ type FilePreviewState =
   | { status: "loading" }
   | { status: "loaded"; content: RevisionFileText }
   | { status: "error"; error: string };
+
+type SameNameChoiceState = {
+  choice: "history" | "variant" | "separate" | null;
+  historyVariant: string;
+  variantName: string;
+  separateName: string;
+};
 
 function readDetailCollapsed(): boolean {
   if (typeof window === "undefined") return false;
@@ -99,6 +107,10 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [importDiffs, setImportDiffs] = useState<Record<string, CompareItem>>({});
+  const [importDiffLoading, setImportDiffLoading] = useState<string | null>(null);
+  const [sameNameChoices, setSameNameChoices] = useState<Record<string, SameNameChoiceState>>({});
+  const [pendingImportPaths, setPendingImportPaths] = useState<string[]>([]);
   const [categoryListing, setCategoryListing] = useState<CategoryListing | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>({ kind: "all" });
   const [categoryEditing, setCategoryEditing] = useState(false);
@@ -252,6 +264,10 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
   function resetImportScan() {
     setImportScan(null);
     setSelectedImportPaths([]);
+    setImportDiffs({});
+    setImportDiffLoading(null);
+    setSameNameChoices({});
+    setPendingImportPaths([]);
   }
 
   function changeImportSource(source: string) {
@@ -284,6 +300,9 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
       .then((scan) => {
         setImportScan(scan);
         setSelectedImportPaths([]);
+        setImportDiffs({});
+        setSameNameChoices({});
+        setPendingImportPaths([]);
       })
       .catch((error) => {
         resetImportScan();
@@ -300,16 +319,72 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
     ));
   }
 
+  function updateSameNameChoice(path: string, update: Partial<SameNameChoiceState>) {
+    setSameNameChoices((current) => {
+      const existing = current[path] ?? {
+        choice: null,
+        historyVariant: "general",
+        variantName: "",
+        separateName: "",
+      };
+      return { ...current, [path]: { ...existing, ...update } };
+    });
+  }
+
+  function loadImportDiff(path: string) {
+    const source = importSource.trim();
+    if (!source) return;
+    setImportDiffLoading(path);
+    setImportError(null);
+    api.compareLibraryImport(source, [path])
+      .then((outcome) => {
+        const item = outcome.items.find((entry) => entry.path === path);
+        if (!item) {
+          setImportError(`比较结果中没有 ${path}`);
+          return;
+        }
+        setImportDiffs((current) => ({ ...current, [path]: item }));
+        const variants = item.comparisons.map((comparison) => comparison.variant);
+        updateSameNameChoice(path, {
+          historyVariant: variants.includes("general") ? "general" : variants[0] ?? "general",
+        });
+      })
+      .catch((error) => {
+        setImportError(String(error));
+      })
+      .finally(() => {
+        setImportDiffLoading(null);
+      });
+  }
+
   function importSelectedSkills() {
     const source = importSource.trim();
     if (!source || !selectedImportPaths.length) return;
+    const decisions = selectedImportPaths.flatMap((path) => {
+      const state = sameNameChoices[path];
+      if (!state?.choice) return [];
+      const name = state.choice === "history"
+        ? state.historyVariant || null
+        : state.choice === "variant"
+          ? state.variantName.trim() || null
+          : state.separateName.trim() || null;
+      return [{ path, choice: state.choice, name }];
+    });
     setImporting(true);
     setImportError(null);
     setImportNotice(null);
-    api.importLibrarySkills(source, selectedImportPaths)
+    api.importLibrarySkills(source, selectedImportPaths, decisions)
       .then(async (outcome) => {
-        setImportNotice(`已导入 ${outcome.imported.length} 个技能`);
-        setSelectedImportPaths([]);
+        const pendingPaths = outcome.pending.map((item) => item.path);
+        let notice = `已导入 ${outcome.imported.length} 个技能`;
+        if (outcome.pending.length > 0) {
+          notice += `；${outcome.pending.length} 个同名项等待确认：${pendingPaths.join("、")}（未入库）`;
+        }
+        setImportNotice(notice);
+        setSelectedImportPaths(pendingPaths);
+        setPendingImportPaths(pendingPaths);
+        setImportDiffs({});
+        setSameNameChoices({});
         await onImported();
         try {
           setImportScan(await api.scanLibraryImport(source));
@@ -406,24 +481,123 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
               <div className="library-import-items">
                 {importScan.skills.map((skill) => {
                   const checked = selectedImportPaths.includes(skill.path);
-                  const disabled = Boolean(skill.existingSkill);
+                  const pending = pendingImportPaths.includes(skill.path);
+                  const diff = importDiffs[skill.path];
+                  const choice = sameNameChoices[skill.path];
+                  const variants = diff ? [...new Set(diff.comparisons.map((comparison) => comparison.variant))] : [];
                   return (
-                    <label className={`library-import-item${disabled ? " disabled" : ""}`} key={skill.path}>
-                      <input
-                        checked={checked}
-                        disabled={disabled}
-                        onChange={(event) => toggleImportPath(skill.path, event.target.checked)}
-                        type="checkbox"
-                      />
-                      <span className="library-import-name">{skill.name}</span>
-                      <span className="library-muted">{skill.description ?? "无简介"}</span>
-                      <span className="library-import-location">{skill.location}</span>
+                    <div className={`library-import-item${pending ? " pending" : ""}`} key={skill.path}>
+                      <label className="library-import-summary">
+                        <input
+                          checked={checked}
+                          onChange={(event) => toggleImportPath(skill.path, event.target.checked)}
+                          type="checkbox"
+                        />
+                        <span className="library-import-name">{skill.name}</span>
+                        <span className="library-muted">{skill.description ?? "无简介"}</span>
+                        <span className="library-import-location">{skill.location}</span>
+                      </label>
                       {skill.existingSkill && (
                         <span className="library-import-existing">
-                          资源库已有同名 Skill「{skill.existingSkill}」，暂不能导入（不会自动合并）
+                          资源库已有同名 Skill「{skill.existingSkill}」：需确认处理方式（不会自动合并）
                         </span>
                       )}
-                    </label>
+                      {skill.existingSkill && (
+                        <button
+                          className="btn btn-secondary library-import-compare"
+                          disabled={importDiffLoading === skill.path}
+                          onClick={() => loadImportDiff(skill.path)}
+                          type="button"
+                        >
+                          {importDiffLoading === skill.path ? "比较中…" : "查看差异"}
+                        </button>
+                      )}
+                      {diff && (
+                        <div className="library-import-diff">
+                          <div className="library-import-location">候选来源 {diff.location}</div>
+                          {diff.identical ? (
+                            <div className="library-import-notice">
+                              内容与变体 {diff.identical.variant} 的版本 {diff.identical.version} 相同，导入不会新增修订（只追加来源）
+                            </div>
+                          ) : (
+                            <>
+                              <div className="library-import-choices">
+                                <label>
+                                  <input
+                                    checked={choice?.choice === "history"}
+                                    name={`decision-${skill.path}`}
+                                    onChange={() => updateSameNameChoice(skill.path, { choice: "history" })}
+                                    type="radio"
+                                  />
+                                  作为已有变体的历史版本
+                                  <select
+                                    onChange={(event) => updateSameNameChoice(skill.path, { historyVariant: event.target.value })}
+                                    value={choice?.historyVariant ?? (variants.includes("general") ? "general" : variants[0] ?? "general")}
+                                  >
+                                    {variants.map((variant) => (
+                                      <option key={variant} value={variant}>{variant}</option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label>
+                                  <input
+                                    checked={choice?.choice === "variant"}
+                                    name={`decision-${skill.path}`}
+                                    onChange={() => updateSameNameChoice(skill.path, { choice: "variant" })}
+                                    type="radio"
+                                  />
+                                  作为新变体
+                                  <input
+                                    onChange={(event) => updateSameNameChoice(skill.path, { variantName: event.target.value })}
+                                    placeholder={diff.suggested.variant}
+                                    type="text"
+                                    value={choice?.variantName ?? ""}
+                                  />
+                                </label>
+                                <label>
+                                  <input
+                                    checked={choice?.choice === "separate"}
+                                    name={`decision-${skill.path}`}
+                                    onChange={() => updateSameNameChoice(skill.path, { choice: "separate" })}
+                                    type="radio"
+                                  />
+                                  作为独立 Skill
+                                  <input
+                                    onChange={(event) => updateSameNameChoice(skill.path, { separateName: event.target.value })}
+                                    placeholder={diff.suggested.separate}
+                                    type="text"
+                                    value={choice?.separateName ?? ""}
+                                  />
+                                </label>
+                              </div>
+                              {diff.comparisons.map((comparison) => (
+                                <div className="library-import-comparison" key={comparison.variant}>
+                                  <div>
+                                    变体 {comparison.variant}
+                                    {comparison.targets.length > 0 && `（目标：${comparison.targets.join("、")}）`}
+                                    {" "}最新修订 {comparison.version} · {comparison.revision.replace(/^sha256:/, "").slice(0, 12)} ·{" "}
+                                    {new Date(comparison.importedAt).toLocaleString()}
+                                  </div>
+                                  <div className="library-muted">
+                                    已有来源 {comparison.origins.map(originLabel).join("、") || "来源未知"}
+                                  </div>
+                                  <div className="library-import-diff-list">
+                                    <div>新增 {comparison.added.map((path) => <code key={path}>{path}</code>)}</div>
+                                    <div>删除 {comparison.removed.map((path) => <code key={path}>{path}</code>)}</div>
+                                    {comparison.modified.map((modified) => (
+                                      <div key={modified.path}>
+                                        修改 <code>{modified.path}</code>（{modified.summary}）
+                                        {modified.lineDiff && <pre className="library-import-diff-lines">{modified.lineDiff}</pre>}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
