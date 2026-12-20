@@ -124,7 +124,7 @@ CLI 示例：
 .\SkillsManager.exe remove-agent "<Agent ID>" --yes
 ```
 
-桌面端 Agents 页提供相同能力：自定义表单保留「不写入 MCP」选项；选择格式后必须填写 MCP 配置文件路径；自定义 Harness 详情页包含「人工验收」区。
+桌面端 Agents 页提供相同能力：自定义表单保留「不使用 MCP」选项；选择格式后必须填写 MCP 配置文件路径；自定义 Harness 详情页包含「人工验收」区。
 
 ### Skills 同步（设置页）
 
