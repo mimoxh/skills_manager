@@ -1776,3 +1776,83 @@ fn mcp_reports_install_status_and_match_results_read_only() {
         "MCP 只读查询与 CLI dry-run 不得写入除可重建索引缓存外的任何内容"
     );
 }
+
+#[test]
+fn install_commands_and_mcp_tools_refused_before_migration() {
+    let fix = cursor_trae_fixture();
+    let before = full_snapshot(&fix.iso, &[]);
+    for args in [
+        vec!["library-install", "pdf-tools", "--target", "cursor", "--yes"],
+        vec!["library-installs"],
+    ] {
+        let output = run(&args, &fix.iso);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{} 应以退出码 1 拒绝：\n{}{}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "{} stdout 应为空：{}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for needle in [
+            "请先完成迁移",
+            "migration-preview",
+            "migration-confirm",
+            "桌面",
+        ] {
+            assert!(
+                stderr.contains(needle),
+                "{} stderr 应包含 {needle}：\n{stderr}",
+                args.join(" ")
+            );
+        }
+    }
+
+    let mut mcp = McpSession::start(&fix.iso);
+    for tool in ["list_library_installs", "match_library_variants"] {
+        let arguments = if tool == "match_library_variants" {
+            json!({"name":"pdf-tools","targets":["cursor"]})
+        } else {
+            json!({})
+        };
+        let response = mcp.call_tool(tool, arguments);
+        assert_eq!(
+            response["result"]["isError"],
+            json!(true),
+            "迁移前 {tool} 应返回错误结果：{response}"
+        );
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("MCP 错误文本");
+        assert!(
+            text.contains("请先完成迁移"),
+            "迁移前 {tool} 错误文本应含迁移提示：{text}"
+        );
+    }
+    drop(mcp);
+
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before,
+        "迁移前安装命令与 MCP 工具不得写入任何内容"
+    );
+    assert!(
+        !fix.iso.join("data/library").exists(),
+        "迁移前不得创建 data/library"
+    );
+    assert!(
+        !fix.iso.join("data/library-installs.json").exists(),
+        "迁移前不得创建安装记录"
+    );
+    assert!(
+        !fix.iso.join("home/.cursor/skills/pdf-tools").exists(),
+        "迁移前不得写入 Harness 技能目录"
+    );
+}
