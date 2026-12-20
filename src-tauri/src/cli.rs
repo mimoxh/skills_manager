@@ -1167,7 +1167,11 @@ pub fn library_history(args: &[String]) -> AppResult<()> {
             let verification = match entry.verification.status {
                 crate::library_recommend::VerificationStatus::Unverified => "未验证",
             };
-            let recommended = if entry.recommended { "（推荐）" } else { "" };
+            let recommended = if entry.recommended {
+                "（推荐）"
+            } else {
+                ""
+            };
             println!(
                 "    {}  版本 {}  修订 {}  来源 {}  {}{}",
                 entry.imported_at,
