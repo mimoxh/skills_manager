@@ -447,3 +447,106 @@ fn same_name_without_skill_is_refused_and_new_name_creates_skill() {
     assert!(stderr.contains("资源库中没有名为"), "stderr：{stderr}");
     assert_eq!(full_snapshot(&library, &[]), before, "拒绝后资源库不应变化");
 }
+
+#[test]
+fn revisions_are_immutable_changes_create_new_revision_or_are_refused() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let pdf_b = fix.iso.join("inbox/pdf-b");
+    write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    let pdf_b_arg = pdf_b.to_string_lossy().to_string();
+    let output = run(
+        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    let added = json_stdout(&output, "library-add pdf-b");
+    assert_eq!(added["status"], "added");
+    let b_revision = pdf_b_revision();
+    let b_dir = fix
+        .iso
+        .join("data/library/revisions")
+        .join(b_revision.strip_prefix("sha256:").unwrap());
+    let b_snapshot = full_snapshot(&b_dir, &[]);
+
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "初次 library-list");
+    let revisions = pdf_tools(&list)["variants"][0]["versions"][0]["revisions"]
+        .as_array()
+        .expect("修订列表");
+    let b_imported_at = revisions
+        .iter()
+        .find(|revision| revision["revision"] == b_revision)
+        .expect("B 修订")["importedAt"]
+        .as_str()
+        .expect("B importedAt")
+        .to_string();
+
+    let pdf_c_skill_md =
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文 C。\n";
+    fs::write(pdf_b.join("SKILL.md"), pdf_c_skill_md).unwrap();
+    let c_revision = spec_fingerprint(&[
+        ("SKILL.md", pdf_c_skill_md.as_bytes()),
+        ("scripts/run.txt", PDF_RUN_TXT.as_bytes()),
+    ]);
+    let output = run(
+        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    let added_c = json_stdout(&output, "library-add 修改后的 pdf-b");
+    assert_eq!(added_c["status"], "added");
+    assert_eq!(added_c["revision"], json!(c_revision));
+    assert_eq!(
+        full_snapshot(&b_dir, &[]),
+        b_snapshot,
+        "新内容入库不得改动已入库 B 修订"
+    );
+
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "C 入库后 library-list");
+    let revisions = pdf_tools(&list)["variants"][0]["versions"][0]["revisions"]
+        .as_array()
+        .expect("修订列表");
+    let revision_set: BTreeSet<&str> = revisions
+        .iter()
+        .map(|revision| revision["revision"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        revision_set,
+        BTreeSet::from([
+            pdf_a_revision().as_str(),
+            b_revision.as_str(),
+            c_revision.as_str()
+        ]),
+        "1.2.0 下应恰好保留 A、B、C"
+    );
+    let b_after_c = revisions
+        .iter()
+        .find(|revision| revision["revision"] == b_revision)
+        .expect("B 修订");
+    assert_eq!(b_after_c["importedAt"], json!(b_imported_at));
+
+    fs::write(pdf_b.join("SKILL.md"), PDF_B_SKILL_MD).unwrap();
+    use std::io::Write;
+    let mut tampered = fs::OpenOptions::new()
+        .append(true)
+        .open(b_dir.join("content/SKILL.md"))
+        .unwrap();
+    writeln!(tampered, "篡改").unwrap();
+    drop(tampered);
+
+    let library = fix.iso.join("data/library");
+    let before = full_snapshot(&library, &[]);
+    let output = run(
+        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "篡改后重新入库原内容应失败");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("拒绝覆盖已入库修订"), "stderr：{stderr}");
+    assert_eq!(
+        full_snapshot(&library, &[]),
+        before,
+        "拒绝后不得修复、覆盖或改动资源库"
+    );
+}
