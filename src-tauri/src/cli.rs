@@ -372,6 +372,78 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 println!("    {}", r.message);
             }
         }
+        "verify-harness" | "verify" => {
+            let Some(agent_id) = rest.first() else {
+                return Err(AppError::Message(
+                    "用法: skills-manager verify-harness <id> [--skill <技能标题>] [--result passed|failed] [--note <文本>] [--json]".into(),
+                ));
+            };
+            let mut skill = None;
+            let mut result = None;
+            let mut note = None;
+            let mut json_output = false;
+            let mut idx = 1;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--skill" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--skill 需要提供技能标题".into()));
+                        }
+                        skill = Some(rest[idx].clone());
+                    }
+                    "--result" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--result 需要提供 passed 或 failed".into()));
+                        }
+                        result = Some(rest[idx].clone());
+                    }
+                    "--note" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--note 需要提供文本".into()));
+                        }
+                        note = Some(rest[idx].clone());
+                    }
+                    "--json" => json_output = true,
+                    other => return Err(AppError::Message(format!("未知参数: {other}"))),
+                }
+                idx += 1;
+            }
+            let verification = if let Some(result) = result {
+                service.record_harness_verification(
+                    agent_id,
+                    skill.as_deref(),
+                    &result,
+                    note,
+                )?
+            } else {
+                service.harness_verification(agent_id, skill.as_deref())?
+            };
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&verification)?);
+            } else {
+                println!("人工验收步骤（{}）:", verification.harness_name);
+                for (index, step) in verification.steps.iter().enumerate() {
+                    println!("{}. {}", index + 1, step);
+                }
+                if verification.records.is_empty() {
+                    println!("暂无验收记录。");
+                } else {
+                    println!("验收记录（最新在前）:");
+                    for record in &verification.records {
+                        println!(
+                            "- {} [{}] {}{}",
+                            record.recorded_at,
+                            record.result,
+                            record.skill.as_deref().unwrap_or("全部技能"),
+                            record.note.as_deref().map(|note| format!("：{note}")).unwrap_or_default()
+                        );
+                    }
+                }
+            }
+        }
         "uninstall" => {
             if rest.is_empty() {
                 return Err(AppError::Message(

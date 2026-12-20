@@ -7,6 +7,7 @@ pub mod cherry_db;
 pub mod cherry_studio;
 #[cfg(not(test))]
 mod commands;
+pub mod custom_harness;
 pub mod error;
 pub mod hash;
 pub mod harness;

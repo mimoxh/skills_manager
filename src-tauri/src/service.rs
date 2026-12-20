@@ -492,6 +492,59 @@ impl AppService {
         Ok(values)
     }
 
+    pub fn harness_installed_skills(&self, agent_id: &str) -> AppResult<Vec<String>> {
+        let mut titles = self
+            .scan_agent_skills()?
+            .into_iter()
+            .filter(|skill| skill.installed_agent_ids.iter().any(|id| id == agent_id))
+            .map(|skill| skill.title)
+            .collect::<Vec<_>>();
+        titles.sort();
+        titles.dedup();
+        Ok(titles)
+    }
+
+    fn agent_by_id(&self, agent_id: &str) -> AppResult<AgentProfile> {
+        self.list_agents()?
+            .into_iter()
+            .find(|agent| agent.id == agent_id)
+            .ok_or_else(|| AppError::Message(format!("找不到 Agent: {}", agent_id)))
+    }
+
+    pub fn harness_verification(
+        &self,
+        agent_id: &str,
+        skill: Option<&str>,
+    ) -> AppResult<crate::custom_harness::HarnessVerification> {
+        let agent = self.agent_by_id(agent_id)?;
+        let installed = self.harness_installed_skills(agent_id)?;
+        crate::custom_harness::harness_verification(
+            &agent,
+            &installed,
+            skill,
+            &self.store.data_dir(),
+        )
+    }
+
+    pub fn record_harness_verification(
+        &self,
+        agent_id: &str,
+        skill: Option<&str>,
+        result: &str,
+        note: Option<String>,
+    ) -> AppResult<crate::custom_harness::HarnessVerification> {
+        let agent = self.agent_by_id(agent_id)?;
+        let installed = self.harness_installed_skills(agent_id)?;
+        crate::custom_harness::record_harness_verification(
+            &agent,
+            &installed,
+            skill,
+            result,
+            note,
+            &self.store.data_dir(),
+        )
+    }
+
     pub fn add_agent(&self, mut profile: AgentProfile) -> AppResult<AgentProfile> {
         // 内置类型允许留空名称/目录，使用该类型的默认值，避免用户必须手动填写。
         if profile.name.trim().is_empty() {
