@@ -1176,3 +1176,90 @@ fn git_failure_or_no_skills_leaves_library_unchanged_with_reason() {
         }
     }
 }
+
+#[test]
+fn import_never_touches_harness_directories() {
+    let fix = three_skill_fixture();
+    for (relative, content) in [
+        (
+            "home/.codex/skills/codex-own/SKILL.md",
+            "---\nname: codex-own\n---\n\ncodex\n",
+        ),
+        (
+            "home/.claude/skills/claude-own/SKILL.md",
+            "---\nname: claude-own\n---\n\nclaude\n",
+        ),
+        ("home/.claude.json", "{\"mcpServers\":{}}"),
+        (
+            "home/.cursor/skills/cursor-own/SKILL.md",
+            "---\nname: cursor-own\n---\n\ncursor\n",
+        ),
+    ] {
+        let path = fix.iso.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    let folder_root = fix.iso.join("inbox/harness-folder");
+    fs::create_dir_all(folder_root.join("folder-one")).unwrap();
+    fs::write(
+        folder_root.join("folder-one/SKILL.md"),
+        "---\nname: folder-one\n---\n\nfolder\n",
+    )
+    .unwrap();
+    let zip_path = fix.iso.join("inbox/harness.zip");
+    write_zip_file(
+        &zip_path,
+        &[("zip-one/SKILL.md", b"---\nname: zip-one\n---\n\nzip\n")],
+    );
+    let git_home = fix.iso.join("githome");
+    let repo = fix.iso.join("inbox/harness-repo");
+    init_git_repo(&repo, &git_home);
+    write_repo_file(
+        &repo,
+        "git-one/SKILL.md",
+        "---\nname: git-one\n---\n\ngit\n",
+    );
+    commit_git_repo(&repo, &git_home);
+
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+    let before = full_snapshot(&fix.iso, &["data/library"]);
+
+    let folder_arg = folder_root.to_string_lossy().to_string();
+    let output = run(
+        &[
+            "library-import",
+            &folder_arg,
+            "--select",
+            "folder-one",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "导入 folder-one");
+
+    let zip_arg = zip_path.to_string_lossy().to_string();
+    let output = run(
+        &["library-import", &zip_arg, "--select", "zip-one", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "导入 zip-one");
+
+    let git_arg = file_url(&repo);
+    let output = run(
+        &["library-import", &git_arg, "--select", "git-one", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "导入 git-one");
+
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &["data/library"]),
+        "文件夹/ZIP/Git 导入都不得触碰 Harness、来源、tmp 或 state"
+    );
+    assert!(
+        !fix.iso.join("data/state.json").exists(),
+        "导入不得创建 data/state.json"
+    );
+}
