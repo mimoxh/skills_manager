@@ -139,6 +139,12 @@ pub(crate) struct LibraryVariant {
     pub(crate) versions: Vec<LibraryVersion>,
 }
 
+impl LibraryVariant {
+    pub(crate) fn is_generic(&self) -> bool {
+        self.name == "general" || self.targets.is_empty()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryVersion {

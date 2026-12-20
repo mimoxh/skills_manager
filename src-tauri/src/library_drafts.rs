@@ -836,6 +836,7 @@ pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResu
         )));
     }
     if variant != "general"
+        && !effective_targets.is_empty()
         && !passed.iter().any(|record| {
             effective_targets
                 .iter()

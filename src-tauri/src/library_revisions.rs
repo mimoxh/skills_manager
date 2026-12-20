@@ -236,7 +236,7 @@ fn skill_entry(
                                     loc,
                                     revision,
                                     &variant.targets,
-                                    variant.name == "general",
+                                    variant.is_generic(),
                                     include_files,
                                 )
                             })

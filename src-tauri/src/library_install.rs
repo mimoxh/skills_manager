@@ -253,7 +253,7 @@ fn specialized_variants<'a>(
 ) -> Vec<&'a crate::library::LibraryVariant> {
     let mut out: Vec<_> = variants
         .iter()
-        .filter(|variant| variant.name != "general" && variant.targets.iter().any(|t| t == target))
+        .filter(|variant| !variant.is_generic() && variant.targets.iter().any(|t| t == target))
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
@@ -405,13 +405,12 @@ fn plan_item(
             .iter()
             .find(|variant| &variant.name == choice)
             .expect("choices 已预先校验变体存在");
-        let selection = if variant.name == "general"
-            || specialized.iter().any(|entry| entry.name == variant.name)
-        {
-            "chosen"
-        } else {
-            "trial"
-        };
+        let selection =
+            if variant.is_generic() || specialized.iter().any(|entry| entry.name == variant.name) {
+                "chosen"
+            } else {
+                "trial"
+            };
         (variant, selection)
     } else if specialized.len() == 1 {
         (specialized[0], "auto")
@@ -428,19 +427,33 @@ fn plan_item(
             target
         ));
         return item;
-    } else if let Some(general) = skill
-        .variants
-        .iter()
-        .find(|variant| variant.name == "general")
-    {
-        (general, "auto")
     } else {
-        item.status = "noMatch".to_string();
-        item.reason = Some(format!(
-            "没有面向 {} 的专用变体，也没有通用变体；可用 --variant {}=<变体> 指定一个已对 {} 验证通过的变体试用",
-            target_name, target, target_name
-        ));
-        return item;
+        let mut generic: Vec<&LibraryVariant> = skill
+            .variants
+            .iter()
+            .filter(|variant| variant.is_generic())
+            .collect();
+        generic.sort_by(|a, b| a.name.cmp(&b.name));
+        if generic.len() == 1 {
+            (generic[0], "auto")
+        } else if generic.len() > 1 {
+            item.status = "needsChoice".to_string();
+            item.candidates = generic.iter().map(|variant| variant.name.clone()).collect();
+            item.reason = Some(format!(
+                "没有面向 {} 的专用变体，且有多个通用变体（{}），请用 --variant {}=<变体> 选择一个",
+                target_name,
+                item.candidates.join("、"),
+                target
+            ));
+            return item;
+        } else {
+            item.status = "noMatch".to_string();
+            item.reason = Some(format!(
+                "没有面向 {} 的专用变体，也没有通用变体；可用 --variant {}=<变体> 指定一个已对 {} 验证通过的变体试用",
+                target_name, target, target_name
+            ));
+            return item;
+        }
     };
 
     item.variant = Some(variant.name.clone());
