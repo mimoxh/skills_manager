@@ -298,22 +298,17 @@ pub fn sweep_drafts(loc: &LegacyLocations, now: DateTime<Utc>) -> AppResult<Swee
     Ok(report)
 }
 
-/// 只读列出当前草稿；sweep 结果由调用方传入，保持命令输出与本次清理一致。
-pub fn list_drafts(
+/// 构造草稿列表条目；不清理、不写 warnedAt，供 CLI sweep 后与只读 MCP 共用。
+pub(crate) fn list_draft_items(
     loc: &LegacyLocations,
     now: DateTime<Utc>,
-    sweep: SweepReport,
-) -> AppResult<DraftListOutcome> {
+) -> AppResult<Vec<DraftListItem>> {
     let root = drafts_root(loc);
     let mut drafts = Vec::new();
     let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DraftListOutcome {
-                drafts,
-                notices: sweep.notices,
-                cleaned: sweep.cleaned,
-            });
+            return Ok(drafts);
         }
         Err(error) => return Err(error.into()),
     };
@@ -361,8 +356,17 @@ pub fn list_drafts(
             id,
         });
     }
+    Ok(drafts)
+}
+
+/// 只读列出当前草稿；sweep 结果由调用方传入，保持命令输出与本次清理一致。
+pub fn list_drafts(
+    loc: &LegacyLocations,
+    now: DateTime<Utc>,
+    sweep: SweepReport,
+) -> AppResult<DraftListOutcome> {
     Ok(DraftListOutcome {
-        drafts,
+        drafts: list_draft_items(loc, now)?,
         notices: sweep.notices,
         cleaned: sweep.cleaned,
     })

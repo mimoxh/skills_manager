@@ -460,6 +460,14 @@ fn get_tool_definitions() -> Vec<Value> {
                 "required": ["revision", "target"]
             }
         }),
+        json!({
+            "name": "list_drafts",
+            "description": "只读列出当前草稿；不清理过期草稿，也不写入即将清理标记",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
     ]
 }
 
@@ -837,6 +845,18 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&detail).unwrap_or_default(),
+            ))
+        }
+        "list_drafts" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let drafts = crate::library_drafts::list_draft_items(
+                &locations,
+                crate::library_drafts::draft_now(),
+            )
+            .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&json!({ "drafts": drafts })).unwrap_or_default(),
             ))
         }
         "verify_library_revision" => {
