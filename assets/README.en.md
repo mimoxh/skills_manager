@@ -180,6 +180,13 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 - If a revision is tampered with on disk, it is marked "fingerprint mismatch" and is not distributable.
 - Once the library is initialized, the Skills page offers a "Library / Local installs" toggle: the library view has a compact list in the middle and collapsible details on the right. The collapsed state is stored only on this machine, never in the library or synchronized.
 
+### Recommended versions and history
+
+- The first imported version of each variant automatically becomes the recommended version (during migration all revisions share one timestamp, so the highest version wins); afterwards importing older versions, new revisions of the same version, or even higher versions never advances the recommendation — advancement only happens through manual reselection (and later through upstream update confirmation).
+- `library-recommend <name> [--variant <variant>] (--version <version> | --revision <revision>)` manually reselects the recommendation; reselection only writes the library index and never touches any Harness, state.json, or the hub, and missing or ambiguous targets are refused with zero writes.
+- `library-history <name> [--variant <variant>]` lists version history in reverse import order (newest first) with version, revision, origins, integrity, and verification status; verification currently always shows "unverified" (until the verification feature lands).
+- The desktop library detail shows each variant's recommended version and history list, and non-recommended revisions offer a one-click "Set as recommended"; MCP only exposes queries (`get_library_skill` includes the recommendation, `get_library_skill_history`), not reselection.
+
 ### MCP library
 
 - The MCP library stores shareable MCP server definitions (one file per server under `<data directory>\library\mcp\servers\`). It requires the new library to be initialized through the migration preview and `migration-confirm` first; before that, `scan-mcp`, `import-mcp`, `add-library-mcp`, `list-library-mcp` and the MCP tool `list_library_mcp_servers` all refuse and write nothing.
@@ -223,6 +230,7 @@ Add to your agent's MCP configuration file:
 - `sync_skills`: trigger multi-device skills sync.
 - `list_library_skills`: list Skills, variants, versions, revisions, origins, and integrity in the new library; the result matches CLI `library-list --json`.
 - `get_library_skill`: show one library Skill's detail and file list using the required `name` parameter; the result matches CLI `library-show <name> --json`.
+- `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 
 ### 2. CLI Usage
 
@@ -266,6 +274,8 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-list [--json]
 .\SkillsManager.exe library-show <name> [--json]
 .\SkillsManager.exe library-add <folder> [--skill <existing Skill name>] [--json]
+.\SkillsManager.exe library-history pdf-tools --json
+.\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
 
 # Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
 .\SkillsManager.exe scan-mcp --json

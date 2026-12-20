@@ -183,6 +183,13 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 - 修订在磁盘上被篡改时标为「指纹不符」且不可分发。
 - Skills 页（资源库已初始化时）提供「资源库 / 本机安装」切换：资源库视图中间是紧凑列表，右侧是可收起详情；收起状态只保存在本机，不进资源库、不同步。
 
+### 推荐版本与历史版本
+
+- 每个变体的首个入库版本自动成为推荐版本（迁移时全部修订时间相同，取版本最高者）；之后入库更早版本、同版本新修订甚至更高版本都不推进推荐，推进只通过手动改选（以后还有上游更新确认）。
+- `library-recommend <名称> [--variant <变体>] (--version <版本> | --revision <修订>)` 手动改选推荐；改选只写资源库索引，不动任何 Harness、state.json 或中枢，目标缺失或不唯一时一律拒绝且零写入。
+- `library-history <名称> [--variant <变体>]` 按入库时间倒序列出历史版本（新的在前），含版本、修订、来源、完整性与验证状态；验证状态目前都显示「未验证」（等验证功能接入）。
+- 桌面资源库详情显示每个变体的推荐版本与历史版本列表，非推荐修订可一键「设为推荐」；MCP 只提供查询（`get_library_skill` 结果含推荐、`get_library_skill_history`），不提供改选。
+
 ### MCP 资源库
 
 - MCP 资源库集中保存可分享的 MCP 服务定义（一个服务一个文件，位于 `<数据目录>\library\mcp\servers\`），需先通过迁移预览与 `migration-confirm` 初始化新版资源库；未初始化时 `scan-mcp`、`import-mcp`、`add-library-mcp`、`list-library-mcp` 与 MCP 工具 `list_library_mcp_servers` 一律拒绝且不写任何文件。
@@ -226,6 +233,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `sync_skills`: 触发多设备云同步。
 - `list_library_skills`: 查询新版资源库中的 Skill、变体、版本、修订、来源与完整性；结果与 CLI `library-list --json` 一致。
 - `get_library_skill`: 按参数 `name` 查询一个资源库 Skill 的详情与文件清单；结果与 CLI `library-show <名称> --json` 一致。
+- `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 
 ### 2. 命令行 CLI 用法
 
@@ -269,6 +277,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-list [--json]
 .\SkillsManager.exe library-show <名称> [--json]
 .\SkillsManager.exe library-add <文件夹> [--skill <已有 Skill 名>] [--json]
+.\SkillsManager.exe library-history pdf-tools --json
+.\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json
