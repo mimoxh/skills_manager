@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -779,5 +780,225 @@ fn pending_takeover_directory_is_not_overwritten_by_install() {
     assert_eq!(
         scan_copy(&scan, &pending_dir).expect("接管副本仍应被扫描到")["status"],
         "pendingConfirmation"
+    );
+}
+
+fn bytes_contain(bytes: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && bytes.windows(needle.len()).any(|window| window == needle)
+}
+
+fn plaintext_parts(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut parts = Vec::new();
+    for (path, entry) in full_snapshot(root, &[]) {
+        let SnapEntry::File(bytes) = entry else {
+            continue;
+        };
+        parts.push((format!("{path}#object"), bytes.clone()));
+        if bytes.starts_with(b"PK") {
+            if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+                for index in 0..archive.len() {
+                    if let Ok(mut file) = archive.by_index(index) {
+                        let mut decoded = Vec::new();
+                        if file.read_to_end(&mut decoded).is_ok() {
+                            parts.push((format!("{path}#zip:{}", file.name()), decoded));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    parts
+}
+
+#[test]
+fn install_records_stay_out_of_new_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        let output = run(&["library-list", "--json"], iso);
+        json_stdout(&output, "初始化空资源库");
+        configure_sync(iso, &s3.endpoint, "nas-skills");
+    }
+    write_harness_state(&iso_a, &["cursor"]);
+
+    let general = add_pdf_general(&iso_a);
+    verify_library_manual(&iso_a, &general, "cursor");
+    let output = run(
+        &[
+            "library-install",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--yes",
+            "--json",
+        ],
+        &iso_a,
+    );
+    let install = json_stdout(&output, "A library-install");
+    assert_eq!(install_item(&install, "cursor")["status"], "installed");
+    let install_path = iso_a.join("home/.cursor/skills/pdf-tools");
+    let store: Value = serde_json::from_slice(
+        &fs::read(iso_a.join("data/library-installs.json")).expect("安装记录"),
+    )
+    .unwrap();
+    assert_eq!(store["installs"].as_array().expect("installs").len(), 1);
+    let installed_at = store["installs"][0]["installedAt"]
+        .as_str()
+        .expect("installedAt")
+        .to_string();
+
+    sync_ok(&iso_a, "A library-sync");
+    let bucket = s3.bucket_dir("nas-skills");
+    let objects = full_snapshot(&bucket, &[]);
+    assert!(!objects.is_empty(), "同步后桶内应有对象");
+    for key in objects.keys() {
+        assert!(
+            !key.contains("library-installs"),
+            "对象键不得含 library-installs：{key}"
+        );
+    }
+    let install_path_text = install_path.to_string_lossy().as_bytes().to_vec();
+    for (label, bytes) in plaintext_parts(&bucket) {
+        assert!(
+            !bytes_contain(&bytes, installed_at.as_bytes()),
+            "{label} 不得含 installedAt 值"
+        );
+        assert!(
+            !bytes_contain(&bytes, &install_path_text),
+            "{label} 不得含安装目录绝对路径"
+        );
+    }
+
+    sync_ok(&iso_b, "B library-sync");
+    assert!(
+        !iso_b.join("data/library-installs.json").exists(),
+        "B 不得获得安装记录文件"
+    );
+    let output = run(&["library-installs", "--json"], &iso_b);
+    let listing = json_stdout(&output, "B library-installs");
+    assert!(
+        listing["installs"]
+            .as_array()
+            .expect("installs 应为数组")
+            .is_empty(),
+        "B 安装记录应为空：{listing}"
+    );
+}
+
+#[cfg(unix)]
+fn assert_symlink(path: &Path, expected_target: &str) {
+    let metadata = fs::symlink_metadata(path).unwrap();
+    assert!(
+        metadata.file_type().is_symlink(),
+        "{} 应为符号链接",
+        path.display()
+    );
+    assert_eq!(
+        fs::read_link(path).unwrap().to_string_lossy(),
+        expected_target,
+        "{} 的链接目标",
+        path.display()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_revision_installs_links_verbatim_and_sync_skips_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = isolated_instance(temp.path(), "iso");
+    write_harness_state(&iso, &["cursor"]);
+    let elsewhere = iso.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let secret = elsewhere.join("secret.txt");
+    fs::write(&secret, "secret-outside-skill\n").unwrap();
+    let skill = iso.join("hub/link-skill");
+    fs::create_dir_all(skill.join("docs")).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: link-skill\ndescription: 链接技能\nversion: \"1.0.0\"\n---\n\n正文。\n",
+    )
+    .unwrap();
+    fs::write(skill.join("docs/real.md"), "real-doc\n").unwrap();
+    std::os::unix::fs::symlink("real.md", skill.join("docs/alias.md")).unwrap();
+    let absolute_target = secret.to_string_lossy().to_string();
+    std::os::unix::fs::symlink(&absolute_target, skill.join("outside.md")).unwrap();
+    migrate(&iso, &[]);
+
+    let detail = show(&iso, "link-skill");
+    let revision = recommended_revision(&detail, "general");
+    verify_library_manual(&iso, &revision, "cursor");
+    let output = run(
+        &[
+            "library-install",
+            "link-skill",
+            "--target",
+            "cursor",
+            "--yes",
+            "--json",
+        ],
+        &iso,
+    );
+    let installed = json_stdout(&output, "安装带符号链接修订");
+    assert_eq!(install_item(&installed, "cursor")["status"], "installed");
+    let install_dir = iso.join("home/.cursor/skills/link-skill");
+    assert_symlink(&install_dir.join("docs/alias.md"), "real.md");
+    assert_symlink(&install_dir.join("outside.md"), &absolute_target);
+    assert_eq!(
+        fs::read_to_string(install_dir.join("docs/alias.md")).unwrap(),
+        "real-doc\n"
+    );
+    assert_eq!(
+        full_snapshot(&install_dir, &[]),
+        full_snapshot(&revision_content_dir(&iso, &revision), &[]),
+        "安装目录应逐字节/逐链接与修订一致"
+    );
+
+    let output = run(&["library-installs", "--json"], &iso);
+    let listing = json_stdout(&output, "library-installs symlink");
+    let record = listing["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|record| record["skill"] == "link-skill")
+        .expect("link-skill 安装记录");
+    assert_eq!(record["fingerprint"], json!(revision));
+
+    let scan = harness_scan(&iso);
+    assert!(
+        scan_copy(&scan, &install_dir).is_none(),
+        "已登记带链接安装不应列为未管理：{scan}"
+    );
+    assert_eq!(harness_entry(&scan, "cursor")["managed"], json!(1));
+
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    configure_sync(&iso, &s3.endpoint, "nas-skills");
+    let report = sync_ok(&iso, "带链接修订同步");
+    assert!(
+        report["excluded"]
+            .as_array()
+            .expect("excluded")
+            .iter()
+            .any(|item| item["revision"] == revision && item["reason"] == "symlink"),
+        "带链接修订应以 symlink 排除：{report}"
+    );
+    let hex = revision.strip_prefix("sha256:").expect("sha256 前缀");
+    assert!(
+        !s3.bucket_dir("nas-skills")
+            .join("skills-manager-v2/revisions")
+            .join(format!("{hex}.zip"))
+            .exists(),
+        "桶里不得有带链接修订对象"
     );
 }
