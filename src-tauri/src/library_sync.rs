@@ -213,6 +213,8 @@ pub struct SyncStatusView {
     pub pending_review: Vec<SyncBlockedItem>,
     pub excluded_revisions: Vec<SyncExcludedItem>,
     pub decisions: Vec<SyncDecisionView>,
+    pub pending_upload_count: usize,
+    pub pending_uploads: Vec<PendingUploadItem>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -268,6 +270,64 @@ struct DeviceManifestEntry {
     revision: String,
     imported_at: String,
     origins: Vec<LibraryOrigin>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingUploadItem {
+    pub revision: String,
+    pub skill: String,
+    pub variant: String,
+    pub version: String,
+    pub enqueued_at: Option<String>,
+    pub attempts: u32,
+    pub last_attempt_at: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncQueue {
+    format_version: u32,
+    #[serde(default)]
+    items: Vec<PendingUploadItem>,
+}
+
+fn queue_path(loc: &LegacyLocations) -> PathBuf {
+    loc.data_dir.join("library-sync-queue.json")
+}
+
+fn load_queue(loc: &LegacyLocations) -> AppResult<Option<SyncQueue>> {
+    let path = queue_path(loc);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let queue: SyncQueue = serde_json::from_str(&text)
+        .map_err(|error| AppError::Message(format!("新版同步队列无法解析：{error}")))?;
+    if queue.format_version != 1 {
+        return Err(AppError::Message(format!(
+            "新版同步队列格式版本不受支持：{}",
+            queue.format_version
+        )));
+    }
+    Ok(Some(queue))
+}
+
+fn save_queue(loc: &LegacyLocations, queue: &SyncQueue) -> AppResult<()> {
+    fs::create_dir_all(&loc.data_dir)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let temporary = loc
+        .data_dir
+        .join(format!(".library-sync-queue.json.tmp-{}", &id[..8]));
+    let result = fs::write(&temporary, serde_json::to_string_pretty(queue)?)
+        .map_err(AppError::from)
+        .and_then(|()| fs::rename(&temporary, queue_path(loc)).map_err(AppError::from));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 fn state_path(loc: &LegacyLocations) -> PathBuf {
@@ -1664,6 +1724,34 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
         && (!state.encrypt || has_password);
     let index = crate::library_revisions::read_index(loc)?;
     let (pending_review, excluded_revisions) = offline_review_items(loc, &state, &index)?;
+    // 只读合并持久队列与当前待上传集合：不写文件；未持久化的新项 enqueuedAt 为 null、attempts 0。
+    let pending = pending_upload_placements(loc, &state, &index)?;
+    let persisted = load_queue(loc)?
+        .map(|queue| queue.items)
+        .unwrap_or_default();
+    let mut pending_uploads: Vec<PendingUploadItem> = persisted
+        .into_iter()
+        .filter(|item| pending.iter().any(|p| p.revision == item.revision))
+        .collect();
+    for placement in &pending {
+        if pending_uploads
+            .iter()
+            .any(|item| item.revision == placement.revision)
+        {
+            continue;
+        }
+        pending_uploads.push(PendingUploadItem {
+            revision: placement.revision.clone(),
+            skill: placement.skill.clone(),
+            variant: placement.variant.clone(),
+            version: placement.version.clone(),
+            enqueued_at: None,
+            attempts: 0,
+            last_attempt_at: None,
+            last_error: None,
+        });
+    }
+    let pending_upload_count = pending_uploads.len();
     Ok(SyncStatusView {
         configured,
         endpoint: state.endpoint.clone(),
@@ -1690,6 +1778,8 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
                 decided_at: decision.decided_at.clone(),
             })
             .collect(),
+        pending_upload_count,
+        pending_uploads,
     })
 }
 
@@ -1777,6 +1867,118 @@ pub(crate) fn decide_library_sync(
     })
 }
 
+pub(crate) struct PendingPlacement {
+    pub(crate) revision: String,
+    pub(crate) skill: String,
+    pub(crate) variant: String,
+    pub(crate) version: String,
+}
+
+/// 「待上传」判定与 push_local_entries 的上传条件一致：本机修订、完整性 Ok、指纹合法、
+/// 不在 state.remote_revisions、无符号链接、无硬规则命中、用户未排除、（无软规则命中或已确认非敏感）。
+/// 同一修订多处放置时取第一处。
+pub(crate) fn pending_upload_placements(
+    loc: &LegacyLocations,
+    state: &LibrarySyncState,
+    index: &LibraryIndex,
+) -> AppResult<Vec<PendingPlacement>> {
+    let remote = state.remote_revisions.iter().collect::<BTreeSet<_>>();
+    let mut scans = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for placement in local_placements(index) {
+        if seen.contains(&placement.revision) || remote.contains(&placement.revision) {
+            continue;
+        }
+        if revision_integrity(loc, &placement.revision) != RevisionIntegrity::Ok {
+            continue;
+        }
+        let Some(content) = revision_content_path(loc, &placement.revision) else {
+            continue;
+        };
+        if revision_has_symlink(&content)? {
+            continue;
+        }
+        if !scans.contains_key(&placement.revision) {
+            scans.insert(
+                placement.revision.clone(),
+                crate::library_sync_scan::scan_revision_content(&content)?,
+            );
+        }
+        let scan = scans.get(&placement.revision).expect("扫描结果刚写入");
+        if !scan.hard.is_empty() {
+            continue;
+        }
+        let decision = state
+            .decisions
+            .get(&placement.revision)
+            .map(|decision| decision.decision.as_str());
+        if decision == Some("exclude") {
+            continue;
+        }
+        if !scan.soft.is_empty() && decision != Some("notSensitive") {
+            continue;
+        }
+        seen.insert(placement.revision.clone());
+        out.push(PendingPlacement {
+            revision: placement.revision.clone(),
+            skill: placement.skill.clone(),
+            variant: placement.variant.clone(),
+            version: placement.version.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// 刷新队列：保留仍在待上传集合中的已有项（保留 attempts/enqueuedAt/lastError），
+/// 再按顺序追加新项。
+fn refresh_queue_items(
+    existing: Vec<PendingUploadItem>,
+    pending: &[PendingPlacement],
+) -> Vec<PendingUploadItem> {
+    let mut items: Vec<PendingUploadItem> = existing
+        .into_iter()
+        .filter(|item| pending.iter().any(|p| p.revision == item.revision))
+        .collect();
+    for placement in pending {
+        if items.iter().any(|item| item.revision == placement.revision) {
+            continue;
+        }
+        items.push(PendingUploadItem {
+            revision: placement.revision.clone(),
+            skill: placement.skill.clone(),
+            variant: placement.variant.clone(),
+            version: placement.version.clone(),
+            enqueued_at: Some(chrono::Utc::now().to_rfc3339()),
+            attempts: 0,
+            last_attempt_at: None,
+            last_error: None,
+        });
+    }
+    items
+}
+
+/// 读取当前资源库与 state，刷新并保存持久队列。
+fn refresh_and_save_queue(loc: &LegacyLocations, state: &LibrarySyncState) -> AppResult<()> {
+    let index = crate::library_revisions::read_index(loc)?;
+    let pending = pending_upload_placements(loc, state, &index)?;
+    let existing = load_queue(loc)?.map(|queue| queue.items).unwrap_or_default();
+    let queue = SyncQueue {
+        format_version: 1,
+        items: refresh_queue_items(existing, &pending),
+    };
+    save_queue(loc, &queue)
+}
+
+/// watcher 事件使用的待补传数量：持久队列当前的项数。
+pub(crate) fn persisted_pending_upload_count(loc: &LegacyLocations) -> usize {
+    load_queue(loc)
+        .ok()
+        .flatten()
+        .map(|queue| queue.items.len())
+        .unwrap_or(0)
+}
+
 fn saved_secret_values() -> Vec<String> {
     let secrets = crate::sync::secrets::default_secret_store();
     [ACCESS_KEY_ID_KEY, SECRET_ACCESS_KEY_KEY, PASSWORD_KEY]
@@ -1805,6 +2007,8 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             "新版同步未配置：缺少 endpoint、bucket、访问密钥、私有访问密钥".to_string(),
         )
     })?;
+    // 同步前刷新并保存队列：离线变更在此入队。
+    refresh_and_save_queue(loc, &state)?;
     let result = resolve_config(&state).and_then(|resolved| sync_inner(loc, &state, &resolved));
     let secret_values = saved_secret_values();
     let secret_refs = secret_values.iter().map(String::as_str).collect::<Vec<_>>();
@@ -1819,6 +2023,8 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             state.last_result = serde_json::to_value(&report).ok();
             state.remote_revisions = remote_revisions.into_iter().collect();
             save_state(loc, &state)?;
+            // 成功后用新的 remote_revisions 刷新队列：已上传项移除，全部上传后队列为空。
+            refresh_and_save_queue(loc, &state)?;
             Ok(report)
         }
         Err(error) => {
@@ -1826,6 +2032,30 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             state.last_run_at = Some(chrono::Utc::now().to_rfc3339());
             state.last_error = Some(message.clone());
             let _ = save_state(loc, &state);
+            // 失败：刷新后所有项 attempts+1、lastAttemptAt=now、lastError=已脱敏错误；不删除任何项。
+            if let Ok(index) = crate::library_revisions::read_index(loc) {
+                if let Ok(pending) = pending_upload_placements(loc, &state, &index) {
+                    let existing = load_queue(loc)
+                        .ok()
+                        .flatten()
+                        .map(|queue| queue.items)
+                        .unwrap_or_default();
+                    let now = chrono::Utc::now().to_rfc3339();
+                    let mut items = refresh_queue_items(existing, &pending);
+                    for item in &mut items {
+                        item.attempts += 1;
+                        item.last_attempt_at = Some(now.clone());
+                        item.last_error = Some(message.clone());
+                    }
+                    let _ = save_queue(
+                        loc,
+                        &SyncQueue {
+                            format_version: 1,
+                            items,
+                        },
+                    );
+                }
+            }
             Err(AppError::Message(message))
         }
     }

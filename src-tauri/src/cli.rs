@@ -1545,11 +1545,12 @@ pub fn library_sync_status(args: &[String]) -> AppResult<()> {
         println!("{}", serde_json::to_string_pretty(&view)?);
     } else {
         println!(
-            "新版同步状态：配置{} / 待确认 {} 项 / 已排除 {} 项 / 决定 {} 项",
+            "新版同步状态：配置{} / 待确认 {} 项 / 已排除 {} 项 / 决定 {} 项 / 待补传 {} 项",
             if view.configured { "已完成" } else { "未完成" },
             view.pending_review.len(),
             view.excluded_revisions.len(),
-            view.decisions.len()
+            view.decisions.len(),
+            view.pending_upload_count
         );
     }
     Ok(())

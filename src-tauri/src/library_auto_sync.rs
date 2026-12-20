@@ -127,6 +127,7 @@ pub fn run_loop(
     let mut baseline = library_fingerprint(loc);
     let mut change_window_start: Option<Instant> = None;
     let mut last_sync_end: Option<Instant> = None;
+    let mut followup_pending = false;
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(());
@@ -159,12 +160,15 @@ pub fn run_loop(
             Some("change")
         } else if schedule_due {
             Some("schedule")
+        } else if followup_pending {
+            Some("followUp")
         } else {
             None
         };
         if let Some(trigger) = trigger {
             startup_pending = false;
             retry_at = None;
+            followup_pending = false;
             emit(&json!({"event": "syncStarted", "trigger": trigger}));
             match crate::library_sync::run_library_sync(loc) {
                 Ok(report) => {
@@ -172,13 +176,15 @@ pub fn run_loop(
                     baseline = library_fingerprint(loc);
                     change_window_start = None;
                     last_sync_end = Some(Instant::now());
+                    let pending_uploads = crate::library_sync::persisted_pending_upload_count(loc);
+                    followup_pending = pending_uploads > 0 && trigger != "followUp";
                     emit(&json!({
                         "event": "syncFinished",
                         "trigger": trigger,
                         "status": report.status,
                         "uploaded": report.uploaded.len(),
                         "downloaded": report.downloaded.len(),
-                        "pendingUploads": 0,
+                        "pendingUploads": pending_uploads,
                     }));
                 }
                 Err(error) => {
@@ -191,11 +197,12 @@ pub fn run_loop(
                         .saturating_mul(2u32.saturating_pow(consecutive_failures - 1))
                         .min(timing.retry_cap);
                     retry_at = Some(Instant::now() + backoff);
+                    let pending_uploads = crate::library_sync::persisted_pending_upload_count(loc);
                     emit(&json!({
                         "event": "syncFailed",
                         "trigger": trigger,
                         "error": error.to_string(),
-                        "pendingUploads": 0,
+                        "pendingUploads": pending_uploads,
                         "retryInMs": backoff.as_millis() as u64,
                     }));
                 }
