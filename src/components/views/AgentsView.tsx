@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { handleCardActivation, matchesTags } from "../../lib/utils";
-import type { AgentProfile, AgentType, ConflictPolicy, GroupedSkill, InstallResult } from "../../types";
+import type { AgentProfile, AgentType, ConflictPolicy, GroupedSkill, HarnessPreset, InstallResult } from "../../types";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { UserTagEditor } from "./UserTagEditor";
@@ -48,8 +48,10 @@ async function pickFile(filters?: Array<{ name: string; extensions: string[] }>)
 interface AgentsViewProps {
   agents: AgentProfile[];
   skills: GroupedSkill[];
+  presets: HarnessPreset[];
   customAgent: AgentProfile;
   busy: boolean;
+  onAddPreset: (preset: HarnessPreset) => Promise<void> | void;
   onCustomChange: (agent: AgentProfile) => void;
   onSaveCustom: () => Promise<boolean | void> | boolean | void;
   onSaveAgent?: (agent: AgentProfile) => Promise<boolean | void> | boolean | void;
@@ -61,7 +63,7 @@ interface AgentsViewProps {
   onRefresh: () => void;
 }
 
-export function AgentsView({ agents, skills, customAgent, busy, onCustomChange, onSaveCustom, onSaveAgent, onSetAgentTags, onDelete, onSync, onUninstall, onRepairCowork, onRefresh }: AgentsViewProps) {
+export function AgentsView({ agents, skills, presets, customAgent, busy, onAddPreset, onCustomChange, onSaveCustom, onSaveAgent, onSetAgentTags, onDelete, onSync, onUninstall, onRepairCowork, onRefresh }: AgentsViewProps) {
   const [previewAgent, setPreviewAgent] = useState<AgentProfile | null>(null);
   const [editAgent, setEditAgent] = useState<AgentProfile | null>(null);
   const [deleteAgent, setDeleteAgent] = useState<AgentProfile | null>(null);
@@ -69,12 +71,26 @@ export function AgentsView({ agents, skills, customAgent, busy, onCustomChange, 
   const [selectedInstalled, setSelectedInstalled] = useState<string[]>([]);
   const [deleteSkillsConfirm, setDeleteSkillsConfirm] = useState(false);
   const [selectedTagFilters, setSelectedTagFilters] = useState<string[]>([]);
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [presetHint, setPresetHint] = useState<string | null>(null);
 
   const previewInstalled = previewAgent ? skills.filter((s) => s.installedAgentIds.includes(previewAgent.id)) : [];
   const previewMissing = previewAgent ? skills.filter((s) => s.missingAgentIds.includes(previewAgent.id)) : [];
   const displayedAgents = useMemo(() => {
     return agents.filter((agent) => matchesAgentTagFilters(agent, selectedTagFilters));
   }, [agents, selectedTagFilters]);
+  const addablePresets = useMemo(() => presets.filter((preset) => !preset.inMainList), [presets]);
+  const unreadablePresets = useMemo(() => presets.filter((preset) => preset.status === "unreadable"), [presets]);
+  const presetByAgentId = useMemo(() => {
+    const map = new Map<string, HarnessPreset>();
+    for (const preset of presets) {
+      for (const agentId of preset.agentIds) {
+        if (!map.has(agentId)) map.set(agentId, preset);
+      }
+    }
+    return map;
+  }, [presets]);
+
   const allUserTags = useMemo(() => {
     const tags = new Map<string, string>();
     for (const agent of agents) {
@@ -122,6 +138,24 @@ export function AgentsView({ agents, skills, customAgent, busy, onCustomChange, 
     }
   }
 
+  function handlePresetSelect(preset: HarnessPreset) {
+    setPresetMenuOpen(false);
+    if (preset.type === "claudeCowork" && !preset.skillsPath) {
+      onCustomChange({
+        ...customAgent,
+        id: "",
+        type: "claudeCowork",
+        name: preset.name,
+        skillsPath: "",
+        adapterConfig: {},
+      });
+      setPresetHint("请在右侧表单中选择 Cowork 插件的 skills 目录。");
+      return;
+    }
+    setPresetHint(null);
+    void onAddPreset(preset);
+  }
+
   function toggleTagFilter(tag: string) {
     setSelectedTagFilters((current) => {
       if (tag === "__untagged__") {
@@ -165,16 +199,45 @@ export function AgentsView({ agents, skills, customAgent, busy, onCustomChange, 
     <div className="grid-main-side" style={{ flex: 1, minHeight: 0 }}>
       {/* Agent List */}
       <div className="card flex-col" style={{ minHeight: 0 }}>
-        <div className="card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <div className="card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
           <div>
             <div className="card-title">Agent</div>
-            <div className="card-desc">{displayedAgents.length} / {agents.length} 个本地 Agent 配置</div>
+            <div className="card-desc">主列表只显示检测到或手动添加的 Harness，其余预设可从「添加」菜单加入。{displayedAgents.length} / {agents.length} 个本地 Agent 配置</div>
           </div>
-          <button className="btn btn-secondary btn-sm" onClick={onRefresh} disabled={busy} type="button" title="刷新">
-            <svg className="icon icon-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></svg>
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <div style={{ position: "relative" }}>
+              <button className="btn btn-primary btn-sm" onClick={() => setPresetMenuOpen((open) => !open)} disabled={busy} type="button">
+                添加
+              </button>
+              {presetMenuOpen && (
+                <div style={{ position: "absolute", right: 0, top: "calc(100% + 4px)", zIndex: 20, minWidth: 260, padding: 4, border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", background: "var(--surface-raised)", boxShadow: "var(--shadow-md)" }}>
+                  {addablePresets.length ? addablePresets.map((preset) => (
+                    <button
+                      key={preset.type}
+                      type="button"
+                      onClick={() => handlePresetSelect(preset)}
+                      style={{ display: "block", width: "100%", padding: "8px 10px", border: 0, borderRadius: 4, background: "transparent", color: "var(--text)", textAlign: "left", cursor: "pointer" }}
+                    >
+                      <div style={{ fontSize: 13, fontWeight: 500 }}>{preset.name}</div>
+                      <div style={{ marginTop: 2, fontSize: 11, color: "var(--text-tertiary)", wordBreak: "break-all" }}>{preset.skillsPath ?? "选择插件的 skills 目录"}</div>
+                    </button>
+                  )) : (
+                    <div style={{ padding: "8px 10px", fontSize: 12, color: "var(--text-secondary)" }}>全部预设都已在列表中</div>
+                  )}
+                </div>
+              )}
+            </div>
+            <button className="btn btn-secondary btn-sm" onClick={onRefresh} disabled={busy} type="button" title="刷新">
+              <svg className="icon icon-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></svg>
+            </button>
+          </div>
         </div>
         <div className="card-body flex-1 overflow-auto" style={{ padding: 8 }}>
+          {presetHint && (
+            <div style={{ marginBottom: 8, padding: "8px 10px", borderRadius: "var(--radius-sm)", background: "var(--accent-light)", color: "var(--accent)", fontSize: 12 }}>
+              {presetHint}
+            </div>
+          )}
           {agents.length > 0 && (
             <div className="skills-tag-filter-row" style={{ padding: "0 0 8px" }}>
               <span className="skills-tag-filter-label">标签</span>
@@ -209,6 +272,7 @@ export function AgentsView({ agents, skills, customAgent, busy, onCustomChange, 
             {displayedAgents.map((agent) => {
               const installedCount = skills.filter((s) => s.installedAgentIds.includes(agent.id)).length;
               const missingCount = skills.filter((s) => s.missingAgentIds.includes(agent.id)).length;
+              const preset = presetByAgentId.get(agent.id);
               return (
                 <div key={agent.id} className="agent-item" onClick={() => handleAgentClick(agent.id)} onKeyDown={(e) => handleCardActivation(e, () => handleAgentClick(agent.id))} role="button" tabIndex={0}>
                   <div className="agent-icon">
@@ -225,6 +289,7 @@ export function AgentsView({ agents, skills, customAgent, busy, onCustomChange, 
                       )}
                     </div>
                     <div className="agent-path">{agent.skillsPath}</div>
+                    {preset?.mcpConfigPath && <div className="agent-path">MCP 配置：{preset.mcpConfigPath}</div>}
                     <div className="agent-tags">
                       {(agent.userTags ?? []).map((tag) => (
                         <span className="badge badge-user-tag" key={tag}>{tag}</span>
@@ -241,6 +306,22 @@ export function AgentsView({ agents, skills, customAgent, busy, onCustomChange, 
                 </div>
               );
             })}
+            {unreadablePresets.map((preset) => (
+              <div key={`unreadable-${preset.type}`} className="agent-item" style={{ cursor: "default", opacity: 0.88 }}>
+                <div className="agent-icon">
+                  <svg className="icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>
+                </div>
+                <div className="agent-info">
+                  <div className="agent-name">
+                    {preset.name}
+                    <span className="badge" style={{ marginLeft: 6, fontSize: 10 }}>{agentTypeLabel(preset.type)}</span>
+                    <span className="badge" style={{ marginLeft: 6, fontSize: 10, background: "var(--danger-light)", color: "var(--danger)", borderColor: "var(--danger)" }}>异常</span>
+                  </div>
+                  {preset.skillsPath && <div className="agent-path">{preset.skillsPath}</div>}
+                  <div className="agent-path">{preset.message ?? "目录不可读"}</div>
+                </div>
+              </div>
+            ))}
             {!displayedAgents.length && (
               <div style={{ textAlign: "center", padding: "40px 0", color: "var(--text-secondary)" }}>
                 <p style={{ fontSize: 14, fontWeight: 500 }}>{agents.length === 0 ? "没有发现 Agent" : "没有匹配的 Agent"}</p>

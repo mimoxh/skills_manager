@@ -11,6 +11,7 @@ import type {
   CatalogSource,
   ConflictPolicy,
   GroupedMcpServer,
+  HarnessPreset,
   ImportSkillFile,
   ImportSkillResult,
   InitialData,
@@ -65,6 +66,9 @@ export const api = {
   },
   listAgents() {
     return command<AgentProfile[]>("list_agents", {}, () => []);
+  },
+  listHarnessPresets() {
+    return command<HarnessPreset[]>("list_harness_presets", {}, () => []);
   },
   addAgent(profile: AgentProfile) {
     return command<AgentProfile>("add_agent", { profile }, () => profile);

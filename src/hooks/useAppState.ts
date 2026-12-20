@@ -76,6 +76,8 @@ export function useAppState() {
     customAgent: skillsData.customAgent,
     setCustomAgent: skillsData.setCustomAgent,
     saveCustomAgent: skillsData.saveCustomAgent,
+    harnessPresets: skillsData.harnessPresets,
+    addPreset: skillsData.addPreset,
     saveAgent: skillsData.saveCustomAgent,
     toast,
     showToast,

@@ -72,6 +72,19 @@ export interface AgentProfile {
   supportsUniversal?: boolean;
 }
 
+export type HarnessStatus = "detected" | "added" | "notDetected" | "unreadable";
+
+export interface HarnessPreset {
+  type: AgentType;
+  name: string;
+  status: HarnessStatus;
+  inMainList: boolean;
+  agentIds: string[];
+  skillsPath: string | null;
+  mcpConfigPath: string | null;
+  message: string | null;
+}
+
 export interface InstallResult {
   agentId: string;
   skillId: string;

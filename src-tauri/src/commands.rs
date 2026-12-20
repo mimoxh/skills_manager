@@ -1,5 +1,6 @@
 use crate::{
     error::{AppError, AppResult},
+    harness::HarnessPreset,
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
         CatalogSafetyMode, CatalogSearchResult, CatalogSort, CatalogSource, ConflictPolicy,
@@ -60,6 +61,11 @@ pub fn detect_agents(service: State<AppService>) -> AppResult<Vec<AgentProfile>>
 #[tauri::command]
 pub fn list_agents(service: State<AppService>) -> AppResult<Vec<AgentProfile>> {
     service.list_saved_agents()
+}
+
+#[tauri::command]
+pub fn list_harness_presets(service: State<AppService>) -> AppResult<Vec<HarnessPreset>> {
+    service.list_harness_presets()
 }
 
 #[tauri::command]

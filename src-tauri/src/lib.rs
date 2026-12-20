@@ -111,6 +111,7 @@ pub fn run() {
             import_skill_upload,
             detect_agents,
             list_agents,
+            list_harness_presets,
             add_agent,
             remove_agent,
             scan_agent_skills,
