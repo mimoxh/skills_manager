@@ -170,23 +170,31 @@ struct Watcher {
     child: Child,
     rx: mpsc::Receiver<Value>,
     stderr: Arc<Mutex<String>>,
+    seen: Vec<Value>,
 }
 
 impl Watcher {
     fn spawn(iso: &Path) -> Watcher {
-        let mut child = Command::new(BIN)
+        Self::spawn_with(iso, &[])
+    }
+
+    fn spawn_with(iso: &Path, envs: &[(&str, &str)]) -> Watcher {
+        let mut command = Command::new(BIN);
+        command
             .args(["library-sync-watch", "--json"])
             .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
             .env("SKILLS_MANAGER_TEST_SYNC_POLL_MS", "50")
             .env("SKILLS_MANAGER_TEST_SYNC_DEBOUNCE_MS", "400")
-            .env("SKILLS_MANAGER_TEST_SYNC_MINUTE_MS", "500")
             .env("SKILLS_MANAGER_TEST_SYNC_RETRY_MS", "250")
+            .env_remove("SKILLS_MANAGER_TEST_SYNC_MINUTE_MS")
             .env_remove("SKILLS_MANAGER_DATA_DIR")
             .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("启动 library-sync-watch 失败");
+            .stderr(Stdio::piped());
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().expect("启动 library-sync-watch 失败");
         let stdout = child.stdout.take().expect("watcher stdout 应已接管");
         let stderr_pipe = child.stderr.take().expect("watcher stderr 应已接管");
         let (tx, rx) = mpsc::channel();
@@ -216,7 +224,50 @@ impl Watcher {
                 buffer.push('\n');
             }
         });
-        Watcher { child, rx, stderr }
+        Watcher {
+            child,
+            rx,
+            stderr,
+            seen: Vec::new(),
+        }
+    }
+
+    fn seen(&self) -> Vec<Value> {
+        self.seen.clone()
+    }
+
+    fn count_seen(&self, pred: impl Fn(&Value) -> bool) -> usize {
+        self.seen.iter().filter(|event| pred(event)).count()
+    }
+
+    /// 在给定时长内收集事件（存入 seen），返回这段时间新到的事件。
+    fn collect_for(&mut self, duration: Duration) -> Vec<Value> {
+        let deadline = Instant::now() + duration;
+        let mut collected = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                // 收尾：把已到达的事件尽量收进来
+                while let Ok(value) = self.rx.try_recv() {
+                    self.seen.push(value.clone());
+                    collected.push(value);
+                }
+                return collected;
+            }
+            match self.rx.recv_timeout(remaining) {
+                Ok(value) => {
+                    self.seen.push(value.clone());
+                    collected.push(value);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!(
+                        "watcher 输出结束（进程已退出）；stderr={}",
+                        self.stderr.lock().expect("stderr 缓冲锁中毒")
+                    );
+                }
+            }
+        }
     }
 
     fn wait_event(&mut self, pred: impl Fn(&Value) -> bool, timeout: Duration) -> Value {
@@ -233,6 +284,7 @@ impl Watcher {
                 .recv_timeout(remaining.min(Duration::from_millis(200)))
             {
                 Ok(value) => {
+                    self.seen.push(value.clone());
                     if pred(&value) {
                         return value;
                     }
@@ -260,6 +312,46 @@ impl Drop for Watcher {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+fn device_id(iso: &Path) -> String {
+    let output = run(&["library-sync-status", "--json"], iso);
+    let status = json_stdout(&output, "library-sync-status");
+    status["deviceId"]
+        .as_str()
+        .expect("deviceId 应为字符串")
+        .to_string()
+}
+
+fn device_puts(s3: &LocalS3, device_id: &str) -> usize {
+    let json_key = format!("skills-manager-v2/devices/{device_id}.json");
+    let bin_key = format!("skills-manager-v2/devices/{device_id}.bin");
+    s3.requests()
+        .iter()
+        .filter(|request| {
+            request.op == "PutObject"
+                && request
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key == json_key || key == bin_key)
+        })
+        .count()
+}
+
+/// 交叉检查：format.json 的 GetObject 开启一次同步会话，devices/ 的 PutObject 关闭它；
+/// 会话未关闭时再开新会话即两次同步交错。
+fn assert_no_interleaving(requests: &[local_s3::RecordedRequest]) {
+    let mut open = false;
+    for request in requests {
+        let key = request.key.as_deref().unwrap_or("");
+        if request.op == "GetObject" && key == "skills-manager-v2/format.json" {
+            assert!(!open, "两次同步的请求序列交错：{requests:?}");
+            open = true;
+        }
+        if request.op == "PutObject" && key.starts_with("skills-manager-v2/devices/") {
+            open = false;
+        }
     }
 }
 
@@ -344,4 +436,96 @@ fn offline_revision_is_uploaded_after_restart_once_bucket_service_returns() {
     let listed_revision = revision_entry(skill_b, &revision);
     assert_eq!(listed_revision["integrity"], "ok");
     assert_eq!(listed_revision["distributable"], true);
+}
+
+#[test]
+fn watcher_syncs_once_on_startup() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        configure_ok(iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    }
+
+    let revision = add_skill(&iso_a, "startup-skill", "startup-skill", "1.2.0", "sm25-startup");
+
+    let mut watcher = Watcher::spawn(&iso_a);
+    let finished = watcher.wait_event(
+        |event| {
+            event["event"] == "syncFinished"
+                && event["trigger"] == "startup"
+                && event["uploaded"].as_u64().unwrap_or(0) >= 1
+        },
+        Duration::from_secs(20),
+    );
+    assert_eq!(finished["status"], "ok", "启动同步应成功：{finished}");
+    watcher.collect_for(Duration::from_secs(2));
+
+    let started_count = watcher.count_seen(|event| event["event"] == "syncStarted");
+    assert_eq!(
+        started_count, 1,
+        "启动后应只有一次 syncStarted：{:?}",
+        watcher.seen()
+    );
+    let device = device_id(&iso_a);
+    assert_eq!(
+        device_puts(&s3, &device),
+        1,
+        "一次同步应只写一次设备清单"
+    );
+
+    // 一次性操作名转储：确认本地 S3 记录的操作名（供交错检查与设备清单统计使用）。
+    let mut ops: Vec<String> = s3
+        .requests()
+        .iter()
+        .map(|request| {
+            format!(
+                "{}{}{}",
+                request.op,
+                request.key.as_deref().unwrap_or("-"),
+                if request.query.is_empty() {
+                    String::new()
+                } else {
+                    format!("?{}", request.query)
+                }
+            )
+        })
+        .collect();
+    ops.dedup();
+    println!("S2 op dump: {ops:?}");
+    assert!(
+        s3.requests()
+            .iter()
+            .any(|request| request.op == "GetObject"
+                && request.key.as_deref() == Some("skills-manager-v2/format.json")),
+        "应记录到 format.json 的 GetObject"
+    );
+    assert!(
+        s3.requests()
+            .iter()
+            .any(|request| request.op == "PutObject"
+                && request
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("skills-manager-v2/devices/"))),
+        "应记录到设备清单的 PutObject"
+    );
+    drop(watcher);
+
+    let output = run(&["library-sync", "--json"], &iso_b);
+    let report_b = json_stdout(&output, "B library-sync");
+    assert!(
+        report_b["downloaded"]
+            .as_array()
+            .expect("downloaded 应为数组")
+            .iter()
+            .any(|item| placement_matches(item, "startup-skill", "general", "1.2.0", &revision)),
+        "B downloaded 应包含修订 {revision}：{report_b}"
+    );
 }
