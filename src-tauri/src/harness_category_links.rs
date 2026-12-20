@@ -280,6 +280,44 @@ pub fn unkeep_install(
     Ok(link_entry(&store, &target).expect("刚写入的关联条目"))
 }
 
+/// 分类重命名后同步改写 linkedCategories；只写 data/harness-tags.json，文件缺失或无匹配时无操作。
+pub(crate) fn rename_linked_category(
+    loc: &LegacyLocations,
+    from: &str,
+    to: &str,
+) -> AppResult<()> {
+    if !path(loc).exists() {
+        return Ok(());
+    }
+    let mut store = read_store(loc)?;
+    let wanted = normalize(from);
+    let mut changed = false;
+    if let Some(entries) = store["harnessTags"].as_array_mut() {
+        for entry in entries {
+            let linked = string_list(entry, "linkedCategories");
+            if !linked.iter().any(|name| normalize(name) == wanted) {
+                continue;
+            }
+            let rewritten: Vec<String> = linked
+                .into_iter()
+                .map(|name| {
+                    if normalize(&name) == wanted {
+                        to.to_string()
+                    } else {
+                        name
+                    }
+                })
+                .collect();
+            set_string_list(entry, "linkedCategories", sorted_unique(rewritten));
+            changed = true;
+        }
+    }
+    if changed {
+        write_store(loc, &store)?;
+    }
+    Ok(())
+}
+
 fn target_name(loc: &LegacyLocations, target: &str) -> String {
     local_harnesses(loc)
         .into_iter()

@@ -278,6 +278,7 @@ pub fn rename_category(
     affected.sort();
     index.categories.sort();
     write_index_atomic(&library_path(loc), &index)?;
+    crate::harness_category_links::rename_linked_category(loc, &stored, &to)?;
     Ok(serde_json::json!({
         "status": "renamed",
         "from": stored,
