@@ -1,0 +1,284 @@
+//! 工单 10：资源库修订按目标隔离加载验证。
+//!
+//! 只通过真实程序调用；子进程只设置隔离根目录。
+
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const MARKER: &str = ".skills-manager-isolation";
+
+const PDF_SKILL_MD: &str =
+    "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n";
+const PDF_RUN_TXT: &str = "run-script-bytes\n";
+const NOTE_SKILL_MD: &str = "---\nname: note-taker\ndescription: 笔记\n---\n\n# Note\n";
+const EXEC_SKILL_MD: &str = "---\nname: exec-skill\ndescription: Synthetic skill with a bundled script.\n---\n\n# Exec skill\n\nContext: !`sh scripts/run.sh`\n";
+
+/// 预先创建隔离入场每次启动都会创建的空目录，使快照只反映被测行为本身。
+fn isolation_scaffold(iso: &Path) {
+    for dir in [
+        "home",
+        "data",
+        "hub",
+        "tmp",
+        "secrets",
+        "home/.config",
+        "home/.local/share",
+        "home/.cache",
+        "data/webview",
+    ] {
+        fs::create_dir_all(iso.join(dir)).unwrap();
+    }
+    if cfg!(windows) {
+        fs::create_dir_all(iso.join("home/AppData/Roaming")).unwrap();
+        fs::create_dir_all(iso.join("home/AppData/Local")).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+/// 不跟随符号链接的完整快照：文件 → 字节，符号链接 → 链接目标，目录 → 标记。
+fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
+    fn walk(dir: &Path, root: &Path, exclude: &[&str], out: &mut BTreeMap<String, SnapEntry>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
+            {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if meta.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if meta.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
+fn write_skill(root: &Path, skill_md: &str, extra: &[(&str, &str)]) {
+    fs::create_dir_all(root).unwrap();
+    fs::write(root.join("SKILL.md"), skill_md).unwrap();
+    for (rel, content) in extra {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+}
+
+fn write_hub_skill(iso: &Path, dir_name: &str, skill_md: &str, extra: &[(&str, &str)]) {
+    write_skill(&iso.join("hub").join(dir_name), skill_md, extra);
+}
+
+fn run_with_env(args: &[&str], iso: &Path, extra_env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT");
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    command.output().expect("启动程序失败")
+}
+
+fn run(args: &[&str], iso: &Path) -> Output {
+    run_with_env(args, iso, &[])
+}
+
+fn json_stdout(output: &Output, label: &str) -> Value {
+    assert!(
+        output.status.success(),
+        "{label} 退出码应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .unwrap_or_else(|e| panic!("{label} stdout 应为 JSON：{e}"))
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        PDF_SKILL_MD,
+        &[("scripts/run.txt", PDF_RUN_TXT)],
+    );
+    write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let state = json!({
+        "agents": [{
+            "id": codex_id,
+            "name": "Codex",
+            "type": "codex",
+            "skillsPath": codex_skills.to_string_lossy(),
+        }],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "agentTags": { codex_id.clone(): ["工作"] },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    Fixture { iso, _temp: temp }
+}
+
+fn migrate(iso: &Path) {
+    let preview_output = run(&["migration-preview", "--json"], iso);
+    let preview = json_stdout(&preview_output, "migration-preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let confirm_output = run(
+        &["migration-confirm", "--preview-id", preview_id, "--json"],
+        iso,
+    );
+    let confirm = json_stdout(&confirm_output, "migration-confirm");
+    assert_eq!(confirm["status"], "migrated");
+}
+
+/// 只检查 PATH 项中是否存在这个文件，绝不执行它。
+fn on_path(name: &str) -> bool {
+    env::var_os("PATH").is_some_and(|paths| {
+        env::split_paths(&paths).any(|dir| dir.join(name).is_file())
+    })
+}
+
+#[test]
+fn codex_verification_flags_executable_does_not_run_script_and_records_result() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let _snapshot_before = full_snapshot(&fix.iso, &[]);
+
+    let skill_dir = fix.iso.join("inbox/exec-skill");
+    write_skill(&skill_dir, EXEC_SKILL_MD, &[]);
+    let script = skill_dir.join("scripts/run.sh");
+    fs::create_dir_all(script.parent().unwrap()).unwrap();
+    fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\n", fix.iso.join("SCRIPT_RAN").display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let source = skill_dir.to_string_lossy().to_string();
+    let add_output = run(&["library-add", &source, "--json"], &fix.iso);
+    let add = json_stdout(&add_output, "library-add exec-skill");
+    assert_eq!(add["status"], "added");
+    let revision = add["revision"].as_str().expect("revision").to_string();
+
+    let verify_output = run(
+        &["library-verify", &revision, "--target", "codex", "--json"],
+        &fix.iso,
+    );
+    let out = json_stdout(&verify_output, "library-verify codex");
+
+    assert!(!fix.iso.join("SCRIPT_RAN").exists(), "附带脚本不应执行");
+    assert_eq!(out["revision"], json!(revision));
+    assert_eq!(out["target"], "codex");
+    assert_eq!(out["targetName"], "Codex");
+    assert_eq!(out["method"], "automatic");
+    assert_eq!(out["recorded"], true);
+    assert_eq!(out["structure"], json!({"ok":true,"reasons":[]}));
+    assert!(out["content"]["previousRevision"].is_null());
+    assert_eq!(
+        out["content"]["flags"],
+        json!([{"path":"scripts/run.sh","kinds":["executable"],"change":"added"}])
+    );
+
+    let codex_available = on_path("codex");
+    if codex_available {
+        assert_eq!(out["status"], "passed");
+        assert_eq!(out["load"]["status"], "recognized");
+        assert_eq!(out["load"]["harness"], "codex");
+        assert_eq!(out["load"]["skills"], json!(["exec-skill"]));
+        let version = out["load"]["harnessVersion"]
+            .as_str()
+            .expect("Codex harnessVersion");
+        assert!(
+            version.starts_with("codex-cli"),
+            "Codex 版本应以 codex-cli 开头：{version}"
+        );
+    } else {
+        eprintln!("T4 未验证：本机没有 codex");
+        assert_eq!(out["status"], "unverified");
+        assert_eq!(out["load"]["status"], "unverified");
+    }
+
+    let show_output = run(&["library-show", "exec-skill", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "library-show exec-skill");
+    let revisions = show["variants"][0]["versions"][0]["revisions"]
+        .as_array()
+        .expect("revisions");
+    let entry = revisions
+        .iter()
+        .find(|entry| entry["revision"] == json!(revision))
+        .expect("详情应含验证过的修订");
+    let verifications = entry["verifications"].as_array().expect("verifications");
+    assert_eq!(verifications.len(), 1);
+    assert_eq!(verifications[0]["target"], "codex");
+    assert_eq!(verifications[0]["status"], out["status"]);
+    assert_eq!(verifications[0]["method"], "automatic");
+    assert_eq!(verifications[0]["targetConfigured"], true);
+    assert!(
+        verifications[0]["recordedAt"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()),
+        "recordedAt 应为非空字符串"
+    );
+
+    let runs = fix.iso.join("data/verification/runs");
+    assert!(
+        !runs.exists() || fs::read_dir(&runs).unwrap().next().is_none(),
+        "运行目录应删除或为空：{}",
+        runs.display()
+    );
+    assert!(!fix.iso.join("SCRIPT_RAN").exists(), "结束时附带脚本也不应执行");
+}
