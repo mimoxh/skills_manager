@@ -282,3 +282,143 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
         "改选推荐只应改动 library.json，Harness、state.json、中枢均不得变化"
     );
 }
+
+fn migrate_with_decisions(iso: &Path, decisions: &[&str]) {
+    let preview_output = run(&["migration-preview", "--json"], iso);
+    let preview = json_stdout(&preview_output, "migration-preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let mut args = vec!["migration-confirm", "--preview-id", preview_id];
+    for decision in decisions {
+        args.push("--decide");
+        args.push(decision);
+    }
+    args.push("--json");
+    let confirm_output = run(&args, iso);
+    let confirm = json_stdout(&confirm_output, "migration-confirm");
+    assert_eq!(confirm["status"], "migrated");
+}
+
+fn show_skill(iso: &Path, name: &str) -> Value {
+    let output = run(&["library-show", name, "--json"], iso);
+    json_stdout(&output, "library-show")
+}
+
+fn variant_by_name<'a>(skill: &'a Value, variant: &str) -> &'a Value {
+    skill["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .find(|entry| entry["name"] == variant)
+        .unwrap_or_else(|| panic!("应有变体 {variant}"))
+}
+
+/// 变体中某个修订的 importedAt（用于核对 auto 推荐的 setAt 派生）。
+fn revision_imported_at<'a>(variant: &'a Value, revision: &str) -> &'a str {
+    variant["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .find(|entry| entry["revision"] == revision)
+        .unwrap_or_else(|| panic!("应有修订 {revision}"))["importedAt"]
+        .as_str()
+        .expect("importedAt")
+}
+
+#[test]
+fn first_version_of_each_new_variant_is_recommended_automatically() {
+    let fix = fixture();
+    let alt_md =
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n不同的正文\n";
+    let v2_md = "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"2.0.0\"\n---\n\n第二版\n";
+    write_hub_skill(&fix.iso, "pdf-tools-alt", alt_md, &[]);
+    write_hub_skill(&fix.iso, "pdf-tools-v2", v2_md, &[]);
+    let alt_revision = spec_fingerprint(&[("SKILL.md", alt_md.as_bytes())]);
+    let v2_revision = spec_fingerprint(&[("SKILL.md", v2_md.as_bytes())]);
+    migrate_with_decisions(&fix.iso, &["pdf-tools-alt=variant", "pdf-tools-v2=history"]);
+
+    let show = show_skill(&fix.iso, "pdf-tools");
+    let general = variant_by_name(&show, "general");
+    let recommended = &general["recommended"];
+    // 迁移全部修订同一时间戳，推荐取版本最高者（2.0.0）。
+    assert_eq!(recommended["version"], "2.0.0");
+    assert_eq!(recommended["revision"], json!(v2_revision));
+    assert_eq!(recommended["mode"], "auto");
+    assert_eq!(
+        recommended["setAt"],
+        json!(revision_imported_at(general, &v2_revision)),
+        "auto 推荐的 setAt 应派生自该修订 importedAt"
+    );
+
+    let alt_variant = variant_by_name(&show, "pdf-tools-alt");
+    let alt_recommended = &alt_variant["recommended"];
+    assert_eq!(alt_recommended["version"], "1.2.0");
+    assert_eq!(alt_recommended["revision"], json!(alt_revision));
+    assert_eq!(alt_recommended["mode"], "auto");
+
+    let note = show_skill(&fix.iso, "note-taker");
+    let note_recommended = &variant_by_name(&note, "general")["recommended"];
+    assert_eq!(note_recommended["version"], "1.0.0");
+    assert_eq!(note_recommended["versionInferred"], true);
+    assert_eq!(note_recommended["mode"], "auto");
+
+    // 存储格式断言（只在这里直接读 library.json）：迁移即应持久化推荐，
+    // auto 推荐不存 setAt（时间派生自 importedAt）。
+    let stored: Value = serde_json::from_str(
+        &fs::read_to_string(fix.iso.join("data/library/library.json")).expect("library.json"),
+    )
+    .expect("library.json 应为 JSON");
+    let stored_pdf = stored["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .find(|skill| skill["name"] == "pdf-tools")
+        .expect("pdf-tools");
+    let stored_general = variant_by_name(stored_pdf, "general");
+    assert_eq!(stored_general["recommended"]["version"], "2.0.0");
+    assert_eq!(
+        stored_general["recommended"]["revision"],
+        json!(v2_revision)
+    );
+    assert_eq!(stored_general["recommended"]["mode"], "auto");
+    assert!(
+        stored_general["recommended"].get("setAt").is_none(),
+        "auto 推荐不应持久化 setAt：{}",
+        stored_general["recommended"]
+    );
+
+    // 新 Skill 首个入库版本自动推荐。
+    let fresh_md = "---\nname: fresh-skill\ndescription: 新\nversion: \"0.1.0\"\n---\n\n全新\n";
+    let fresh_dir = fix.iso.join("inbox/fresh-skill");
+    write_skill(&fresh_dir, fresh_md, &[]);
+    let fresh_revision = spec_fingerprint(&[("SKILL.md", fresh_md.as_bytes())]);
+    let fresh_arg = fresh_dir.to_string_lossy().to_string();
+    let output = run(&["library-add", &fresh_arg, "--json"], &fix.iso);
+    let added = json_stdout(&output, "library-add fresh-skill");
+    assert_eq!(added["status"], "added");
+    let show = show_skill(&fix.iso, "fresh-skill");
+    let general = variant_by_name(&show, "general");
+    let recommended = &general["recommended"];
+    assert_eq!(recommended["version"], "0.1.0");
+    assert_eq!(recommended["revision"], json!(fresh_revision));
+    assert_eq!(recommended["mode"], "auto");
+    assert_eq!(
+        recommended["setAt"],
+        json!(revision_imported_at(general, &fresh_revision))
+    );
+
+    // library-list 与 library-show 的推荐一致。
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "library-list");
+    for skill in list["skills"].as_array().expect("skills") {
+        let detail = show_skill(&fix.iso, skill["name"].as_str().expect("name"));
+        for variant in skill["variants"].as_array().expect("variants") {
+            let detail_variant = variant_by_name(&detail, variant["name"].as_str().expect("name"));
+            assert_eq!(
+                variant["recommended"], detail_variant["recommended"],
+                "{} / {} 的 recommended 在 list 与 show 应一致",
+                skill["name"], variant["name"]
+            );
+        }
+    }
+}
