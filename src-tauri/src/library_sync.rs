@@ -1795,6 +1795,21 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
     }
 }
 
+/// 新版同步是否已配置 endpoint 与 bucket（不校验凭据；凭据问题在同步时报错）。
+pub(crate) fn sync_configured(loc: &LegacyLocations) -> bool {
+    let Ok(Some(state)) = load_state(loc) else {
+        return false;
+    };
+    state
+        .endpoint
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+        && state
+            .bucket
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::sanitize_source_url;

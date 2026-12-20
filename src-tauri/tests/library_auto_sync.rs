@@ -290,7 +290,13 @@ fn offline_revision_is_uploaded_after_restart_once_bucket_service_returns() {
 
     s3.stop();
 
-    let revision = add_skill(&iso_a, "offline-skill", "offline-skill", "1.2.0", "sm25-offline");
+    let revision = add_skill(
+        &iso_a,
+        "offline-skill",
+        "offline-skill",
+        "1.2.0",
+        "sm25-offline",
+    );
     assert!(revision.starts_with("sha256:"));
 
     drop(watcher);
@@ -300,7 +306,9 @@ fn offline_revision_is_uploaded_after_restart_once_bucket_service_returns() {
         Duration::from_secs(20),
     );
     assert!(
-        failed["error"].as_str().is_some_and(|error| !error.is_empty()),
+        failed["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
         "syncFailed 应带已脱敏错误：{failed}"
     );
 

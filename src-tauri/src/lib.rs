@@ -17,6 +17,7 @@ pub mod library;
 pub mod library_import;
 pub mod library_revisions;
 pub mod library_sync;
+pub mod library_auto_sync;
 pub mod library_sync_scan;
 pub mod library_recommend;
 pub mod manifest;

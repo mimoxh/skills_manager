@@ -884,6 +884,7 @@ pub fn print_help() {
     println!("  skills-manager library-sync         手动执行一次新版资源库同步（先拉后推，支持 --json）");
     println!("  skills-manager library-sync-status  查看新版同步状态与待确认敏感内容（支持 --json）");
     println!("  skills-manager library-sync-decide <修订> (--exclude | --not-sensitive) 记录敏感内容决定（支持 --json）");
+    println!("  skills-manager library-sync-watch   前台运行新版自动同步（长期运行直到进程结束，支持 --json）");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -1575,6 +1576,38 @@ pub fn library_sync_decide(args: &[String]) -> AppResult<()> {
         );
     }
     Ok(())
+}
+
+/// 前台运行新版自动同步：启动即同步一次，失败后按指数退避重试，长期运行直到进程结束。
+pub fn library_sync_watch(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-watch"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    crate::legacy_migration::check_isolation_containment(&locations)?;
+    if !crate::legacy_migration::library_initialized(&locations) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let timing = crate::library_auto_sync::timing();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    use std::io::Write;
+    crate::library_auto_sync::run_loop(&locations, &timing, &stop, |event| {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string(event).unwrap_or_else(|_| event.to_string())
+            );
+        } else {
+            println!("{}", crate::library_auto_sync::describe_event(event));
+        }
+        let _ = std::io::stdout().flush();
+    })
 }
 
 /// 迁移预览：备份旧版数据并输出预览，绝不构造 AppService、不改动任何 Harness。
