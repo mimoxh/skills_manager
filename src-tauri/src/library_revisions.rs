@@ -367,7 +367,7 @@ fn sort_origins(origins: &mut [LibraryOrigin]) {
     });
 }
 
-fn sort_index(index: &mut LibraryIndex) {
+pub(crate) fn sort_index(index: &mut LibraryIndex) {
     index.skills.sort_by(|a, b| a.name.cmp(&b.name));
     for skill in &mut index.skills {
         skill.variants.sort_by(|a, b| {

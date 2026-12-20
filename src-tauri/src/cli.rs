@@ -879,6 +879,8 @@ pub fn print_help() {
     println!(
         "  skills-manager library-import <来源> --select <路径>... 导入勾选技能（支持 --json）"
     );
+    println!("  skills-manager library-sync-config  显示或保存新版 S3 同步配置（凭据只从环境变量读取，支持 --json）");
+    println!("  skills-manager library-sync         手动执行一次新版资源库同步（先拉后推，支持 --json）");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -1378,6 +1380,100 @@ pub fn library_import(args: &[String]) -> AppResult<()> {
                 item.path, item.outcome.skill, item.outcome.revision
             );
         }
+    }
+    Ok(())
+}
+
+/// 显示或保存新版 S3 同步配置；访问密钥与口令只从指定环境变量读取。
+pub fn library_sync_config(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-config"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut options = crate::library_sync::SyncConfigOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        let value = |name: &str, index: &mut usize| -> AppResult<String> {
+            *index += 1;
+            args.get(*index)
+                .cloned()
+                .ok_or_else(|| AppError::Message(format!("缺少 {name} 的值")))
+        };
+        match args[index].as_str() {
+            "--json" => {}
+            "--endpoint" => options.endpoint = Some(value("--endpoint", &mut index)?),
+            "--bucket" => options.bucket = Some(value("--bucket", &mut index)?),
+            "--region" => options.region = Some(value("--region", &mut index)?),
+            "--access-key-id-env" => {
+                options.access_key_id_env = Some(value("--access-key-id-env", &mut index)?)
+            }
+            "--secret-access-key-env" => {
+                options.secret_access_key_env = Some(value("--secret-access-key-env", &mut index)?)
+            }
+            "--encrypt" => {
+                let value = value("--encrypt", &mut index)?;
+                options.encrypt = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(AppError::Message(
+                            "--encrypt 只接受 on 或 off，未做任何改动".into(),
+                        ))
+                    }
+                });
+            }
+            "--password-env" => {
+                options.password_env = Some(value("--password-env", &mut index)?)
+            }
+            "--clear-password" => options.clear_password = true,
+            other => return Err(AppError::Message(format!("未知参数：{other}"))),
+        }
+        index += 1;
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let view = crate::library_sync::configure_library_sync(&locations, &options)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+    } else {
+        println!(
+            "新版同步：endpoint {} / bucket {} / region {} / 加密 {} / 前缀 {}",
+            view.endpoint.as_deref().unwrap_or("（未配置）"),
+            view.bucket.as_deref().unwrap_or("（未配置）"),
+            view.region,
+            if view.encrypt { "开" } else { "关" },
+            view.prefix
+        );
+        println!(
+            "凭据：访问密钥{} / 私有访问密钥{} / 口令{}",
+            if view.has_access_key_id { "已保存" } else { "未保存" },
+            if view.has_secret_access_key { "已保存" } else { "未保存" },
+            if view.has_password { "已保存" } else { "未保存" }
+        );
+    }
+    Ok(())
+}
+
+/// 手动执行一次新版资源库同步（先拉后推）。
+pub fn library_sync(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let report = crate::library_sync::run_library_sync(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "新版同步{}：上传 {} 项，下载 {} 项，拦截 {} 项，排除 {} 项，跳过 {} 项",
+            if report.status == "ok" { "完成" } else { "需要确认" },
+            report.uploaded.len(),
+            report.downloaded.len(),
+            report.blocked.len(),
+            report.excluded.len(),
+            report.skipped.len()
+        );
     }
     Ok(())
 }

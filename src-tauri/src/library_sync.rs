@@ -1,0 +1,1022 @@
+//! 新版资源库同步：同一个桶内的 `skills-manager-v2/` 独立前缀。
+
+use crate::{
+    error::{AppError, AppResult},
+    legacy_migration::{
+        check_isolation_containment, library_initialized, revision_fingerprint, LegacyLocations,
+    },
+    library::{
+        copy_revision, LibraryIndex, LibraryOrigin, LibraryRevision, LibrarySkill, LibraryVariant,
+        LibraryVersion,
+    },
+    library_revisions::{revision_integrity, RevisionIntegrity},
+    sync::{S3Transport, SyncTransport},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Cursor, Write},
+    path::{Path, PathBuf},
+};
+use walkdir::WalkDir;
+use zip::{write::SimpleFileOptions, CompressionMethod, DateTime, ZipWriter};
+
+pub(crate) const PREFIX: &str = "skills-manager-v2/";
+const FORMAT_KEY: &str = "skills-manager-v2/format.json";
+const REVISIONS_PREFIX: &str = "skills-manager-v2/revisions/";
+const DEVICES_PREFIX: &str = "skills-manager-v2/devices/";
+const ACCESS_KEY_ID_KEY: &str = "library-sync:access-key-id";
+const SECRET_ACCESS_KEY_KEY: &str = "library-sync:secret-access-key";
+const PASSWORD_KEY: &str = "library-sync:password";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LibrarySyncState {
+    pub(crate) format_version: u32,
+    pub(crate) endpoint: Option<String>,
+    pub(crate) bucket: Option<String>,
+    pub(crate) region: String,
+    pub(crate) encrypt: bool,
+    pub(crate) device_id: String,
+    #[serde(default)]
+    pub(crate) last_run_at: Option<String>,
+    #[serde(default)]
+    pub(crate) last_error: Option<String>,
+    #[serde(default)]
+    pub(crate) last_result: Option<serde_json::Value>,
+    #[serde(default)]
+    pub(crate) remote_revisions: Vec<String>,
+    #[serde(default)]
+    pub(crate) decisions: BTreeMap<String, SyncDecision>,
+}
+
+impl Default for LibrarySyncState {
+    fn default() -> Self {
+        Self {
+            format_version: 1,
+            endpoint: None,
+            bucket: None,
+            region: "us-east-1".to_string(),
+            encrypt: false,
+            device_id: uuid::Uuid::new_v4().to_string(),
+            last_run_at: None,
+            last_error: None,
+            last_result: None,
+            remote_revisions: Vec::new(),
+            decisions: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncDecision {
+    pub(crate) decision: String,
+    pub(crate) decided_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncConfigView {
+    pub(crate) endpoint: Option<String>,
+    pub(crate) bucket: Option<String>,
+    pub(crate) region: String,
+    pub(crate) encrypt: bool,
+    pub(crate) prefix: String,
+    pub(crate) has_access_key_id: bool,
+    pub(crate) has_secret_access_key: bool,
+    pub(crate) has_password: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct SyncConfigOptions {
+    pub(crate) endpoint: Option<String>,
+    pub(crate) bucket: Option<String>,
+    pub(crate) region: Option<String>,
+    pub(crate) access_key_id_env: Option<String>,
+    pub(crate) secret_access_key_env: Option<String>,
+    pub(crate) encrypt: Option<bool>,
+    pub(crate) password_env: Option<String>,
+    pub(crate) clear_password: bool,
+}
+
+impl SyncConfigOptions {
+    fn modifies_anything(&self) -> bool {
+        self.endpoint.is_some()
+            || self.bucket.is_some()
+            || self.region.is_some()
+            || self.access_key_id_env.is_some()
+            || self.secret_access_key_env.is_some()
+            || self.encrypt.is_some()
+            || self.password_env.is_some()
+            || self.clear_password
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPlacement {
+    pub skill: String,
+    pub variant: String,
+    pub version: String,
+    pub revision: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncFinding {
+    pub rule: String,
+    pub path: String,
+    pub line: Option<u64>,
+    pub reason: String,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncBlockedItem {
+    pub revision: String,
+    pub skill: String,
+    pub variant: String,
+    pub version: String,
+    pub findings: Vec<SyncFinding>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncExcludedItem {
+    pub revision: String,
+    pub skill: String,
+    pub variant: String,
+    pub version: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSkippedItem {
+    pub revision: String,
+    pub skill: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReport {
+    pub status: String,
+    pub prefix: String,
+    pub encrypted: bool,
+    pub uploaded: Vec<SyncPlacement>,
+    pub downloaded: Vec<SyncPlacement>,
+    pub blocked: Vec<SyncBlockedItem>,
+    pub excluded: Vec<SyncExcludedItem>,
+    pub skipped: Vec<SyncSkippedItem>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceManifest {
+    format_version: u32,
+    device_id: String,
+    updated_at: String,
+    entries: Vec<DeviceManifestEntry>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceManifestEntry {
+    skill: String,
+    variant: String,
+    version: String,
+    version_inferred: bool,
+    revision: String,
+    imported_at: String,
+    origins: Vec<LibraryOrigin>,
+}
+
+fn state_path(loc: &LegacyLocations) -> PathBuf {
+    loc.data_dir.join("library-sync.json")
+}
+
+fn load_state(loc: &LegacyLocations) -> AppResult<Option<LibrarySyncState>> {
+    let path = state_path(loc);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let state: LibrarySyncState = serde_json::from_str(&text)
+        .map_err(|error| AppError::Message(format!("新版同步配置无法解析：{error}")))?;
+    if state.format_version != 1 {
+        return Err(AppError::Message(format!(
+            "新版同步配置格式版本不受支持：{}",
+            state.format_version
+        )));
+    }
+    Ok(Some(state))
+}
+
+fn save_state(loc: &LegacyLocations, state: &LibrarySyncState) -> AppResult<()> {
+    fs::create_dir_all(&loc.data_dir)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let temporary = loc
+        .data_dir
+        .join(format!(".library-sync.json.tmp-{}", &id[..8]));
+    let result = fs::write(&temporary, serde_json::to_string_pretty(state)?)
+        .map_err(AppError::from)
+        .and_then(|()| fs::rename(&temporary, state_path(loc)).map_err(AppError::from));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn valid_endpoint(endpoint: &str) -> bool {
+    let Some(rest) = endpoint
+        .strip_prefix("https://")
+        .or_else(|| endpoint.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    !host.is_empty() && !host.chars().any(char::is_whitespace) && endpoint.trim() == endpoint
+}
+
+fn env_value(name: &str) -> AppResult<String> {
+    match std::env::var(name) {
+        Ok(value) if !value.is_empty() => Ok(value),
+        _ => Err(AppError::Message(format!(
+            "环境变量 {name} 未设置或为空，未做任何改动"
+        ))),
+    }
+}
+
+fn secret_present(store: &dyn crate::sync::SecretStore, key: &str) -> AppResult<bool> {
+    Ok(store.get(key)?.is_some_and(|value| !value.is_empty()))
+}
+
+fn config_view(
+    state: &LibrarySyncState,
+    store: &dyn crate::sync::SecretStore,
+) -> AppResult<SyncConfigView> {
+    Ok(SyncConfigView {
+        endpoint: state.endpoint.clone(),
+        bucket: state.bucket.clone(),
+        region: state.region.clone(),
+        encrypt: state.encrypt,
+        prefix: PREFIX.to_string(),
+        has_access_key_id: secret_present(store, ACCESS_KEY_ID_KEY)?,
+        has_secret_access_key: secret_present(store, SECRET_ACCESS_KEY_KEY)?,
+        has_password: secret_present(store, PASSWORD_KEY)?,
+    })
+}
+
+pub(crate) fn configure_library_sync(
+    loc: &LegacyLocations,
+    options: &SyncConfigOptions,
+) -> AppResult<SyncConfigView> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let store = crate::sync::secrets::default_secret_store();
+    let mut state = load_state(loc)?.unwrap_or_default();
+    if !options.modifies_anything() {
+        return config_view(&state, store.as_ref());
+    }
+
+    if options.clear_password && options.password_env.is_some() {
+        return Err(AppError::Message(
+            "--clear-password 不能同时指定 --password-env，未做任何改动".to_string(),
+        ));
+    }
+    if let Some(endpoint) = &options.endpoint {
+        if !valid_endpoint(endpoint) {
+            return Err(AppError::Message(
+                "endpoint 只接受 http:// 或 https:// 地址，未做任何改动".to_string(),
+            ));
+        }
+    }
+    if let Some(bucket) = &options.bucket {
+        if bucket.trim().is_empty() {
+            return Err(AppError::Message(
+                "bucket 不能为空，未做任何改动".to_string(),
+            ));
+        }
+    }
+    if let Some(region) = &options.region {
+        if region.trim().is_empty() {
+            return Err(AppError::Message(
+                "region 不能为空，未做任何改动".to_string(),
+            ));
+        }
+    }
+
+    let access_key = options
+        .access_key_id_env
+        .as_deref()
+        .map(env_value)
+        .transpose()?;
+    let secret_key = options
+        .secret_access_key_env
+        .as_deref()
+        .map(env_value)
+        .transpose()?;
+    let password = options.password_env.as_deref().map(env_value).transpose()?;
+
+    let endpoint = options.endpoint.clone().or(state.endpoint.clone());
+    let bucket = options.bucket.clone().or(state.bucket.clone());
+    let region = options
+        .region
+        .clone()
+        .unwrap_or_else(|| state.region.clone());
+    let encrypt = options.encrypt.unwrap_or(state.encrypt);
+    let has_password_after = if options.clear_password {
+        false
+    } else if password.is_some() {
+        true
+    } else {
+        secret_present(store.as_ref(), PASSWORD_KEY)?
+    };
+    if options.clear_password && encrypt {
+        return Err(AppError::Message(
+            "加密仍开启时不能删除口令，未做任何改动".to_string(),
+        ));
+    }
+    if encrypt && !has_password_after {
+        return Err(AppError::Message(
+            "--encrypt on 需要已有或本次提供口令，未做任何改动".to_string(),
+        ));
+    }
+
+    if let Some(value) = access_key {
+        store.set(ACCESS_KEY_ID_KEY, &value)?;
+    }
+    if let Some(value) = secret_key {
+        store.set(SECRET_ACCESS_KEY_KEY, &value)?;
+    }
+    if let Some(value) = password {
+        store.set(PASSWORD_KEY, &value)?;
+    }
+    if options.clear_password {
+        store.delete(PASSWORD_KEY)?;
+    }
+
+    state.endpoint = endpoint.map(|value| value.trim_end_matches('/').to_string());
+    state.bucket = bucket.map(|value| value.trim().to_string());
+    state.region = if region.trim().is_empty() {
+        "us-east-1".to_string()
+    } else {
+        region.trim().to_string()
+    };
+    state.encrypt = encrypt;
+    save_state(loc, &state)?;
+    config_view(&state, store.as_ref())
+}
+
+struct ResolvedConfig {
+    endpoint: String,
+    bucket: String,
+    region: String,
+    access_key_id: String,
+    secret_access_key: String,
+}
+
+fn resolve_config(state: &LibrarySyncState) -> AppResult<ResolvedConfig> {
+    let store = crate::sync::secrets::default_secret_store();
+    let endpoint = state.endpoint.clone();
+    let bucket = state.bucket.clone();
+    let access_key_id = store.get(ACCESS_KEY_ID_KEY)?;
+    let secret_access_key = store.get(SECRET_ACCESS_KEY_KEY)?;
+    let password = store.get(PASSWORD_KEY)?;
+    let mut missing = Vec::new();
+    if endpoint.as_deref().is_none_or(str::is_empty) {
+        missing.push("endpoint");
+    }
+    if bucket.as_deref().is_none_or(str::is_empty) {
+        missing.push("bucket");
+    }
+    if access_key_id.as_deref().is_none_or(str::is_empty) {
+        missing.push("访问密钥");
+    }
+    if secret_access_key.as_deref().is_none_or(str::is_empty) {
+        missing.push("私有访问密钥");
+    }
+    if state.encrypt && password.as_deref().is_none_or(str::is_empty) {
+        missing.push("加密口令");
+    }
+    if !missing.is_empty() {
+        return Err(AppError::Message(format!(
+            "新版同步未配置：缺少 {}",
+            missing.join("、")
+        )));
+    }
+    Ok(ResolvedConfig {
+        endpoint: endpoint.expect("endpoint 已校验"),
+        bucket: bucket.expect("bucket 已校验"),
+        region: state.region.clone(),
+        access_key_id: access_key_id.expect("访问密钥已校验"),
+        secret_access_key: secret_access_key.expect("私有访问密钥已校验"),
+    })
+}
+
+pub(crate) fn redact_external(text: &str, secrets: &[&str]) -> String {
+    let mut redacted = text.to_string();
+    for secret in secrets {
+        if secret.len() >= 4 {
+            redacted = redacted.replace(secret, "***");
+        }
+    }
+    let Some(code_start) = redacted.find("<Code>") else {
+        return redacted;
+    };
+    let Some(code_end) = redacted[code_start + 6..]
+        .find("</Code>")
+        .map(|index| code_start + 6 + index)
+    else {
+        return redacted;
+    };
+    let code = redacted[code_start + 6..code_end].to_string();
+    let Some(error_start) = redacted.find("S3 返回 ") else {
+        return redacted;
+    };
+    let status_start = error_start + "S3 返回 ".len();
+    let status_end = redacted[status_start..]
+        .find(|ch: char| !ch.is_ascii_digit())
+        .map(|index| status_start + index);
+    let Some(status_end) = status_end else {
+        return redacted;
+    };
+    let status = redacted[status_start..status_end].to_string();
+    format!("{}S3 返回 {status}（{code}）", &redacted[..error_start])
+}
+
+fn revision_hex(revision: &str) -> Option<&str> {
+    let hex = revision.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit())).then_some(hex)
+}
+
+fn revision_object_key(revision: &str) -> Option<String> {
+    revision_hex(revision).map(|hex| format!("{REVISIONS_PREFIX}{hex}.zip"))
+}
+
+fn revision_from_object_key(key: &str) -> Option<String> {
+    let name = key.strip_prefix(REVISIONS_PREFIX)?;
+    let hex = name.strip_suffix(".zip")?;
+    (hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .then(|| format!("sha256:{hex}"))
+}
+
+fn revision_has_symlink(content: &Path) -> AppResult<bool> {
+    for entry in WalkDir::new(content).follow_links(false) {
+        let entry = entry.map_err(|error| AppError::Message(error.to_string()))?;
+        if entry.file_type().is_symlink() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn pack_revision_content(content: &Path) -> AppResult<Vec<u8>> {
+    let mut files = Vec::new();
+    for entry in WalkDir::new(content).follow_links(false) {
+        let entry = entry.map_err(|error| AppError::Message(error.to_string()))?;
+        if entry.file_type().is_file() {
+            let relative = entry
+                .path()
+                .strip_prefix(content)
+                .map_err(|error| AppError::Message(error.to_string()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            files.push((relative, entry.path().to_path_buf()));
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let timestamp = DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0)
+        .map_err(|error| AppError::Message(format!("zip 时间戳无效：{error}")))?;
+    let cursor = Cursor::new(Vec::new());
+    let mut writer = ZipWriter::new(cursor);
+    for (relative, path) in files {
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .last_modified_time(timestamp)
+            .unix_permissions(0o644);
+        writer.start_file(relative, options)?;
+        writer.write_all(&fs::read(path)?)?;
+    }
+    Ok(writer.finish()?.into_inner())
+}
+
+fn sanitize_source_url(url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    let remote_scheme = lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("ssh://")
+        || lower.starts_with("git://");
+    if remote_scheme {
+        let Some(scheme_end) = url.find("://") else {
+            return None;
+        };
+        let authority_start = scheme_end + 3;
+        let authority_end = url[authority_start..]
+            .find('/')
+            .map(|index| authority_start + index)
+            .unwrap_or(url.len());
+        let authority = &url[authority_start..authority_end];
+        if let Some((userinfo, host)) = authority.split_once('@') {
+            let user = userinfo.split(':').next().unwrap_or_default();
+            return Some(format!(
+                "{}{}@{}{}",
+                &url[..authority_start],
+                user,
+                host,
+                &url[authority_end..]
+            ));
+        }
+        return Some(url.to_string());
+    }
+    let scp_like = !url.starts_with('/')
+        && !url.contains("://")
+        && url
+            .find('@')
+            .and_then(|at| url[at + 1..].find(':').map(|colon| at + 1 + colon))
+            .is_some();
+    if scp_like {
+        return Some(url.to_string());
+    }
+    None
+}
+
+fn sanitize_origin(origin: &LibraryOrigin) -> Option<LibraryOrigin> {
+    let source = origin.source.clone().and_then(|mut source| {
+        sanitize_source_url(&source.source_url).map(|url| {
+            source.source_url = url;
+            source
+        })
+    });
+    if origin.legacy_dir.is_none() && source.is_none() {
+        return None;
+    }
+    Some(LibraryOrigin {
+        legacy_dir: origin.legacy_dir.clone(),
+        source,
+        folder: None,
+        archive: None,
+    })
+}
+
+fn placement_has_revision(index: &LibraryIndex, entry: &DeviceManifestEntry) -> bool {
+    let normalized = crate::util::normalize_title(&entry.skill);
+    index
+        .skills
+        .iter()
+        .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+        .and_then(|skill| {
+            skill
+                .variants
+                .iter()
+                .find(|variant| variant.name == entry.variant)
+        })
+        .and_then(|variant| {
+            variant
+                .versions
+                .iter()
+                .find(|version| version.version == entry.version)
+        })
+        .is_some_and(|version| {
+            version
+                .revisions
+                .iter()
+                .any(|revision| revision.revision == entry.revision)
+        })
+}
+
+fn upsert_remote_entry(index: &mut LibraryIndex, entry: &DeviceManifestEntry) {
+    let normalized = crate::util::normalize_title(&entry.skill);
+    let skill_position = match index
+        .skills
+        .iter()
+        .position(|skill| crate::util::normalize_title(&skill.name) == normalized)
+    {
+        Some(position) => position,
+        None => {
+            index.skills.push(LibrarySkill {
+                name: entry.skill.clone(),
+                categories: Vec::new(),
+                variants: Vec::new(),
+            });
+            index.skills.len() - 1
+        }
+    };
+    let skill = &mut index.skills[skill_position];
+    if !skill
+        .variants
+        .iter()
+        .any(|variant| variant.name == entry.variant)
+    {
+        skill.variants.push(LibraryVariant {
+            name: entry.variant.clone(),
+            targets: Vec::new(),
+            recommended: None,
+            versions: Vec::new(),
+        });
+    }
+    let variant = skill
+        .variants
+        .iter_mut()
+        .find(|variant| variant.name == entry.variant)
+        .expect("变体刚创建");
+    if !variant
+        .versions
+        .iter()
+        .any(|version| version.version == entry.version)
+    {
+        variant.versions.push(LibraryVersion {
+            version: entry.version.clone(),
+            version_inferred: entry.version_inferred,
+            revisions: Vec::new(),
+        });
+    }
+    let version = variant
+        .versions
+        .iter_mut()
+        .find(|version| version.version == entry.version)
+        .expect("版本刚创建");
+    if !version
+        .revisions
+        .iter()
+        .any(|revision| revision.revision == entry.revision)
+    {
+        version.revisions.push(LibraryRevision {
+            revision: entry.revision.clone(),
+            imported_at: entry.imported_at.clone(),
+            origins: entry.origins.clone(),
+        });
+    }
+}
+
+fn install_revision(
+    loc: &LegacyLocations,
+    transport: &S3Transport,
+    revision: &str,
+) -> AppResult<()> {
+    if revision_integrity(loc, revision) == RevisionIntegrity::Ok {
+        return Ok(());
+    }
+    let Some(hex) = revision_hex(revision) else {
+        return Err(AppError::Message(format!("修订指纹格式无效：{revision}")));
+    };
+    let Some(key) = revision_object_key(revision) else {
+        return Err(AppError::Message(format!("修订指纹格式无效：{revision}")));
+    };
+    let bytes = transport
+        .get(&key)?
+        .ok_or_else(|| AppError::Message(format!("远端缺少修订对象：{revision}")))?;
+    let library = loc.data_dir.join("library");
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let staging_root = library.join(".staging").join(format!("sync-{}", &id[..8]));
+    let unpacked = staging_root.join("unpacked");
+    let staging_revision = staging_root.join("rev");
+    let target = library.join("revisions").join(hex);
+    let result = (|| -> AppResult<()> {
+        crate::sync::unpack_zip_to_dir(&bytes, &unpacked)?;
+        copy_revision(&unpacked, &staging_revision, revision)?;
+        let copied = revision_fingerprint(&staging_revision.join("content"))?;
+        if copied != revision {
+            return Err(AppError::Message("远端修订内容指纹不一致".to_string()));
+        }
+        if target.exists() {
+            if revision_integrity(loc, revision) == RevisionIntegrity::Ok {
+                return Ok(());
+            }
+            return Err(AppError::Message(
+                "本机已有同名但不完整的修订目录，拒绝覆盖".to_string(),
+            ));
+        }
+        fs::create_dir_all(library.join("revisions"))?;
+        fs::rename(&staging_revision, &target)?;
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&staging_root);
+    result
+}
+
+fn pull_remote_entries(
+    loc: &LegacyLocations,
+    transport: &S3Transport,
+    index: &mut LibraryIndex,
+    report: &mut SyncReport,
+) -> AppResult<bool> {
+    let mut changed = false;
+    for key in transport.list(DEVICES_PREFIX)? {
+        if !key.ends_with(".json") {
+            continue;
+        }
+        let Some(bytes) = transport.get(&key)? else {
+            continue;
+        };
+        let manifest: DeviceManifest = match serde_json::from_slice::<DeviceManifest>(&bytes) {
+            Ok(manifest) if manifest.format_version == 1 => manifest,
+            _ => {
+                report.skipped.push(SyncSkippedItem {
+                    revision: String::new(),
+                    skill: String::new(),
+                    reason: format!("设备清单无法解析：{key}"),
+                });
+                continue;
+            }
+        };
+        for entry in manifest.entries {
+            if placement_has_revision(index, &entry) {
+                continue;
+            }
+            match install_revision(loc, transport, &entry.revision) {
+                Ok(()) => {
+                    upsert_remote_entry(index, &entry);
+                    changed = true;
+                    report.downloaded.push(SyncPlacement {
+                        skill: entry.skill.clone(),
+                        variant: entry.variant.clone(),
+                        version: entry.version.clone(),
+                        revision: entry.revision.clone(),
+                    });
+                }
+                Err(error) => report.skipped.push(SyncSkippedItem {
+                    revision: entry.revision.clone(),
+                    skill: entry.skill.clone(),
+                    reason: error.to_string(),
+                }),
+            }
+        }
+    }
+    Ok(changed)
+}
+
+struct LocalPlacement {
+    skill: String,
+    variant: String,
+    version: String,
+    version_inferred: bool,
+    revision: String,
+    imported_at: String,
+    origins: Vec<LibraryOrigin>,
+}
+
+fn local_placements(index: &LibraryIndex) -> Vec<LocalPlacement> {
+    let mut placements = Vec::new();
+    for skill in &index.skills {
+        for variant in &skill.variants {
+            for version in &variant.versions {
+                for revision in &version.revisions {
+                    placements.push(LocalPlacement {
+                        skill: skill.name.clone(),
+                        variant: variant.name.clone(),
+                        version: version.version.clone(),
+                        version_inferred: version.version_inferred,
+                        revision: revision.revision.clone(),
+                        imported_at: revision.imported_at.clone(),
+                        origins: revision.origins.clone(),
+                    });
+                }
+            }
+        }
+    }
+    placements
+}
+
+fn push_local_entries(
+    loc: &LegacyLocations,
+    transport: &S3Transport,
+    state: &LibrarySyncState,
+    index: &LibraryIndex,
+    report: &mut SyncReport,
+) -> AppResult<BTreeSet<String>> {
+    let mut remote_revisions = transport
+        .list(REVISIONS_PREFIX)?
+        .iter()
+        .filter_map(|key| revision_from_object_key(key))
+        .collect::<BTreeSet<_>>();
+    let mut manifest_entries = Vec::new();
+    let mut packed = BTreeMap::<String, Vec<u8>>::new();
+
+    for placement in local_placements(index) {
+        if revision_integrity(loc, &placement.revision) != RevisionIntegrity::Ok {
+            report.skipped.push(SyncSkippedItem {
+                revision: placement.revision.clone(),
+                skill: placement.skill.clone(),
+                reason: "integrity".to_string(),
+            });
+            continue;
+        }
+        let Some(hex) = revision_hex(&placement.revision) else {
+            report.skipped.push(SyncSkippedItem {
+                revision: placement.revision.clone(),
+                skill: placement.skill.clone(),
+                reason: "invalidRevision".to_string(),
+            });
+            continue;
+        };
+        let content = loc
+            .data_dir
+            .join("library/revisions")
+            .join(hex)
+            .join("content");
+        if revision_has_symlink(&content)? {
+            report.excluded.push(SyncExcludedItem {
+                revision: placement.revision.clone(),
+                skill: placement.skill.clone(),
+                variant: placement.variant.clone(),
+                version: placement.version.clone(),
+                reason: "symlink".to_string(),
+            });
+            continue;
+        }
+
+        if !remote_revisions.contains(&placement.revision) {
+            let bytes = match packed.get(&placement.revision) {
+                Some(bytes) => bytes.clone(),
+                None => {
+                    let bytes = pack_revision_content(&content)?;
+                    packed.insert(placement.revision.clone(), bytes.clone());
+                    bytes
+                }
+            };
+            let key = revision_object_key(&placement.revision).expect("revision_hex 已校验");
+            transport.put(&key, &bytes)?;
+            remote_revisions.insert(placement.revision.clone());
+            report.uploaded.push(SyncPlacement {
+                skill: placement.skill.clone(),
+                variant: placement.variant.clone(),
+                version: placement.version.clone(),
+                revision: placement.revision.clone(),
+            });
+        }
+
+        manifest_entries.push(DeviceManifestEntry {
+            skill: placement.skill,
+            variant: placement.variant,
+            version: placement.version,
+            version_inferred: placement.version_inferred,
+            revision: placement.revision,
+            imported_at: placement.imported_at,
+            origins: placement
+                .origins
+                .iter()
+                .filter_map(sanitize_origin)
+                .collect(),
+        });
+    }
+
+    let manifest = DeviceManifest {
+        format_version: 1,
+        device_id: state.device_id.clone(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
+        entries: manifest_entries,
+    };
+    let key = format!("{DEVICES_PREFIX}{}.json", state.device_id);
+    transport.put(&key, serde_json::to_string_pretty(&manifest)?.as_bytes())?;
+    Ok(remote_revisions)
+}
+
+fn sync_inner(
+    loc: &LegacyLocations,
+    state: &LibrarySyncState,
+    resolved: &ResolvedConfig,
+) -> AppResult<(SyncReport, BTreeSet<String>)> {
+    let transport = S3Transport::new(
+        &resolved.endpoint,
+        &resolved.bucket,
+        &resolved.region,
+        &resolved.access_key_id,
+        &resolved.secret_access_key,
+    )?;
+
+    let remote_format = transport.get(FORMAT_KEY)?;
+    let encrypted = match remote_format {
+        None => {
+            if !transport.list(PREFIX)?.is_empty() {
+                return Err(AppError::Message(
+                    "远端新版目录缺少 format.json，拒绝写入".to_string(),
+                ));
+            }
+            if state.encrypt {
+                return Err(AppError::Message(
+                    "加密远端格式尚未实现，未做任何改动".to_string(),
+                ));
+            }
+            transport.put(FORMAT_KEY, br#"{"formatVersion":1,"encryption":null}"#)?;
+            false
+        }
+        Some(bytes) => {
+            let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+                AppError::Message(format!("远端新版 format.json 无法解析：{error}"))
+            })?;
+            if value.get("formatVersion").and_then(|item| item.as_u64()) != Some(1) {
+                return Err(AppError::Message(
+                    "远端新版 format.json 格式版本不受支持".to_string(),
+                ));
+            }
+            let remote_encrypted = !value
+                .get("encryption")
+                .is_none_or(|encryption| encryption.is_null());
+            if remote_encrypted {
+                if !state.encrypt {
+                    return Err(AppError::Message(
+                        "远端新版目录已加密，请开启加密并填写与其他设备相同的口令".to_string(),
+                    ));
+                }
+                return Err(AppError::Message(
+                    "加密同步尚未实现，未做任何改动".to_string(),
+                ));
+            }
+            if state.encrypt {
+                return Err(AppError::Message(
+                    "远端新版目录未加密；本机开启了加密，未做任何改动（切换加密方式暂不支持）"
+                        .to_string(),
+                ));
+            }
+            false
+        }
+    };
+
+    let mut report = SyncReport {
+        status: "ok".to_string(),
+        prefix: PREFIX.to_string(),
+        encrypted,
+        uploaded: Vec::new(),
+        downloaded: Vec::new(),
+        blocked: Vec::new(),
+        excluded: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let library = loc.data_dir.join("library");
+    let mut index = crate::library_revisions::read_index(loc)?;
+    let changed = pull_remote_entries(loc, &transport, &mut index, &mut report)?;
+    if changed {
+        crate::library_revisions::sort_index(&mut index);
+        crate::library_recommend::fill_missing_recommendations(&mut index);
+        crate::library_revisions::write_index_atomic(&library, &index)?;
+    }
+    let remote_revisions = push_local_entries(loc, &transport, state, &index, &mut report)?;
+    if !report.blocked.is_empty() {
+        report.status = "needsReview".to_string();
+    }
+    Ok((report, remote_revisions))
+}
+
+pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let mut state = load_state(loc)?.ok_or_else(|| {
+        AppError::Message(
+            "新版同步未配置：缺少 endpoint、bucket、访问密钥、私有访问密钥".to_string(),
+        )
+    })?;
+    let result = resolve_config(&state).and_then(|resolved| sync_inner(loc, &state, &resolved));
+
+    match result {
+        Ok((mut report, remote_revisions)) => {
+            let secrets = crate::sync::secrets::default_secret_store();
+            let access_key = secrets.get(ACCESS_KEY_ID_KEY).ok().flatten();
+            let secret_key = secrets.get(SECRET_ACCESS_KEY_KEY).ok().flatten();
+            let password = secrets.get(PASSWORD_KEY).ok().flatten();
+            let values = [access_key, secret_key, password];
+            let refs = values
+                .iter()
+                .filter_map(|value| value.as_deref())
+                .collect::<Vec<_>>();
+            for skipped in &mut report.skipped {
+                skipped.reason = redact_external(&skipped.reason, &refs);
+            }
+            state.last_run_at = Some(chrono::Utc::now().to_rfc3339());
+            state.last_error = None;
+            state.last_result = serde_json::to_value(&report).ok();
+            state.remote_revisions = remote_revisions.into_iter().collect();
+            save_state(loc, &state)?;
+            Ok(report)
+        }
+        Err(error) => {
+            let secrets = crate::sync::secrets::default_secret_store();
+            let access_key = secrets.get(ACCESS_KEY_ID_KEY).ok().flatten();
+            let secret_key = secrets.get(SECRET_ACCESS_KEY_KEY).ok().flatten();
+            let password = secrets.get(PASSWORD_KEY).ok().flatten();
+            let values = [access_key, secret_key, password];
+            let refs = values
+                .iter()
+                .filter_map(|value| value.as_deref())
+                .collect::<Vec<_>>();
+            let message = redact_external(&error.to_string(), &refs);
+            state.last_run_at = Some(chrono::Utc::now().to_rfc3339());
+            state.last_error = Some(message.clone());
+            let _ = save_state(loc, &state);
+            Err(AppError::Message(message))
+        }
+    }
+}
