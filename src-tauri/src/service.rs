@@ -539,6 +539,9 @@ impl AppService {
                 "manifestPath": manifest_path.to_string_lossy()
             }));
         }
+        if profile.agent_type == AgentType::Custom && profile.id.trim().is_empty() {
+            profile.id = uuid::Uuid::new_v4().to_string();
+        }
         if profile.id.trim().is_empty() && PRESET_TYPES.contains(&profile.agent_type) {
             let plugin_root = if profile.agent_type == AgentType::ClaudeCowork {
                 profile

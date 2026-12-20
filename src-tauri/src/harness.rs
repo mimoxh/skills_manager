@@ -96,6 +96,36 @@ pub const PRESET_TYPES: [AgentType; 8] = [
     AgentType::CherryStudio,
 ];
 
+/// 该 Harness 是否可作为 MCP 写入目标。
+pub fn supports_mcp(agent: &AgentProfile) -> bool {
+    matches!(
+        agent.agent_type,
+        AgentType::Codex | AgentType::ClaudeCode | AgentType::OpenCode | AgentType::Trae
+    ) || (agent.agent_type == AgentType::Custom
+        && agent
+            .adapter_config
+            .as_ref()
+            .and_then(|config| config.get("mcpFormat"))
+            .and_then(|value| value.as_str())
+            .and_then(crate::mcp_adapter::mcp_format_to_agent_type)
+            .is_some())
+}
+
+/// CLI 与 MCP 共用的 Harness 摘要。
+pub fn agent_summary(agent: &AgentProfile) -> serde_json::Value {
+    let is_hub = agent.agent_type == AgentType::Universal
+        || crate::util::is_universal_skills_path(&agent.skills_path);
+    serde_json::json!({
+        "id": agent.id,
+        "name": agent.name,
+        "type": agent.agent_type.as_str(),
+        "skillsPath": agent.skills_path,
+        "isHub": is_hub,
+        "supportsUniversal": agent.supports_universal,
+        "supportsMcp": supports_mcp(agent),
+    })
+}
+
 fn appdata<'a>(os: &str, roots: &'a PlatformRoots) -> Option<&'a PathBuf> {
     if os == "windows" {
         roots.roaming_app_data.as_ref()

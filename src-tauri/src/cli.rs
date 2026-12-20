@@ -97,29 +97,38 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
         }
         "list-agents" | "agents" => {
             let agents = service.list_agents()?;
-            println!("已配置的 Agent 列表 (共 {} 个):", agents.len());
-            println!("{:<15} {:<25} {:<10} {:<30}", "ID", "名称", "中枢状态", "Skills 路径");
-            println!("{}", "-".repeat(80));
-            for a in agents {
-                let is_hub = a.agent_type == crate::models::AgentType::Universal
-                    || crate::util::is_universal_skills_path(&a.skills_path);
-                let hub_str = if is_hub { "Universal 中枢" } else { "常规" };
-                println!("{:<15} {:<25} {:<10} {:<30}", a.id, a.name, hub_str, a.skills_path);
+            if rest.iter().any(|arg| arg == "--json") {
+                let list: Vec<_> = agents.iter().map(crate::harness::agent_summary).collect();
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                println!("已配置的 Agent 列表 (共 {} 个):", agents.len());
+                println!("{:<15} {:<25} {:<10} {:<30}", "ID", "名称", "中枢状态", "Skills 路径");
+                println!("{}", "-".repeat(80));
+                for a in agents {
+                    let is_hub = a.agent_type == crate::models::AgentType::Universal
+                        || crate::util::is_universal_skills_path(&a.skills_path);
+                    let hub_str = if is_hub { "Universal 中枢" } else { "常规" };
+                    println!("{:<15} {:<25} {:<10} {:<30}", a.id, a.name, hub_str, a.skills_path);
+                }
             }
         }
         "add-agent" | "add-harness" => {
             let Some(type_name) = rest.first() else {
                 return Err(AppError::Message(
-                    "用法: skills-manager add-agent <type> [--path <技能目录>]".into(),
+                    "用法: skills-manager add-agent <type> [--name <名称>] [--path <技能目录>]".into(),
                 ));
             };
-            let Some(agent_type) = crate::harness::PRESET_TYPES
-                .iter()
-                .find(|agent_type| agent_type.as_str() == type_name)
-                .cloned()
-            else {
+            let is_custom = type_name == &crate::models::AgentType::Custom.as_str();
+            let Some(agent_type) = (if is_custom {
+                Some(crate::models::AgentType::Custom)
+            } else {
+                crate::harness::PRESET_TYPES
+                    .iter()
+                    .find(|agent_type| agent_type.as_str() == type_name)
+                    .cloned()
+            }) else {
                 return Err(AppError::Message(format!(
-                    "仅支持预设 Harness 类型：{}",
+                    "仅支持预设 Harness 类型或 custom：{}",
                     crate::harness::PRESET_TYPES
                         .iter()
                         .map(|agent_type| agent_type.as_str())
@@ -127,10 +136,21 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                         .join(", ")
                 )));
             };
+            let mut name = None;
             let mut path = None;
+            let mut mcp_config = None;
+            let mut mcp_format = None;
+            let mut json_output = false;
             let mut idx = 1;
             while idx < rest.len() {
                 match rest[idx].as_str() {
+                    "--name" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--name 需要提供名称".into()));
+                        }
+                        name = Some(rest[idx].clone());
+                    }
                     "--path" => {
                         idx += 1;
                         if idx >= rest.len() {
@@ -138,22 +158,58 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                         }
                         path = Some(rest[idx].clone());
                     }
+                    "--mcp-config" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--mcp-config 需要提供配置文件".into()));
+                        }
+                        mcp_config = Some(rest[idx].clone());
+                    }
+                    "--mcp-format" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--mcp-format 需要提供格式".into()));
+                        }
+                        mcp_format = Some(rest[idx].clone());
+                    }
+                    "--json" => json_output = true,
                     other => {
                         return Err(AppError::Message(format!("未知参数: {other}")));
                     }
                 }
                 idx += 1;
             }
+            if !is_custom && (name.is_some() || mcp_config.is_some() || mcp_format.is_some()) {
+                return Err(AppError::Message(
+                    "仅自定义 Harness 支持 --name、--mcp-config 与 --mcp-format".into(),
+                ));
+            }
+            let adapter_config = if mcp_config.is_some() || mcp_format.is_some() {
+                let mut config = serde_json::Map::new();
+                if let Some(value) = mcp_config {
+                    config.insert("mcpConfigPath".into(), value.into());
+                }
+                if let Some(value) = mcp_format {
+                    config.insert("mcpFormat".into(), value.into());
+                }
+                Some(serde_json::Value::Object(config))
+            } else {
+                None
+            };
             let saved = service.add_agent(crate::models::AgentProfile {
                 id: String::new(),
-                name: String::new(),
+                name: name.unwrap_or_default(),
                 agent_type,
                 skills_path: path.unwrap_or_default(),
-                adapter_config: None,
+                adapter_config,
                 user_tags: Vec::new(),
                 supports_universal: false,
             })?;
-            println!("已添加 {}：{}", saved.name, saved.skills_path);
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&crate::harness::agent_summary(&saved))?);
+            } else {
+                println!("已添加 {}（{}）", saved.name, saved.id);
+            }
         }
         "harness-presets" | "presets" => {
             let presets = service.list_harness_presets()?;
