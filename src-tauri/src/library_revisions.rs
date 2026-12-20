@@ -269,7 +269,37 @@ pub fn read_revision_file(
         return Err(AppError::Message(format!("修订中没有文件：{path}")));
     }
 
-    let file_path = revision_dir.join("content").join(relative);
+    let content_dir = revision_dir.join("content");
+    let file_path = content_dir.join(relative);
+    let components: Vec<_> = relative.components().collect();
+    let mut parent = content_dir;
+    for component in components.iter().take(components.len().saturating_sub(1)) {
+        parent.push(component.as_os_str());
+        if fs::symlink_metadata(&parent)
+            .ok()
+            .is_some_and(|metadata| metadata.file_type().is_symlink())
+        {
+            return Err(AppError::Message(format!(
+                "修订文件路径经过符号链接：{path}"
+            )));
+        }
+    }
+
+    if fs::symlink_metadata(&file_path)
+        .ok()
+        .is_some_and(|metadata| metadata.file_type().is_symlink())
+    {
+        let target = fs::read_link(&file_path)?;
+        let target = target.to_string_lossy().to_string();
+        return Ok(RevisionFileText {
+            revision: revision.to_string(),
+            path: path.to_string(),
+            size: target.len() as u64,
+            text: format!("符号链接 → {target}"),
+            truncated: false,
+        });
+    }
+
     let mut file = fs::File::open(&file_path)
         .map_err(|error| AppError::Message(format!("修订文件不可读：{error}")))?;
     let size = file.metadata()?.len();
