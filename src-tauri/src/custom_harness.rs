@@ -1,7 +1,7 @@
 use crate::{
     error::{AppError, AppResult},
     models::{AgentProfile, AgentType},
-    util::normalize_title,
+    util::{expand_user_path, normalize_title},
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::{Path, PathBuf}};
@@ -35,6 +35,112 @@ struct VerificationFile {
     version: u32,
     #[serde(default)]
     records: Vec<HarnessVerificationRecord>,
+}
+
+fn lexical_path_key(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
+    if cfg!(windows) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn same_skills_path(left: &str, right: &str) -> bool {
+    let left_path = Path::new(left);
+    let right_path = Path::new(right);
+    if left_path.exists() && right_path.exists() {
+        if let (Ok(left), Ok(right)) = (left_path.canonicalize(), right_path.canonicalize()) {
+            return left == right;
+        }
+    }
+    lexical_path_key(left) == lexical_path_key(right)
+}
+
+fn mcp_format_extensions(format: &str) -> &'static [&'static str] {
+    match format {
+        "codex" => &["toml"],
+        "opencode" => &["json", "jsonc"],
+        _ => &["json"],
+    }
+}
+
+/// 校验并规范化自定义 Harness；预设类型不经过这里，保持既有行为。
+pub fn validate_and_normalize(
+    profile: &mut AgentProfile,
+    existing_agents: &[AgentProfile],
+) -> AppResult<()> {
+    if profile.agent_type != AgentType::Custom {
+        return Ok(());
+    }
+    profile.name = profile.name.trim().to_string();
+    if profile.name.is_empty() {
+        return Err(AppError::Message("自定义 Harness 需要名称".to_string()));
+    }
+    profile.skills_path = expand_user_path(&profile.skills_path);
+    if profile.skills_path.is_empty() {
+        return Err(AppError::Message(
+            "自定义 Harness 需要技能目录".to_string(),
+        ));
+    }
+    if let Some(existing) = existing_agents.iter().find(|existing| {
+        existing.id != profile.id && same_skills_path(&existing.skills_path, &profile.skills_path)
+    }) {
+        return Err(AppError::Message(format!(
+            "技能目录与已有 Harness「{}」重复：{}",
+            existing.name, existing.skills_path
+        )));
+    }
+
+    let mut config = profile
+        .adapter_config
+        .take()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let mcp_path = config
+        .get("mcpConfigPath")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let mcp_format = config
+        .get("mcpFormat")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    config.remove("mcpConfigPath");
+    config.remove("mcpFormat");
+    match (mcp_path.is_empty(), mcp_format.is_empty()) {
+        (true, true) => {}
+        (false, false) => {
+            if !matches!(mcp_format.as_str(), "generic" | "claude" | "codex" | "opencode" | "trae") {
+                return Err(AppError::Message(format!(
+                    "不支持的 MCP 格式：{}（可选 generic、claude、codex、opencode、trae）",
+                    mcp_format
+                )));
+            }
+            crate::mcp_adapter::resolve_custom_config_path(
+                &mcp_path,
+                mcp_format_extensions(&mcp_format),
+            )?;
+            config.insert("mcpConfigPath".into(), mcp_path.into());
+            config.insert("mcpFormat".into(), mcp_format.into());
+        }
+        _ => {
+            return Err(AppError::Message(
+                "MCP 配置路径和格式需要同时填写".to_string(),
+            ))
+        }
+    }
+    profile.adapter_config = if config.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(config))
+    };
+    Ok(())
 }
 
 fn records_path(data_dir: &Path) -> PathBuf {

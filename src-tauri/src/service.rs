@@ -564,6 +564,9 @@ impl AppService {
         if profile.agent_type == AgentType::Universal {
             profile.skills_path = program_skills_path()?.to_string_lossy().to_string();
         }
+        if profile.agent_type == AgentType::Custom {
+            crate::custom_harness::validate_and_normalize(&mut profile, &self.list_agents()?)?;
+        }
         if profile.agent_type == AgentType::ClaudeCowork
             && profile
                 .adapter_config
