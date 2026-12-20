@@ -779,3 +779,120 @@ fn git_url_with_repo_subdirectory_imports_from_local_repository() {
     assert_eq!(recommended["revision"], revision["revision"]);
     assert_eq!(recommended["mode"], "auto");
 }
+
+fn sorted_keys(value: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = value
+        .as_object()
+        .expect("应为 JSON 对象")
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn three_source_kinds_share_one_entry_and_one_scan_shape() {
+    let fix = three_skill_fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+    let skill_md =
+        "---\nname: same-skill\ndescription: 同一份\nversion: \"1.1.0\"\n---\n\n同一正文。\n";
+
+    let folder_skill = fix.iso.join("inbox/folder-src/same");
+    fs::create_dir_all(&folder_skill).unwrap();
+    fs::write(folder_skill.join("SKILL.md"), skill_md).unwrap();
+    fs::write(folder_skill.join("ref.md"), "reference\n").unwrap();
+    let folder_arg = fix
+        .iso
+        .join("inbox/folder-src")
+        .to_string_lossy()
+        .to_string();
+
+    let zip_path = fix.iso.join("inbox/same.zip");
+    write_zip_file(
+        &zip_path,
+        &[
+            ("same/SKILL.md", skill_md.as_bytes()),
+            ("same/ref.md", b"reference\n"),
+        ],
+    );
+    let zip_arg = zip_path.to_string_lossy().to_string();
+
+    let git_home = fix.iso.join("githome");
+    let repo = fix.iso.join("inbox/same-repo");
+    init_git_repo(&repo, &git_home);
+    write_repo_file(&repo, "same/SKILL.md", skill_md);
+    write_repo_file(&repo, "same/ref.md", "reference\n");
+    commit_git_repo(&repo, &git_home);
+    let git_arg = file_url(&repo);
+
+    let mut scans = Vec::new();
+    for input in [&folder_arg, &zip_arg, &git_arg] {
+        let output = run(&["library-scan", input, "--json"], &fix.iso);
+        scans.push(json_stdout(&output, "library-scan 三来源"));
+    }
+
+    let source_keys: Vec<Vec<String>> = scans
+        .iter()
+        .map(|scan| sorted_keys(&scan["source"]))
+        .collect();
+    assert!(
+        source_keys.iter().all(|keys| *keys == source_keys[0]),
+        "三种来源 source 键集合应相同：{source_keys:?}"
+    );
+    assert_eq!(
+        source_keys[0],
+        vec!["commit", "input", "kind", "location", "ref", "subpath"]
+    );
+
+    let skill_keys: Vec<Vec<String>> = scans
+        .iter()
+        .map(|scan| sorted_keys(&scan["skills"][0]))
+        .collect();
+    assert!(
+        skill_keys.iter().all(|keys| *keys == skill_keys[0]),
+        "三种来源 skills 键集合应相同：{skill_keys:?}"
+    );
+    assert_eq!(
+        skill_keys[0],
+        vec![
+            "description",
+            "existingSkill",
+            "location",
+            "name",
+            "path",
+            "selected",
+            "version"
+        ]
+    );
+
+    let projections: Vec<Value> = scans
+        .iter()
+        .map(|scan| {
+            let skills = scan["skills"].as_array().expect("skills");
+            assert_eq!(skills.len(), 1, "每种来源应恰一项：{scan}");
+            let skill = &skills[0];
+            json!([
+                skill["path"],
+                skill["name"],
+                skill["description"],
+                skill["version"],
+                skill["selected"],
+                skill["existingSkill"],
+            ])
+        })
+        .collect();
+    assert_eq!(
+        projections[0], projections[1],
+        "folder 与 ZIP 扫描视图应一致"
+    );
+    assert_eq!(
+        projections[0], projections[2],
+        "folder 与 Git 扫描视图应一致"
+    );
+    assert_eq!(
+        projections[0],
+        json!(["same", "same-skill", "同一份", "1.1.0", false, null])
+    );
+}
