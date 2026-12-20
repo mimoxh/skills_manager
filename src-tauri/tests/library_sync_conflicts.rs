@@ -1395,6 +1395,7 @@ fn skill_delete_modify_conflict_is_listed_on_both_ends_and_resolves() {
 
     let r1 = add_skill(&iso_a, "sm26-dmk-r1", "sm26-dmk", "1.0.0", &token("sm26-dmk-r1"));
     let d1 = add_skill(&iso_a, "sm26-dmd-r1", "sm26-dmd", "1.0.0", &token("sm26-dmd-r1"));
+    let _ = &d1;
     sync_json(&iso_a, "A 初始同步");
     sync_json(&iso_b, "B 初始同步");
 
