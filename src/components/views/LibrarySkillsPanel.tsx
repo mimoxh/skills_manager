@@ -4,6 +4,8 @@ import { handleCardActivation } from "../../lib/utils";
 import type {
   CategoryListing,
   CompareItem,
+  HarnessScan,
+  HarnessSkill,
   ImportScan,
   LibraryHistory,
   LibraryListing,
@@ -87,6 +89,105 @@ function integrityBadge(revision: LibraryRevisionEntry) {
   return <span className="badge badge-warning">修订缺失 · 不可分发</span>;
 }
 
+function SameNameDiffView({
+  diff,
+  choice,
+  radioName,
+  onChoice,
+}: {
+  diff: CompareItem;
+  choice: SameNameChoiceState | undefined;
+  radioName: string;
+  onChoice: (update: Partial<SameNameChoiceState>) => void;
+}) {
+  const variants = [...new Set(diff.comparisons.map((comparison) => comparison.variant))];
+  return (
+    <div className="library-import-diff">
+      <div className="library-import-location">候选来源 {diff.location}</div>
+      {diff.identical ? (
+        <div className="library-import-notice">
+          内容与变体 {diff.identical.variant} 的版本 {diff.identical.version} 相同，导入不会新增修订（只追加来源）
+        </div>
+      ) : (
+        <>
+          <div className="library-import-choices">
+            <label>
+              <input
+                checked={choice?.choice === "history"}
+                name={radioName}
+                onChange={() => onChoice({ choice: "history" })}
+                type="radio"
+              />
+              作为已有变体的历史版本
+              <select
+                onChange={(event) => onChoice({ historyVariant: event.target.value })}
+                value={choice?.historyVariant ?? (variants.includes("general") ? "general" : variants[0] ?? "general")}
+              >
+                {variants.map((variant) => (
+                  <option key={variant} value={variant}>{variant}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <input
+                checked={choice?.choice === "variant"}
+                name={radioName}
+                onChange={() => onChoice({ choice: "variant" })}
+                type="radio"
+              />
+              作为新变体
+              <input
+                onChange={(event) => onChoice({ variantName: event.target.value })}
+                placeholder={diff.suggested.variant}
+                type="text"
+                value={choice?.variantName ?? ""}
+              />
+            </label>
+            <label>
+              <input
+                checked={choice?.choice === "separate"}
+                name={radioName}
+                onChange={() => onChoice({ choice: "separate" })}
+                type="radio"
+              />
+              作为独立 Skill
+              <input
+                onChange={(event) => onChoice({ separateName: event.target.value })}
+                placeholder={diff.suggested.separate}
+                type="text"
+                value={choice?.separateName ?? ""}
+              />
+            </label>
+          </div>
+          {diff.comparisons.map((comparison) => (
+            <div className="library-import-comparison" key={comparison.variant}>
+              <div>
+                变体 {comparison.variant}
+                {comparison.targets.length > 0 && `（目标：${comparison.targets.join("、")}）`}
+                {" "}最新修订 {comparison.version} · {comparison.revision.replace(/^sha256:/, "").slice(0, 12)} ·{" "}
+                {new Date(comparison.importedAt).toLocaleString()}
+              </div>
+              <div className="library-muted">
+                已有来源 {comparison.origins.map(originLabel).join("、") || "来源未知"}
+              </div>
+              <div className="library-import-diff-list">
+                <div>新增 {comparison.added.map((path) => <code key={path}>{path}</code>)}</div>
+                <div>删除 {comparison.removed.map((path) => <code key={path}>{path}</code>)}</div>
+                {comparison.modified.map((modified) => (
+                  <div key={modified.path}>
+                    修改 <code>{modified.path}</code>（{modified.summary}）
+                    {modified.lineDiff && <pre className="library-import-diff-lines">{modified.lineDiff}</pre>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryListing; onImported: () => Promise<void> | void }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
@@ -111,6 +212,17 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
   const [importDiffLoading, setImportDiffLoading] = useState<string | null>(null);
   const [sameNameChoices, setSameNameChoices] = useState<Record<string, SameNameChoiceState>>({});
   const [pendingImportPaths, setPendingImportPaths] = useState<string[]>([]);
+  const [takeoverOpen, setTakeoverOpen] = useState(false);
+  const [takeoverScan, setTakeoverScan] = useState<HarnessScan | null>(null);
+  const [selectedTakeoverIds, setSelectedTakeoverIds] = useState<string[]>([]);
+  const [scanningTakeover, setScanningTakeover] = useState(false);
+  const [takingOver, setTakingOver] = useState(false);
+  const [takeoverError, setTakeoverError] = useState<string | null>(null);
+  const [takeoverNotice, setTakeoverNotice] = useState<string | null>(null);
+  const [takeoverDiffs, setTakeoverDiffs] = useState<Record<string, CompareItem>>({});
+  const [takeoverDiffLoading, setTakeoverDiffLoading] = useState<string | null>(null);
+  const [takeoverChoices, setTakeoverChoices] = useState<Record<string, SameNameChoiceState>>({});
+  const [pendingTakeoverIds, setPendingTakeoverIds] = useState<string[]>([]);
   const [categoryListing, setCategoryListing] = useState<CategoryListing | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>({ kind: "all" });
   const [categoryEditing, setCategoryEditing] = useState(false);
@@ -407,6 +519,113 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
     return kind;
   }
 
+  function scanHarnesses() {
+    setScanningTakeover(true);
+    setTakeoverError(null);
+    setTakeoverNotice(null);
+    api.scanHarnessSkills()
+      .then((scan) => {
+        setTakeoverScan(scan);
+        setSelectedTakeoverIds([]);
+        setTakeoverDiffs({});
+        setTakeoverChoices({});
+        setPendingTakeoverIds([]);
+      })
+      .catch((error) => {
+        setTakeoverScan(null);
+        setTakeoverError(String(error));
+      })
+      .finally(() => {
+        setScanningTakeover(false);
+      });
+  }
+
+  function toggleTakeoverId(id: string, checked: boolean) {
+    setSelectedTakeoverIds((current) => (
+      checked ? [...current, id] : current.filter((item) => item !== id)
+    ));
+  }
+
+  function updateTakeoverChoice(id: string, update: Partial<SameNameChoiceState>) {
+    setTakeoverChoices((current) => {
+      const existing = current[id] ?? {
+        choice: null,
+        historyVariant: "general",
+        variantName: "",
+        separateName: "",
+      };
+      return { ...current, [id]: { ...existing, ...update } };
+    });
+  }
+
+  function loadTakeoverDiff(skill: HarnessSkill) {
+    const source = skill.copies[0]?.path;
+    if (!source) return;
+    setTakeoverDiffLoading(skill.id);
+    setTakeoverError(null);
+    api.compareLibraryImport(source, ["."])
+      .then((outcome) => {
+        const item = outcome.items.find((entry) => entry.path === ".") ?? outcome.items[0];
+        if (!item) {
+          setTakeoverError(`比较结果中没有 ${source}`);
+          return;
+        }
+        setTakeoverDiffs((current) => ({ ...current, [skill.id]: item }));
+        const variants = item.comparisons.map((comparison) => comparison.variant);
+        updateTakeoverChoice(skill.id, {
+          historyVariant: variants.includes("general") ? "general" : variants[0] ?? "general",
+        });
+      })
+      .catch((error) => {
+        setTakeoverError(String(error));
+      })
+      .finally(() => {
+        setTakeoverDiffLoading(null);
+      });
+  }
+
+  function takeOverSelectedSkills() {
+    if (!selectedTakeoverIds.length) return;
+    const decisions = selectedTakeoverIds.flatMap((id) => {
+      const state = takeoverChoices[id];
+      if (!state?.choice) return [];
+      const name = state.choice === "history"
+        ? state.historyVariant || null
+        : state.choice === "variant"
+          ? state.variantName.trim() || null
+          : state.separateName.trim() || null;
+      return [{ path: id, choice: state.choice, name }];
+    });
+    setTakingOver(true);
+    setTakeoverError(null);
+    setTakeoverNotice(null);
+    api.takeOverHarnessSkills(selectedTakeoverIds, decisions)
+      .then(async (outcome) => {
+        const pendingIds = outcome.pending.map((item) => item.id);
+        let notice = `已接管 ${outcome.imported.length} 个技能；Harness 中的原件保持不变，需在分发预览中确认后才登记为本程序管理`;
+        if (outcome.pending.length > 0) {
+          notice += `；${outcome.pending.length} 个同名项等待确认`;
+        }
+        setTakeoverNotice(notice);
+        setSelectedTakeoverIds(pendingIds);
+        setPendingTakeoverIds(pendingIds);
+        setTakeoverDiffs({});
+        setTakeoverChoices({});
+        await onImported();
+        try {
+          setTakeoverScan(await api.scanHarnessSkills());
+        } catch {
+          setTakeoverScan(null);
+        }
+      })
+      .catch((error) => {
+        setTakeoverError(String(error));
+      })
+      .finally(() => {
+        setTakingOver(false);
+      });
+  }
+
   function loadFilePreview(revision: string, path: string) {
     const key = `${revision}\n${path}`;
     if (filePreviews[key]?.status === "loading" || filePreviews[key]?.status === "loaded") return;
@@ -429,6 +648,9 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
         </div>
         <button className="btn btn-secondary" onClick={() => setImportOpen((open) => !open)} type="button">
           导入技能
+        </button>
+        <button className="btn btn-secondary" onClick={() => setTakeoverOpen((open) => !open)} type="button">
+          发现已有技能
         </button>
         <input
           aria-label="搜索资源库 Skill"
@@ -484,7 +706,6 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                   const pending = pendingImportPaths.includes(skill.path);
                   const diff = importDiffs[skill.path];
                   const choice = sameNameChoices[skill.path];
-                  const variants = diff ? [...new Set(diff.comparisons.map((comparison) => comparison.variant))] : [];
                   return (
                     <div className={`library-import-item${pending ? " pending" : ""}`} key={skill.path}>
                       <label className="library-import-summary">
@@ -513,89 +734,12 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                         </button>
                       )}
                       {diff && (
-                        <div className="library-import-diff">
-                          <div className="library-import-location">候选来源 {diff.location}</div>
-                          {diff.identical ? (
-                            <div className="library-import-notice">
-                              内容与变体 {diff.identical.variant} 的版本 {diff.identical.version} 相同，导入不会新增修订（只追加来源）
-                            </div>
-                          ) : (
-                            <>
-                              <div className="library-import-choices">
-                                <label>
-                                  <input
-                                    checked={choice?.choice === "history"}
-                                    name={`decision-${skill.path}`}
-                                    onChange={() => updateSameNameChoice(skill.path, { choice: "history" })}
-                                    type="radio"
-                                  />
-                                  作为已有变体的历史版本
-                                  <select
-                                    onChange={(event) => updateSameNameChoice(skill.path, { historyVariant: event.target.value })}
-                                    value={choice?.historyVariant ?? (variants.includes("general") ? "general" : variants[0] ?? "general")}
-                                  >
-                                    {variants.map((variant) => (
-                                      <option key={variant} value={variant}>{variant}</option>
-                                    ))}
-                                  </select>
-                                </label>
-                                <label>
-                                  <input
-                                    checked={choice?.choice === "variant"}
-                                    name={`decision-${skill.path}`}
-                                    onChange={() => updateSameNameChoice(skill.path, { choice: "variant" })}
-                                    type="radio"
-                                  />
-                                  作为新变体
-                                  <input
-                                    onChange={(event) => updateSameNameChoice(skill.path, { variantName: event.target.value })}
-                                    placeholder={diff.suggested.variant}
-                                    type="text"
-                                    value={choice?.variantName ?? ""}
-                                  />
-                                </label>
-                                <label>
-                                  <input
-                                    checked={choice?.choice === "separate"}
-                                    name={`decision-${skill.path}`}
-                                    onChange={() => updateSameNameChoice(skill.path, { choice: "separate" })}
-                                    type="radio"
-                                  />
-                                  作为独立 Skill
-                                  <input
-                                    onChange={(event) => updateSameNameChoice(skill.path, { separateName: event.target.value })}
-                                    placeholder={diff.suggested.separate}
-                                    type="text"
-                                    value={choice?.separateName ?? ""}
-                                  />
-                                </label>
-                              </div>
-                              {diff.comparisons.map((comparison) => (
-                                <div className="library-import-comparison" key={comparison.variant}>
-                                  <div>
-                                    变体 {comparison.variant}
-                                    {comparison.targets.length > 0 && `（目标：${comparison.targets.join("、")}）`}
-                                    {" "}最新修订 {comparison.version} · {comparison.revision.replace(/^sha256:/, "").slice(0, 12)} ·{" "}
-                                    {new Date(comparison.importedAt).toLocaleString()}
-                                  </div>
-                                  <div className="library-muted">
-                                    已有来源 {comparison.origins.map(originLabel).join("、") || "来源未知"}
-                                  </div>
-                                  <div className="library-import-diff-list">
-                                    <div>新增 {comparison.added.map((path) => <code key={path}>{path}</code>)}</div>
-                                    <div>删除 {comparison.removed.map((path) => <code key={path}>{path}</code>)}</div>
-                                    {comparison.modified.map((modified) => (
-                                      <div key={modified.path}>
-                                        修改 <code>{modified.path}</code>（{modified.summary}）
-                                        {modified.lineDiff && <pre className="library-import-diff-lines">{modified.lineDiff}</pre>}
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              ))}
-                            </>
-                          )}
-                        </div>
+                        <SameNameDiffView
+                          diff={diff}
+                          choice={choice}
+                          radioName={`decision-${skill.path}`}
+                          onChoice={(update) => updateSameNameChoice(skill.path, update)}
+                        />
                       )}
                     </div>
                   );
@@ -609,6 +753,116 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
               >
                 {importing ? "导入中…" : `导入所选（${selectedImportPaths.length}）`}
               </button>
+            </div>
+          )}
+        </section>
+      )}
+      {takeoverOpen && (
+        <section className="library-import" aria-label="发现已有技能">
+          <div className="library-import-controls">
+            <button
+              className="btn btn-primary"
+              disabled={scanningTakeover}
+              onClick={scanHarnesses}
+              type="button"
+            >
+              {scanningTakeover ? "扫描中…" : "扫描 Harness"}
+            </button>
+            <span className="library-muted">扫描各 Harness 中尚未管理的技能；接管不会改动原件</span>
+          </div>
+          {takeoverError && <div className="library-error">{takeoverError}</div>}
+          {takeoverNotice && <div className="library-import-notice">{takeoverNotice}</div>}
+          {takeoverScan && (
+            <div className="library-import-result">
+              {takeoverScan.harnesses.map((harness) => (
+                <div className="library-import-harness" key={harness.id}>
+                  <span className="library-import-name">{harness.name}</span>
+                  <span className="library-import-location">{harness.skillsPath}</span>
+                  <span className="library-muted">
+                    未管理 {harness.unmanaged} · 已管理 {harness.managed}
+                  </span>
+                  {harness.message && (
+                    <span className="library-import-existing">异常：{harness.message}</span>
+                  )}
+                </div>
+              ))}
+              {!takeoverScan.skills.length && (
+                <div className="library-empty">没有发现未管理的技能</div>
+              )}
+              <div className="library-import-items">
+                {takeoverScan.skills.map((skill) => {
+                  const checked = selectedTakeoverIds.includes(skill.id);
+                  const pending = pendingTakeoverIds.includes(skill.id);
+                  const diff = takeoverDiffs[skill.id];
+                  const choice = takeoverChoices[skill.id];
+                  const sameName = !!skill.existingSkill && !skill.inLibrary;
+                  const pendingConfirmation = skill.copies.some((copy) => copy.status === "pendingConfirmation");
+                  return (
+                    <div className={`library-import-item${pending ? " pending" : ""}`} key={skill.id}>
+                      <label className="library-import-summary">
+                        <input
+                          checked={checked}
+                          onChange={(event) => toggleTakeoverId(skill.id, event.target.checked)}
+                          type="checkbox"
+                        />
+                        <span className="library-import-name">{skill.name}</span>
+                        <span className="library-muted">{skill.description ?? "无简介"}</span>
+                      </label>
+                      <div className="library-import-location">
+                        所在 Harness：{skill.harnesses.map((harness) => harness.name).join("、")}
+                      </div>
+                      {skill.copies.map((copy) => (
+                        <div className="library-import-location" key={`${copy.harness}-${copy.path}`}>
+                          位置 {copy.path}
+                          {copy.link ? `（链接 → ${copy.link}）` : ""}
+                        </div>
+                      ))}
+                      {skill.inLibrary && (
+                        <span className="badge badge-success">资源库已有相同内容</span>
+                      )}
+                      {sameName && (
+                        <span className="library-import-existing">同名，需确认处理方式（不会自动合并）</span>
+                      )}
+                      {pendingConfirmation && (
+                        <span className="badge badge-warning">已接管，待在分发预览中确认登记</span>
+                      )}
+                      {sameName && (
+                        <button
+                          className="btn btn-secondary library-import-compare"
+                          disabled={takeoverDiffLoading === skill.id}
+                          onClick={() => loadTakeoverDiff(skill)}
+                          type="button"
+                        >
+                          {takeoverDiffLoading === skill.id ? "比较中…" : "查看差异"}
+                        </button>
+                      )}
+                      {diff && (
+                        <SameNameDiffView
+                          diff={diff}
+                          choice={choice}
+                          radioName={`decision-takeover-${skill.id}`}
+                          onChoice={(update) => updateTakeoverChoice(skill.id, update)}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <button
+                className="btn btn-primary"
+                disabled={takingOver || selectedTakeoverIds.length === 0}
+                onClick={takeOverSelectedSkills}
+                type="button"
+              >
+                {takingOver ? "接管中…" : `接管所选（${selectedTakeoverIds.length}）`}
+              </button>
+              {takeoverScan.warnings.length > 0 && (
+                <div className="library-import-warnings">
+                  {takeoverScan.warnings.map((warning) => (
+                    <div className="library-muted" key={warning}>! {warning}</div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>

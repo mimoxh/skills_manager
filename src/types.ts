@@ -801,3 +801,87 @@ export interface PendingImport {
   existingSkill: string;
   options: string[];
 }
+
+export interface HarnessScan {
+  harnesses: HarnessScanEntry[];
+  skills: HarnessSkill[];
+  warnings: string[];
+}
+
+export interface HarnessScanEntry {
+  id: string;
+  name: string;
+  type: string;
+  skillsPath: string;
+  status: string;
+  message?: string | null;
+  unmanaged: number;
+  managed: number;
+}
+
+export interface HarnessSkillRef {
+  id: string;
+  name: string;
+  type: string;
+}
+
+export interface HarnessCopy {
+  harness: string;
+  harnessName: string;
+  path: string;
+  link?: string | null;
+  status: string;
+}
+
+export interface HarnessSkill {
+  id: string;
+  revision: string;
+  name: string;
+  description?: string | null;
+  version?: string | null;
+  harnesses: HarnessSkillRef[];
+  copies: HarnessCopy[];
+  existingSkill?: string | null;
+  inLibrary?: LibraryRevisionLocation | null;
+  selected: boolean;
+}
+
+export interface LibraryRevisionLocation {
+  skill: string;
+  variant: string;
+  version: string;
+}
+
+export interface TakeoverOutcome {
+  imported: TakeoverImported[];
+  pending: TakeoverPending[];
+}
+
+export interface TakeoverImported {
+  id: string;
+  name: string;
+  status: string;
+  skill: string;
+  variant: string;
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  newSkill: boolean;
+  decision: string | null;
+  copies: TakeoverImportedCopy[];
+}
+
+export interface TakeoverImportedCopy {
+  harness: string;
+  harnessName: string;
+  path: string;
+  status: string;
+}
+
+export interface TakeoverPending {
+  id: string;
+  name: string;
+  existingSkill: string;
+  options: string[];
+  compareSource: string;
+}

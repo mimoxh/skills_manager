@@ -45,6 +45,7 @@ import type {
   CategoryRenameOutcome,
   SkillCategoriesOutcome,
   CompareOutcome,
+  HarnessScan,
   ImportDecision,
   ImportOutcome,
   ImportScan,
@@ -53,6 +54,7 @@ import type {
   LibraryRecommendOutcome,
   LibrarySkillEntry,
   RevisionFileText,
+  TakeoverOutcome,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -144,6 +146,16 @@ export const api = {
   compareLibraryImport(source: string, paths?: string[]) {
     return command<CompareOutcome>("compare_library_import", { source, paths: paths ?? null }, () => {
       throw new Error("Library import comparison is available in the desktop app");
+    });
+  },
+  scanHarnessSkills() {
+    return command<HarnessScan>("scan_harness_skills", {}, () => {
+      throw new Error("Harness skill scan is available in the desktop app");
+    });
+  },
+  takeOverHarnessSkills(ids: string[], decisions?: ImportDecision[]) {
+    return command<TakeoverOutcome>("take_over_harness_skills", { ids, decisions: decisions ?? null }, () => {
+      throw new Error("Harness skill takeover is available in the desktop app");
     });
   },
   listLibraryCategories() {
