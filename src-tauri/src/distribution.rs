@@ -636,39 +636,29 @@ fn stage_placement(
     let source = revision_content_dir(loc, revision);
     let result = (|| -> AppResult<Placement> {
         if contained_in_isolation(&source) {
-            if crate::library::fail_point("distribution:link").is_ok() {
-                match crate::hash::create_dir_symlink(&source, &staging) {
-                    Ok(()) => match validate_linked_placement(&staging, &source, revision) {
-                        Ok(()) => {
-                            return Ok(Placement {
-                                staging: staging.clone(),
-                                method: "link".to_string(),
-                                link_target: Some(source.to_string_lossy().to_string()),
-                            })
-                        }
-                        Err(_) => {
-                            cleanup_staging(&staging);
-                        }
-                    },
-                    Err(_) => {}
+            let attempts: [(&str, &str, fn(&Path, &Path) -> std::io::Result<()>); 2] = [
+                ("link", "distribution:link", crate::hash::create_dir_symlink),
+                (
+                    "junction",
+                    "distribution:junction",
+                    crate::hash::create_dir_junction,
+                ),
+            ];
+            for (method, fail_point, create) in attempts {
+                if crate::library::fail_point(fail_point).is_err() {
+                    continue;
                 }
-            }
-            if crate::library::fail_point("distribution:junction").is_ok() {
-                match crate::hash::create_dir_junction(&source, &staging) {
-                    Ok(()) => match validate_linked_placement(&staging, &source, revision) {
-                        Ok(()) => {
-                            return Ok(Placement {
-                                staging: staging.clone(),
-                                method: "junction".to_string(),
-                                link_target: Some(source.to_string_lossy().to_string()),
-                            })
-                        }
-                        Err(_) => {
-                            cleanup_staging(&staging);
-                        }
-                    },
-                    Err(_) => {}
+                if create(&source, &staging).is_err() {
+                    continue;
                 }
+                if validate_linked_placement(&staging, &source, revision).is_ok() {
+                    return Ok(Placement {
+                        staging: staging.clone(),
+                        method: method.to_string(),
+                        link_target: Some(source.to_string_lossy().to_string()),
+                    });
+                }
+                cleanup_staging(&staging);
             }
         }
         crate::library::copy_content_tree(&source, &staging)?;
@@ -716,7 +706,7 @@ fn update_placed(
     loc: &LegacyLocations,
     item: &DistributionItem,
     revision: &str,
-) -> AppResult<Placement> {
+) -> AppResult<(Placement, Option<String>)> {
     let skills_path = PathBuf::from(item.install.skills_path.as_deref().unwrap_or_default());
     let target = PathBuf::from(item.install.path.as_deref().unwrap_or_default());
     let placement = stage_placement(loc, &skills_path, revision)?;
@@ -731,23 +721,17 @@ fn update_placed(
         cleanup_staging(&placement.staging);
         return Err(error.into());
     }
-    if let Err(error) = crate::hash::remove_dir_or_symlink(&old) {
-        let rollback = (|| -> AppResult<()> {
-            crate::hash::remove_dir_or_symlink(&target)?;
-            fs::rename(&old, &target)?;
-            Ok(())
-        })();
-        return Err(match rollback {
-            Ok(()) => AppError::Message(format!("清理旧安装失败，已恢复原状：{error}")),
-            Err(rollback_error) => AppError::Message(format!(
-                "清理旧安装失败：{error}；恢复原状也失败：{rollback_error}"
-            )),
-        });
-    }
-    Ok(placement)
+    let cleanup_warning = match crate::hash::remove_dir_or_symlink(&old) {
+        Ok(()) => None,
+        Err(error) => Some(format!(
+            "已完成，但未能清理临时目录 {}：{error}",
+            old.display()
+        )),
+    };
+    Ok((placement, cleanup_warning))
 }
 
-fn remove_copy(item: &DistributionItem) -> AppResult<()> {
+fn remove_copy(item: &DistributionItem) -> AppResult<Option<String>> {
     let target = PathBuf::from(item.install.path.as_deref().unwrap_or_default());
     let parent = target
         .parent()
@@ -755,16 +739,13 @@ fn remove_copy(item: &DistributionItem) -> AppResult<()> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let trash = parent.join(format!(".skills-manager-remove-{}", &id[..8]));
     fs::rename(&target, &trash)?;
-    if let Err(error) = crate::hash::remove_dir_or_symlink(&trash) {
-        let rollback = fs::rename(&trash, &target);
-        return Err(match rollback {
-            Ok(()) => AppError::Message(format!("删除移除暂存失败，已恢复原状：{error}")),
-            Err(rollback_error) => AppError::Message(format!(
-                "删除移除暂存失败：{error}；恢复原状也失败：{rollback_error}"
-            )),
-        });
+    match crate::hash::remove_dir_or_symlink(&trash) {
+        Ok(()) => Ok(None),
+        Err(error) => Ok(Some(format!(
+            "已完成，但未能清理临时目录 {}：{error}",
+            trash.display()
+        ))),
     }
-    Ok(())
 }
 
 fn confirm_takeover_registration(_item: &DistributionItem) -> AppResult<()> {
@@ -787,6 +768,7 @@ fn execute_item(
     }
     let revision = item.install.revision.clone();
     let mut placement = None;
+    let mut cleanup_warning = None;
     let outcome = match item.action.as_str() {
         "install" => {
             let revision = revision.clone().unwrap_or_default();
@@ -807,21 +789,28 @@ fn execute_item(
         "update" => {
             let revision = revision.clone().unwrap_or_default();
             match update_placed(loc, item, &revision) {
-                Ok(placed) => {
+                Ok((placed, warning)) => {
                     placement = Some(placed);
+                    cleanup_warning = warning;
                     Ok("updated")
                 }
                 Err(error) => Err(error),
             }
         }
-        "remove" => remove_copy(item).map(|()| "removed"),
+        "remove" => match remove_copy(item) {
+            Ok(warning) => {
+                cleanup_warning = warning;
+                Ok("removed")
+            }
+            Err(error) => Err(error),
+        },
         "register" => confirm_takeover_registration(item).map(|()| "installed"),
         action => Err(AppError::Message(format!("未知分发动作：{action}"))),
     };
     match outcome {
         Ok(status) => {
             item.install.status = status.to_string();
-            item.install.reason = None;
+            item.install.reason = cleanup_warning;
             item.result = Some("succeeded".to_string());
             let method = placement
                 .as_ref()
