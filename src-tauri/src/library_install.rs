@@ -176,6 +176,7 @@ pub(crate) fn install_records(loc: &LegacyLocations) -> AppResult<Vec<InstallRec
 }
 
 pub(crate) fn write_store(loc: &LegacyLocations, store: &InstallStore) -> AppResult<()> {
+    crate::library::fail_point("library-installs:write")?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let temporary = loc
         .data_dir
