@@ -130,6 +130,54 @@ fn main() {
         return;
     }
 
+    if command == Some("library-categories") {
+        if let Err(e) = cli::library_categories(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-category-add") {
+        if let Err(e) = cli::library_category_add(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-category-rename") {
+        if let Err(e) = cli::library_category_rename(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-category-delete") {
+        if let Err(e) = cli::library_category_delete(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-category-set") {
+        if let Err(e) = cli::library_category_set(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-category-unlock") {
+        if let Err(e) = cli::library_category_unlock(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if !args.is_empty() {
         let service = match skill_sync_manager_lib::service::AppService::new() {
             Ok(s) => s,

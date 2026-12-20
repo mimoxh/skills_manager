@@ -38,6 +38,7 @@ pub struct LibraryListing {
 pub struct LibrarySkillEntry {
     pub(crate) name: String,
     pub(crate) categories: Vec<LibraryCategoryEntry>,
+    pub(crate) categories_locked: bool,
     pub(crate) variants: Vec<LibraryVariantEntry>,
 }
 
@@ -173,6 +174,7 @@ fn skill_entry(
 ) -> LibrarySkillEntry {
     LibrarySkillEntry {
         name: skill.name.clone(),
+        categories_locked: crate::library_categories::categories_locked(&skill.categories),
         categories: skill
             .categories
             .iter()

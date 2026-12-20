@@ -83,6 +83,8 @@ pub(crate) struct LibraryIndex {
     #[serde(default)]
     pub(crate) migration: Option<LibraryMigrationRecord>,
     pub(crate) categories: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) category_presets_applied: bool,
     pub(crate) skills: Vec<LibrarySkill>,
 }
 
@@ -103,7 +105,7 @@ pub(crate) struct LibrarySkill {
     pub(crate) variants: Vec<LibraryVariant>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryCategory {
     pub(crate) name: String,
@@ -629,6 +631,7 @@ fn build_library_index(
             decisions: decisions.clone(),
         }),
         categories: categories.into_iter().collect(),
+        category_presets_applied: false,
         skills,
     };
     crate::library_recommend::fill_missing_recommendations(&mut index);
@@ -772,6 +775,7 @@ fn init_empty_library(loc: &LegacyLocations) -> AppResult<()> {
             created_at: chrono::Utc::now().to_rfc3339(),
             migration: None,
             categories: Vec::new(),
+            category_presets_applied: false,
             skills: Vec::new(),
         };
         fs::write(
