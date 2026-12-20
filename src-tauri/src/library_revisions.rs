@@ -651,7 +651,9 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn revision_fixture(files: &[(&str, &[u8])]) -> (tempfile::TempDir, LegacyLocations, String) {
+    pub(crate) fn revision_fixture(
+        files: &[(&str, &[u8])],
+    ) -> (tempfile::TempDir, LegacyLocations, String) {
         let temp = tempfile::tempdir().unwrap();
         let loc = LegacyLocations {
             data_dir: temp.path().join("data"),
@@ -771,5 +773,33 @@ mod distributable_tests {
             !revision_distributable(&loc, "not-a-revision"),
             "非法指纹串不可分发"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod symlink_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn read_revision_file_does_not_follow_symlinks() {
+        let (temp, loc, revision) =
+            crate::library_revisions::tests::revision_fixture(&[("link.txt", b"placeholder")]);
+        let secret = temp.path().join("secret.txt");
+        fs::write(&secret, "SECRET").unwrap();
+        let link = loc
+            .data_dir
+            .join("library/revisions")
+            .join("a".repeat(64))
+            .join("content/link.txt");
+        fs::remove_file(&link).unwrap();
+        symlink(&secret, &link).unwrap();
+
+        let file = read_revision_file(&loc, &revision, "link.txt").expect("读取链接应成功");
+        let target = secret.to_string_lossy().to_string();
+        assert!(!file.text.contains("SECRET"), "不得读出链接目标内容");
+        assert_eq!(file.text, format!("符号链接 → {target}"));
+        assert!(!file.truncated);
+        assert_eq!(file.size, target.len() as u64);
     }
 }
