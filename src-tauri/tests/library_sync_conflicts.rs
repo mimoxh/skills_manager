@@ -368,3 +368,187 @@ fn offline_concurrent_recommendation_edits_keep_both_and_pause_only_that_item() 
     assert_eq!(conflict_b["localValue"]["revision"], r3, "{status_b}");
     assert_eq!(conflict_b["remoteValue"]["revision"], r2, "{status_b}");
 }
+
+fn conflicts_json(iso: &Path, label: &str) -> Value {
+    let output = run(&["library-sync-conflicts", "--json"], iso);
+    json_stdout(&output, label)
+}
+
+fn resolve_args(id: &str, option: &str, device: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "library-sync-resolve".to_string(),
+        id.to_string(),
+        option.to_string(),
+    ];
+    if let Some(device) = device {
+        args.push(device.to_string());
+    }
+    args.push("--json".to_string());
+    args
+}
+
+/// 列出并解决元数据冲突（#29）：两端都看到相同的冲突，错误选项零写入拒绝，
+/// 解决后无需同步即在本机生效，同步后两端收敛、冲突清零。
+#[test]
+fn resolving_metadata_conflicts_converges_both_instances() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let skill = "sm26-res";
+    let cat_skill = "sm26-cat";
+    add_skill(&iso_a, "sm26-res-r1", skill, "1.0.0", &token("sm26-res-r1"));
+    let r2 = add_skill_with_override(
+        &iso_a,
+        "sm26-res-r2",
+        skill,
+        "1.1.0",
+        &token("sm26-res-r2"),
+        Some(skill),
+    );
+    add_skill(
+        &iso_a,
+        "sm26-cat-r1",
+        cat_skill,
+        "1.0.0",
+        &token("sm26-cat-r1"),
+    );
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+
+    recommend(&iso_a, skill, "general", &r2);
+    let r3 = add_skill_with_override(
+        &iso_b,
+        "sm26-res-r3",
+        skill,
+        "1.2.0",
+        &token("sm26-res-r3"),
+        Some(skill),
+    );
+    recommend(&iso_b, skill, "general", &r3);
+    let cat_a = token("sm26resa");
+    let cat_b = token("sm26resb");
+    add_category_locked(&iso_a, cat_skill, &cat_a);
+    add_category_locked(&iso_b, cat_skill, &cat_b);
+
+    sync_json(&iso_a, "A 改后同步");
+    sync_json(&iso_b, "B 改后同步");
+    sync_json(&iso_a, "A 再同步");
+
+    let device_a = sync_status(&iso_a, "A 状态")["deviceId"]
+        .as_str()
+        .expect("A deviceId")
+        .to_string();
+    let device_b = sync_status(&iso_b, "B 状态")["deviceId"]
+        .as_str()
+        .expect("B deviceId")
+        .to_string();
+    let recommended_id = format!("variant/{}/general/recommended", skill);
+    let categories_id = format!("skill/{}/categories", cat_skill);
+
+    for (iso, device_self, device_other, local_revision, remote_revision, label) in [
+        (&iso_a, &device_a, &device_b, &r2, &r3, "A 冲突列表"),
+        (&iso_b, &device_b, &device_a, &r3, &r2, "B 冲突列表"),
+    ] {
+        let _ = device_self;
+        let list = conflicts_json(iso, label);
+        assert_eq!(list["conflictCount"], 2, "{label}：{list}");
+        let entry = list["conflicts"]
+            .as_array()
+            .expect("conflicts 数组")
+            .iter()
+            .find(|entry| entry["id"] == recommended_id)
+            .unwrap_or_else(|| panic!("{label} 应含推荐冲突：{list}"));
+        assert_eq!(entry["category"], "modify", "{entry}");
+        assert_eq!(entry["kind"], "recommended", "{entry}");
+        assert_eq!(entry["key"], json!(recommended_id), "{entry}");
+        assert_eq!(
+            entry["local"]["value"]["revision"],
+            json!(local_revision),
+            "{entry}"
+        );
+        let remote = entry["remote"].as_array().expect("remote 数组");
+        assert_eq!(remote.len(), 1, "{entry}");
+        assert_eq!(
+            remote[0]["value"]["revision"],
+            json!(remote_revision),
+            "{entry}"
+        );
+        assert_eq!(remote[0]["device"], json!(device_other), "{entry}");
+        assert_eq!(entry["resolutions"], json!(["local", "remote"]), "{entry}");
+
+        let output = run(&["library-sync-conflict", &recommended_id, "--json"], iso);
+        let detail = json_stdout(&output, "library-sync-conflict");
+        assert_eq!(&detail, entry, "详情应与列表条目一致");
+    }
+
+    let keep = run_owned(&resolve_args(&recommended_id, "--keep", None), &iso_b);
+    assert!(
+        !keep.status.success(),
+        "modify 冲突用 --keep 应被拒绝：{}",
+        String::from_utf8_lossy(&keep.stdout)
+    );
+    let show_b = show_json(&iso_b, skill, "B library-show");
+    assert_eq!(
+        variant(&show_b, "general")["recommended"]["revision"],
+        r3,
+        "拒绝后不得有任何写入：{show_b}"
+    );
+    assert_eq!(conflicts_json(&iso_b, "B 冲突列表")["conflictCount"], 2);
+    let missing = run(&["library-sync-conflict", "no-such-id", "--json"], &iso_b);
+    assert!(
+        !missing.status.success(),
+        "未知冲突 id 应退出非零：{}",
+        String::from_utf8_lossy(&missing.stdout)
+    );
+
+    let resolved = run_owned(&resolve_args(&recommended_id, "--remote", None), &iso_b);
+    let outcome = json_stdout(&resolved, "B 解决推荐冲突");
+    assert_eq!(outcome["id"], json!(recommended_id), "{outcome}");
+    let show_b = show_json(&iso_b, skill, "B 解决后 library-show");
+    assert_eq!(
+        variant(&show_b, "general")["recommended"]["revision"],
+        r2,
+        "解决后无需同步即生效：{show_b}"
+    );
+    assert_eq!(
+        conflicts_json(&iso_b, "B 解决后冲突列表")["conflictCount"],
+        1
+    );
+
+    let resolved = run_owned(&resolve_args(&recommended_id, "--local", None), &iso_a);
+    json_stdout(&resolved, "A 解决推荐冲突");
+    let resolved = run_owned(&resolve_args(&categories_id, "--local", None), &iso_a);
+    json_stdout(&resolved, "A 解决分类冲突");
+    assert_eq!(
+        conflicts_json(&iso_a, "A 解决后冲突列表")["conflictCount"],
+        0
+    );
+
+    sync_json(&iso_b, "B 解决后同步");
+    sync_json(&iso_a, "A 解决后同步");
+    sync_json(&iso_b, "B 再次同步");
+    sync_json(&iso_a, "A 再次同步");
+
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        let show = show_json(iso, skill, &format!("{label} 最终 library-show"));
+        assert_eq!(
+            variant(&show, "general")["recommended"]["revision"],
+            r2,
+            "{label} 应收敛到 r2：{show}"
+        );
+        let show_cat = show_json(iso, cat_skill, &format!("{label} 最终分类"));
+        assert_eq!(
+            show_cat["categories"],
+            json!([{"name": cat_a, "locked": true}]),
+            "{label} 分类应收敛：{show_cat}"
+        );
+        assert_eq!(
+            conflicts_json(iso, &format!("{label} 最终冲突列表"))["conflictCount"],
+            0
+        );
+        assert_eq!(
+            sync_status(iso, &format!("{label} 最终状态"))["metadataConflictCount"],
+            0
+        );
+    }
+}
