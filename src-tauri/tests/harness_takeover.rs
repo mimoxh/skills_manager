@@ -1337,3 +1337,61 @@ fn one_unreadable_copy_is_skipped_with_a_warning_and_the_harness_stays_readable(
         "warnings 应含 broken 路径与 无法读取，已跳过：{scan}"
     );
 }
+
+#[test]
+fn pending_error_lists_every_waiting_same_name_item() {
+    let (_temp, iso) = fixture();
+    for (name, description) in [("alpha", "资源库甲"), ("beta", "资源库乙")] {
+        let dir = iso.join("inbox").join(name);
+        write_skill(&dir, name, description, "资源库正文。");
+        let dir_text = dir.to_string_lossy().to_string();
+        let output = run(
+            &["library-import", &dir_text, "--select", ".", "--json"],
+            &iso,
+        );
+        json_stdout(&output, "预先入库");
+    }
+
+    let codex_alpha = write_codex_skill(&iso, "alpha", "alpha", "Codex 甲'", "甲另一正文。");
+    let codex_beta = write_codex_skill(&iso, "beta", "beta", "Codex 乙'", "乙另一正文。");
+
+    let scan = scan_json(&iso);
+    let alpha_id = scanned_skill_with_copy(&scan, &codex_alpha)["id"]
+        .as_str()
+        .expect("alpha id 应为字符串")
+        .to_string();
+    let beta_id = scanned_skill_with_copy(&scan, &codex_beta)["id"]
+        .as_str()
+        .expect("beta id 应为字符串")
+        .to_string();
+
+    let output = run(
+        &[
+            "harness-takeover",
+            "--select",
+            &alpha_id,
+            "--select",
+            &beta_id,
+        ],
+        &iso,
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "两个同名项都未确认应退出 1：stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for text in [
+        alpha_id.as_str(),
+        beta_id.as_str(),
+        &format!("library-compare {}", codex_alpha.to_string_lossy()),
+        &format!("library-compare {}", codex_beta.to_string_lossy()),
+        "同名",
+        "不会自动合并",
+        "--decide",
+    ] {
+        assert!(stderr.contains(text), "stderr 缺少 {text}：{stderr}");
+    }
+}
