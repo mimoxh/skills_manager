@@ -1443,3 +1443,75 @@ fn real_codex_and_claude_code_recognize_linked_distribution() {
         "Claude Code init.skills 应含 pdf-tools：{init}"
     );
 }
+
+fn replace_installation_with_plain_dir(path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            fs::remove_file(path).unwrap();
+        } else {
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+    fs::create_dir_all(path).unwrap();
+    fs::write(
+        path.join("SKILL.md"),
+        "---\nname: pdf-tools\ndescription: 手工改动\n---\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn distribution_confirm_rejects_stale_preview_after_target_changes() {
+    let (fix, _r1, _r2) = prepare_r1_to_r2_scenario();
+    let preview_output = run_owned(&distribute_args(false), &fix.iso);
+    let preview = json_stdout(&preview_output, "S6 preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    assert_eq!(item(&preview, "pdf-tools@opencode")["action"], "install");
+    assert_eq!(item(&preview, "pdf-tools@trae")["action"], "update");
+
+    replace_installation_with_plain_dir(&fix.iso.join("home/.config/opencode/skills/pdf-tools"));
+    replace_installation_with_plain_dir(&fix.iso.join("home/.trae/skills/pdf-tools"));
+    let after_manual_change = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+
+    let args = confirm_args(distribute_args(false), preview_id, &[]);
+    let output = run_owned(&args, &fix.iso);
+    assert_eq!(output.status.code(), Some(1), "旧预览编号应被拒绝");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for expected in ["预览编号已失效", "需要重新确认", "新的预览编号"] {
+        assert!(
+            stderr.contains(expected),
+            "stderr 缺少 {expected}：{stderr}"
+        );
+    }
+    assert!(
+        output.stdout.is_empty(),
+        "预览失效错误时 stdout 应为空：{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        after_manual_change,
+        "预览失效确认不得写入隔离根"
+    );
+
+    let renewed_output = run_owned(&distribute_args(false), &fix.iso);
+    let renewed = json_stdout(&renewed_output, "S6 renewed preview");
+    let opencode = item(&renewed, "pdf-tools@opencode");
+    assert_eq!(opencode["status"], "skipped");
+    assert!(
+        opencode["reason"]
+            .as_str()
+            .expect("opencode reason")
+            .contains("目标目录已存在"),
+        "opencode reason：{opencode}"
+    );
+    let trae = item(&renewed, "pdf-tools@trae");
+    assert_eq!(trae["status"], "blocked");
+    assert!(
+        trae["reason"]
+            .as_str()
+            .expect("trae reason")
+            .contains("不一致"),
+        "trae reason：{trae}"
+    );
+}
