@@ -936,7 +936,8 @@ pub fn print_help() {
     println!("  skills-manager library-distribute <Skill> [--target <目标>]... [--remove <目标>]... 统一预览安装、更新与移除");
     println!("    参数与 library-install 相同；确认也使用 --preview-id");
     println!("  skills-manager library-update [--skill <名>]... [--target <目标>]... 批量更新跟随推荐的本机安装");
-    println!("  skills-manager library-pin <Skill> --target <目标>... 把本机安装固定在当前修订");
+    println!("  skills-manager library-pin <Skill> --target <目标>... 把本机安装固定在当前或指定修订");
+    println!("  skills-manager library-rollback <Skill> --target <目标>... (--version <版本> | --revision <修订>) 回退到旧版本并固定");
     println!("    两个命令均先预览，加 --preview-id <编号> 确认，支持 --select/--deselect 与 --json");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
@@ -2974,6 +2975,7 @@ fn distribution_action_text(action: &str) -> &str {
         "remove" => "移除",
         "keep" => "保持",
         "pin" => "固定",
+        "rollback" => "回退",
         "register" => "接管登记",
         other => other,
     }
@@ -3114,6 +3116,8 @@ pub fn library_distribute(args: &[String]) -> AppResult<()> {
 struct VersionCliArgs {
     skills: Vec<String>,
     targets: Vec<String>,
+    version: Option<String>,
+    revision: Option<String>,
     preview_id: Option<String>,
     select: Vec<String>,
     deselect: Vec<String>,
@@ -3125,6 +3129,8 @@ fn parse_version_cli(args: &[String], pin_command: bool) -> AppResult<VersionCli
     let mut positional = Vec::new();
     let mut skills = Vec::new();
     let mut targets = Vec::new();
+    let mut version = None;
+    let mut revision = None;
     let mut preview_id = None;
     let mut select = Vec::new();
     let mut deselect = Vec::new();
@@ -3145,6 +3151,24 @@ fn parse_version_cli(args: &[String], pin_command: bool) -> AppResult<VersionCli
                     return Err(AppError::Message("缺少 --target 的值".into()));
                 };
                 targets.push(value.clone());
+            }
+            "--version" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --version 的值".into()));
+                };
+                if version.replace(value.clone()).is_some() {
+                    return Err(AppError::Message("--version 只能指定一次".into()));
+                }
+            }
+            "--revision" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --revision 的值".into()));
+                };
+                if revision.replace(value.clone()).is_some() {
+                    return Err(AppError::Message("--revision 只能指定一次".into()));
+                }
             }
             "--preview-id" => {
                 index += 1;
@@ -3202,6 +3226,8 @@ fn parse_version_cli(args: &[String], pin_command: bool) -> AppResult<VersionCli
     Ok(VersionCliArgs {
         skills,
         targets,
+        version,
+        revision,
         preview_id,
         select,
         deselect,
@@ -3288,15 +3314,19 @@ fn run_version_cli(
     attach_console_if_needed(Some(command));
     let parsed = parse_version_cli(
         args,
-        operation == crate::install_versions::VersionOperation::Pin,
+        matches!(
+            operation,
+            crate::install_versions::VersionOperation::Pin
+                | crate::install_versions::VersionOperation::Rollback
+        ),
     )?;
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let request = crate::install_versions::VersionRequest {
         operation,
         skills: parsed.skills,
         targets: parsed.targets,
-        version: None,
-        revision: None,
+        version: parsed.version,
+        revision: parsed.revision,
         preview_id: parsed.preview_id.clone(),
         select: parsed.select,
         deselect: parsed.deselect,
@@ -3323,12 +3353,21 @@ pub fn library_update(args: &[String]) -> AppResult<()> {
     )
 }
 
-/// 预览或按编号确认把本机安装固定在当前修订。
+/// 预览或按编号确认把本机安装固定在当前或指定修订。
 pub fn library_pin(args: &[String]) -> AppResult<()> {
     run_version_cli(
         args,
         crate::install_versions::VersionOperation::Pin,
         "library-pin",
+    )
+}
+
+/// 预览或按编号确认把本机安装回退到旧版本并固定。
+pub fn library_rollback(args: &[String]) -> AppResult<()> {
+    run_version_cli(
+        args,
+        crate::install_versions::VersionOperation::Rollback,
+        "library-rollback",
     )
 }
 

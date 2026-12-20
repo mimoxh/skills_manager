@@ -427,7 +427,7 @@ pub(crate) fn follow_update_block(
 }
 
 /// 修订含越出内容目录的符号链接时阻断安装/更新；返回 true 表示已阻断。
-fn block_outside_links(
+pub(crate) fn block_outside_links(
     loc: &LegacyLocations,
     item: &mut InstallItem,
     revision: &str,

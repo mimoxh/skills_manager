@@ -247,7 +247,7 @@ fn revision_diff(
                 modified: Vec::new(),
             }
         }
-        "update" => {
+        "update" | "pin" | "rollback" => {
             let (Some(from), Some(to)) = (from_revision, to_revision) else {
                 return Ok(None);
             };
@@ -289,7 +289,7 @@ fn revision_diff(
     Ok(Some(diff))
 }
 
-fn wrap_item(
+pub(crate) fn wrap_item(
     loc: &LegacyLocations,
     skill_name: &str,
     install: InstallItem,
@@ -907,7 +907,12 @@ fn execute_item(
                 Err(error) => Err(error),
             }
         }
-        "pin" => {
+        "pin" | "rollback" => {
+            let done_status = if item.action == "pin" {
+                "pinned"
+            } else {
+                "rolledBack"
+            };
             if item.from_revision.as_deref() == item.install.revision.as_deref() {
                 let agent_id = item.install.agent_id.clone().unwrap_or_default();
                 match read_store(loc).and_then(|store| {
@@ -924,7 +929,7 @@ fn execute_item(
                     Ok(mut record) => {
                         record.mode = "pinned".to_string();
                         metadata_record = Some(record);
-                        Ok("pinned")
+                        Ok(done_status)
                     }
                     Err(error) => Err(error),
                 }
@@ -934,7 +939,7 @@ fn execute_item(
                     Ok((placed, warning)) => {
                         placement = Some(placed);
                         cleanup_warning = warning;
-                        Ok("pinned")
+                        Ok(done_status)
                     }
                     Err(error) => Err(error),
                 }
@@ -971,7 +976,7 @@ fn execute_item(
             let link_target = placement
                 .as_ref()
                 .and_then(|placement| placement.link_target.clone());
-            if matches!(item.action.as_str(), "install" | "update") {
+            if matches!(item.action.as_str(), "install" | "update" | "pin" | "rollback") {
                 item.method = Some(method.clone());
             }
             if matches!(item.action.as_str(), "remove" | "register") {
@@ -1004,6 +1009,7 @@ fn execute_item(
             item.install.reason = Some(match item.action.as_str() {
                 "update" => format!("更新失败：{error}"),
                 "pin" => format!("固定失败：{error}"),
+                "rollback" => format!("回退失败：{error}"),
                 "remove" => format!("移除失败：{error}"),
                 "register" => format!("登记失败：{error}"),
                 _ => format!("安装失败：{error}"),

@@ -2,19 +2,22 @@
 
 use crate::{
     distribution::{
-        execute_selected, observed_state, resolve_selection, target_item, DistributionGroup,
-        DistributionItem, DistributionSummary,
+        execute_selected, observed_state, resolve_selection, target_item, wrap_item,
+        DistributionGroup, DistributionItem, DistributionSummary,
     },
     error::{AppError, AppResult},
     legacy_migration::{library_initialized, LegacyLocations},
     library_install::{
-        local_harnesses, read_store, target_display_name, unsupported_harness, InstallItem,
+        block_outside_links, contained_in_isolation, local_harnesses, read_store,
+        record_matches_disk, target_display_name, unsupported_harness, InstallItem, InstallRecord,
     },
+    library_recommend::compare_versions,
     library_revisions::{read_index, revision_distributable_to},
     variant_verification::canonical_target,
 };
 use serde::Serialize;
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
@@ -97,37 +100,60 @@ fn normalized_targets(loc: &LegacyLocations, targets: &[String]) -> AppResult<Ve
 }
 
 fn validate_request(req: &VersionRequest) -> AppResult<()> {
-    match req.operation {
-        VersionOperation::Update | VersionOperation::Pin => {}
-        _ => {
-            return Err(AppError::Message(
-                "取消固定与回退将在后续切片实现".to_string(),
-            ))
-        }
+    if req.operation == VersionOperation::Unpin {
+        return Err(AppError::Message("取消固定将在后续切片实现".to_string()));
     }
-    if req.version.is_some() || req.revision.is_some() {
+    if req.version.is_some() && req.revision.is_some() {
         return Err(AppError::Message(
-            "本切片暂不支持 --version/--revision".to_string(),
+            "--version 与 --revision 只能指定一个".to_string(),
         ));
     }
-    if req.operation == VersionOperation::Pin {
-        if req.skills.len() != 1 || req.targets.is_empty() {
-            return Err(AppError::Message(
-                "用法: skills-manager library-pin <Skill> --target <目标>... [--preview-id <编号>] [--json]"
-                    .to_string(),
-            ));
+    match req.operation {
+        VersionOperation::Update => {
+            if req.version.is_some() || req.revision.is_some() {
+                return Err(AppError::Message(
+                    "library-update 不支持 --version/--revision".to_string(),
+                ));
+            }
         }
+        VersionOperation::Pin | VersionOperation::Rollback => {
+            if req.skills.len() != 1 || req.targets.is_empty() {
+                let command = if req.operation == VersionOperation::Pin {
+                    "library-pin"
+                } else {
+                    "library-rollback"
+                };
+                return Err(AppError::Message(format!(
+                    "用法: skills-manager {command} <Skill> --target <目标>... [--version <版本> | --revision <修订>] [--preview-id <编号>] [--json]"
+                )));
+            }
+            if req.operation == VersionOperation::Rollback
+                && req.version.is_none()
+                && req.revision.is_none()
+            {
+                return Err(AppError::Message(
+                    "library-rollback 必须指定 --version <版本> 或 --revision <修订>".to_string(),
+                ));
+            }
+        }
+        VersionOperation::Unpin => unreachable!(),
     }
     Ok(())
 }
 
-fn pin_install_item(
-    loc: &LegacyLocations,
+struct VersionedItem {
+    install: InstallItem,
+    from_version: Option<String>,
+    from_revision: Option<String>,
+}
+
+fn record_item_base(
     skill_name: &str,
     harnesses: &[crate::library_install::LocalHarness],
     store: &crate::library_install::InstallStore,
     target: &str,
-) -> InstallItem {
+    verb: &str,
+) -> (InstallItem, Option<InstallRecord>) {
     let target_name = target_display_name(target);
     let mut item = empty_install_item(target);
     let matching: Vec<_> = harnesses
@@ -136,7 +162,7 @@ fn pin_install_item(
         .collect();
     if matching.is_empty() {
         item.reason = Some(format!("本机未配置 {target_name}"));
-        return item;
+        return (item, None);
     }
     if matching.len() > 1 {
         let ids = matching
@@ -147,7 +173,7 @@ fn pin_install_item(
         item.reason = Some(format!(
             "本机有多个 {target_name}，请保留一个或稍后再试：{ids}"
         ));
-        return item;
+        return (item, None);
     }
     let harness = matching[0];
     item.target_name = harness.target_name.clone();
@@ -155,18 +181,19 @@ fn pin_install_item(
     item.skills_path = Some(harness.skills_path.clone());
     if unsupported_harness(&harness.agent_type) {
         item.reason = Some("该 Harness 需要专用安装方式，暂不支持".to_string());
-        return item;
+        return (item, None);
     }
     let Some(record) = store
         .installs
         .iter()
         .find(|record| record.skill == skill_name && record.agent_id == harness.agent_id)
+        .cloned()
     else {
         item.reason = Some(format!(
-            "本程序没有在 {} 安装过 {skill_name}，无法固定",
+            "本程序没有在 {} 安装过 {skill_name}，无法{verb}",
             item.target_name
         ));
-        return item;
+        return (item, None);
     };
     item.variant = Some(record.variant.clone());
     item.selection = Some(record.selection.clone());
@@ -174,51 +201,264 @@ fn pin_install_item(
     item.version = Some(record.version.clone());
     item.revision = Some(record.revision.clone());
     item.path = Some(record.path.clone());
-    if !revision_distributable_to(loc, &record.revision, target) {
-        item.status = "blocked".to_string();
-        item.reason = Some(format!(
-            "修订 {} 未通过 {} 的验证（或修订不完整），不能固定",
-            record.revision, item.target_name
-        ));
-        return item;
-    }
-    if record.mode == "pinned" {
-        item.status = "alreadyInstalled".to_string();
-        item.reason = Some(format!(
-            "已固定在 {}（{}）",
-            record.version, record.revision
-        ));
-        return item;
-    }
-    item.status = "ready".to_string();
-    item
+    (item, Some(record))
 }
 
-fn wrap_pin_item(skill_name: &str, install: InstallItem) -> DistributionItem {
-    let selectable = install.status == "ready";
-    let revision = install.revision.clone().unwrap_or_default();
-    let version = install.version.clone().unwrap_or_default();
-    let cause = format!(
-        "固定：{} 上的 {skill_name} 固定在 {version}（{revision}），不改动 Harness 内容",
-        install.target_name
-    );
-    DistributionItem {
-        id: format!("{skill_name}@{}", install.target),
-        action: "pin".to_string(),
-        cause,
-        observed: install
-            .path
-            .as_deref()
-            .map(|path| observed_state(Path::new(path)))
-            .unwrap_or_else(|| "absent".to_string()),
-        selectable,
-        default_selected: selectable,
-        method: None,
-        from_revision: install.revision.clone(),
-        diff: None,
-        install,
-        result: None,
+fn resolve_requested_revision(
+    item: &mut InstallItem,
+    skill: &crate::library::LibrarySkill,
+    record: &InstallRecord,
+    requested_version: Option<&str>,
+    requested_revision: Option<&str>,
+) -> Option<(String, String)> {
+    if requested_version.is_none() && requested_revision.is_none() {
+        return Some((record.version.clone(), record.revision.clone()));
     }
+    let Some(variant) = skill
+        .variants
+        .iter()
+        .find(|variant| variant.name == record.variant)
+    else {
+        item.status = "blocked".to_string();
+        item.reason = Some(format!("资源库中没有变体 {}", record.variant));
+        return None;
+    };
+    if let Some(revision) = requested_revision {
+        for version in &variant.versions {
+            if version
+                .revisions
+                .iter()
+                .any(|entry| entry.revision == revision)
+            {
+                return Some((version.version.clone(), revision.to_string()));
+            }
+        }
+        item.status = "blocked".to_string();
+        item.reason = Some(format!("变体 {} 中没有修订 {revision}", variant.name));
+        return None;
+    }
+    let version = requested_version.expect("版本与修订必有一个");
+    let Some(entry) = variant
+        .versions
+        .iter()
+        .find(|entry| entry.version == version)
+    else {
+        item.status = "blocked".to_string();
+        item.reason = Some(format!("变体 {} 中没有版本 {version}", variant.name));
+        return None;
+    };
+    if entry.revisions.len() != 1 {
+        let revisions = entry
+            .revisions
+            .iter()
+            .map(|revision| revision.revision.as_str())
+            .collect::<Vec<_>>()
+            .join("、");
+        item.status = "blocked".to_string();
+        item.reason = Some(format!(
+            "版本 {version} 有多个修订（{revisions}），请用 --revision 指定"
+        ));
+        return None;
+    }
+    Some((entry.version.clone(), entry.revisions[0].revision.clone()))
+}
+
+fn content_switch_blocked(
+    loc: &LegacyLocations,
+    item: &mut InstallItem,
+    record: &InstallRecord,
+    revision: &str,
+    operation: VersionOperation,
+) -> bool {
+    let (inconsistent, verb) = match operation {
+        VersionOperation::Pin => ("暂不固定", "不固定"),
+        VersionOperation::Rollback => ("暂不回退", "不回退"),
+        _ => unreachable!("只有固定/回退会切换内容"),
+    };
+    if !record_matches_disk(record) {
+        item.status = "blocked".to_string();
+        item.reason = Some(format!(
+            "已安装目录与安装记录不一致（可能被本机修改），{inconsistent}"
+        ));
+        return true;
+    }
+    if block_outside_links(loc, item, revision, verb) {
+        return true;
+    }
+    if !contained_in_isolation(Path::new(&record.path)) {
+        item.reason = Some("目标目录不在隔离根目录内，已跳过".to_string());
+        return true;
+    }
+    false
+}
+
+fn versioned_install_item(
+    loc: &LegacyLocations,
+    skill: &crate::library::LibrarySkill,
+    operation: VersionOperation,
+    harnesses: &[crate::library_install::LocalHarness],
+    store: &crate::library_install::InstallStore,
+    target: &str,
+    requested_version: Option<&str>,
+    requested_revision: Option<&str>,
+) -> VersionedItem {
+    let verb = match operation {
+        VersionOperation::Pin => "固定",
+        VersionOperation::Rollback => "回退",
+        _ => unreachable!("只有固定/回退使用版本项"),
+    };
+    let (item, record) = record_item_base(&skill.name, harnesses, store, target, verb);
+    let Some(record) = record else {
+        return VersionedItem {
+            install: item,
+            from_version: None,
+            from_revision: None,
+        };
+    };
+    let from_version = record.version.clone();
+    let from_revision = record.revision.clone();
+    let mut planned = VersionedItem {
+        install: item,
+        from_version: Some(from_version.clone()),
+        from_revision: Some(from_revision.clone()),
+    };
+    let item = &mut planned.install;
+    let Some((target_version, target_revision)) =
+        resolve_requested_revision(item, skill, &record, requested_version, requested_revision)
+    else {
+        return planned;
+    };
+    item.version = Some(target_version.clone());
+    item.revision = Some(target_revision.clone());
+
+    let gate_verb = match operation {
+        VersionOperation::Pin => "不能固定",
+        VersionOperation::Rollback => "不能回退",
+        _ => unreachable!(),
+    };
+    if !revision_distributable_to(loc, &target_revision, target) {
+        item.status = "blocked".to_string();
+        item.reason = Some(format!(
+            "修订 {target_revision} 未通过 {} 的验证（或修订不完整），{gate_verb}",
+            item.target_name
+        ));
+        return planned;
+    }
+
+    match operation {
+        VersionOperation::Pin => {
+            if target_revision == record.revision {
+                if record.mode == "pinned" {
+                    item.status = "alreadyInstalled".to_string();
+                    item.reason = Some(format!(
+                        "已固定在 {}（{}）",
+                        record.version, record.revision
+                    ));
+                } else {
+                    item.status = "ready".to_string();
+                }
+                return planned;
+            }
+            if content_switch_blocked(loc, item, &record, &target_revision, operation) {
+                return planned;
+            }
+            item.mode = Some("pinned".to_string());
+            item.status = "ready".to_string();
+        }
+        VersionOperation::Rollback => {
+            if target_revision == record.revision {
+                item.status = "blocked".to_string();
+                item.reason = Some("已经是该修订，无需回退".to_string());
+                return planned;
+            }
+            if compare_versions(&target_version, &record.version) == Ordering::Greater {
+                item.status = "blocked".to_string();
+                item.reason = Some(format!(
+                    "{target_version} 比当前版本 {} 新，回退只能回到旧版本；固定到较新版本请用 library-pin",
+                    record.version
+                ));
+                return planned;
+            }
+            if content_switch_blocked(loc, item, &record, &target_revision, operation) {
+                return planned;
+            }
+            item.mode = Some("pinned".to_string());
+            item.status = "ready".to_string();
+        }
+        _ => unreachable!(),
+    }
+    planned
+}
+
+fn wrap_versioned_item(
+    loc: &LegacyLocations,
+    skill_name: &str,
+    operation: VersionOperation,
+    planned: VersionedItem,
+) -> AppResult<DistributionItem> {
+    let same_revision = planned.from_revision == planned.install.revision;
+    if operation == VersionOperation::Pin && same_revision {
+        let install = planned.install;
+        let selectable = install.status == "ready";
+        let revision = install.revision.clone().unwrap_or_default();
+        let version = install.version.clone().unwrap_or_default();
+        let cause = format!(
+            "固定：{} 上的 {skill_name} 固定在 {version}（{revision}），不改动 Harness 内容",
+            install.target_name
+        );
+        return Ok(DistributionItem {
+            id: format!("{skill_name}@{}", install.target),
+            action: "pin".to_string(),
+            cause,
+            observed: install
+                .path
+                .as_deref()
+                .map(|path| observed_state(Path::new(path)))
+                .unwrap_or_else(|| "absent".to_string()),
+            selectable,
+            default_selected: selectable,
+            method: None,
+            from_revision: install.revision.clone(),
+            diff: None,
+            install,
+            result: None,
+        });
+    }
+    let from_version = planned.from_version.unwrap_or_default();
+    let from_revision_text = planned
+        .from_revision
+        .clone()
+        .unwrap_or_else(|| "（无）".to_string());
+    let to_version = planned.install.version.clone().unwrap_or_default();
+    let to_revision = planned.install.revision.clone().unwrap_or_default();
+    let target_name = planned.install.target_name.clone();
+    let (action, cause) = match operation {
+        VersionOperation::Pin => (
+            "pin",
+            format!(
+                "固定：把 {target_name} 上的 {skill_name} 从 {from_version}（{from_revision_text}）切换并固定在 {to_version}（{to_revision}）"
+            ),
+        ),
+        VersionOperation::Rollback => (
+            "rollback",
+            format!(
+                "回退：把 {target_name} 上的 {skill_name} 从 {from_version}（{from_revision_text}）回退到 {to_version}（{to_revision}），回退后自动固定"
+            ),
+        ),
+        _ => unreachable!(),
+    };
+    let mut wrapped = wrap_item(
+        loc,
+        skill_name,
+        planned.install,
+        action,
+        cause,
+        planned.from_revision,
+    )?;
+    if wrapped.selectable {
+        wrapped.method = Some("link".to_string());
+    }
+    Ok(wrapped)
 }
 
 fn missing_skill_item(skill_name: &str, target: &str) -> DistributionItem {
@@ -357,15 +597,32 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
             }
             items
         }
-        VersionOperation::Pin => {
-            let skill = skills.first().expect("固定已校验单个 Skill");
+        VersionOperation::Pin | VersionOperation::Rollback => {
+            let skill_name = skills.first().expect("固定/回退已校验单个 Skill");
+            let skill = index
+                .skills
+                .iter()
+                .find(|skill| &skill.name == skill_name)
+                .expect("已校验 Skill 存在");
             let mut items = Vec::new();
             for target in &targets {
-                items.push(wrap_pin_item(
+                let planned = versioned_install_item(
+                    loc,
                     skill,
-                    pin_install_item(loc, skill, &harnesses, &store, target),
-                ));
-                item_skills.push(skill.clone());
+                    req.operation,
+                    &harnesses,
+                    &store,
+                    target,
+                    req.version.as_deref(),
+                    req.revision.as_deref(),
+                );
+                items.push(wrap_versioned_item(
+                    loc,
+                    skill_name,
+                    req.operation,
+                    planned,
+                )?);
+                item_skills.push(skill_name.clone());
             }
             items
         }
