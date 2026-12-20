@@ -228,11 +228,21 @@ fn is_bool_word(value: &str) -> bool {
 }
 
 fn is_decimal_number(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '.' || c == '-' || c == '+')
-        && value.chars().any(|c| c.is_ascii_digit())
+    // 纯十进制数字：^-?[0-9]+(\.[0-9]+)?$
+    let body = value.strip_prefix('-').unwrap_or(value);
+    if body.is_empty() {
+        return false;
+    }
+    let mut parts = body.split('.');
+    let int_part = parts.next().unwrap();
+    let valid = !int_part.is_empty()
+        && int_part.chars().all(|c| c.is_ascii_digit())
+        && match (parts.next(), parts.next()) {
+            (None, None) => true,
+            (Some(frac), None) => !frac.is_empty() && frac.chars().all(|c| c.is_ascii_digit()),
+            _ => false,
+        };
+    valid
 }
 
 fn is_log_level_word(value: &str) -> bool {
@@ -486,99 +496,6 @@ pub fn local_file_path(data_dir: &Path) -> PathBuf {
     data_dir.join("library-mcp-local.json")
 }
 
-fn escape_json_string(value: &str, out: &mut String) {
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn push_string_array(out: &mut String, items: &[String], indent: usize) {
-    if items.is_empty() {
-        out.push_str("[]");
-        return;
-    }
-    out.push_str("[\n");
-    for (i, item) in items.iter().enumerate() {
-        out.push_str(&" ".repeat(indent + 2));
-        escape_json_string(item, out);
-        if i + 1 < items.len() {
-            out.push(',');
-        }
-        out.push('\n');
-    }
-    out.push_str(&" ".repeat(indent));
-    out.push(']');
-}
-
-fn push_string_map(out: &mut String, map: &BTreeMap<String, String>, indent: usize) {
-    if map.is_empty() {
-        out.push_str("{}");
-        return;
-    }
-    out.push_str("{\n");
-    let len = map.len();
-    for (i, (key, value)) in map.iter().enumerate() {
-        out.push_str(&" ".repeat(indent + 2));
-        escape_json_string(key, out);
-        out.push_str(": ");
-        escape_json_string(value, out);
-        if i + 1 < len {
-            out.push(',');
-        }
-        out.push('\n');
-    }
-    out.push_str(&" ".repeat(indent));
-    out.push('}');
-}
-
-fn push_nullable_string(out: &mut String, value: &Option<String>) {
-    match value {
-        Some(v) => escape_json_string(v, out),
-        None => out.push_str("null"),
-    }
-}
-
-/// 固定键顺序的 pretty JSON 序列化（serde_json 未开 preserve_order，键顺序必须手写）。
-fn serialize_server_file(record: &StoredServer) -> String {
-    let mut out = String::new();
-    out.push_str("{\n");
-    out.push_str("  \"formatVersion\": 1,\n");
-    out.push_str("  \"name\": ");
-    escape_json_string(&record.name, &mut out);
-    out.push_str(",\n  \"transport\": ");
-    escape_json_string(&record.transport, &mut out);
-    out.push_str(",\n  \"command\": ");
-    push_nullable_string(&mut out, &record.command);
-    out.push_str(",\n  \"args\": ");
-    push_string_array(&mut out, &record.args, 2);
-    out.push_str(",\n  \"env\": ");
-    push_string_map(&mut out, &record.env, 2);
-    out.push_str(",\n  \"url\": ");
-    push_nullable_string(&mut out, &record.url);
-    out.push_str(",\n  \"headers\": ");
-    push_string_map(&mut out, &record.headers, 2);
-    out.push_str(",\n  \"secrets\": ");
-    push_string_array(&mut out, &record.secrets, 2);
-    out.push_str(",\n  \"localPaths\": ");
-    push_string_array(&mut out, &record.local_paths, 2);
-    out.push_str(",\n  \"origin\": ");
-    escape_json_string(&record.origin, &mut out);
-    out.push_str(",\n  \"addedAt\": ");
-    escape_json_string(&record.added_at, &mut out);
-    out.push_str("\n}\n");
-    out
-}
-
 /// 同目录临时文件 + rename 的原子写。
 pub fn atomic_write_str(path: &Path, text: &str) -> AppResult<()> {
     if let Some(parent) = path.parent() {
@@ -598,8 +515,12 @@ pub fn atomic_write_str(path: &Path, text: &str) -> AppResult<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone)]
+/// 资源库服务文件：字段声明顺序即 DESIGN.md 固定键顺序
+///（serde derive 按声明顺序序列化，与 preserve_order 无关）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredServer {
+    pub format_version: u32,
     pub name: String,
     pub transport: String,
     pub command: Option<String>,
@@ -614,37 +535,6 @@ pub struct StoredServer {
 }
 
 impl StoredServer {
-    fn from_json(value: &serde_json::Value) -> Option<Self> {
-        let str_vec = |key: &str| -> Option<Vec<String>> {
-            let mut out = Vec::new();
-            for item in value[key].as_array()? {
-                out.push(item.as_str()?.to_string());
-            }
-            Some(out)
-        };
-        let str_map = |key: &str| -> Option<BTreeMap<String, String>> {
-            let obj = value[key].as_object()?;
-            let mut map = BTreeMap::new();
-            for (k, v) in obj {
-                map.insert(k.clone(), v.as_str()?.to_string());
-            }
-            Some(map)
-        };
-        Some(Self {
-            name: value["name"].as_str()?.to_string(),
-            transport: value["transport"].as_str()?.to_string(),
-            command: value["command"].as_str().map(|s| s.to_string()),
-            args: str_vec("args")?,
-            env: str_map("env")?,
-            url: value["url"].as_str().map(|s| s.to_string()),
-            headers: str_map("headers")?,
-            secrets: str_vec("secrets")?,
-            local_paths: str_vec("localPaths")?,
-            origin: value["origin"].as_str()?.to_string(),
-            added_at: value["addedAt"].as_str()?.to_string(),
-        })
-    }
-
     fn to_prepared(&self) -> PreparedServer {
         PreparedServer {
             name: self.name.clone(),
@@ -687,15 +577,13 @@ pub fn list_stored_servers(data_dir: &Path) -> AppResult<Vec<StoredServer>> {
         entries.sort();
         for path in entries {
             let text = fs::read_to_string(&path)?;
-            let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+            let server: StoredServer = serde_json::from_str(&text).map_err(|e| {
                 AppError::Message(format!(
                     "资源库 MCP 服务文件损坏（{}）：{e}",
                     path.display()
                 ))
             })?;
-            if let Some(server) = StoredServer::from_json(&value) {
-                out.push(server);
-            }
+            out.push(server);
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -801,6 +689,7 @@ pub fn write_server(
             write_local_file(&data_dir, &local)?;
         }
         let record = StoredServer {
+            format_version: 1,
             name: prepared.name.clone(),
             transport: prepared.transport.clone(),
             command: prepared.command.clone(),
@@ -811,10 +700,13 @@ pub fn write_server(
             secrets: prepared.secrets.clone(),
             local_paths: prepared.local_paths.clone(),
             origin: origin.to_string(),
-            added_at: chrono::Utc::now().to_rfc3339(),
+            added_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         };
         let file = servers_dir(&data_dir).join(format!("{}.json", encode_filename(&prepared.name)));
-        atomic_write_str(&file, &serialize_server_file(&record))?;
+        atomic_write_str(
+            &file,
+            &format!("{}\n", serde_json::to_string_pretty(&record)?),
+        )?;
         Ok(())
     })();
     if let Err(err) = result {
@@ -877,9 +769,9 @@ pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, V
                 .push(copy);
         }
     }
-    let stored = list_stored_servers(&service.data_dir()).unwrap_or_default();
+    let stored = list_stored_servers(&service.data_dir())?;
     let secrets = service.secrets.clone();
-    let local = read_local_file(&service.data_dir()).unwrap_or_default();
+    let local = read_local_file(&service.data_dir())?;
 
     let mut candidates = Vec::new();
     for (name, copies) in by_name {
@@ -922,7 +814,9 @@ pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, V
                 config.url.as_deref(),
                 &config.headers,
             );
-            let library = library_status(&stored, &prepared, &secrets, &local);
+            let library = library_status(&stored, &prepared, &secrets, &local)
+                .as_str()
+                .to_string();
             candidates.push(ScanCandidate {
                 id,
                 name: name.clone(),
@@ -936,26 +830,44 @@ pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, V
     Ok((candidates, warnings))
 }
 
-/// 比较候选与资源库同名服务：可分享部分 + 密钥真实值 + 本机路径真实值都相同 → same。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryStatus {
+    Absent,
+    Same,
+    Conflict,
+}
+
+impl LibraryStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LibraryStatus::Absent => "absent",
+            LibraryStatus::Same => "same",
+            LibraryStatus::Conflict => "conflict",
+        }
+    }
+}
+
+/// 与资源库同名服务比较：可分享部分 + 密钥真实值 + 本机路径真实值都相同 → Same。
+/// `prepared.name` 必须已是目标名称。
 fn library_status(
     stored: &[StoredServer],
     prepared: &PreparedServer,
     secrets: &std::sync::Arc<dyn crate::sync::secrets::SecretStore>,
     local: &LocalFile,
-) -> String {
+) -> LibraryStatus {
     let Some(existing) = find_stored(stored, &prepared.name) else {
-        return "absent".into();
+        return LibraryStatus::Absent;
     };
     let existing_prepared = existing.to_prepared();
     if !shareable_eq(&existing_prepared, prepared) {
-        return "conflict".into();
+        return LibraryStatus::Conflict;
     }
     // 密钥真实值比较
     for (path, value) in &prepared.secret_values {
         let key = format!("mcp:{}:{}", existing.name, path);
         match secrets.get(&key) {
             Ok(Some(stored_value)) if &stored_value == value => {}
-            _ => return "conflict".into(),
+            _ => return LibraryStatus::Conflict,
         }
     }
     // 本机路径真实值比较
@@ -963,27 +875,63 @@ fn library_status(
     for (path, value) in &prepared.local_values {
         match stored_local.and_then(|m| m.get(path)) {
             Some(stored_value) if stored_value == value => {}
-            _ => return "conflict".into(),
+            _ => return LibraryStatus::Conflict,
         }
     }
-    "same".into()
+    LibraryStatus::Same
 }
 
-pub fn candidate_json(candidate: &ScanCandidate) -> serde_json::Value {
-    serde_json::json!({
-        "id": candidate.id,
-        "name": candidate.name,
-        "transport": candidate.prepared.transport,
-        "command": candidate.prepared.command,
-        "args": candidate.prepared.args,
-        "env": candidate.prepared.env,
-        "url": candidate.prepared.url,
-        "headers": candidate.prepared.headers,
-        "secrets": candidate.prepared.secrets,
-        "localPaths": candidate.prepared.local_paths,
-        "sources": candidate.sources,
-        "library": candidate.library,
-    })
+/// 候选的序列化视图：CLI `scan-mcp --json` 与 Tauri 命令共用同一形状。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateView {
+    pub id: String,
+    pub name: String,
+    pub transport: String,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub url: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub secrets: Vec<String>,
+    pub local_paths: Vec<String>,
+    pub sources: Vec<ScanSource>,
+    pub library: String,
+}
+
+impl From<&ScanCandidate> for CandidateView {
+    fn from(candidate: &ScanCandidate) -> Self {
+        Self {
+            id: candidate.id.clone(),
+            name: candidate.name.clone(),
+            transport: candidate.prepared.transport.clone(),
+            command: candidate.prepared.command.clone(),
+            args: candidate.prepared.args.clone(),
+            env: candidate.prepared.env.clone(),
+            url: candidate.prepared.url.clone(),
+            headers: candidate.prepared.headers.clone(),
+            secrets: candidate.prepared.secrets.clone(),
+            local_paths: candidate.prepared.local_paths.clone(),
+            sources: candidate.sources.clone(),
+            library: candidate.library.clone(),
+        }
+    }
+}
+
+/// 扫描结果：候选 + 警告。CLI 与 Tauri 命令共用。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpScanResult {
+    pub candidates: Vec<CandidateView>,
+    pub warnings: Vec<String>,
+}
+
+/// 导入选择：Tauri 命令入参（CLI 在参数解析后转成同一结构）。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpImportSelection {
+    pub id: String,
+    pub rename: Option<String>,
 }
 
 // ── 导入 ──────────────────────────────────────────────────────────────
@@ -1038,46 +986,11 @@ pub fn import_candidates(
             )));
         }
         seen_targets.push(lower);
-        if let Some(existing) = find_stored(&stored, &target_name) {
-            // 资源库已有同名：same → unchanged；conflict → 整条拒绝
+        if find_stored(&stored, &target_name).is_some() {
+            // 资源库已有同名：Same → unchanged；Conflict → 整条拒绝
             let mut probe = candidate.prepared.clone();
             probe.name = target_name.clone();
-            let status = {
-                let existing_prepared = existing.to_prepared();
-                if !shareable_eq(&existing_prepared, &probe) {
-                    "conflict"
-                } else {
-                    let mut same = true;
-                    for (path, value) in &probe.secret_values {
-                        let key = format!("mcp:{}:{}", existing.name, path);
-                        match secrets.get(&key) {
-                            Ok(Some(v)) if &v == value => {}
-                            _ => {
-                                same = false;
-                                break;
-                            }
-                        }
-                    }
-                    if same {
-                        let stored_local = local.servers.get(&existing.name);
-                        for (path, value) in &probe.local_values {
-                            match stored_local.and_then(|m| m.get(path)) {
-                                Some(v) if v == value => {}
-                                _ => {
-                                    same = false;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if same {
-                        "same"
-                    } else {
-                        "conflict"
-                    }
-                }
-            };
-            if status == "conflict" {
+            if library_status(&stored, &probe, &secrets, &local) == LibraryStatus::Conflict {
                 return Err(AppError::Message(format!(
                     "资源库中已有名为 {target_name} 的 MCP 服务且配置不同"
                 )));
@@ -1346,39 +1259,13 @@ pub fn add_manual_servers(
             input.url.as_deref(),
             &input.headers,
         );
-        if let Some(existing) = find_stored(&stored, &input.name) {
-            let existing_prepared = existing.to_prepared();
-            let mut same = shareable_eq(&existing_prepared, &prepared);
-            if same {
-                for (path, value) in &prepared.secret_values {
-                    let key = format!("mcp:{}:{}", existing.name, path);
-                    match secrets.get(&key) {
-                        Ok(Some(v)) if &v == value => {}
-                        _ => {
-                            same = false;
-                            break;
-                        }
-                    }
-                }
-            }
-            if same {
-                let stored_local = local.servers.get(&existing.name);
-                for (path, value) in &prepared.local_values {
-                    match stored_local.and_then(|m| m.get(path)) {
-                        Some(v) if v == value => {}
-                        _ => {
-                            same = false;
-                            break;
-                        }
-                    }
-                }
-            }
-            if !same {
-                return Err(AppError::Message(format!(
-                    "资源库中已有名为 {} 的 MCP 服务且配置不同",
-                    input.name
-                )));
-            }
+        if find_stored(&stored, &input.name).is_some()
+            && library_status(&stored, &prepared, &secrets, &local) == LibraryStatus::Conflict
+        {
+            return Err(AppError::Message(format!(
+                "资源库中已有名为 {} 的 MCP 服务且配置不同",
+                input.name
+            )));
         }
         prepared_list.push(prepared);
     }
@@ -1398,4 +1285,10 @@ pub fn add_manual_servers(
     outcome.imported.sort();
     outcome.unchanged.sort();
     Ok(outcome)
+}
+
+/// 列出资源库中的全部 MCP 服务（要求资源库已初始化；损坏的服务文件视为错误）。
+pub fn list_library_servers(service: &AppService) -> AppResult<Vec<StoredServer>> {
+    require_library(service)?;
+    list_stored_servers(&service.data_dir())
 }

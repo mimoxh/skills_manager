@@ -648,17 +648,11 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             let json_output = rest.iter().any(|arg| arg == "--json");
             let (candidates, warnings) = service.scan_mcp_import_candidates()?;
             if json_output {
-                let list: Vec<serde_json::Value> = candidates
-                    .iter()
-                    .map(crate::mcp_library::candidate_json)
-                    .collect();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "candidates": list,
-                        "warnings": warnings,
-                    }))?
-                );
+                let result = crate::mcp_library::McpScanResult {
+                    candidates: candidates.iter().map(Into::into).collect(),
+                    warnings,
+                };
+                println!("{}", serde_json::to_string_pretty(&result)?);
             } else {
                 println!("扫描到的 MCP 服务候选（共 {} 个）:", candidates.len());
                 for candidate in &candidates {
@@ -788,14 +782,12 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             } else {
                 println!("资源库中的 MCP 服务（共 {} 个）:", servers.len());
                 for server in &servers {
-                    let secrets_count = server["secrets"].as_array().map(|a| a.len()).unwrap_or(0);
-                    let local_count = server["localPaths"].as_array().map(|a| a.len()).unwrap_or(0);
                     println!(
                         "  {} [{}] 密钥字段 {} 个，本机路径字段 {} 个",
-                        server["name"].as_str().unwrap_or(""),
-                        server["transport"].as_str().unwrap_or(""),
-                        secrets_count,
-                        local_count
+                        server.name,
+                        server.transport,
+                        server.secrets.len(),
+                        server.local_paths.len()
                     );
                 }
             }
