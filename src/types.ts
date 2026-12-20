@@ -443,6 +443,7 @@ export interface PreviewUnrecognized {
 }
 
 export interface MigrationPreview {
+  previewId: string;
   backup: MigrationBackupInfo;
   skills: PreviewSkill[];
   nameConflicts: PreviewNameConflict[];
@@ -452,5 +453,22 @@ export interface MigrationPreview {
 }
 
 export type MigrationStartup =
-  | { status: "notNeeded" }
-  | { status: "ready"; preview: MigrationPreview };
+  | { status: "notNeeded"; notice?: string }
+  | { status: "ready"; preview: MigrationPreview; notice?: string };
+
+export type ConfirmOutcome =
+  | { status: "migrated"; library: string; skills: number; revisions: number; harnessTags: string }
+  | { status: "alreadyInitialized"; library: string };
+
+export interface MigrationStatusLibrary {
+  path: string;
+  createdAt?: string | null;
+  backup?: string | null;
+}
+
+export interface MigrationStatus {
+  libraryInitialized: boolean;
+  legacyDataPresent: boolean;
+  needsPreview: boolean;
+  library?: MigrationStatusLibrary | null;
+}

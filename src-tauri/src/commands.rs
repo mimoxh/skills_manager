@@ -506,13 +506,15 @@ pub mod migration_mode {
     use crate::{
         error::{AppError, AppResult},
         legacy_migration::{prepare_preview, LegacyLocations, MigrationStartup},
+        library::{confirm_migration as confirm_library_migration, ConfirmRequest, ConflictChoice},
     };
-    use std::sync::Arc;
+    use std::{collections::HashMap, sync::Arc};
 
     /// 迁移预览模式的共享状态；`lock` 串行化 React StrictMode 的重复调用（第二次复用同一备份）。
     pub struct MigrationModeState {
         pub locations: LegacyLocations,
         pub lock: std::sync::Mutex<()>,
+        pub notice: Option<String>,
     }
 
     /// 备份并生成预览；备份失败原样向上传播。
@@ -523,7 +525,41 @@ pub mod migration_mode {
                 .lock()
                 .map_err(|_| AppError::Message("迁移预览锁失效".to_string()))?;
             let preview = prepare_preview(&state.locations)?;
-            Ok(MigrationStartup::Ready { preview })
+            Ok(MigrationStartup::Ready {
+                preview,
+                notice: state.notice.clone(),
+            })
+        })
+        .await
+    }
+
+    /// 迁移预览模式中的确认迁移；与预览共用同一把锁，防止重复并发写。
+    pub(crate) async fn confirm(
+        state: Arc<MigrationModeState>,
+        preview_id: String,
+        decisions: HashMap<String, String>,
+    ) -> AppResult<crate::library::ConfirmOutcome> {
+        run_blocking(move || {
+            let _guard = state
+                .lock
+                .lock()
+                .map_err(|_| AppError::Message("迁移确认锁失效".to_string()))?;
+            let mut parsed = std::collections::BTreeMap::new();
+            for (group, choice) in decisions {
+                let Some(choice) = ConflictChoice::parse(&choice) else {
+                    return Err(AppError::Message(format!(
+                        "非法的同名组选择：{choice}（可选 history、variant、separate）"
+                    )));
+                };
+                parsed.insert(group, choice);
+            }
+            confirm_library_migration(
+                &state.locations,
+                &ConfirmRequest {
+                    preview_id,
+                    decisions: parsed,
+                },
+            )
         })
         .await
     }
@@ -533,8 +569,8 @@ pub mod migration_mode {
 pub mod normal_mode {
     use crate::{error::AppResult, legacy_migration::MigrationStartup};
 
-    pub(crate) fn not_needed() -> AppResult<MigrationStartup> {
-        Ok(MigrationStartup::NotNeeded)
+    pub(crate) fn not_needed(notice: Option<String>) -> AppResult<MigrationStartup> {
+        Ok(MigrationStartup::NotNeeded { notice })
     }
 }
 
@@ -542,7 +578,10 @@ pub mod normal_mode {
 /// （tauri 宏禁止同名命令共存且不支持 Option<State>，故以单一命令按启动模式分派。）
 pub enum MigrationStartupMode {
     Migration(std::sync::Arc<migration_mode::MigrationModeState>),
-    Normal,
+    Normal {
+        locations: crate::legacy_migration::LegacyLocations,
+        notice: Option<String>,
+    },
 }
 
 /// 唯一的 `get_migration_preview` 命令：迁移预览模式备份并生成预览；正常模式恒为 NotNeeded，绝不调用 prepare_preview。
@@ -552,6 +591,67 @@ pub async fn get_migration_preview(
 ) -> AppResult<crate::legacy_migration::MigrationStartup> {
     match mode.inner() {
         MigrationStartupMode::Migration(state) => migration_mode::run(state.clone()).await,
-        MigrationStartupMode::Normal => normal_mode::not_needed(),
+        MigrationStartupMode::Normal { notice, .. } => normal_mode::not_needed(notice.clone()),
     }
+}
+
+/// 迁移预览模式确认迁移；正常模式调用属于界面错误。
+#[tauri::command]
+pub async fn confirm_migration(
+    preview_id: String,
+    decisions: std::collections::HashMap<String, String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library::ConfirmOutcome> {
+    match mode.inner() {
+        MigrationStartupMode::Migration(state) => {
+            migration_mode::confirm(state.clone(), preview_id, decisions).await
+        }
+        MigrationStartupMode::Normal { .. } => Err(AppError::Message(
+            "当前不是迁移预览模式，无法确认迁移".to_string(),
+        )),
+    }
+}
+
+/// 正常模式资源库迁移状态。
+#[tauri::command]
+pub async fn get_migration_status(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library::MigrationStatus> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(state) => state.locations.clone(),
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || Ok(crate::library::migration_status(&locations))).await
+}
+
+/// 请求重启后执行回退；先只读验证计划，成功后只写一次性请求文件。
+#[tauri::command]
+pub async fn request_migration_rollback(
+    app: tauri::AppHandle,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<()> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message(
+                "迁移预览模式下不能请求回退".to_string(),
+            ));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || {
+        let plan = crate::library::rollback_plan(&locations)?;
+        let migration = locations.data_dir.join("migration");
+        std::fs::create_dir_all(&migration)?;
+        let request = serde_json::json!({
+            "requestedAt": chrono::Utc::now().to_rfc3339(),
+            "backup": plan.backup,
+        });
+        std::fs::write(
+            migration.join("rollback-request.json"),
+            serde_json::to_string_pretty(&request)?,
+        )?;
+        Ok(())
+    })
+    .await?;
+    app.restart()
 }

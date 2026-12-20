@@ -9,7 +9,7 @@ import "./themes.css";
 
 type StartupState =
   | { phase: "pending" }
-  | { phase: "notNeeded" }
+  | { phase: "notNeeded"; notice?: string }
   | { phase: "ready"; startup: Extract<MigrationStartup, { status: "ready" }> }
   | { phase: "error"; error: string };
 
@@ -26,7 +26,7 @@ function Root() {
         if (startup.status === "ready") {
           setState({ phase: "ready", startup });
         } else {
-          setState({ phase: "notNeeded" });
+          setState({ phase: "notNeeded", notice: startup.notice });
         }
       })
       .catch((error) => {
@@ -50,9 +50,18 @@ function Root() {
     return <MigrationPreviewView error={state.error} />;
   }
   if (state.phase === "ready") {
-    return <MigrationPreviewView preview={state.startup.preview} />;
+    return <MigrationPreviewView preview={state.startup.preview} notice={state.startup.notice} />;
   }
-  return <App />;
+  return (
+    <>
+      {state.phase === "notNeeded" && state.notice && (
+        <div style={{ padding: "10px 16px", fontSize: 13, color: "var(--warning, var(--text))", background: "var(--surface)", borderBottom: "1px solid var(--border)", whiteSpace: "pre-wrap" }}>
+          {state.notice}
+        </div>
+      )}
+      <App />
+    </>
+  );
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

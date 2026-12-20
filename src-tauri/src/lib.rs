@@ -72,6 +72,15 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    let requested_rollback = library::run_requested_rollback(&locations);
+    let rollback_success_notice = matches!(requested_rollback, Some(Ok(_))).then(|| {
+        "已回退到迁移前的旧版数据和旧中枢；新版资源库已移到回退存档并标记为未初始化。".to_string()
+    });
+    let rollback_error_notice = match &requested_rollback {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+
     if legacy_migration::needs_preview(&locations) {
         tauri::Builder::default()
             .plugin(tauri_plugin_dialog::init())
@@ -79,10 +88,15 @@ pub fn run() {
                 migration_mode::MigrationModeState {
                     locations,
                     lock: std::sync::Mutex::new(()),
+                    notice: rollback_success_notice,
                 },
             )))
             .setup(|app| create_main_window(app))
-            .invoke_handler(tauri::generate_handler![get_migration_preview])
+            .invoke_handler(tauri::generate_handler![
+                get_migration_preview,
+                confirm_migration,
+                restart_app
+            ])
             .run(context)
             .expect("error while running Skills Manager migration preview");
         return;
@@ -103,7 +117,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(service)
-        .manage(MigrationStartupMode::Normal)
+        .manage(MigrationStartupMode::Normal {
+            locations,
+            notice: rollback_error_notice,
+        })
         // 主窗口在 setup 中按配置创建，隔离运行时可把 WebView 数据目录放进隔离根目录。
         .setup(|app| create_main_window(app))
         .invoke_handler(tauri::generate_handler![
@@ -161,7 +178,9 @@ pub fn run() {
             check_app_update,
             install_app_update,
             restart_app,
-            get_migration_preview
+            get_migration_preview,
+            get_migration_status,
+            request_migration_rollback
         ])
         .run(context)
         .expect("error while running Skills Manager");

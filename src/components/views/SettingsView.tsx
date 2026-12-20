@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import type { Palette, ResolvedTheme, ThemeMode } from "../../hooks/useTheme";
 import { DEFAULT_PALETTE, THEME_GROUPS, THEME_OPTIONS, type ThemeOption } from "../../lib/themes";
-import type { AgentProfile, AppUpdateInfo, AppUpdateInstallResult, SyncConfig, SyncConflict, SyncConflictChoice, SyncStatus } from "../../types";
+import type { AgentProfile, AppUpdateInfo, AppUpdateInstallResult, MigrationStatus, SyncConfig, SyncConflict, SyncConflictChoice, SyncStatus } from "../../types";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ConflictDialog } from "./ConflictDialog";
 
@@ -93,6 +93,10 @@ export function SettingsView({
   const [conflictOpen, setConflictOpen] = useState(false);
   const [gcConfirmOpen, setGcConfirmOpen] = useState(false);
   const [updateConfirmOpen, setUpdateConfirmOpen] = useState(false);
+  const [migrationStatus, setMigrationStatus] = useState<MigrationStatus | null>(null);
+  const [rollbackConfirmOpen, setRollbackConfirmOpen] = useState(false);
+  const [rollbackBusy, setRollbackBusy] = useState(false);
+  const [rollbackError, setRollbackError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(settingsSections[0].id);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const pageRef = useRef<HTMLDivElement>(null);
@@ -104,7 +108,20 @@ export function SettingsView({
 
   useEffect(() => {
     api.getSelfExecutablePath().then(setExePath).catch(() => {});
+    api.getMigrationStatus().then(setMigrationStatus).catch(() => {});
   }, []);
+
+  async function handleRollbackConfirm() {
+    setRollbackBusy(true);
+    setRollbackError(null);
+    try {
+      await api.requestMigrationRollback();
+    } catch (error) {
+      setRollbackError(String(error));
+      setRollbackBusy(false);
+      setRollbackConfirmOpen(false);
+    }
+  }
 
   function copyText(key: string, text: string) {
     navigator.clipboard.writeText(text);
@@ -445,6 +462,23 @@ export function SettingsView({
               <button className="btn btn-danger" type="button" disabled={syncBusy} onClick={() => setGcConfirmOpen(true)}>清理未引用对象</button>
             </div>
           </div>
+          {migrationStatus?.libraryInitialized && migrationStatus.library && (
+            <div className="card settings-card">
+              <div className="card-header">
+                <div className="card-title">旧版数据迁移</div>
+                <div className="card-desc">查看迁移来源，必要时回退到迁移前状态</div>
+              </div>
+              <div className="card-body settings-action-list">
+                <div style={{ fontSize: 12, color: "var(--text-secondary)", overflowWrap: "anywhere" }}>
+                  迁移来源备份：{migrationStatus.library.backup ?? "未知"}
+                </div>
+                {rollbackError && <div className="settings-error-message">{rollbackError}</div>}
+                <button className="btn btn-danger" type="button" disabled={rollbackBusy} onClick={() => setRollbackConfirmOpen(true)}>
+                  回退到旧版数据
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 
@@ -592,6 +626,17 @@ export function SettingsView({
           busy={appUpdateInstalling}
           onClose={() => setUpdateConfirmOpen(false)}
           onConfirm={() => { setUpdateConfirmOpen(false); void onInstallAppUpdate?.(); }}
+        />
+      )}
+
+      {rollbackConfirmOpen && (
+        <ConfirmDialog
+          title="回退到旧版数据"
+          message="将用迁移前的备份恢复旧版数据和旧中枢；新版资源库会移到回退存档并标记为未初始化。应用将重启。"
+          confirmLabel="回退并重启"
+          busy={rollbackBusy}
+          onClose={() => setRollbackConfirmOpen(false)}
+          onConfirm={() => void handleRollbackConfirm()}
         />
       )}
 

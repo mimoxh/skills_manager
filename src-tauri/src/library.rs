@@ -1218,6 +1218,21 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
     }
 }
 
+
+/// 执行桌面重启前请求的回退；无论成败都删除一次性请求文件。
+pub fn run_requested_rollback(loc: &LegacyLocations) -> Option<Result<RollbackOutcome, String>> {
+    let request_path = loc
+        .data_dir
+        .join("migration")
+        .join("rollback-request.json");
+    if !request_path.is_file() {
+        return None;
+    }
+    let outcome = rollback(loc).map_err(|error| error.to_string());
+    let _ = fs::remove_file(&request_path);
+    Some(outcome)
+}
+
 /// 只读迁移状态；library 信息读不到时字段为 null，初始化状态仍按目录判定。
 pub fn migration_status(loc: &LegacyLocations) -> MigrationStatus {
     let initialized = library_initialized(loc);
@@ -1270,6 +1285,26 @@ mod tests {
 
         assert!(!super::undo_journal(&journal));
         assert!(destination.is_dir(), "恢复失败时不得删除仍在 replaced 中的数据");
+    }
+
+    #[test]
+    fn run_requested_rollback_absent_or_error_and_always_deletes_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let loc = crate::legacy_migration::LegacyLocations {
+            data_dir: temp.path().join("data"),
+            hub_dir: temp.path().join("hub"),
+        };
+        fs::create_dir_all(&loc.data_dir).unwrap();
+        assert!(super::run_requested_rollback(&loc).is_none());
+
+        let migration = loc.data_dir.join("migration");
+        fs::create_dir_all(&migration).unwrap();
+        let request = migration.join("rollback-request.json");
+        fs::write(&request, "{}").unwrap();
+        let outcome = super::run_requested_rollback(&loc).expect("请求存在时应有结果");
+        let error = outcome.expect_err("未初始化资源库时回退应失败");
+        assert!(error.contains("新版资源库未初始化"));
+        assert!(!request.exists(), "失败也必须删除一次性请求文件");
     }
 
     #[test]

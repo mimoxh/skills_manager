@@ -31,6 +31,8 @@ import type {
   AppUpdateInfo,
   AppUpdateInstallResult,
   MigrationStartup,
+  ConfirmOutcome,
+  MigrationStatus,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -43,6 +45,22 @@ function command<T>(name: string, args: Record<string, unknown>, fallback: () =>
 export const api = {
   getMigrationPreview() {
     return command<MigrationStartup>("get_migration_preview", {}, () => ({ status: "notNeeded" }));
+  },
+  confirmMigration(previewId: string, decisions: Record<string, string>) {
+    return command<ConfirmOutcome>("confirm_migration", { previewId, decisions }, () => {
+      throw new Error("Migration confirm is available in the desktop app");
+    });
+  },
+  getMigrationStatus() {
+    return command<MigrationStatus>("get_migration_status", {}, () => ({
+      libraryInitialized: false,
+      legacyDataPresent: false,
+      needsPreview: false,
+      library: null,
+    }));
+  },
+  requestMigrationRollback() {
+    return command<void>("request_migration_rollback", {}, () => undefined);
   },
   getInitialData() {
     return command<InitialData>("get_initial_data", {}, () => ({

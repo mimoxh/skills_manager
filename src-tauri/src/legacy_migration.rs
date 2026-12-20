@@ -16,6 +16,7 @@ use std::{
 };
 use walkdir::WalkDir;
 
+#[derive(Clone)]
 pub struct LegacyLocations {
     pub data_dir: PathBuf,
     pub hub_dir: PathBuf,
@@ -1046,8 +1047,15 @@ pub fn needs_preview(loc: &LegacyLocations) -> bool {
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum MigrationStartup {
-    NotNeeded,
-    Ready { preview: MigrationPreview },
+    NotNeeded {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notice: Option<String>,
+    },
+    Ready {
+        preview: MigrationPreview,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notice: Option<String>,
+    },
 }
 
 /// 先完整备份，再基于备份副本生成预览。备份失败返回 Err，绝不生成预览。
