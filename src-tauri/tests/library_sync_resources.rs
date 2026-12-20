@@ -1311,3 +1311,83 @@ fn missing_revision_content_is_not_distributable_until_restored() {
     assert_eq!(variant(&show_b, "general")["recommended"]["revision"], r2);
     assert_eq!(variant_summary(&show_b), variant_summary(&show_a));
 }
+
+fn device_manifest_files(prefix_dir: &Path) -> Vec<PathBuf> {
+    files_under(&prefix_dir.join("devices"))
+}
+
+/// 失败保护：同步中断（元数据已写、设备清单未更新；或对端写远端失败）时，
+/// 推荐版本始终指向本机存在且完整的修订，完成同步后再收敛。
+#[test]
+fn interrupted_sync_never_leaves_recommendation_on_a_missing_revision() {
+    let temp = tempfile::tempdir().unwrap();
+    let (s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+    let prefix_dir = s3.bucket_dir("nas-skills").join("skills-manager-v2");
+
+    let skill = "sm24-interrupt";
+    let r1 = add_skill(
+        &iso_a,
+        "interrupt-r1",
+        skill,
+        "1.0.0",
+        &token("sm24-int-r1"),
+    );
+    sync_json(&iso_a, "A 第一次同步");
+    sync_json(&iso_b, "B 第一次同步");
+    let manifests = device_manifest_files(&prefix_dir);
+    assert_eq!(
+        manifests.len(),
+        2,
+        "前置：两台设备各一份清单：{manifests:?}"
+    );
+    let saved: Vec<(PathBuf, Vec<u8>)> = manifests
+        .iter()
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect();
+
+    let r2 = add_skill_with_override(
+        &iso_a,
+        "interrupt-r2",
+        skill,
+        "1.1.0",
+        &token("sm24-int-r2"),
+        Some(skill),
+    );
+    recommend(&iso_a, skill, "general", &r2);
+    sync_json(&iso_a, "A 第二次同步");
+    for (path, bytes) in &saved {
+        fs::write(path, bytes).unwrap();
+    }
+
+    let report_b = sync_json(&iso_b, "B 在中断后的远端上同步");
+    let normalized = skill.to_lowercase();
+    let recommended_key = format!("variant/{normalized}/general/recommended");
+    assert!(deferred_contains(&report_b, &recommended_key), "{report_b}");
+    let show_b = show_json(&iso_b, skill, "B 中断后 library-show");
+    assert!(!has_revision(&show_b, &r2), "{show_b}");
+    assert_eq!(variant(&show_b, "general")["recommended"]["revision"], r1);
+
+    sync_json(&iso_a, "A 完成同步");
+    s3.set_read_only("nas-skills", true);
+    let output = run(&["library-sync", "--json"], &iso_b);
+    assert!(!output.status.success(), "只读桶上 B 的同步应失败");
+    let show_b = show_json(&iso_b, skill, "B 写远端失败后 library-show");
+    let recommended = variant(&show_b, "general")["recommended"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let entry = revision_entry(&show_b, &recommended);
+    assert_eq!(
+        entry["integrity"], "ok",
+        "推荐必须指向完整的本机修订：{show_b}"
+    );
+
+    s3.set_read_only("nas-skills", false);
+    let report_b = sync_json(&iso_b, "B 恢复后同步");
+    assert_eq!(report_b["status"], "ok", "{report_b}");
+    let show_a = show_json(&iso_a, skill, "A library-show");
+    let show_b = show_json(&iso_b, skill, "B 恢复后 library-show");
+    assert_eq!(variant(&show_b, "general")["recommended"]["revision"], r2);
+    assert_eq!(revision_entry(&show_b, &r2)["integrity"], "ok");
+    assert_eq!(variant_summary(&show_b), variant_summary(&show_a));
+}
