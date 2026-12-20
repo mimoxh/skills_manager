@@ -4,8 +4,9 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     env, fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -1245,4 +1246,164 @@ fn category_delete_reports_linked_harness_and_rename_follows_links() {
     assert_eq!(items.len(), 1, "重命名后 Skill 仍应被建议：{preview}");
     assert_eq!(items[0]["skill"], "rename-skill");
     assert_eq!(items[0]["linkedBy"], json!(["研发"]));
+}
+
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(iso: &Path) -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        let stdin = child.stdin.take().expect("MCP stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+        let mut session = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        session.call(json!({
+            "method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}
+        }));
+        session
+    }
+
+    fn call(&mut self, mut request: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        request["jsonrpc"] = json!("2.0");
+        request["id"] = json!(id);
+        writeln!(self.stdin, "{request}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call(json!({
+            "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        }))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn mcp_result_json(response: &Value) -> Value {
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP 文本结果");
+    serde_json::from_str(text).expect("MCP 文本应为 JSON")
+}
+
+#[test]
+fn mcp_link_tools_match_cli_json_and_write_nothing() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    setup_verified_linked_skill(&fix, "mcp-skill");
+
+    let output = run(&["harness-category-links", "--json"], &fix.iso);
+    let cli_links = json_stdout(&output, "cli links");
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let cli_preview = json_stdout(&output, "cli preview");
+    assert!(
+        cli_preview["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|item| item["status"] == "ready"),
+        "应存在就绪建议：{cli_preview}"
+    );
+
+    let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let mut mcp = McpSession::start(&fix.iso);
+    let tools = mcp.call(json!({"method":"tools/list"}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"list_harness_category_links"),
+        "tools/list 缺少 list_harness_category_links：{names:?}"
+    );
+    assert!(
+        names.contains(&"preview_link_distribution"),
+        "tools/list 缺少 preview_link_distribution：{names:?}"
+    );
+
+    let response = mcp.call_tool("list_harness_category_links", json!({}));
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    assert_eq!(
+        mcp_result_json(&response),
+        cli_links,
+        "MCP list_harness_category_links 应与 CLI --json 相同"
+    );
+
+    let response = mcp.call_tool("preview_link_distribution", json!({}));
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    assert_eq!(
+        mcp_result_json(&response),
+        cli_preview,
+        "MCP preview_link_distribution 应与 CLI --json 相同"
+    );
+    drop(mcp);
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "两个 MCP 只读工具不得写入任何内容"
+    );
+}
+
+#[test]
+fn mcp_link_tools_are_refused_before_migration() {
+    let fix = fixture();
+    let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let mut mcp = McpSession::start(&fix.iso);
+    for (tool, args) in [
+        ("list_harness_category_links", json!({})),
+        ("preview_link_distribution", json!({})),
+    ] {
+        let response = mcp.call_tool(tool, args);
+        assert_eq!(
+            response["result"]["isError"],
+            json!(true),
+            "迁移前 MCP {tool} 应拒绝：{response}"
+        );
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("MCP 错误文本");
+        assert!(
+            text.contains("请先完成迁移"),
+            "迁移前 MCP {tool} 错误文本：{text}"
+        );
+    }
+    drop(mcp);
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "迁移前 MCP 拒绝不得写入任何内容"
+    );
 }
