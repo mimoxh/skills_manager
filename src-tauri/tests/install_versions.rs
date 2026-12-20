@@ -941,3 +941,116 @@ fn rollback_to_older_version_pins_the_install() {
         "不可执行回退确认不得写入"
     );
 }
+
+#[test]
+fn unpin_restores_follow_and_update_suggestion() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    verify_revision(&fix.iso, &r1, "trae");
+    let installed = install_confirmed(&fix.iso, &["trae"]);
+    assert_eq!(item(&installed, "pdf-tools@trae")["result"], "succeeded");
+    let pinned = pin_current_confirmed(&fix.iso, "trae");
+    assert_eq!(item(&pinned, "pdf-tools@trae")["result"], "succeeded");
+
+    let r2 = make_r2(&fix.iso, &r1, &["trae"]);
+    let recommend_output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--revision",
+            &r2,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&recommend_output, "library-recommend R2");
+    let listing_before_unpin = list_installs(&fix.iso);
+    assert!(
+        update_suggestion(&listing_before_unpin, "trae").is_none(),
+        "固定时不应有 trae 更新建议：{listing_before_unpin}"
+    );
+
+    let unpin_args = vec![
+        "library-unpin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--json".to_string(),
+    ];
+    let before_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let unpin_preview_output = run_owned(&unpin_args, &fix.iso);
+    let unpin_preview = json_stdout(&unpin_preview_output, "library-unpin preview");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_preview,
+        "取消固定预览不得写入"
+    );
+    let unpin_item = item(&unpin_preview, "pdf-tools@trae");
+    assert_eq!(unpin_item["action"], "unpin");
+    assert_eq!(unpin_item["status"], "ready");
+    assert_eq!(unpin_item["defaultSelected"], true);
+    assert!(
+        unpin_item["cause"]
+            .as_str()
+            .expect("取消固定 cause")
+            .contains("推荐版本为 1.3.0"),
+        "取消固定 cause：{unpin_item}"
+    );
+
+    let unpin_preview_id = unpin_preview["previewId"]
+        .as_str()
+        .expect("unpin previewId");
+    let home_before_confirm = full_snapshot(&fix.iso.join("home"), &[]);
+    let unpin_confirm_output = run_owned(
+        &confirm_args(unpin_args.clone(), unpin_preview_id),
+        &fix.iso,
+    );
+    let unpin_confirmed = json_stdout(&unpin_confirm_output, "library-unpin confirm");
+    let confirmed = item(&unpin_confirmed, "pdf-tools@trae");
+    assert_eq!(confirmed["result"], "succeeded");
+    assert_eq!(confirmed["status"], "unpinned");
+    assert_eq!(
+        full_snapshot(&fix.iso.join("home"), &[]),
+        home_before_confirm,
+        "取消固定确认不得改动 Harness 内容"
+    );
+
+    let listing_after_unpin = list_installs(&fix.iso);
+    let record = install_record(&listing_after_unpin, "trae");
+    assert_eq!(record["mode"], "follow");
+    assert_eq!(record["revision"], json!(r1));
+    let suggestion = update_suggestion(&listing_after_unpin, "trae").expect("trae 更新建议");
+    assert_eq!(suggestion["status"], "ready");
+    assert_eq!(suggestion["revision"], json!(r2));
+
+    let update_preview_output = run(&["library-update", "--json"], &fix.iso);
+    let update_preview = json_stdout(&update_preview_output, "update after unpin preview");
+    let update_trae = item(&update_preview, "pdf-tools@trae");
+    assert_eq!(update_trae["action"], "update");
+    assert_eq!(update_trae["status"], "ready");
+
+    let second_output = run_owned(&unpin_args, &fix.iso);
+    let second_preview = json_stdout(&second_output, "second library-unpin preview");
+    let second_item = item(&second_preview, "pdf-tools@trae");
+    assert_eq!(second_item["selectable"], false);
+    assert!(
+        second_item["reason"]
+            .as_str()
+            .expect("重复取消固定原因")
+            .contains("未固定"),
+        "重复取消固定项：{second_item}"
+    );
+
+    let mut version_args = unpin_args;
+    version_args.insert(version_args.len() - 1, "--version".to_string());
+    version_args.insert(version_args.len() - 1, "1.2.0".to_string());
+    let version_output = run_owned(&version_args, &fix.iso);
+    assert!(
+        !version_output.status.success(),
+        "library-unpin 不应接受 --version：{}",
+        String::from_utf8_lossy(&version_output.stdout)
+    );
+}
