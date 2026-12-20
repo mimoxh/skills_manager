@@ -1081,3 +1081,99 @@ fn two_sync_processes_never_overlap() {
 
     assert_no_interleaving(&s3.requests());
 }
+
+fn mcp_roundtrip(
+    stdin: &mut impl std::io::Write,
+    stdout: &mut BufReader<std::process::ChildStdout>,
+    request: Value,
+) -> Value {
+    use std::io::Write as _;
+    writeln!(stdin, "{request}").unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    let read = stdout.read_line(&mut line).unwrap();
+    assert!(read > 0, "MCP 响应意外结束");
+    serde_json::from_str(&line).unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}\n{line}"))
+}
+
+fn mcp_sync_status(iso: &Path) -> Value {
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    mcp_roundtrip(
+        &mut stdin,
+        &mut stdout,
+        serde_json::json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"sm25-library-auto-sync-test","version":"0"}}}),
+    );
+    let call_response = mcp_roundtrip(
+        &mut stdin,
+        &mut stdout,
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_library_sync_status","arguments":{}}}),
+    );
+    let result = call_response["result"].clone();
+    drop(stdin);
+    let status = child.wait().expect("等待 MCP 退出失败");
+    assert!(status.success(), "MCP 进程退出状态失败：{status}");
+    assert_ne!(result["isError"], true, "MCP 状态工具不应报错：{result}");
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("MCP 状态结果缺少文本：{result}"));
+    serde_json::from_str(text)
+        .unwrap_or_else(|error| panic!("MCP 状态文本不是 JSON：{error}\n{text}"))
+}
+
+#[test]
+fn mcp_status_reports_pending_uploads_like_cli() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    configure_ok(&iso_a, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+
+    s3.stop();
+    let revision = add_skill(&iso_a, "mcp-skill", "mcp-skill", "1.2.0", "sm25-mcp");
+    let output = run(&["library-sync", "--json"], &iso_a);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "离线手动同步应退出 1：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let cli_status = status_json(&iso_a, "CLI 状态");
+    assert_eq!(
+        cli_status["pendingUploadCount"].as_u64(),
+        Some(1),
+        "CLI 待补传应为 1：{cli_status}"
+    );
+    let item = &cli_status["pendingUploads"][0];
+    assert_eq!(item["revision"], revision, "CLI 队列项修订：{item}");
+    assert_eq!(
+        item["attempts"].as_u64(),
+        Some(1),
+        "一次失败后 attempts 应为 1：{item}"
+    );
+
+    let mcp_status = mcp_sync_status(&iso_a);
+    assert_eq!(
+        mcp_status["pendingUploadCount"], cli_status["pendingUploadCount"],
+        "MCP 与 CLI 的 pendingUploadCount 应一致：mcp={mcp_status} cli={cli_status}"
+    );
+    assert_eq!(
+        mcp_status["pendingUploads"], cli_status["pendingUploads"],
+        "MCP 与 CLI 的 pendingUploads 数组应完全一致：mcp={mcp_status} cli={cli_status}"
+    );
+}
