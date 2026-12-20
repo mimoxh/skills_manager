@@ -1311,3 +1311,162 @@ fn failure_at_any_confirm_step_restores_pre_migration_state() {
         }
     }
 }
+
+
+// ---------- R1–R4：migration-rollback 恢复旧版数据与旧中枢 ----------
+
+struct RollbackFixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+}
+
+fn rollback_fixture(port: u16) -> RollbackFixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(&iso, "pdf-tools", PDF_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let harness_skill = codex_skills.join("pdf-tools");
+    fs::create_dir_all(harness_skill.join("scripts")).unwrap();
+    fs::write(harness_skill.join("SKILL.md"), PDF_SKILL_MD).unwrap();
+    fs::write(harness_skill.join("scripts/run.txt"), PDF_RUN_TXT).unwrap();
+    fs::write(
+        iso.join("home/.codex/config.toml"),
+        "[mcp_servers.demo]\ncommand = \"demo-server\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(iso.join("data/imports")).unwrap();
+    fs::write(iso.join("data/imports/old.txt"), "old\n").unwrap();
+
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let state = json!({
+        "agents": [
+            {"id": codex_id.clone(), "name": "Codex", "type": "codex", "skillsPath": codex_skills.to_string_lossy()},
+        ],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "agentTags": { codex_id: ["工作"] },
+        "syncConfig": {
+            "enabled": true,
+            "endpoint": format!("http://127.0.0.1:{port}"),
+            "bucket": "preview-test",
+            "region": "us-east-1",
+            "pathStyle": true,
+            "accessKeyId": "SYNTHETICAK",
+            "pollSecs": 5,
+            "encrypt": false,
+        },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        iso.join("secrets/secrets.json"),
+        serde_json::to_string_pretty(&json!({"s3-secret": "synthetic-secret-key"})).unwrap(),
+    )
+    .unwrap();
+    RollbackFixture { iso, _temp: temp }
+}
+
+fn simulate_new_version_activity(iso: &Path) {
+    fs::write(
+        iso.join("hub/pdf-tools/SKILL.md"),
+        format!("{PDF_SKILL_MD}\n迁移后的新正文\n"),
+    )
+    .unwrap();
+    write_hub_skill(
+        iso,
+        "new-skill",
+        "---\nname: new-skill\ndescription: 新技能\n---\n\n# New\n",
+        &[],
+    );
+    fs::remove_dir_all(iso.join("hub/note-taker")).unwrap();
+    let state_path = iso.join("data/state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    state["touchedAfterMigration"] = json!(true);
+    fs::write(&state_path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+    fs::write(iso.join("data/imports/new.txt"), "new\n").unwrap();
+}
+
+#[test]
+fn rollback_restores_legacy_data_and_hub_and_marks_library_uninitialized() {
+    let (port, connections) = counting_listener();
+    let fix = rollback_fixture(port);
+    let data_excludes = ["migration", "webview", "catalog-repositories"];
+    let before_data = full_snapshot(&fix.iso.join("data"), &data_excludes);
+    let before_hub = full_snapshot(&fix.iso.join("hub"), &[]);
+    let before_home = full_snapshot(&fix.iso.join("home"), &[]);
+
+    let preview = preview_for(&fix.iso);
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    let backup_path = preview["backup"]["path"].as_str().unwrap().to_string();
+    let output = run(
+        &["migration-confirm", "--preview-id", &preview_id, "--json"],
+        &fix.iso,
+    );
+    let confirm = json_stdout(&output, "migration-confirm");
+    assert_eq!(confirm["status"], "migrated");
+    simulate_new_version_activity(&fix.iso);
+    let before_attempt = full_snapshot(&fix.iso, &[]);
+
+    let output = run(&["migration-rollback"], &fix.iso);
+    assert!(output.status.success(), "不带 --yes 的计划应零退出");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("未执行回退"), "stdout：{stdout}");
+    assert_eq!(full_snapshot(&fix.iso, &[]), before_attempt, "计划不得写入");
+
+    let output = run(&["migration-rollback", "--json"], &fix.iso);
+    let planned = json_stdout(&output, "migration-rollback --json");
+    assert_eq!(planned["status"], "planned");
+    assert_eq!(planned["backup"], json!(backup_path));
+    assert_eq!(full_snapshot(&fix.iso, &[]), before_attempt, "JSON 计划不得写入");
+
+    let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    let rolled = json_stdout(&output, "migration-rollback --yes --json");
+    assert_eq!(rolled["status"], "rolledBack");
+    assert_eq!(rolled["backup"], json!(backup_path));
+    let replaced = PathBuf::from(rolled["replaced"].as_str().unwrap());
+    assert!(replaced.is_dir(), "replaced 应存在：{}", replaced.display());
+    assert!(
+        replaced.starts_with(fix.iso.join("data/migration/rollbacks")),
+        "replaced 应在 rollbacks 下：{}",
+        replaced.display()
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data"), &data_excludes),
+        before_data,
+        "data 应恢复到备份时状态"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("hub"), &[]),
+        before_hub,
+        "hub 应恢复到备份时状态"
+    );
+    assert!(!fix.iso.join("data/library").exists());
+    assert!(!fix.iso.join("data/harness-tags.json").exists());
+    assert!(replaced.join("data/library/library.json").is_file());
+    assert!(replaced.join("hub/new-skill/SKILL.md").is_file());
+    let rollback_dir = replaced.parent().unwrap();
+    assert!(rollback_dir.join("rollback.json").is_file());
+
+    let output = run(&["migration-status", "--json"], &fix.iso);
+    let status = json_stdout(&output, "migration-status");
+    assert_eq!(status["libraryInitialized"], false);
+    assert_eq!(status["needsPreview"], true);
+    assert_eq!(
+        full_snapshot(&fix.iso.join("home"), &[]),
+        before_home,
+        "Harness home 不得变化"
+    );
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(
+        connections.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "回退不得产生网络连接"
+    );
+}
