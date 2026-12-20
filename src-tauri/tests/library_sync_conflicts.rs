@@ -1630,3 +1630,185 @@ fn skill_delete_modify_other_resolution_paths_converge() {
     }
     let _ = x1;
 }
+
+fn structural_summary(show: &Value) -> Value {
+    let mut variants: Vec<Value> = Vec::new();
+    for variant in show["variants"].as_array().expect("variants 应为数组") {
+        let mut versions = serde_json::Map::new();
+        for version in variant["versions"].as_array().expect("versions 应为数组") {
+            let mut revisions: Vec<String> = version["revisions"]
+                .as_array()
+                .expect("revisions 应为数组")
+                .iter()
+                .filter_map(|entry| entry["revision"].as_str().map(str::to_string))
+                .collect();
+            revisions.sort();
+            versions.insert(
+                version["version"].as_str().expect("版本号").to_string(),
+                json!(revisions),
+            );
+        }
+        variants.push(json!({
+            "name": variant["name"],
+            "versions": versions,
+        }));
+    }
+    variants.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    json!(variants)
+}
+
+fn decide_args(id: &str, decision: &str) -> Vec<String> {
+    vec![
+        "library-sync-resolve".to_string(),
+        id.to_string(),
+        "--decide".to_string(),
+        decision.to_string(),
+        "--json".to_string(),
+    ]
+}
+
+fn samename_conflict_id(list: &Value, label: &str) -> String {
+    let conflicts = list["conflicts"].as_array().expect("conflicts 应为数组");
+    let conflict = conflicts
+        .iter()
+        .find(|conflict| conflict["category"] == json!("sameName"))
+        .unwrap_or_else(|| panic!("{label} 应有同名冲突：{list}"));
+    conflict["id"].as_str().expect("id 应为字符串").to_string()
+}
+
+/// 同名冲突选择独立 Skill（#29 验收 3、DESIGN §4）：冲突两端列出、决定随同步两端执行，
+/// 独立后双方内容都保留、结构一致、冲突清零，其他条目照常同步。
+#[test]
+fn same_name_conflict_resolved_as_separate_converges_both_ends() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let a1 = add_skill(&iso_a, "sm26-same-a-src", "sm26-same", "1.0.0", &token("sm26-same-a1"));
+    add_category_locked(&iso_a, "sm26-same", &token("sm26-same-cat"));
+    let b1 = add_skill(&iso_b, "sm26-same-b-src", "sm26-same", "1.0.0", &token("sm26-same-b1"));
+    assert_ne!(a1, b1);
+    add_skill(&iso_a, "sm26-side-r1", "sm26-side", "1.0.0", &token("sm26-side-r1"));
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+    sync_json(&iso_a, "A 再同步");
+
+    for (iso, label, own, other) in [(&iso_a, "A", &a1, &b1), (&iso_b, "B", &b1, &a1)] {
+        let _ = own;
+        let list = conflicts_json(iso, &format!("{label} 冲突列表"));
+        assert_eq!(list["conflictCount"], json!(1), "{label} 应恰好一个冲突：{list}");
+        let id = samename_conflict_id(&list, label);
+        assert!(
+            id.starts_with("samename/sm26-same/") && id.len() == "samename/sm26-same/".len() + 12
+                && id["samename/sm26-same/".len()..].chars().all(|c| c.is_ascii_hexdigit()),
+            "id 应为 samename/sm26-same/<12 hex>：{id}"
+        );
+        let conflict = dm_conflict(&list, &id, label);
+        assert_eq!(conflict["kind"], json!("sameName"), "{conflict}");
+        assert_eq!(conflict["skill"], json!("sm26-same"), "{conflict}");
+        assert_eq!(
+            conflict["resolutions"],
+            json!(["history", "variant", "separate"]),
+            "{conflict}"
+        );
+        let remote = conflict["remote"].as_array().expect("remote 应为数组");
+        assert_eq!(remote.len(), 1, "{conflict}");
+        assert!(
+            remote[0]["value"]["revisions"]
+                .as_array()
+                .is_some_and(|revisions| revisions
+                    .iter()
+                    .any(|entry| entry["revision"] == json!(other))),
+            "{label} 远端修订应含对端修订：{conflict}"
+        );
+        let detail = {
+            let output = run(&["library-sync-conflict", &id, "--json"], iso);
+            json_stdout(&output, &format!("{label} 冲突详情"))
+        };
+        assert_eq!(&detail, conflict, "{label} 详情应与列表项一致");
+        let status = sync_status(iso, &format!("{label} 状态"));
+        assert!(
+            status["sameNameConflicts"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().any(|entry| entry["id"] == json!(id.clone()))),
+            "{label} 状态的 sameNameConflicts 应带相同 id：{status}"
+        );
+    }
+    assert!(
+        library_list_skill_names(&iso_b, "B library-list").contains(&"sm26-side".to_string()),
+        "暂停期间其他条目照常同步：B 应有 sm26-side"
+    );
+
+    let id = samename_conflict_id(&conflicts_json(&iso_b, "B 冲突列表"), "B");
+    let keep = run_owned(&resolve_args(&id, "--keep", None), &iso_b);
+    assert!(
+        !keep.status.success(),
+        "同名冲突用 --keep 应被拒绝：{}",
+        String::from_utf8_lossy(&keep.stdout)
+    );
+    let taken = run_owned(&decide_args(&id, "separate:sm26-side"), &iso_b);
+    assert!(
+        !taken.status.success(),
+        "独立名称已被占用应被拒绝：{}",
+        String::from_utf8_lossy(&taken.stdout)
+    );
+    let decide = run_owned(&decide_args(&id, "separate:sm26-same-a"), &iso_b);
+    let outcome = json_stdout(&decide, "B --decide separate");
+    assert_eq!(outcome["choice"], json!("separate"), "{outcome}");
+    assert_eq!(outcome["name"], json!("sm26-same-a"), "{outcome}");
+
+    sync_json(&iso_b, "B 决定后同步");
+    sync_json(&iso_a, "A 同步");
+    sync_json(&iso_b, "B 再同步");
+    sync_json(&iso_a, "A 再同步");
+
+    let cat_a = token("sm26-same-cat");
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        let show_main = show_json(iso, "sm26-same", &format!("{label} library-show sm26-same"));
+        let summary_main = structural_summary(&show_main);
+        assert!(
+            summary_main.to_string().contains(&b1),
+            "{label} sm26-same 应含 b1：{summary_main}"
+        );
+        assert!(
+            !summary_main.to_string().contains(&a1),
+            "{label} sm26-same 不应含 a1：{summary_main}"
+        );
+        let show_new = show_json(iso, "sm26-same-a", &format!("{label} library-show sm26-same-a"));
+        let summary_new = structural_summary(&show_new);
+        assert!(
+            summary_new.to_string().contains(&a1),
+            "{label} sm26-same-a 应含 a1：{summary_new}"
+        );
+        assert!(
+            !summary_new.to_string().contains(&b1),
+            "{label} sm26-same-a 不应含 b1：{summary_new}"
+        );
+        let categories = show_new["categories"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            categories,
+            vec![json!({"name": cat_a, "locked": true})],
+            "{label} sm26-same-a 的分类：{show_new}"
+        );
+        let main_categories = show_main["categories"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !main_categories.iter().any(|category| category["name"] == json!(cat_a)),
+            "{label} sm26-same 不应有 catA：{show_main}"
+        );
+        assert_eq!(
+            conflicts_json(iso, &format!("{label} 最终冲突"))["conflictCount"],
+            json!(0),
+            "{label} 冲突应清零"
+        );
+        assert_eq!(
+            sync_status(iso, &format!("{label} 最终状态"))["sameNameConflictCount"],
+            json!(0),
+            "{label} 同名冲突应清零"
+        );
+    }
+    let summary_a_main = structural_summary(&show_json(&iso_a, "sm26-same", "A sm26-same"));
+    let summary_b_main = structural_summary(&show_json(&iso_b, "sm26-same", "B sm26-same"));
+    assert_eq!(summary_a_main, summary_b_main, "两端 sm26-same 结构应一致");
+    let summary_a_new = structural_summary(&show_json(&iso_a, "sm26-same-a", "A sm26-same-a"));
+    let summary_b_new = structural_summary(&show_json(&iso_b, "sm26-same-a", "B sm26-same-a"));
+    assert_eq!(summary_a_new, summary_b_new, "两端 sm26-same-a 结构应一致");
+}
