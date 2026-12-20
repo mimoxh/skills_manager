@@ -877,3 +877,117 @@ fn verification_results_sync_per_revision_and_target() {
     assert!(pending_target_keys(dedicated_a).is_empty(), "{dedicated_a}");
     assert_eq!(dedicated_a["distributableTo"], json!(["cursor", "trae"]));
 }
+
+fn server_named<'a>(servers: &'a [Value], name: &str) -> &'a Value {
+    servers
+        .iter()
+        .find(|server| server["name"] == name)
+        .unwrap_or_else(|| panic!("应有 MCP 服务 {name}：{servers:?}"))
+}
+
+/// 同步来的 MCP 服务只有占位符：对端填写密钥与本机路径前不可写入，填写后才可写入，
+/// 填写的值只留在对端本机。
+#[test]
+fn synced_mcp_server_becomes_writable_only_after_local_fill() {
+    let temp = tempfile::tempdir().unwrap();
+    let (s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let secret_a = token("fake-mcp-secret-a");
+    let command_a = iso_a.join("home/bin/sm24-local-tool");
+    add_library_mcp(
+        &iso_a,
+        &json!({
+            "mcpServers": {
+                "sm24-local": {
+                    "command": command_a.to_string_lossy(),
+                    "args": ["--verbose"],
+                    "env": {"SERVICE_API_KEY": secret_a}
+                }
+            }
+        }),
+    );
+    let servers_a = library_mcp_list(&iso_a, "A list-library-mcp");
+    assert_eq!(server_named(&servers_a, "sm24-local")["writable"], true);
+
+    sync_json(&iso_a, "A 同步");
+    sync_json(&iso_b, "B 同步");
+    let servers_b = library_mcp_list(&iso_b, "B list-library-mcp");
+    let server_b = server_named(&servers_b, "sm24-local");
+    assert_eq!(server_b["command"], "<local:command>");
+    assert_eq!(
+        server_b["env"]["SERVICE_API_KEY"],
+        "<secret:env.SERVICE_API_KEY>"
+    );
+    assert_eq!(server_b["missingSecrets"], json!(["env.SERVICE_API_KEY"]));
+    assert_eq!(server_b["missingLocalPaths"], json!(["command"]));
+    assert_eq!(server_b["writable"], false, "未填写前不可写入：{server_b}");
+
+    let output = run(
+        &[
+            "library-mcp-fill",
+            "sm24-local",
+            "--local",
+            "args[0]=/tmp/x",
+            "--json",
+        ],
+        &iso_b,
+    );
+    assert!(!output.status.success(), "不在 localPaths 中的字段应拒绝");
+
+    let secret_b = token("fake-mcp-secret-b");
+    let command_b = iso_b.join("home/opt/sm24-local-tool-b");
+    let local_arg = format!("command={}", command_b.to_string_lossy());
+    let output = run_with_env(
+        &[
+            "library-mcp-fill",
+            "sm24-local",
+            "--secret",
+            "env.SERVICE_API_KEY=SM24_MCP_SECRET",
+            "--local",
+            &local_arg,
+            "--json",
+        ],
+        &iso_b,
+        &[("SM24_MCP_SECRET", secret_b.as_str())],
+    );
+    let filled = json_stdout(&output, "library-mcp-fill");
+    assert_eq!(filled["writable"], true, "{filled}");
+    assert_eq!(filled["missingSecrets"], json!([]));
+    assert_eq!(filled["missingLocalPaths"], json!([]));
+    let servers_b = library_mcp_list(&iso_b, "B 填写后 list-library-mcp");
+    let server_b = server_named(&servers_b, "sm24-local");
+    assert_eq!(server_b["writable"], true, "{server_b}");
+    assert_eq!(
+        server_b["env"]["SERVICE_API_KEY"],
+        "<secret:env.SERVICE_API_KEY>"
+    );
+
+    let secret_files = tree_contains(&iso_b, &secret_b);
+    assert_eq!(
+        secret_files,
+        vec![iso_b.join("secrets/secrets.json")],
+        "填写的密钥只应在 B 的机密存储"
+    );
+
+    sync_json(&iso_b, "B 填写后同步");
+    sync_json(&iso_a, "A 再同步");
+    let corpus = bucket_corpus(&s3.bucket_dir("nas-skills").join("skills-manager-v2"));
+    for needle in [
+        secret_a.as_str(),
+        secret_b.as_str(),
+        "sm24-local-tool",
+        "sm24-local-tool-b",
+    ] {
+        assert_corpus_lacks(&corpus, needle);
+    }
+    let servers_a = library_mcp_list(&iso_a, "A 再同步后 list-library-mcp");
+    let server_a = server_named(&servers_a, "sm24-local");
+    assert_eq!(
+        server_a["writable"], true,
+        "A 本机的值不受 B 填写影响：{server_a}"
+    );
+    assert!(
+        tree_contains(&iso_a, &secret_b).is_empty(),
+        "B 的密钥不得出现在 A"
+    );
+}
