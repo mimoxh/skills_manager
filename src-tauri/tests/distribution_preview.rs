@@ -604,3 +604,202 @@ fn distribution_preview_includes_cause_diff_and_grouped_human_output() {
         "人类输出应说明 select/deselect：\n{stdout}"
     );
 }
+
+fn conflict_fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n",
+        &[("scripts/run.txt", "run-script-bytes\n")],
+    );
+
+    let shared = iso.join("home/.shared/skills");
+    let state = json!({
+        "agents": [
+            {
+                "id": format!("cursor:{}", shared.display()),
+                "name": "Cursor",
+                "type": "cursor",
+                "skillsPath": shared.to_string_lossy(),
+            },
+            {
+                "id": format!("trae:{}", shared.display()),
+                "name": "Trae",
+                "type": "trae",
+                "skillsPath": shared.to_string_lossy(),
+            }
+        ],
+        "skillTags": { "pdf-tools": ["文档"] },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    Fixture { iso, _temp: temp }
+}
+
+fn promote_trae_dedicated_revision(iso: &Path, from_revision: &str) -> (String, String) {
+    let create_output = run(&["draft-create", "--from", from_revision, "--json"], iso);
+    let created = json_stdout(&create_output, "draft-create trae-only");
+    let draft_id = created["id"].as_str().expect("draft id").to_string();
+    let draft_path = PathBuf::from(created["path"].as_str().expect("draft path"));
+    let marker = "TRAE-DEDICATED-MARKER".to_string();
+    let skill_md = draft_path.join("SKILL.md");
+    let mut text = fs::read_to_string(&skill_md).unwrap();
+    text.push_str("\nTRAE-DEDICATED-MARKER\n");
+    fs::write(&skill_md, text).unwrap();
+
+    let verify_output = run(
+        &[
+            "draft-verify",
+            &draft_id,
+            "--target",
+            "trae",
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        iso,
+    );
+    assert_eq!(
+        json_stdout(&verify_output, "draft-verify trae-only")["status"],
+        "passed"
+    );
+    let promote_output = run(
+        &[
+            "draft-promote",
+            &draft_id,
+            "--variant",
+            "trae-only",
+            "--target",
+            "trae",
+            "--json",
+        ],
+        iso,
+    );
+    let promoted = json_stdout(&promote_output, "draft-promote trae-only");
+    assert_eq!(promoted["status"], "added");
+    (
+        promoted["revision"]
+            .as_str()
+            .expect("trae revision")
+            .to_string(),
+        marker,
+    )
+}
+
+fn conflict_distribute_args() -> Vec<String> {
+    vec![
+        "library-distribute".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--json".to_string(),
+    ]
+}
+
+#[test]
+fn distribution_conflict_requires_exactly_one_selected_source() {
+    let fix = conflict_fixture();
+    migrate(&fix.iso);
+    let general = general_revision(&fix.iso, "pdf-tools");
+    verify_revision(&fix.iso, &general, "cursor");
+    let (trae_revision, marker) = promote_trae_dedicated_revision(&fix.iso, &general);
+    assert_ne!(general, trae_revision);
+
+    let preview_output = run_owned(&conflict_distribute_args(), &fix.iso);
+    let preview = json_stdout(&preview_output, "conflict preview");
+    let conflicts = preview["conflicts"].as_array().expect("conflicts");
+    assert_eq!(conflicts.len(), 1, "应有一个同目录冲突：{preview}");
+    assert_eq!(
+        conflicts[0]["items"],
+        json!(["pdf-tools@cursor", "pdf-tools@trae"])
+    );
+    for id in ["pdf-tools@cursor", "pdf-tools@trae"] {
+        let entry = item(&preview, id);
+        assert_eq!(entry["status"], "ready");
+        assert_eq!(entry["selectable"], true);
+        assert_eq!(entry["defaultSelected"], false, "{id} 冲突项默认不得勾选");
+        assert!(
+            entry["reason"]
+                .as_str()
+                .expect("conflict reason")
+                .contains("必须选择其一"),
+            "{id} reason 应说明必须选择其一"
+        );
+    }
+    assert_eq!(item(&preview, "pdf-tools@cursor")["variant"], "general");
+    assert_eq!(item(&preview, "pdf-tools@trae")["variant"], "trae-only");
+    assert_eq!(
+        item(&preview, "pdf-tools@trae")["revision"],
+        json!(trae_revision)
+    );
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+
+    for extra in [
+        Vec::new(),
+        vec!["--select", "pdf-tools@cursor", "--select", "pdf-tools@trae"],
+    ] {
+        let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+        let args = confirm_args(conflict_distribute_args(), preview_id, &extra);
+        let output = run_owned(&args, &fix.iso);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "未选或多选冲突应退出 1：{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("必须选择其一"),
+            "冲突错误应含「必须选择其一」：{stderr}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "冲突错误时 stdout 应为空：{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(
+            full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+            before,
+            "冲突错误不得写入隔离根"
+        );
+    }
+
+    let args = confirm_args(
+        conflict_distribute_args(),
+        preview_id,
+        &["--select", "pdf-tools@trae"],
+    );
+    let output = run_owned(&args, &fix.iso);
+    let result = json_stdout(&output, "conflict selected confirm");
+    assert_eq!(result["executed"], true);
+    let cursor = item(&result, "pdf-tools@cursor");
+    assert_eq!(cursor["result"], "skipped");
+    assert_eq!(cursor["status"], "skipped");
+    let trae = item(&result, "pdf-tools@trae");
+    assert_eq!(trae["result"], "succeeded");
+    assert_eq!(trae["status"], "installed");
+    assert_eq!(
+        full_snapshot(&fix.iso.join("home/.shared/skills/pdf-tools"), &[]),
+        revision_content_snapshot(&fix.iso, &trae_revision),
+        "共享目录应安装 trae 专用修订"
+    );
+    let installed_text =
+        fs::read_to_string(fix.iso.join("home/.shared/skills/pdf-tools/SKILL.md")).unwrap();
+    assert!(installed_text.contains(&marker));
+    let records_output = run(&["library-installs", "--json"], &fix.iso);
+    let records = json_stdout(&records_output, "conflict records");
+    let installs = records["installs"].as_array().expect("installs");
+    assert_eq!(installs.len(), 1, "只能写 trae 一条记录：{records}");
+    assert_eq!(installs[0]["target"], "trae");
+    assert_eq!(installs[0]["revision"], json!(trae_revision));
+}
