@@ -920,3 +920,49 @@ fn no_choice_rewrites_existing_revision_content() {
         );
     }
 }
+
+#[test]
+fn compare_human_output_lists_files_and_both_sources() {
+    let fix = fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+
+    let base = fix.iso.join("inbox/pdf-tools-a");
+    write_skill(
+        &base,
+        "pdf-tools",
+        Some("1.0.0"),
+        "旧正文",
+        &[("old.txt", "旧文件\n")],
+    );
+    let output = import_dir(&fix, &base, &[]);
+    json_stdout(&output, "导入原 pdf-tools");
+
+    let candidate = fix.iso.join("inbox/pdf-tools-b");
+    write_skill(
+        &candidate,
+        "pdf-tools",
+        Some("1.0.0"),
+        "新正文",
+        &[("new.txt", "新文件\n")],
+    );
+    let candidate_arg = candidate.to_string_lossy().to_string();
+    let output = run(&["library-compare", &candidate_arg], &fix.iso);
+    assert!(
+        output.status.success(),
+        "library-compare 人类输出应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for expected in [
+        candidate.to_string_lossy().as_ref(),
+        base.to_string_lossy().as_ref(),
+        "new.txt",
+        "old.txt",
+        "SKILL.md",
+        "-旧正文",
+        "+新正文",
+    ] {
+        assert!(stdout.contains(expected), "输出缺少 {expected}：\n{stdout}");
+    }
+}
