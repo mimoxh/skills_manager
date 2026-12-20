@@ -29,6 +29,18 @@ fn plaintext_device_manifests(devices: &Path) -> Vec<String> {
         .collect()
 }
 
+
+/// 已迁移前置（#6）：写入全新安装形状的空资源库，使迁移守卫放行普通命令；本文件的断言不依赖迁移状态。
+fn migrated_library(root: &std::path::Path) {
+    let library = root.join("data").join("library");
+    fs::create_dir_all(&library).unwrap();
+    fs::write(
+        library.join("library.json"),
+        r#"{"formatVersion":1,"createdAt":"2026-01-01T00:00:00Z","migration":null,"categories":[],"skills":[]}"#,
+    )
+    .unwrap();
+}
+
 #[test]
 fn refuses_saved_sync_folder_outside_root() {
     let temp = tempfile::tempdir().unwrap();
@@ -55,6 +67,7 @@ fn refuses_saved_sync_folder_outside_root() {
         serde_json::to_string_pretty(&state).unwrap(),
     )
     .unwrap();
+    migrated_library(&root);
 
     let output = Command::new(env!("CARGO_BIN_EXE_skill-sync-manager"))
         .arg("list-agents")
@@ -103,6 +116,7 @@ fn sync_watcher_follows_isolated_hub_and_leaves_nothing_running() {
         serde_json::to_string_pretty(&state).unwrap(),
     )
     .unwrap();
+    migrated_library(&root);
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_skill-sync-manager"));
     command

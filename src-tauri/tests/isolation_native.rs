@@ -265,6 +265,7 @@ fn refuses_saved_harness_paths_outside_root() {
         }]
     });
     fs::write(sb.root.join("data").join("state.json"), state.to_string()).unwrap();
+    migrated_library(&sb.root);
 
     let (output, text) = run(isolated(&sb.root).arg("list-agents"));
     assert!(
@@ -323,6 +324,17 @@ fn snapshot(dir: &Path) -> Vec<(String, String)> {
     entries
 }
 
+/// 已迁移前置（#6）：写入全新安装形状的空资源库，使迁移守卫放行普通命令；本文件的断言不依赖迁移状态。
+fn migrated_library(root: &Path) {
+    let library = root.join("data").join("library");
+    fs::create_dir_all(&library).unwrap();
+    fs::write(
+        library.join("library.json"),
+        r#"{"formatVersion":1,"createdAt":"2026-01-01T00:00:00Z","migration":null,"categories":[],"skills":[]}"#,
+    )
+    .unwrap();
+}
+
 fn write_state(sb: &Sandbox, state: Value) {
     fs::create_dir_all(sb.root.join("data")).unwrap();
     fs::write(sb.root.join("data").join("state.json"), state.to_string()).unwrap();
@@ -336,6 +348,7 @@ fn refuses_saved_discovery_path_outside_root() {
         &sb,
         json!({ "discoveryPaths": [{ "path": external, "label": "外部", "skillsSubdir": "skills" }] }),
     );
+    migrated_library(&sb.root);
 
     let (output, text) = run(isolated(&sb.root).arg("list-skills"));
     assert!(
@@ -368,6 +381,7 @@ fn refuses_saved_distribution_target_outside_root() {
             }]
         }),
     );
+    migrated_library(&sb.root);
 
     let (output, text) = run(isolated(&sb.root).args(["uninstall", "external-sentinel", "--all"]));
     assert!(
@@ -408,6 +422,7 @@ fn refuses_saved_records_and_sources_outside_root() {
             "skillSources": { "external-sentinel": { "sourceUrl": source } }
         }),
     );
+    migrated_library(&sb.root);
 
     let (output, text) = run(isolated(&sb.root).arg("list-skills"));
     assert!(
@@ -454,6 +469,7 @@ fn refuses_paths_that_climb_out_of_root() {
             "id": "custom:climb", "name": "Climb", "type": "custom", "skillsPath": climbing
         }] }),
     );
+    migrated_library(&sb.root);
     let (output, text) = run(isolated(&sb.root).arg("list-agents"));
     assert!(
         !output.status.success(),

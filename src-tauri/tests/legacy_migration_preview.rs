@@ -739,6 +739,17 @@ fn preview_never_uploads_even_when_legacy_sync_is_enabled() {
     run_preview_and_assert_no_upload(&iso_local, &connections, "local");
 }
 
+/// 已迁移前置（#6）：写入全新安装形状的空资源库，使迁移守卫放行 sync；对照测试的断言不依赖迁移状态。
+fn migrated_library(iso: &Path) {
+    let library = iso.join("data").join("library");
+    fs::create_dir_all(&library).unwrap();
+    fs::write(
+        library.join("library.json"),
+        r#"{"formatVersion":1,"createdAt":"2026-01-01T00:00:00Z","migration":null,"categories":[],"skills":[]}"#,
+    )
+    .unwrap();
+}
+
 #[test]
 fn control_legacy_sync_config_really_uploads_through_sync_command() {
     let temp = tempfile::tempdir().unwrap();
@@ -746,6 +757,7 @@ fn control_legacy_sync_config_really_uploads_through_sync_command() {
 
     // (b) 本地目录传输：sync 命令应在远端目录产生文件
     let iso_local = s4_fixture(&temp, "iso-local", &SyncFixture::Local);
+    migrated_library(&iso_local);
     let output = run(&["sync"], &iso_local);
     let text = format!(
         "{}{}",
@@ -770,6 +782,7 @@ fn control_legacy_sync_config_really_uploads_through_sync_command() {
 
     // (a) S3 传输：sync 命令应至少产生一条 TCP 连接（请求失败无所谓）
     let iso_s3 = s4_fixture(&temp, "iso-s3", &SyncFixture::S3(port));
+    migrated_library(&iso_s3);
     let _ = run(&["sync"], &iso_s3);
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(
