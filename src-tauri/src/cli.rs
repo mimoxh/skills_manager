@@ -871,6 +871,28 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 }
             }
         }
+        "remove-library-mcp" => {
+            let json_output = rest.iter().any(|arg| arg == "--json");
+            let Some(name) = rest.first().filter(|arg| !arg.starts_with("--")) else {
+                return Err(AppError::Message(
+                    "用法: skills-manager remove-library-mcp <服务> [--json]".into(),
+                ));
+            };
+            for arg in &rest[1..] {
+                if arg != "--json" {
+                    return Err(AppError::Message(format!("未知参数: {arg}")));
+                }
+            }
+            let removed = service.remove_library_mcp_server(name)?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&removed)?);
+            } else {
+                println!(
+                    "已从资源库删除 MCP 服务 {}（未改动任何 Harness 配置）",
+                    removed.name
+                );
+            }
+        }
         _ => {
             eprintln!("未知指令: '{}'", cmd);
             print_help();
@@ -1013,6 +1035,7 @@ pub fn print_help() {
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
     println!("  skills-manager list-library-mcp 列出 MCP 资源库中的服务（支持 --json）");
     println!("  skills-manager library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]... 填写 MCP 本机密钥与路径（支持 --json）");
+    println!("  skills-manager remove-library-mcp <服务> 从资源库删除 MCP 服务（不改动 Harness 配置，支持 --json）");
 }
 
 fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {

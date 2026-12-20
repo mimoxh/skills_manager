@@ -2580,6 +2580,11 @@ impl AppService {
         crate::mcp_library::fill_library_server(self, name, secrets, local_paths)
     }
 
+    /// 从资源库删除 MCP 服务（不改动任何 Harness 配置与本机填写；#29）。
+    pub fn remove_library_mcp_server(&self, name: &str) -> AppResult<crate::mcp_library::RemovedServer> {
+        crate::mcp_library::remove_library_server(self, name)
+    }
+
     /// 扫描各 Harness 已配置 MCP 服务并按同名同配置合并候选（只读；#24）。
     pub fn scan_mcp_import_candidates(
         &self,

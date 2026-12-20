@@ -1560,6 +1560,34 @@ fn resolve_stored_server_for_write(
 }
 
 /// 写入 Harness 前的门禁：所有密钥与本机路径都填齐才返回替换真实值后的配置（#25 使用）。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedServer {
+    pub name: String,
+    pub removed: bool,
+}
+
+/// 从资源库删除 MCP 服务：只删除服务文件；不改动任何 Harness 配置、
+/// library-mcp-local.json 里的本机填写值与机密存储（留给后续清理工单）。
+pub fn remove_library_server(service: &AppService, name: &str) -> AppResult<RemovedServer> {
+    require_library(service)?;
+    let stored = list_stored_servers(&service.data_dir())?;
+    let Some(server) = find_stored(&stored, name) else {
+        return Err(AppError::Message(format!("资源库中没有 MCP 服务 {name}")));
+    };
+    let file =
+        servers_dir(&service.data_dir()).join(format!("{}.json", encode_filename(&server.name)));
+    match std::fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(RemovedServer {
+        name: server.name.clone(),
+        removed: true,
+    })
+}
+
 pub fn resolve_server_for_write(service: &AppService, name: &str) -> AppResult<McpServerConfig> {
     require_library(service)?;
     resolve_stored_server_for_write(&service.data_dir(), service.secrets.as_ref(), name)

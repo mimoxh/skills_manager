@@ -659,6 +659,29 @@ fn apply_verification(loc: &LegacyLocations, key: &str, value: &Value) -> Result
 }
 
 fn apply_mcp_server(loc: &LegacyLocations, key: &str, value: &Value) -> Result<bool, String> {
+    if value.is_null() {
+        // 删除记录：删除本机服务文件；不碰 Harness 配置与本机填写值。
+        let Some(name) = key.strip_prefix("mcp/") else {
+            return Err("malformed".to_string());
+        };
+        let stored = crate::mcp_library::list_stored_servers(&loc.data_dir)
+            .map_err(|_| "readFailed".to_string())?;
+        if let Some(existing) = stored
+            .iter()
+            .find(|server| server.name.to_lowercase() == name)
+        {
+            let file = loc.data_dir.join("library/mcp/servers").join(format!(
+                "{}.json",
+                crate::mcp_library::encode_filename(&existing.name)
+            ));
+            match std::fs::remove_file(&file) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err("writeFailed".to_string()),
+            }
+        }
+        return Ok(false);
+    }
     let shareable: ShareableMcpServer =
         serde_json::from_value(value.clone()).map_err(|_| "malformed".to_string())?;
     if shareable.name.trim().is_empty() || key != format!("mcp/{}", shareable.name.to_lowercase()) {
@@ -792,7 +815,13 @@ pub(crate) fn sync_metadata(
         };
         let baseline = state.meta_base.get(&key);
         let remote_items = remote.get(&key);
-        let local_value = local.get(&key);
+        // mcpServer：本机文件不存在且有 base → 本机值视为 null（删除记录）。
+        let deleted = Value::Null;
+        let local_value = match local.get(&key) {
+            Some(value) => Some(value),
+            None if kind == "mcpServer" && baseline.is_some() => Some(&deleted),
+            None => None,
+        };
         let implicit_nonuser = implicit_presets.contains(&key);
         let local_changed = match (baseline, local_value) {
             (Some(base), Some(value)) => {
