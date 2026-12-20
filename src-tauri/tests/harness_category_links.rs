@@ -427,6 +427,160 @@ fn changing_skill_away_from_linked_category_causes_uninstall_suggestion() {
 }
 
 #[test]
+fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let output = run(
+        &["harness-category-link", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-link");
+    let revision = add_skill(&fix, "keepme-skill");
+    set_categories(&fix.iso, "keepme-skill", &["开发"]);
+    verify_revision(&fix.iso, &revision, "opencode");
+    let linked = link_install(&fix.iso);
+    assert_eq!(linked["items"][0]["result"], "succeeded");
+
+    let before_keep = full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES);
+    let output = run(
+        &[
+            "library-install-keep",
+            "keepme-skill",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let kept = json_stdout(&output, "library-install-keep");
+    assert_eq!(kept["keptInstalls"], json!(["keepme-skill"]));
+    assert_eq!(
+        full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES),
+        before_keep,
+        "keep 只允许写 harness-tags.json"
+    );
+
+    let output = run(
+        &["harness-category-unlink", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-unlink");
+
+    let output = run(&["harness-category-links", "--json"], &fix.iso);
+    let links = json_stdout(&output, "harness-category-links");
+    let opencode = links["links"]
+        .as_array()
+        .expect("links")
+        .iter()
+        .find(|link| link["target"] == "opencode")
+        .expect("opencode 关联");
+    assert_eq!(opencode["keptInstalls"], json!(["keepme-skill"]));
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "kept preview");
+    let items = preview["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "保留项应替代卸载建议：{preview}");
+    assert_eq!(items[0]["id"], "keepme-skill@opencode");
+    assert_eq!(items[0]["action"], "keep");
+    assert_eq!(items[0]["status"], "kept");
+    assert_eq!(items[0]["selectable"], false);
+    assert_eq!(items[0]["defaultSelected"], false);
+    assert_eq!(items[0]["kept"], true);
+    assert_eq!(items[0]["linkedBy"], json!([]));
+    assert_eq!(items[0]["cause"], "已手动保留，不受关联变化影响");
+
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let before_rejected = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let rejected = run(
+        &[
+            "library-link-distribute",
+            "--preview-id",
+            preview_id,
+            "--select",
+            "keepme-skill@opencode",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert!(!rejected.status.success(), "不可执行项应拒绝选择");
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("不可执行"),
+        "stderr：{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_rejected,
+        "拒绝选择不得写入任何内容"
+    );
+
+    let confirmed = link_confirm(&fix.iso, preview_id, &[]);
+    let item = confirmed["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["id"] == "keepme-skill@opencode")
+        .expect("keepme item");
+    assert_eq!(item["result"], "skipped");
+    assert!(
+        opencode_skill_dir(&fix.iso, "keepme-skill").exists(),
+        "保留项不得被卸载"
+    );
+
+    let output = run(
+        &[
+            "library-install-unkeep",
+            "keepme-skill",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let unkept = json_stdout(&output, "library-install-unkeep");
+    assert_eq!(unkept["keptInstalls"], json!([]));
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "unkept preview");
+    let items = preview["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "取消保留后卸载建议应恢复：{preview}");
+    assert_eq!(items[0]["action"], "remove");
+    assert_eq!(items[0]["kept"], false);
+}
+
+#[test]
+fn keep_requires_install_record_and_writes_nothing_on_failure() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let output = run(
+        &["harness-category-link", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-link");
+    let revision = add_skill(&fix, "never-installed");
+    set_categories(&fix.iso, "never-installed", &["开发"]);
+    verify_revision(&fix.iso, &revision, "opencode");
+
+    let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let output = run(
+        &[
+            "library-install-keep",
+            "never-installed",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "无安装记录的 keep 应失败");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "失败的 keep 不得写入任何内容"
+    );
+}
+
+#[test]
 fn uncategorized_skill_is_not_suggested_and_confirm_tracks_linked_install() {
     let fix = fixture();
     migrate(&fix.iso);
