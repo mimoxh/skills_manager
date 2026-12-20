@@ -618,6 +618,25 @@ fn get_tool_definitions() -> Vec<Value> {
                 "required": ["name"]
             }
         }),
+        json!({
+            "name": "preview_library_update",
+            "description": "只读生成批量更新预览，结果与 CLI library-update --json 预览相同；绝不执行或写入",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "skills": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "只包含这些 Skill 的安装记录（可选）"
+                    },
+                    "targets": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "只包含这些 Harness 目标（可选）"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1117,6 +1136,29 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     targets,
                     removes,
                     choices,
+                    preview_id: None,
+                    select: Vec::new(),
+                    deselect: Vec::new(),
+                },
+            )
+            .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&preview).unwrap_or_default(),
+            ))
+        }
+        "preview_library_update" => {
+            let skills = parse_targets(args, "skills")?.unwrap_or_default();
+            let targets = parse_targets(args, "targets")?.unwrap_or_default();
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let preview = crate::install_versions::preview_versions(
+                &locations,
+                &crate::install_versions::VersionRequest {
+                    operation: crate::install_versions::VersionOperation::Update,
+                    skills,
+                    targets,
+                    version: None,
+                    revision: None,
                     preview_id: None,
                     select: Vec::new(),
                     deselect: Vec::new(),
