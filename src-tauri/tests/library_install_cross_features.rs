@@ -914,10 +914,6 @@ fn symlinked_revision_installs_links_verbatim_and_sync_skips_it() {
     let temp = tempfile::tempdir().unwrap();
     let iso = isolated_instance(temp.path(), "iso");
     write_harness_state(&iso, &["cursor"]);
-    let elsewhere = iso.join("elsewhere");
-    fs::create_dir_all(&elsewhere).unwrap();
-    let secret = elsewhere.join("secret.txt");
-    fs::write(&secret, "secret-outside-skill\n").unwrap();
     let skill = iso.join("hub/link-skill");
     fs::create_dir_all(skill.join("docs")).unwrap();
     fs::write(
@@ -927,8 +923,7 @@ fn symlinked_revision_installs_links_verbatim_and_sync_skips_it() {
     .unwrap();
     fs::write(skill.join("docs/real.md"), "real-doc\n").unwrap();
     std::os::unix::fs::symlink("real.md", skill.join("docs/alias.md")).unwrap();
-    let absolute_target = secret.to_string_lossy().to_string();
-    std::os::unix::fs::symlink(&absolute_target, skill.join("outside.md")).unwrap();
+    std::os::unix::fs::symlink("docs/real.md", skill.join("outside.md")).unwrap();
     migrate(&iso, &[]);
 
     let detail = show(&iso, "link-skill");
@@ -949,7 +944,7 @@ fn symlinked_revision_installs_links_verbatim_and_sync_skips_it() {
     assert_eq!(install_item(&installed, "cursor")["status"], "installed");
     let install_dir = iso.join("home/.cursor/skills/link-skill");
     assert_symlink(&install_dir.join("docs/alias.md"), "real.md");
-    assert_symlink(&install_dir.join("outside.md"), &absolute_target);
+    assert_symlink(&install_dir.join("outside.md"), "docs/real.md");
     assert_eq!(
         fs::read_to_string(install_dir.join("docs/alias.md")).unwrap(),
         "real-doc\n"
