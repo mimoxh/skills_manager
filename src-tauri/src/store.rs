@@ -354,6 +354,14 @@ impl AppStore {
                 paths.push((format!("技能来源 {dir_name}"), record.source_url.clone()));
             }
         }
+        if let Some(folder) = crate::sync::local_root_from_endpoint(&state.sync_config.endpoint) {
+            let folder = if state.sync_config.bucket.trim().is_empty() {
+                folder
+            } else {
+                folder.join(state.sync_config.bucket.trim())
+            };
+            paths.push(("同步本地目录".into(), folder.to_string_lossy().to_string()));
+        }
         Ok(paths)
     }
 
