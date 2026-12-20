@@ -1069,3 +1069,66 @@ fn per_skill_confirm_failure_does_not_abort_whole_confirmation() {
         "只有成功的 Skill 应记录来源"
     );
 }
+
+#[test]
+fn uncategorized_skills_never_trigger_linked_installs() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let output = run(
+        &[
+            "harness-category-link",
+            "opencode",
+            "开发",
+            "文档",
+            "数据",
+            "设计",
+            "效率",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "link all categories");
+
+    let never_revision = add_skill(&fix, "never-categorized");
+    verify_revision(&fix.iso, &never_revision, "opencode");
+    let cleared_revision = add_skill(&fix, "cleared-skill");
+    set_categories(&fix.iso, "cleared-skill", &["开发"]);
+    verify_revision(&fix.iso, &cleared_revision, "opencode");
+    let output = run(
+        &["library-category-set", "cleared-skill", "--none", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "clear categories");
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "uncategorized preview");
+    assert_eq!(
+        preview["items"].as_array().expect("items").len(),
+        0,
+        "从未分类与已清空分类的 Skill 不得产生任何建议：{preview}"
+    );
+
+    let linked_revision = add_skill(&fix, "installed-then-cleared");
+    set_categories(&fix.iso, "installed-then-cleared", &["开发"]);
+    verify_revision(&fix.iso, &linked_revision, "opencode");
+    let linked = link_install(&fix.iso);
+    assert_eq!(linked["items"][0]["result"], "succeeded");
+    let output = run(
+        &[
+            "library-category-set",
+            "installed-then-cleared",
+            "--none",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "clear linked categories");
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "cleared-after-install preview");
+    let items = preview["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "清空分类后只能有卸载建议：{preview}");
+    assert_eq!(items[0]["id"], "installed-then-cleared@opencode");
+    assert_eq!(items[0]["action"], "remove");
+    assert_eq!(items[0]["defaultSelected"], false);
+}
