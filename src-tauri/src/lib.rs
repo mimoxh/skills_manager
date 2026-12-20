@@ -73,12 +73,14 @@ pub fn run() {
         }
     };
     let requested_rollback = library::run_requested_rollback(&locations);
-    let rollback_success_notice = matches!(requested_rollback, Some(Ok(_))).then(|| {
-        "已回退到迁移前的旧版数据和旧中枢；新版资源库已移到回退存档并标记为未初始化。".to_string()
-    });
-    let rollback_error_notice = match &requested_rollback {
-        Some(Err(error)) => Some(error.clone()),
-        _ => None,
+    // 待回退的结果作为一次性提示交给随后进入的模式（成功后通常进入迁移预览模式，旧版数据为空时进入正常模式）。
+    let rollback_notice = match requested_rollback {
+        Some(Ok(_)) => Some(
+            "已回退到迁移前的旧版数据和旧中枢；新版资源库已移到回退存档并标记为未初始化。"
+                .to_string(),
+        ),
+        Some(Err(error)) => Some(error),
+        None => None,
     };
 
     if legacy_migration::needs_preview(&locations) {
@@ -88,7 +90,7 @@ pub fn run() {
                 migration_mode::MigrationModeState {
                     locations,
                     lock: std::sync::Mutex::new(()),
-                    notice: rollback_success_notice,
+                    notice: rollback_notice.clone(),
                 },
             )))
             .setup(|app| create_main_window(app))
@@ -119,7 +121,7 @@ pub fn run() {
         .manage(service)
         .manage(MigrationStartupMode::Normal {
             locations,
-            notice: rollback_error_notice,
+            notice: rollback_notice,
         })
         // 主窗口在 setup 中按配置创建，隔离运行时可把 WebView 数据目录放进隔离根目录。
         .setup(|app| create_main_window(app))
