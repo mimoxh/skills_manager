@@ -1182,6 +1182,20 @@ pub(crate) fn preview_from_backup(
                 });
                 continue;
             }
+            if let Some(manifest) = ["SKILL.md", "skill.json", "skill.yaml", "skill.yml"]
+                .iter()
+                .find(|manifest| {
+                    fs::symlink_metadata(entry.join(manifest))
+                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                })
+            {
+                unrecognized.push(PreviewUnrecognized {
+                    item: format!("hub/{name}"),
+                    path: original,
+                    reason: format!("{manifest} 是符号链接，迁移不跟随读取"),
+                });
+                continue;
+            }
             let has_manifest = ["SKILL.md", "skill.json", "skill.yaml", "skill.yml"]
                 .iter()
                 .any(|manifest| entry.join(manifest).exists());
