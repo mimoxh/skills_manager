@@ -509,6 +509,115 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
     for u in &preview.unrecognized {
         println!("  {}（{}）：{}", u.item, u.path, u.reason);
     }
-    println!("未确认迁移：旧版数据、旧中枢与 Harness 均未改动。确认迁移由后续版本提供。");
+    let decide_hint = if preview.name_conflicts.is_empty() {
+        String::new()
+    } else {
+        " --decide <组>=<history|variant|separate>".to_string()
+    };
+    println!(
+        "未确认迁移：旧版数据、旧中枢与 Harness 均未改动。确认迁移：migration-confirm --preview-id {}{}",
+        preview.preview_id, decide_hint
+    );
+    Ok(())
+}
+
+/// 确认迁移：校验预览编号与备份后初始化新版资源库；绝不构造 AppService、不写 Harness。
+pub fn migration_confirm(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("migration-confirm"));
+    let json = args.iter().any(|a| a == "--json");
+    let mut preview_id: Option<String> = None;
+    let mut decisions = std::collections::BTreeMap::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--preview-id" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --preview-id 的值".into()));
+                };
+                preview_id = Some(value.clone());
+            }
+            "--decide" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --decide 的值".into()));
+                };
+                let Some((group, choice)) = value.rsplit_once('=') else {
+                    return Err(AppError::Message(
+                        "--decide 应为 <组>=<history|variant|separate>".into(),
+                    ));
+                };
+                let Some(choice) = crate::library::ConflictChoice::parse(choice) else {
+                    return Err(AppError::Message(format!(
+                        "非法的同名组选择：{choice}（可选 history、variant、separate）"
+                    )));
+                };
+                decisions.insert(group.to_string(), choice);
+            }
+            other => {
+                return Err(AppError::Message(format!("未知参数：{other}")));
+            }
+        }
+        index += 1;
+    }
+    let Some(preview_id) = preview_id else {
+        return Err(AppError::Message(
+            "缺少 --preview-id：请先运行 migration-preview，并回传其中的预览编号".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library::confirm_migration(
+        &locations,
+        &crate::library::ConfirmRequest {
+            preview_id,
+            decisions,
+        },
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+    match outcome {
+        crate::library::ConfirmOutcome::Migrated {
+            library,
+            skills,
+            revisions,
+            harness_tags,
+        } => {
+            println!("已初始化新版资源库：{library}（{skills} 个 Skill，{revisions} 个修订）");
+            println!("本机 Harness 标签：{harness_tags}");
+            println!("确认迁移未上传任何内容、未改动任何 Harness；分发到 Harness 仍需走分发预览。");
+        }
+        crate::library::ConfirmOutcome::AlreadyInitialized { library } => {
+            println!("新版资源库已初始化（{library}），不重复迁移。");
+        }
+    }
+    Ok(())
+}
+
+/// 只读资源库迁移状态。
+pub fn migration_status(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("migration-status"));
+    let json = args.iter().any(|a| a == "--json");
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let status = crate::library::migration_status(&locations);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
+    if let Some(library) = &status.library {
+        println!(
+            "新版资源库：已初始化（{}，迁移自备份 {}）",
+            library.path,
+            library.backup.as_deref().unwrap_or("未知")
+        );
+    } else {
+        println!("新版资源库：未初始化");
+    }
+    println!(
+        "需要迁移预览：{}",
+        if status.needs_preview { "是" } else { "否" }
+    );
     Ok(())
 }

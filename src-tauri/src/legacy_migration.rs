@@ -34,6 +34,7 @@ impl LegacyLocations {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationPreview {
+    pub preview_id: String,
     pub backup: BackupInfo,
     pub skills: Vec<PreviewSkill>,
     pub name_conflicts: Vec<PreviewNameConflict>,
@@ -189,9 +190,15 @@ struct McpConfigRef {
 }
 
 /// 备份时排除的数据目录顶层项：迁移自身、桌面缓存、可重新拉取的远程仓库缓存。
-const EXCLUDED_DATA_DIRS: [&str; 3] = ["migration", "webview", "catalog-repositories"];
+const EXCLUDED_DATA_DIRS: [&str; 5] = [
+    "migration",
+    "webview",
+    "catalog-repositories",
+    "library",
+    "harness-tags.json",
+];
 
-fn sha256_bytes(bytes: &[u8]) -> String {
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
@@ -215,10 +222,10 @@ enum ScanEntry {
 }
 
 /// 旧版数据只读扫描：同一 walker 产出 data/ 与 hub/ 的条目清单及 legacyFingerprint。
-struct LegacyScan {
+pub(crate) struct LegacyScan {
     /// `/` 规范化的相对路径（含 data/ 或 hub/ 前缀）→ 条目；BTreeMap 即按 rel 排序。
     entries: std::collections::BTreeMap<String, ScanEntry>,
-    fingerprint: String,
+    pub(crate) fingerprint: String,
 }
 
 /// 只读遍历一个树：不跟随符号链接，depth-1 排除指定顶层项，错误向上传播。
@@ -278,7 +285,7 @@ fn walk_scan_into(
 }
 
 /// 只读扫描旧版数据与旧中枢；legacyFingerprint = sha256 over 排序条目 `rel \0 ("file:"+sha256 | "link:"+target) \0`。
-fn scan_legacy(loc: &LegacyLocations) -> AppResult<LegacyScan> {
+pub(crate) fn scan_legacy(loc: &LegacyLocations) -> AppResult<LegacyScan> {
     let mut entries = std::collections::BTreeMap::new();
     walk_scan_into(&loc.data_dir, "data", &EXCLUDED_DATA_DIRS, &mut entries)?;
     walk_scan_into(&loc.hub_dir, "hub", &[], &mut entries)?;
@@ -387,7 +394,7 @@ fn mcp_config_refs_from(state: &serde_json::Value) -> Vec<McpConfigRef> {
 
 /// 隔离 containment 先于一切写入：只读 ORIGINAL state.json（缺失/损坏则跳过），
 /// 收集 agents 保存路径与 MCP 配置解析路径做越界检查；失败时什么都不创建。
-fn check_isolation_containment(loc: &LegacyLocations) -> AppResult<()> {
+pub(crate) fn check_isolation_containment(loc: &LegacyLocations) -> AppResult<()> {
     if !isolation::is_active() {
         return Ok(());
     }
@@ -497,7 +504,7 @@ fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf>
 
 /// 修订指纹：遍历目录（跳过 .git），文件按 `/` 分隔相对路径排序，
 /// 依次 update(相对路径) update(\0) update(内容) update(\0)；符号链接记为 `link:` + 目标。
-fn revision_fingerprint(dir: &Path) -> AppResult<String> {
+pub(crate) fn revision_fingerprint(dir: &Path) -> AppResult<String> {
     let mut entries = Vec::new();
     let skip_git = |entry: &walkdir::DirEntry| {
         !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
@@ -1223,7 +1230,23 @@ pub(crate) fn preview_from_backup(
         .sort_by(|a, b| (&a.legacy_skill, &a.legacy_tag).cmp(&(&b.legacy_skill, &b.legacy_tag)));
     harness_tags.sort_by(|a, b| a.harness.cmp(&b.harness));
 
+    let manifest_value = fs::read_to_string(backup.join("manifest.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let backup_name = backup
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let fingerprint_hex = manifest_value
+        .get("legacyFingerprint")
+        .and_then(|value| value.as_str())
+        .and_then(|value| value.strip_prefix("sha256:"))
+        .unwrap_or("")
+        .to_string();
+
     Ok(MigrationPreview {
+        preview_id: format!("{backup_name}:{fingerprint_hex}"),
         backup: BackupInfo {
             path: backup.to_string_lossy().to_string(),
             manifest: backup.join("manifest.json").to_string_lossy().to_string(),
