@@ -75,14 +75,23 @@ fn stdio_mcp_lists_same_harnesses_as_cli() {
         stdout.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
     };
-    call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"isolation-test","version":"0"}}}));
-    let response = call(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}));
+    call(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"isolation-test","version":"0"}}}),
+    );
+    let response = call(
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}),
+    );
     let text = response["result"]["content"][0]["text"]
         .as_str()
         .expect("MCP list_agents 未返回文本");
-    let agents: Vec<Value> = serde_json::from_str(text).expect("MCP list_agents 文本不是 JSON 数组");
+    let agents: Vec<Value> =
+        serde_json::from_str(text).expect("MCP list_agents 文本不是 JSON 数组");
 
-    assert_eq!(count, agents.len(), "CLI 与 MCP 的 Harness 数量不一致\nCLI:\n{cli_text}\nMCP:\n{text}");
+    assert_eq!(
+        count,
+        agents.len(),
+        "CLI 与 MCP 的 Harness 数量不一致\nCLI:\n{cli_text}\nMCP:\n{text}"
+    );
     for agent in &agents {
         let id = agent["id"].as_str().unwrap_or_default();
         let skills_path = agent["skillsPath"].as_str().unwrap_or_default();
@@ -100,7 +109,9 @@ fn stdio_mcp_lists_same_harnesses_as_cli() {
     ] {
         let expected = expected.to_string_lossy().to_string();
         assert!(
-            agents.iter().any(|agent| agent["skillsPath"].as_str() == Some(expected.as_str())),
+            agents
+                .iter()
+                .any(|agent| agent["skillsPath"].as_str() == Some(expected.as_str())),
             "MCP 缺少 Harness 路径 {expected}：\n{text}"
         );
     }

@@ -4,9 +4,9 @@
 //! 不访问网络、不触碰真实用户目录或钥匙串。
 
 use serde_json::json;
-use std::{fs, process::Command};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+use std::{fs, process::Command};
 #[cfg(unix)]
 use std::{
     io::{BufRead, BufReader, Write},
@@ -68,10 +68,7 @@ fn refuses_saved_sync_folder_outside_root() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    assert!(
-        !output.status.success(),
-        "越界同步目录应拒绝启动：\n{text}"
-    );
+    assert!(!output.status.success(), "越界同步目录应拒绝启动：\n{text}");
     assert!(text.contains("隔离"), "应说明隔离拒绝原因：\n{text}");
     assert!(
         text.contains(&*folder.to_string_lossy()),

@@ -381,7 +381,11 @@ fn propagate_env(root: &Path) -> AppResult<()> {
     // Git for Windows 启用凭据管理器），忽略宿主指定的全局配置与环境配置，避免经凭据助手读写系统钥匙串。
     std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
     std::env::set_var("GIT_CONFIG_GLOBAL", home.join(".gitconfig"));
-    for name in ["GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"] {
+    for name in [
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+    ] {
         std::env::remove_var(name);
     }
     Ok(())

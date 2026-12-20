@@ -3,11 +3,7 @@
 //!
 //! 探针只调用真实 git 读取配置，不发网络请求、不调用任何凭据助手。
 
-use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
-    process::Command,
-};
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 #[test]
 fn git_children_see_no_credential_helper_from_outside_root() {
