@@ -462,6 +462,29 @@ pub(crate) fn plan_item(
         item.path = Some(record.path.clone());
         item.hints = hints_for(&record.variant, &item.target_name, &specialized);
 
+        if record.mode == "pinned" {
+            let mut reason = format!(
+                "已固定在 {}（{}），批量更新跳过固定项",
+                record.version, record.revision
+            );
+            if let Some(variant) = skill
+                .variants
+                .iter()
+                .find(|variant| variant.name == record.variant)
+            {
+                if let Some(recommended) = effective_recommendation(variant) {
+                    if recommended.revision != record.revision {
+                        reason.push_str(&format!(
+                            "；推荐版本为 {}（{}）",
+                            recommended.version, recommended.revision
+                        ));
+                    }
+                }
+            }
+            item.reason = Some(reason);
+            return item;
+        }
+
         if record.mode == "follow" {
             if let Some(variant) = skill
                 .variants

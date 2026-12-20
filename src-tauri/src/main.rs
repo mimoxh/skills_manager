@@ -337,6 +337,22 @@ fn main() {
         return;
     }
 
+    if command == Some("library-pin") {
+        if let Err(e) = cli::library_pin(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-update") {
+        if let Err(e) = cli::library_update(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if !args.is_empty() {
         let service = match skill_sync_manager_lib::service::AppService::new() {
             Ok(s) => s,

@@ -435,7 +435,9 @@ fn pinned_and_following_installs_only_following_is_batch_updated() {
     );
     assert_eq!(update_preview["operation"], "update");
     assert_eq!(update_preview["executed"], false);
-    let update_preview_id = update_preview["previewId"].as_str().expect("update previewId");
+    let update_preview_id = update_preview["previewId"]
+        .as_str()
+        .expect("update previewId");
     assert!(
         update_preview_id.starts_with("vp-"),
         "更新 previewId 应以 vp- 开头"
@@ -489,7 +491,10 @@ fn pinned_and_following_installs_only_following_is_batch_updated() {
     assert_eq!(confirmed_opencode["status"], "updated");
     let confirmed_trae = item(&update_confirmed, "pdf-tools@trae");
     assert_eq!(confirmed_trae["result"], "skipped");
-    assert_eq!(update_confirmed["summary"], json!({"succeeded":1,"skipped":1,"failed":0}));
+    assert_eq!(
+        update_confirmed["summary"],
+        json!({"succeeded":1,"skipped":1,"failed":0})
+    );
 
     let opencode_path = fix.iso.join("home/.config/opencode/skills/pdf-tools");
     assert_points_to_revision(&fix.iso, &opencode_path, &r2);

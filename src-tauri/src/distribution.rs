@@ -105,7 +105,7 @@ fn uninitialized_error() -> AppError {
     )
 }
 
-fn observed_state(path: &Path) -> String {
+pub(crate) fn observed_state(path: &Path) -> String {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return "absent".to_string();
     };
@@ -598,6 +598,55 @@ fn finish_preview(
     })
 }
 
+/// 生成一个目标上的安装/保持/更新项；分发预览与批量更新共用同一判定。
+pub(crate) fn target_item(
+    loc: &LegacyLocations,
+    skill: &crate::library::LibrarySkill,
+    harnesses: &[crate::library_install::LocalHarness],
+    store: &crate::library_install::InstallStore,
+    target: &str,
+    choices: &BTreeMap<String, String>,
+) -> AppResult<DistributionItem> {
+    let install = plan_item(loc, skill, harnesses, store, target, choices);
+    let record = install
+        .agent_id
+        .as_ref()
+        .and_then(|agent_id| {
+            store
+                .installs
+                .iter()
+                .find(|record| record.skill == skill.name && &record.agent_id == agent_id)
+        })
+        .cloned();
+    let (action, cause, from_revision) = if let Some(record) = record {
+        if install.revision.as_deref() != Some(record.revision.as_str()) {
+            (
+                "update",
+                format!(
+                    "更新：变体 {} 的推荐修订已从 {} 变为 {}",
+                    record.variant,
+                    record.revision,
+                    recommended_text(&install)
+                ),
+                Some(record.revision.clone()),
+            )
+        } else {
+            (
+                "keep",
+                format!("保持：{} 已安装 {}", install.target_name, skill.name),
+                Some(record.revision.clone()),
+            )
+        }
+    } else {
+        (
+            "install",
+            format!("新安装：{} 尚未安装 {}", install.target_name, skill.name),
+            None,
+        )
+    };
+    wrap_item(loc, &skill.name, install, action, cause, from_revision)
+}
+
 /// 只读生成统一分发预览；不写 Harness、资源库或安装记录。
 pub fn preview_distribution(
     loc: &LegacyLocations,
@@ -624,45 +673,14 @@ pub fn preview_distribution(
 
     let mut items = Vec::new();
     for target in &normalized.targets {
-        let install = plan_item(loc, skill, &harnesses, &store, target, &normalized.choices);
-        let record = install
-            .agent_id
-            .as_ref()
-            .and_then(|agent_id| {
-                store
-                    .installs
-                    .iter()
-                    .find(|record| record.skill == req.skill && &record.agent_id == agent_id)
-            })
-            .cloned();
-        let (action, cause, from_revision) = if let Some(record) = record {
-            if install.revision.as_deref() != Some(record.revision.as_str()) {
-                (
-                    "update",
-                    format!(
-                        "更新：变体 {} 的推荐修订已从 {} 变为 {}",
-                        record.variant,
-                        record.revision,
-                        recommended_text(&install)
-                    ),
-                    Some(record.revision.clone()),
-                )
-            } else {
-                (
-                    "keep",
-                    format!("保持：{} 已安装 {}", install.target_name, req.skill),
-                    Some(record.revision.clone()),
-                )
-            }
-        } else {
-            (
-                "install",
-                format!("新安装：{} 尚未安装 {}", install.target_name, req.skill),
-                None,
-            )
-        };
-        let wrapped = wrap_item(loc, &req.skill, install, action, cause, from_revision)?;
-        items.push(wrapped);
+        items.push(target_item(
+            loc,
+            skill,
+            &harnesses,
+            &store,
+            target,
+            &normalized.choices,
+        )?);
     }
     for target in &normalized.removes {
         let install = remove_item(&req.skill, &harnesses, &store, target);
@@ -860,6 +878,7 @@ fn execute_item(
     let revision = item.install.revision.clone();
     let mut placement = None;
     let mut cleanup_warning = None;
+    let mut metadata_record = None;
     let outcome = match item.action.as_str() {
         "install" => {
             let revision = revision.clone().unwrap_or_default();
@@ -888,6 +907,39 @@ fn execute_item(
                 Err(error) => Err(error),
             }
         }
+        "pin" => {
+            if item.from_revision.as_deref() == item.install.revision.as_deref() {
+                let agent_id = item.install.agent_id.clone().unwrap_or_default();
+                match read_store(loc).and_then(|store| {
+                    store
+                        .installs
+                        .into_iter()
+                        .find(|record| record.skill == skill && record.agent_id == agent_id)
+                        .ok_or_else(|| {
+                            AppError::Message(format!(
+                                "安装记录不存在，无法固定：{skill} / {agent_id}"
+                            ))
+                        })
+                }) {
+                    Ok(mut record) => {
+                        record.mode = "pinned".to_string();
+                        metadata_record = Some(record);
+                        Ok("pinned")
+                    }
+                    Err(error) => Err(error),
+                }
+            } else {
+                let revision = revision.clone().unwrap_or_default();
+                match update_placed(loc, item, &revision) {
+                    Ok((placed, warning)) => {
+                        placement = Some(placed);
+                        cleanup_warning = warning;
+                        Ok("pinned")
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+        }
         "remove" => match remove_copy(item) {
             Ok(warning) => {
                 cleanup_warning = warning;
@@ -908,6 +960,10 @@ fn execute_item(
             item.install.status = status.to_string();
             item.install.reason = cleanup_warning;
             item.result = Some("succeeded".to_string());
+            if let Some(record) = metadata_record {
+                item.install.mode = Some(record.mode.clone());
+                return Some(record);
+            }
             let method = placement
                 .as_ref()
                 .map(|placement| placement.method.clone())
@@ -947,6 +1003,7 @@ fn execute_item(
             item.install.status = "failed".to_string();
             item.install.reason = Some(match item.action.as_str() {
                 "update" => format!("更新失败：{error}"),
+                "pin" => format!("固定失败：{error}"),
                 "remove" => format!("移除失败：{error}"),
                 "register" => format!("登记失败：{error}"),
                 _ => format!("安装失败：{error}"),
@@ -955,6 +1012,64 @@ fn execute_item(
             None
         }
     }
+}
+
+/// 执行勾选项并更新安装记录；统一分发与固定/更新操作共用。
+pub(crate) fn execute_selected(
+    loc: &LegacyLocations,
+    entries: &mut [(String, DistributionItem)],
+    selected: &BTreeSet<String>,
+) -> AppResult<DistributionSummary> {
+    let mut store = read_store(loc)?;
+    let mut changed = false;
+    for (skill, item) in entries.iter_mut() {
+        if !item.selectable {
+            item.result = Some("skipped".to_string());
+            continue;
+        }
+        if !selected.contains(&item.id) {
+            item.install.status = "skipped".to_string();
+            item.install.reason = Some("未勾选，未执行".to_string());
+            item.result = Some("skipped".to_string());
+            continue;
+        }
+        let action = item.action.clone();
+        let agent_id = item.install.agent_id.clone().unwrap_or_default();
+        if let Some(record) = execute_item(loc, skill, item) {
+            store.installs.retain(|existing| {
+                !(existing.skill == record.skill && existing.agent_id == record.agent_id)
+            });
+            store.installs.push(record);
+            changed = true;
+        } else if action == "remove" && item.result.as_deref() == Some("succeeded") {
+            store.installs
+                .retain(|existing| !(existing.skill == *skill && existing.agent_id == agent_id));
+            changed = true;
+        }
+    }
+    if changed {
+        store
+            .installs
+            .sort_by(|a, b| (&a.skill, &a.agent_id).cmp(&(&b.skill, &b.agent_id)));
+        write_store(loc, &store)?;
+    }
+    let succeeded = entries
+        .iter()
+        .filter(|(_, item)| item.result.as_deref() == Some("succeeded"))
+        .count();
+    let skipped = entries
+        .iter()
+        .filter(|(_, item)| item.result.as_deref() == Some("skipped"))
+        .count();
+    let failed = entries
+        .iter()
+        .filter(|(_, item)| item.result.as_deref() == Some("failed"))
+        .count();
+    Ok(DistributionSummary {
+        succeeded,
+        skipped,
+        failed,
+    })
 }
 
 /// 用同一组参数重新生成预览，编号一致后只执行勾选项。
@@ -1033,59 +1148,13 @@ pub fn confirm_distribution(
     }
 
     preview.executed = true;
-    let mut store = read_store(loc)?;
-    let mut changed = false;
-    for item in &mut preview.items {
-        if !item.selectable {
-            item.result = Some("skipped".to_string());
-            continue;
-        }
-        if !selected.contains(&item.id) {
-            item.install.status = "skipped".to_string();
-            item.install.reason = Some("未勾选，未执行".to_string());
-            item.result = Some("skipped".to_string());
-            continue;
-        }
-        let action = item.action.clone();
-        let agent_id = item.install.agent_id.clone().unwrap_or_default();
-        if let Some(record) = execute_item(loc, &preview.skill, item) {
-            store.installs.retain(|existing| {
-                !(existing.skill == record.skill && existing.agent_id == record.agent_id)
-            });
-            store.installs.push(record);
-            changed = true;
-        } else if action == "remove" && item.result.as_deref() == Some("succeeded") {
-            store.installs.retain(|existing| {
-                !(existing.skill == preview.skill && existing.agent_id == agent_id)
-            });
-            changed = true;
-        }
-    }
-    if changed {
-        store
-            .installs
-            .sort_by(|a, b| (&a.skill, &a.agent_id).cmp(&(&b.skill, &b.agent_id)));
-        write_store(loc, &store)?;
-    }
-    let succeeded = preview
-        .items
-        .iter()
-        .filter(|item| item.result.as_deref() == Some("succeeded"))
-        .count();
-    let skipped = preview
-        .items
-        .iter()
-        .filter(|item| item.result.as_deref() == Some("skipped"))
-        .count();
-    let failed = preview
-        .items
-        .iter()
-        .filter(|item| item.result.as_deref() == Some("failed"))
-        .count();
-    preview.summary = Some(DistributionSummary {
-        succeeded,
-        skipped,
-        failed,
-    });
+    let skill = preview.skill.clone();
+    let mut entries: Vec<(String, DistributionItem)> = std::mem::take(&mut preview.items)
+        .into_iter()
+        .map(|item| (skill.clone(), item))
+        .collect();
+    let summary = execute_selected(loc, &mut entries, &selected)?;
+    preview.items = entries.into_iter().map(|(_, item)| item).collect();
+    preview.summary = Some(summary);
     Ok(preview)
 }

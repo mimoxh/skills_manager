@@ -935,6 +935,9 @@ pub fn print_help() {
     println!("    --json                        以 JSON 输出列表");
     println!("  skills-manager library-distribute <Skill> [--target <目标>]... [--remove <目标>]... 统一预览安装、更新与移除");
     println!("    参数与 library-install 相同；确认也使用 --preview-id");
+    println!("  skills-manager library-update [--skill <名>]... [--target <目标>]... 批量更新跟随推荐的本机安装");
+    println!("  skills-manager library-pin <Skill> --target <目标>... 把本机安装固定在当前修订");
+    println!("    两个命令均先预览，加 --preview-id <编号> 确认，支持 --select/--deselect 与 --json");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -2970,6 +2973,7 @@ fn distribution_action_text(action: &str) -> &str {
         "update" => "更新",
         "remove" => "移除",
         "keep" => "保持",
+        "pin" => "固定",
         "register" => "接管登记",
         other => other,
     }
@@ -3105,6 +3109,227 @@ pub fn library_install(args: &[String]) -> AppResult<()> {
 /// 预览或按编号确认统一分发（安装、更新与移除）。
 pub fn library_distribute(args: &[String]) -> AppResult<()> {
     run_distribution_cli(args, false)
+}
+
+struct VersionCliArgs {
+    skills: Vec<String>,
+    targets: Vec<String>,
+    preview_id: Option<String>,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    json: bool,
+}
+
+fn parse_version_cli(args: &[String], pin_command: bool) -> AppResult<VersionCliArgs> {
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut positional = Vec::new();
+    let mut skills = Vec::new();
+    let mut targets = Vec::new();
+    let mut preview_id = None;
+    let mut select = Vec::new();
+    let mut deselect = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--skill" if !pin_command => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --skill 的值".into()));
+                };
+                skills.push(value.clone());
+            }
+            "--target" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --target 的值".into()));
+                };
+                targets.push(value.clone());
+            }
+            "--preview-id" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --preview-id 的值".into()));
+                };
+                if preview_id.replace(value.clone()).is_some() {
+                    return Err(AppError::Message("--preview-id 只能指定一次".into()));
+                }
+            }
+            "--select" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --select 的值".into()));
+                };
+                select.push(value.clone());
+            }
+            "--deselect" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --deselect 的值".into()));
+                };
+                deselect.push(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if !pin_command || !positional.is_empty() {
+                    return Err(AppError::Message(format!("未知参数：{value}")));
+                }
+                positional.push(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    if pin_command {
+        if positional.len() != 1 || targets.is_empty() {
+            return Err(AppError::Message(
+                "用法: skills-manager library-pin <Skill> --target <目标>... [--preview-id <编号>] [--json]"
+                    .to_string(),
+            ));
+        }
+        skills = positional;
+    } else if !positional.is_empty() {
+        return Err(AppError::Message(
+            "library-update 请用 --skill <名> 指定 Skill".to_string(),
+        ));
+    }
+    if preview_id.is_none() && (!select.is_empty() || !deselect.is_empty()) {
+        return Err(AppError::Message(
+            "--select/--deselect 只能与 --preview-id 一起使用".to_string(),
+        ));
+    }
+    Ok(VersionCliArgs {
+        skills,
+        targets,
+        preview_id,
+        select,
+        deselect,
+        json,
+    })
+}
+
+fn print_version_preview(preview: &crate::install_versions::VersionPreview) {
+    let operation = match preview.operation {
+        crate::install_versions::VersionOperation::Update => "批量更新",
+        crate::install_versions::VersionOperation::Pin => "固定",
+        crate::install_versions::VersionOperation::Unpin => "取消固定",
+        crate::install_versions::VersionOperation::Rollback => "回退",
+    };
+    if preview.executed {
+        println!("{operation}结果：");
+    } else {
+        println!("{operation}预览（未写入）：");
+    }
+    for group in &preview.groups {
+        println!("{}（{}）：", group.target_name, group.target);
+        for id in &group.items {
+            let Some(item) = preview.items.iter().find(|item| &item.id == id) else {
+                continue;
+            };
+            let checkbox = if item.default_selected { "[x]" } else { "[ ]" };
+            println!(
+                "  {} {} — {}",
+                checkbox,
+                item.id,
+                distribution_action_text(&item.action)
+            );
+            println!("    原因：{}", item.cause);
+            println!("    状态：{}", install_status_text(&item.install.status));
+            if let Some(result) = &item.result {
+                let text = match result.as_str() {
+                    "succeeded" => "成功",
+                    "skipped" => "跳过",
+                    "failed" => "失败",
+                    other => other,
+                };
+                println!("    结果：{text}");
+            }
+            if let Some(reason) = &item.install.reason {
+                println!("    说明：{reason}");
+            }
+            let from = item.from_revision.as_deref().unwrap_or("（无）");
+            let to = item.install.revision.as_deref().unwrap_or("（无）");
+            println!("    修订：{from} → {to}");
+            if let Some(variant) = &item.install.variant {
+                println!(
+                    "    变体：{variant}（版本 {}）",
+                    item.install.version.as_deref().unwrap_or("")
+                );
+            }
+            print_distribution_diff(item);
+            if let Some(method) = &item.method {
+                println!("    方式：{method}");
+            }
+            if let Some(path) = &item.install.path {
+                println!("    目录：{path}");
+            }
+        }
+    }
+    if !preview.executed {
+        println!(
+            "确认：重新运行同一命令并加 --preview-id {}；可用 --select <项> 勾选，--deselect <项> 取消勾选。",
+            preview.preview_id
+        );
+    }
+    if let Some(summary) = &preview.summary {
+        println!(
+            "汇总：成功 {}，跳过 {}，失败 {}",
+            summary.succeeded, summary.skipped, summary.failed
+        );
+    }
+}
+
+fn run_version_cli(
+    args: &[String],
+    operation: crate::install_versions::VersionOperation,
+    command: &'static str,
+) -> AppResult<()> {
+    attach_console_if_needed(Some(command));
+    let parsed = parse_version_cli(
+        args,
+        operation == crate::install_versions::VersionOperation::Pin,
+    )?;
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let request = crate::install_versions::VersionRequest {
+        operation,
+        skills: parsed.skills,
+        targets: parsed.targets,
+        version: None,
+        revision: None,
+        preview_id: parsed.preview_id.clone(),
+        select: parsed.select,
+        deselect: parsed.deselect,
+    };
+    let preview = if parsed.preview_id.is_some() {
+        crate::install_versions::confirm_versions(&locations, &request)?
+    } else {
+        crate::install_versions::preview_versions(&locations, &request)?
+    };
+    if parsed.json {
+        println!("{}", serde_json::to_string_pretty(&preview)?);
+    } else {
+        print_version_preview(&preview);
+    }
+    Ok(())
+}
+
+/// 预览或按编号确认本机安装批量更新。
+pub fn library_update(args: &[String]) -> AppResult<()> {
+    run_version_cli(
+        args,
+        crate::install_versions::VersionOperation::Update,
+        "library-update",
+    )
+}
+
+/// 预览或按编号确认把本机安装固定在当前修订。
+pub fn library_pin(args: &[String]) -> AppResult<()> {
+    run_version_cli(
+        args,
+        crate::install_versions::VersionOperation::Pin,
+        "library-pin",
+    )
 }
 
 /// 只读列出本机 Harness 与资源库独立安装记录。
