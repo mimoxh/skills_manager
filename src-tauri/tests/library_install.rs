@@ -653,3 +653,179 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
         "Claude Code init.skills 应含 pdf-tools：{init}"
     );
 }
+
+fn write_skill(root: &Path, skill_md: &str) {
+    fs::create_dir_all(root).unwrap();
+    fs::write(root.join("SKILL.md"), skill_md).unwrap();
+}
+
+fn cursor_trae_fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n",
+        &[("scripts/run.txt", "run-script-bytes\n")],
+    );
+
+    let cursor_skills = iso.join("home/.cursor/skills");
+    let trae_skills = iso.join("home/.trae/skills");
+    let cursor_id = format!("cursor:{}", cursor_skills.display());
+    let trae_id = format!("trae:{}", trae_skills.display());
+    let state = json!({
+        "agents": [
+            {
+                "id": cursor_id,
+                "name": "Cursor",
+                "type": "cursor",
+                "skillsPath": cursor_skills.to_string_lossy(),
+            },
+            {
+                "id": trae_id,
+                "name": "Trae",
+                "type": "trae",
+                "skillsPath": trae_skills.to_string_lossy(),
+            }
+        ],
+        "skillTags": { "pdf-tools": ["文档"] },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    Fixture { iso, _temp: temp }
+}
+
+fn promote_edited_draft(
+    iso: &Path,
+    from_revision: &str,
+    variant: &str,
+    target: &str,
+    marker_prefix: &str,
+) -> (String, String) {
+    let create_output = run(&["draft-create", "--from", from_revision, "--json"], iso);
+    let created = json_stdout(&create_output, "draft-create variant");
+    let draft_id = created["id"].as_str().expect("draft id").to_string();
+    let draft_path = PathBuf::from(created["path"].as_str().expect("draft path"));
+    let marker = token(marker_prefix);
+    let skill_md_path = draft_path.join("SKILL.md");
+    let mut skill_md = fs::read_to_string(&skill_md_path).unwrap();
+    skill_md.push_str(&format!("\n{marker}\n"));
+    fs::write(&skill_md_path, skill_md).unwrap();
+
+    let verify_args = vec![
+        "draft-verify".to_string(),
+        draft_id.clone(),
+        "--target".to_string(),
+        target.to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, iso);
+    let verified = json_stdout(&verify_output, "draft-verify manual passed");
+    assert_eq!(verified["status"], "passed");
+
+    let promote_args = vec![
+        "draft-promote".to_string(),
+        draft_id,
+        "--variant".to_string(),
+        variant.to_string(),
+        "--target".to_string(),
+        target.to_string(),
+        "--json".to_string(),
+    ];
+    let promote_output = run_owned(&promote_args, iso);
+    let promoted = json_stdout(&promote_output, "draft-promote variant");
+    assert_eq!(promoted["status"], "added");
+    let revision = promoted["revision"]
+        .as_str()
+        .expect("promoted revision")
+        .to_string();
+    (revision, marker)
+}
+
+fn revision_content_snapshot(iso: &Path, revision: &str) -> BTreeMap<String, SnapEntry> {
+    full_snapshot(
+        &iso.join("data/library/revisions")
+            .join(revision_hex(revision))
+            .join("content"),
+        &[],
+    )
+}
+
+fn install_args(skill: &str, targets: &[&str], yes: bool) -> Vec<String> {
+    let mut args = vec!["library-install".to_string(), skill.to_string()];
+    for target in targets {
+        args.push("--target".to_string());
+        args.push((*target).to_string());
+    }
+    if yes {
+        args.push("--yes".to_string());
+    }
+    args.push("--json".to_string());
+    args
+}
+
+#[test]
+fn multiple_dedicated_variants_for_one_harness_require_a_choice() {
+    let fix = cursor_trae_fixture();
+    migrate(&fix.iso);
+    let general = general_revision(&fix.iso, "pdf-tools");
+    let (_cursor_a_revision, _cursor_a_marker) =
+        promote_edited_draft(&fix.iso, &general, "cursor-a", "cursor", "CURSOR-A");
+    let (cursor_b_revision, cursor_b_marker) =
+        promote_edited_draft(&fix.iso, &general, "cursor-b", "cursor", "CURSOR-B");
+
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let plan = json_stdout(&output, "library-install needsChoice");
+    let items = plan["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(item["status"], "needsChoice");
+    assert_eq!(item["candidates"], json!(["cursor-a", "cursor-b"]));
+    let reason = item["reason"].as_str().expect("needsChoice reason");
+    assert!(
+        reason.contains("--variant cursor="),
+        "reason 应提示选择变体：{reason}"
+    );
+    assert!(
+        !fix.iso.join("data/library-installs.json").exists(),
+        "needsChoice 不得写安装记录"
+    );
+    assert!(
+        !fix.iso.join("home/.cursor/skills/pdf-tools").exists(),
+        "needsChoice 不得写 Cursor 技能目录"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before,
+        "needsChoice 不得改资源库"
+    );
+
+    let mut args = install_args("pdf-tools", &["cursor"], true);
+    args.insert(args.len() - 1, "--variant".to_string());
+    args.insert(args.len() - 1, "cursor=cursor-b".to_string());
+    let output = run_owned(&args, &fix.iso);
+    let installed = json_stdout(&output, "library-install chosen cursor-b");
+    let item = &installed["items"][0];
+    assert_eq!(item["status"], "installed");
+    assert_eq!(item["variant"], "cursor-b");
+    assert_eq!(item["selection"], "chosen");
+    assert_eq!(
+        full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]),
+        revision_content_snapshot(&fix.iso, &cursor_b_revision),
+        "安装内容应等于 cursor-b 修订"
+    );
+    let skill_md = fs::read_to_string(fix.iso.join("home/.cursor/skills/pdf-tools/SKILL.md"))
+        .expect("installed SKILL.md");
+    assert!(skill_md.contains(&cursor_b_marker));
+}
