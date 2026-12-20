@@ -1220,6 +1220,10 @@ pub(crate) fn preview_from_backup(
 
     let mut skills = Vec::new();
     let mut unrecognized = Vec::new();
+    let manifest_value = fs::read_to_string(backup.join("manifest.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
     let backup_hub = backup.join("hub");
     if backup_hub.is_dir() {
         let mut entries: Vec<PathBuf> = fs::read_dir(&backup_hub)?
@@ -1297,6 +1301,33 @@ pub(crate) fn preview_from_backup(
                     .and_then(|v| v.as_object())
                     .and_then(|map| map.get(&legacy_dir))
                     .and_then(parse_source_record),
+            });
+        }
+    }
+
+    if let Some(links) = manifest_value
+        .get("links")
+        .and_then(|value| value.as_array())
+    {
+        for link in links {
+            let Some(path) = link.get("path").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let Some(target) = link.get("target").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let Some(name) = path.strip_prefix("hub/") else {
+                continue;
+            };
+            if name.is_empty() || name.contains('/') || name.starts_with('.') {
+                continue;
+            }
+            unrecognized.push(PreviewUnrecognized {
+                item: format!("hub/{name}"),
+                path: loc.hub_dir.join(name).to_string_lossy().to_string(),
+                reason: format!(
+                    "链接技能，未迁移：链接指向 {target}；如需入库，可先用 library-scan {target} 查看，再用 library-import 从链接目标导入"
+                ),
             });
         }
     }
@@ -1423,10 +1454,6 @@ pub(crate) fn preview_from_backup(
         .sort_by(|a, b| (&a.legacy_skill, &a.legacy_tag).cmp(&(&b.legacy_skill, &b.legacy_tag)));
     harness_tags.sort_by(|a, b| a.harness.cmp(&b.harness));
 
-    let manifest_value = fs::read_to_string(backup.join("manifest.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
     let backup_name = backup
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
