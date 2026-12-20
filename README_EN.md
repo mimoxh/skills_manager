@@ -207,9 +207,9 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 
 ### Discover and take over existing skills
 
-- The desktop library view's "Discover existing skills" area and the CLI `harness-scan` / `harness-takeover` commands scan harnesses for skills that are not managed yet: the scan covers the skill directories of detected presets and saved/custom harnesses; the hub (`~/.agents/skills`) itself is never scanned.
+- The desktop library view's "Discover existing skills" area and the CLI `harness-scan` / `harness-takeover` commands scan harnesses for skills that are not managed yet: the scan covers the skill directories of detected presets and saved/custom harnesses; the Skills hub next to the program (`skills/`) and the legacy hub location `~/.agents/skills` are never scanned.
 - A copy counts as managed and is no longer listed when it links into the hub or the library, when a legacy distribution record still matches its content unchanged, or when it was registered after distribution-preview confirmation. Identical content is merged into one row by revision fingerprint, showing every harness it appears in and each copy location (including link markers).
-- Takeover goes through the unified import pipeline, and same-name skills still require `library-compare` plus a `--decide` confirmation — nothing is merged automatically. Harness originals are never deleted, moved, or rewritten; symlinks pointing outside the library are only read, never written through. Taken-over copies stay "pending confirmation" until the distribution preview confirms them (see #17); only then are they registered as managed by this program.
+- Takeover goes through the unified import pipeline, and same-name skills still require `library-compare` plus a `--decide` confirmation — nothing is merged automatically. Harness originals are never deleted, moved, or rewritten; symlinks pointing outside the library are only read, never written through. Taken-over copies stay "pending confirmation" until the distribution preview confirms them; only then are they registered as managed by this program (the distribution preview is not available yet, so until then such copies stay pending).
 - MCP exposes only the read-only `scan_harness_skills` tool (same JSON as CLI `harness-scan --json`); no takeover tool is exposed.
 
 ### Categories and locking
