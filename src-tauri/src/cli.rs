@@ -1003,6 +1003,7 @@ pub fn print_help() {
     println!("  skills-manager library-category-delete <名称> [--yes] 删除分类（不影响 Skill 本身，支持 --json）");
     println!("  skills-manager library-category-set <Skill> (--category <分类>... | --none) 手动设置分类并锁定（支持 --json）");
     println!("  skills-manager library-category-unlock <Skill> 解锁分类（支持 --json）");
+    println!("  skills-manager library-delete <Skill> 从资源库删除 Skill（不改动任何 Harness 安装，支持 --json）");
     println!("    library-list 可用 --category <分类> 或 --uncategorized 筛选");
     println!("  skills-manager draft-import <文件夹> 将外部文件夹导入为可编辑草稿");
     println!("    --json                        以 JSON 输出草稿");
@@ -2234,6 +2235,43 @@ pub fn library_category_delete(args: &[String]) -> AppResult<()> {
 }
 
 /// 手动设置分类：非空即锁定；--none 清空为待分类且不锁定。
+pub fn library_delete(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-delete"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut skill: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if skill.is_some() {
+                    return Err(AppError::Message(format!("多余的 Skill 参数：{value}")));
+                }
+                skill = Some(value.to_string());
+            }
+        }
+    }
+    let Some(skill) = skill else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-delete <Skill> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_deletions::delete_skill(&locations, &skill)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!(
+            "已从资源库删除 Skill {}（修订 {} 个；未改动任何 Harness 安装，修订内容保留在本机）",
+            outcome.skill,
+            outcome.revisions.len()
+        );
+    }
+    Ok(())
+}
+
 pub fn library_category_set(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-category-set"));
     let json = args.iter().any(|arg| arg == "--json");

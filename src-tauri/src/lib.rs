@@ -21,6 +21,7 @@ pub mod library_revisions;
 pub mod library_drafts;
 pub mod library_sync;
 pub mod library_sync_conflicts;
+pub mod library_deletions;
 pub mod library_sync_meta;
 pub mod library_auto_sync;
 pub mod library_sync_scan;

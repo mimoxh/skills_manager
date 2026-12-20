@@ -35,12 +35,12 @@ pub(crate) struct MetaItem {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MetaDocument {
-    format_version: u32,
-    device_id: String,
-    updated_at: String,
+pub(crate) struct MetaDocument {
+    pub(crate) format_version: u32,
+    pub(crate) device_id: String,
+    pub(crate) updated_at: String,
     #[serde(default)]
-    items: BTreeMap<String, MetaItem>,
+    pub(crate) items: BTreeMap<String, MetaItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,8 +118,10 @@ impl ShareableMcpServer {
     }
 }
 
-fn metadata_kind(key: &str) -> Option<&'static str> {
-    if key.starts_with("variant/") && key.ends_with("/targets") {
+pub(crate) fn metadata_kind(key: &str) -> Option<&'static str> {
+    if key.starts_with("tombstone/skill/") {
+        Some("skillTombstone")
+    } else if key.starts_with("variant/") && key.ends_with("/targets") {
         Some("variantTargets")
     } else if key.starts_with("variant/") && key.ends_with("/recommended") {
         Some("recommended")
@@ -136,11 +138,11 @@ fn metadata_kind(key: &str) -> Option<&'static str> {
     }
 }
 
-fn encode_key_part(part: &str) -> String {
+pub(crate) fn encode_key_part(part: &str) -> String {
     part.replace('%', "%25").replace('/', "%2F")
 }
 
-fn decode_key_part(part: &str) -> Option<String> {
+pub(crate) fn decode_key_part(part: &str) -> Option<String> {
     let bytes = part.as_bytes();
     let mut out = String::new();
     let mut copied = 0;
@@ -185,7 +187,7 @@ fn conflicted_remote_item(key: &str, device: &str, conflicts: &[SameNameConflict
 }
 
 /// 缺少 clock 的旧条目按 `{stamp.device: 1}` 读取。
-fn normalized_clock(item: &MetaItem) -> BTreeMap<String, u64> {
+pub(crate) fn normalized_clock(item: &MetaItem) -> BTreeMap<String, u64> {
     if item.clock.is_empty() {
         BTreeMap::from([(item.stamp.device.clone(), 1)])
     } else {
@@ -213,7 +215,7 @@ pub(crate) fn clock_join<'a>(
     joined
 }
 
-fn read_remote_documents(
+pub(crate) fn read_remote_documents(
     transport: &S3Transport,
     device_id: &str,
     crypto: Option<&Crypto>,
@@ -257,15 +259,52 @@ fn read_remote_documents(
     Ok(documents)
 }
 
+/// clock a 覆盖 b（相等或支配）：对所有设备 a[d] >= b[d]。
+fn clock_covers(a: &BTreeMap<String, u64>, b: &BTreeMap<String, u64>) -> bool {
+    b.iter()
+        .all(|(device, component)| a.get(device).copied().unwrap_or(0) >= *component)
+}
+
+/// 墓碑生效期间静默忽略旧元数据：未确认墓碑且 clock 被记录支配，或本机已无该 Skill。
+fn ignored_by_tombstone(
+    key: &str,
+    item: &MetaItem,
+    document: &MetaDocument,
+    active: &[crate::library_deletions::ActiveTombstone],
+) -> bool {
+    for tombstone in active {
+        if !crate::library_deletions::key_scoped_to(key, &tombstone.normalized) {
+            continue;
+        }
+        if !tombstone.skill_exists {
+            return true;
+        }
+        let tombstone_key = crate::library_deletions::tombstone_key(&tombstone.normalized);
+        let acknowledged = document.items.get(&tombstone_key).is_some_and(|doc_item| {
+            clock_covers(&normalized_clock(doc_item), &tombstone.base_clock)
+        });
+        let dominated = tombstone
+            .clocks
+            .get(key)
+            .is_some_and(|recorded| clock_covers(recorded, &normalized_clock(item)));
+        if !acknowledged && dominated {
+            return true;
+        }
+    }
+    false
+}
+
 fn merge_remote_items(
     documents: &[MetaDocument],
     conflicts: &[SameNameConflict],
+    active: &[crate::library_deletions::ActiveTombstone],
 ) -> BTreeMap<String, Vec<MetaItem>> {
     let mut merged = BTreeMap::<String, Vec<MetaItem>>::new();
     for document in documents {
         for (key, item) in &document.items {
             if metadata_kind(key).is_none()
                 || conflicted_remote_item(key, &document.device_id, conflicts)
+                || ignored_by_tombstone(key, item, document, active)
             {
                 continue;
             }
@@ -377,6 +416,14 @@ fn collect_category_items(
         }
     }
     implicit_presets
+}
+
+pub(crate) fn collect_local_items_public(
+    loc: &LegacyLocations,
+    index: &LibraryIndex,
+    baseline: &BTreeMap<String, MetaItem>,
+) -> AppResult<(BTreeMap<String, Value>, BTreeSet<String>)> {
+    collect_local_items(loc, index, baseline)
 }
 
 fn collect_local_items(
@@ -740,7 +787,7 @@ pub(crate) fn apply_remote_item(
     }
 }
 
-fn non_user_local_value(key: &str, value: &Value, has_baseline: bool) -> bool {
+pub(crate) fn non_user_local_value(key: &str, value: &Value, has_baseline: bool) -> bool {
     if metadata_kind(key) == Some("variantTargets") && value.as_array().is_some_and(Vec::is_empty) {
         return true;
     }
@@ -781,45 +828,35 @@ fn report_item(kind: &str, key: &str, reason: Option<String>) -> MetadataReportI
 }
 
 /// 三方合并并写入本设备的 meta 文档。调用方必须把设备清单放在这之后写入。
-pub(crate) fn sync_metadata(
+/// 一组键的三方合并（DESIGN §1）：publish 与 next_base 由调用方贯穿结构类与其余两个阶段。
+fn merge_keys(
     loc: &LegacyLocations,
-    transport: &S3Transport,
-    state: &LibrarySyncState,
     index: &mut LibraryIndex,
-    same_name_conflicts: &[SameNameConflict],
+    keys: BTreeSet<String>,
+    local: &BTreeMap<String, Value>,
+    implicit_presets: &BTreeSet<String>,
+    remote: &BTreeMap<String, Vec<MetaItem>>,
+    meta_base: &BTreeMap<String, MetaItem>,
+    next_base: &mut BTreeMap<String, MetaItem>,
+    device_id: &str,
+    now: &str,
+    publish: &mut BTreeMap<String, MetaItem>,
     report: &mut SyncReport,
-    crypto: Option<&Crypto>,
-) -> AppResult<BTreeMap<String, MetaItem>> {
-    let (local, implicit_presets) = collect_local_items(loc, index, &state.meta_base)?;
-    let remote_documents = read_remote_documents(transport, &state.device_id, crypto)?;
-    let remote = merge_remote_items(&remote_documents, same_name_conflicts);
-    let mut keys = BTreeSet::new();
-    keys.extend(local.keys().cloned());
-    keys.extend(remote.keys().cloned());
-    keys.extend(
-        state
-            .meta_base
-            .keys()
-            .filter(|key| metadata_kind(key).is_some())
-            .cloned(),
-    );
-
-    let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    let mut publish = BTreeMap::<String, MetaItem>::new();
-    let mut next_base = state.meta_base.clone();
+) -> AppResult<bool> {
     let mut index_changed = false;
-
     for key in keys {
         let Some(kind) = metadata_kind(&key) else {
             continue;
         };
-        let baseline = state.meta_base.get(&key);
+        let baseline = meta_base.get(&key);
         let remote_items = remote.get(&key);
         // mcpServer：本机文件不存在且有 base → 本机值视为 null（删除记录）。
         let deleted = Value::Null;
         let local_value = match local.get(&key) {
             Some(value) => Some(value),
-            None if kind == "mcpServer" && baseline.is_some() => Some(&deleted),
+            None if matches!(kind, "mcpServer" | "skillTombstone") && baseline.is_some() => {
+                Some(&deleted)
+            }
             None => None,
         };
         let implicit_nonuser = implicit_presets.contains(&key);
@@ -838,12 +875,12 @@ pub(crate) fn sync_metadata(
         // 否则 Li = base（可能没有）。
         let li = if local_changed {
             let mut clock = baseline.map(normalized_clock).unwrap_or_default();
-            *clock.entry(state.device_id.clone()).or_insert(0) += 1;
+            *clock.entry(device_id.to_string()).or_insert(0) += 1;
             Some(MetaItem {
                 value: local_value.cloned().unwrap_or(Value::Null),
                 stamp: MetaStamp {
-                    at: now.clone(),
-                    device: state.device_id.clone(),
+                    at: now.to_string(),
+                    device: device_id.to_string(),
                 },
                 clock,
             })
@@ -961,7 +998,19 @@ pub(crate) fn sync_metadata(
                 next_base.insert(key.clone(), converged);
             } else {
                 // Li 不在剩余中（被支配）或没有 Li → 应用远端值（受 #27 守卫约束）。
-                match apply_remote_item(loc, index, &key, &converged.value) {
+                let applied = if kind == "skillTombstone" {
+                    crate::library_deletions::apply_tombstone(
+                        loc,
+                        index,
+                        meta_base,
+                        next_base,
+                        &key,
+                        &converged.value,
+                    )
+                } else {
+                    apply_remote_item(loc, index, &key, &converged.value)
+                };
+                match applied {
                     Ok(changed) => {
                         index_changed |= changed;
                         report.metadata_applied.push(report_item(kind, &key, None));
@@ -1012,7 +1061,7 @@ pub(crate) fn sync_metadata(
             remote_value: remote_max.value.clone(),
             remote_device: remote_max.stamp.device.clone(),
             remote_stamp_at: remote_max.stamp.at.clone(),
-            detected_at: now.clone(),
+            detected_at: now.to_string(),
             candidates: remote_remaining
                 .iter()
                 .map(|item| ConflictCandidate {
@@ -1039,6 +1088,95 @@ pub(crate) fn sync_metadata(
             },
         });
     }
+    Ok(index_changed)
+}
+
+/// 结构类条目（skillTombstone）先合并：删除应用在拉取设备清单之前（DESIGN §5）。
+pub(crate) fn merge_structural_items(
+    loc: &LegacyLocations,
+    device_id: &str,
+    meta_base: &BTreeMap<String, MetaItem>,
+    index: &mut LibraryIndex,
+    remote_documents: &[MetaDocument],
+    next_base: &mut BTreeMap<String, MetaItem>,
+    publish: &mut BTreeMap<String, MetaItem>,
+    report: &mut SyncReport,
+) -> AppResult<bool> {
+    let records = crate::library_deletions::read_records(loc)?;
+    let mut local = BTreeMap::<String, Value>::new();
+    for record in &records {
+        local.insert(
+            crate::library_deletions::tombstone_key(&record.normalized),
+            record.value.clone(),
+        );
+    }
+    let remote = merge_remote_items(remote_documents, &[], &[]);
+    let mut keys = BTreeSet::new();
+    keys.extend(local.keys().cloned());
+    keys.extend(remote.keys().cloned());
+    keys.extend(meta_base.keys().cloned());
+    keys.retain(|key| metadata_kind(key) == Some("skillTombstone"));
+    let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    merge_keys(
+        loc,
+        index,
+        keys,
+        &local,
+        &BTreeSet::new(),
+        &remote,
+        meta_base,
+        next_base,
+        device_id,
+        &now,
+        publish,
+        report,
+    )
+}
+
+/// 其余元数据条目的三方合并，并写出本设备 meta 文档（含结构类发布项）。
+/// 调用方必须把设备清单放在这之后写入，并在返回后把 next_base 写入 state。
+pub(crate) fn sync_metadata(
+    loc: &LegacyLocations,
+    transport: &S3Transport,
+    state: &LibrarySyncState,
+    index: &mut LibraryIndex,
+    same_name_conflicts: &[SameNameConflict],
+    report: &mut SyncReport,
+    crypto: Option<&Crypto>,
+    remote_documents: &[MetaDocument],
+    next_base: &mut BTreeMap<String, MetaItem>,
+    publish: &mut BTreeMap<String, MetaItem>,
+) -> AppResult<()> {
+    let (local, implicit_presets) = collect_local_items(loc, index, &state.meta_base)?;
+    let active = crate::library_deletions::active_tombstones(loc, &state.meta_base, index);
+    let remote = merge_remote_items(remote_documents, same_name_conflicts, &active);
+    let mut keys = BTreeSet::new();
+    keys.extend(local.keys().cloned());
+    keys.extend(remote.keys().cloned());
+    keys.extend(
+        state
+            .meta_base
+            .keys()
+            .filter(|key| metadata_kind(key).is_some())
+            .cloned(),
+    );
+    keys.retain(|key| metadata_kind(key).is_some() && metadata_kind(key) != Some("skillTombstone"));
+
+    let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let index_changed = merge_keys(
+        loc,
+        index,
+        keys,
+        &local,
+        &implicit_presets,
+        &remote,
+        &state.meta_base,
+        next_base,
+        &state.device_id,
+        &now,
+        publish,
+        report,
+    )?;
 
     if index_changed {
         crate::library_revisions::sort_index(index);
@@ -1049,7 +1187,7 @@ pub(crate) fn sync_metadata(
         format_version: 1,
         device_id: state.device_id.clone(),
         updated_at: now,
-        items: publish,
+        items: std::mem::take(publish),
     };
     let bytes = serde_json::to_string_pretty(&document)?.into_bytes();
     let (key, bytes) = match crypto {
@@ -1060,8 +1198,5 @@ pub(crate) fn sync_metadata(
         None => (format!("{META_PREFIX}{}.json", state.device_id), bytes),
     };
     transport.put(&key, &bytes)?;
-    Ok(next_base
-        .into_iter()
-        .filter(|(key, _)| metadata_kind(key).is_some())
-        .collect())
+    Ok(())
 }

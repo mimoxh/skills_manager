@@ -217,6 +217,14 @@ fn main() {
         return;
     }
 
+    if command == Some("library-delete") {
+        if let Err(e) = cli::library_delete(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("draft-import") {
         if let Err(e) = cli::draft_import(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);

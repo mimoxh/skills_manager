@@ -258,6 +258,8 @@ pub struct SyncStatusView {
     pub same_name_conflicts: Vec<SameNameConflict>,
     pub metadata_conflict_count: usize,
     pub metadata_conflicts: Vec<MetadataConflict>,
+    #[serde(default)]
+    pub library_deletions: Vec<crate::library_deletions::LibraryDeletionView>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1336,9 +1338,17 @@ fn pull_remote_entries(
                 }
             };
         let blocked_names = blocked_same_name_skills(index, &manifest.entries);
+        let tombstoned = crate::library_deletions::tombstone_revision_filter(loc);
         for mut entry in manifest.entries {
             entry.origins = entry.origins.iter().filter_map(sanitize_origin).collect();
             let normalized = crate::util::normalize_title(&entry.skill);
+            // 墓碑生效期间：已删除的修订静默跳过，不回灌。
+            if tombstoned
+                .get(&normalized)
+                .is_some_and(|revisions| revisions.contains(&entry.revision))
+            {
+                continue;
+            }
             if let Some(local_name) = blocked_names.get(&normalized) {
                 report.skipped.push(SyncSkippedItem {
                     revision: entry.revision.clone(),
@@ -1730,6 +1740,27 @@ fn sync_inner(
     };
     let library = loc.data_dir.join("library");
     let mut index = crate::library_revisions::read_index(loc)?;
+    // DESIGN §5：先读全部远端 meta 文档，合并结构类条目（墓碑），再拉设备清单。
+    let remote_documents = crate::library_sync_meta::read_remote_documents(
+        &transport,
+        &state.device_id,
+        crypto.as_ref(),
+    )?;
+    let mut next_base = state.meta_base.clone();
+    let mut publish = std::collections::BTreeMap::new();
+    if crate::library_sync_meta::merge_structural_items(
+        loc,
+        &state.device_id,
+        &state.meta_base,
+        &mut index,
+        &remote_documents,
+        &mut next_base,
+        &mut publish,
+        &mut report,
+    )? {
+        crate::library_revisions::sort_index(&mut index);
+        crate::library_revisions::write_index_atomic(&library, &index)?;
+    }
     let (changed, same_name_conflicts) =
         pull_remote_entries(loc, &transport, &mut index, &mut report, crypto.as_ref())?;
     if changed {
@@ -1739,7 +1770,7 @@ fn sync_inner(
     }
     let (remote_revisions, manifest_entries) =
         push_local_entries(loc, &transport, state, &index, &mut report, crypto.as_ref())?;
-    let meta_base = crate::library_sync_meta::sync_metadata(
+    crate::library_sync_meta::sync_metadata(
         loc,
         &transport,
         state,
@@ -1747,9 +1778,15 @@ fn sync_inner(
         &same_name_conflicts,
         &mut report,
         crypto.as_ref(),
+        &remote_documents,
+        &mut next_base,
+        &mut publish,
     )?;
     write_device_manifest(&transport, state, manifest_entries, crypto.as_ref())?;
-    state.meta_base = meta_base;
+    state.meta_base = next_base
+        .into_iter()
+        .filter(|(key, _)| crate::library_sync_meta::metadata_kind(key).is_some())
+        .collect();
     if !report.blocked.is_empty() || !report.mcp_blocked.is_empty() {
         report.status = "needsReview".to_string();
     }
@@ -1916,6 +1953,7 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
         same_name_conflicts: state.same_name_conflicts.clone(),
         metadata_conflict_count: state.metadata_conflicts.len(),
         metadata_conflicts: state.metadata_conflicts.clone(),
+        library_deletions: crate::library_deletions::library_deletions_view(loc),
     })
 }
 
