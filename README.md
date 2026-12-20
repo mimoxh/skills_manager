@@ -222,6 +222,16 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 分发优先创建符号链接，仅在 Windows 上尝试 Junction，最后回退复制；链接/联接和复制都先放入临时 staging 并校验修订指纹。记录中的 `method` 是实际使用的 `link`/`junction`/`copy`，`fingerprint` 是安装时校验过的内容指纹，`linkTarget` 保存创建链接/联接时的原始目标字符串。链接/联接安装指向资源库修订本身，在 Harness 里修改这些文件会直接改到资源库修订。
 - MCP 只读：`list_library_installs` 查询本机安装记录，`preview_distribution` 返回与 CLI `library-distribute --json` 完全相同的预览，`match_library_variants` 保留为只读安装/更新预览入口；执行仍由 CLI 或桌面确认进行。
 
+### Harness 分类关联
+
+- `harness-category-link <目标> <分类>...` / `harness-category-unlink <目标> <分类>...` 在本机维护 Harness 与分类的持续关联，`harness-category-links [--target <目标>]` 列出。关联只保存在本机 `data/harness-tags.json`，不进入同步内容，也不会直接修改任何 Harness。
+- `library-link-distribute [--target <目标>]...` 只读生成关联分发预览：命中关联分类的 Skill 每个目标只产生一个建议项，即使同时命中多个分类（`linkedBy` 列出全部命中分类）；从未分类或已清空分类的 Skill 永不触发关联安装。
+- 只有通过关联分发安装、之后失去全部关联且未手动保留的安装才会出现卸载建议，且默认不勾选；手动安装（`library-distribute` / `library-install`）的 Skill 不受关联变化影响。已不在资源库中的 Skill 不再产生卸载建议。
+- `library-install-keep <Skill> --target <目标>` 手动保留某个安装，保留后不受关联变化影响（预览中显示为不可执行的「已手动保留」项）；`library-install-unkeep` 取消保留后恢复关联语义。
+- 与统一分发一样，所有变更只能经 `library-link-distribute` 预览加 `--preview-id` 确认执行；预览编号失效或伪造同样拒绝且零写入，关联、保留与分类变更本身永远不触碰 Harness 目录或安装记录。
+- 分类重命名会跟随改写关联；删除被关联的分类时确认提示会列出关联的 Harness，删除后关联保留但标记为已缺失、不再匹配任何内容。
+- MCP 只读：`list_harness_category_links` 与 `preview_link_distribution` 返回与对应 CLI `--json` 完全相同的结果，绝不执行或写入。
+
 ### 推荐版本与历史版本
 
 - 每个变体的首个入库版本自动成为推荐版本（迁移时全部修订时间相同，取版本最高者）；之后入库更早版本、同版本新修订甚至更高版本都不推进推荐，推进只通过手动改选（以后还有上游更新确认）。
@@ -326,6 +336,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_library_installs`: 只读列出本机 Harness 与资源库安装记录；结果与 CLI `library-installs --json` 一致。
 - `match_library_variants`: 只读计算变体匹配的安装/更新分发预览；结果与 CLI `library-install ... --json` 一致，绝不执行安装。
 - `preview_distribution`: 只读生成统一分发预览（安装、更新与 `--remove` 移除）；结果与 CLI `library-distribute --json` 一致，绝不写入。
+- `list_harness_category_links`: 只读列出 Harness 分类持续关联；结果与 CLI `harness-category-links --json` 一致。
+- `preview_link_distribution`: 只读生成关联分类分发预览；结果与 CLI `library-link-distribute --json` 一致，绝不执行或写入。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
 - `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
@@ -440,6 +452,14 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --json
 .\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --preview-id <预览编号> --deselect pdf-tools@claudeCode --select pdf-tools@cursor --json
 .\SkillsManager.exe library-installs --json
+
+# 维护 Harness 分类关联并预览关联分发；卸载建议默认不勾选，需显式 select
+.\SkillsManager.exe harness-category-link opencode 开发 文档
+.\SkillsManager.exe harness-category-links --json
+.\SkillsManager.exe library-link-distribute --json
+.\SkillsManager.exe library-link-distribute --preview-id <预览编号> --select pdf-tools@opencode --json
+.\SkillsManager.exe library-install-keep pdf-tools --target opencode
+.\SkillsManager.exe library-install-unkeep pdf-tools --target opencode
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json

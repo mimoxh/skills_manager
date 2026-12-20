@@ -219,6 +219,16 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Distribution prefers a symlink, tries a junction only on Windows, and falls back to a copy. Links, junctions, and copies are first created in temporary staging and verified against the revision fingerprint. The record's `method` is the actual `link`/`junction`/`copy`, `fingerprint` is the content fingerprint verified at install time, and `linkTarget` stores the exact target string used to create the link or junction. A link or junction install points at the library revision itself, so editing those files inside the Harness edits the library revision directly.
 - MCP is read-only: `list_library_installs` queries local install records, `preview_distribution` returns exactly the same preview as CLI `library-distribute --json`, and `match_library_variants` remains a read-only install/update preview entry point. Execution still requires CLI or desktop confirmation.
 
+### Harness category links
+
+- `harness-category-link <target> <category>...` / `harness-category-unlink <target> <category>...` maintain persistent links between a Harness and categories on this machine; `harness-category-links [--target <target>]` lists them. Links are local-only — they are stored in `data/harness-tags.json`, are never synchronized, and never modify any Harness directly.
+- `library-link-distribute [--target <target>]...` produces a read-only link distribution preview: a skill matching linked categories yields exactly one suggestion per target even when several categories match (`linkedBy` lists every matching category); skills that were never categorized or whose categories were cleared never trigger linked installs.
+- An uninstall suggestion appears only for an install that was made through linked distribution, has since lost every link, and is not manually kept — and it is unchecked by default. Skills installed manually (`library-distribute` / `library-install`) are unaffected by link changes, and skills no longer in the library produce no uninstall suggestion.
+- `library-install-keep <Skill> --target <target>` manually keeps an install so link changes no longer affect it (the preview shows it as a non-selectable "manually kept" item); `library-install-unkeep` removes the keep and restores link semantics.
+- As with unified distribution, every change only happens through a `library-link-distribute` preview confirmed with its `--preview-id`; stale or forged preview ids are refused with zero writes, and linking, keeping, and category changes themselves never touch Harness directories or install records.
+- Renaming a category rewrites the links to follow the new name; deleting a linked category lists the linked Harnesses in the confirmation prompt, and afterwards the link is kept but shown as missing and matches nothing.
+- MCP is read-only: `list_harness_category_links` and `preview_link_distribution` return exactly the same result as the corresponding CLI `--json` output and never execute or write.
+
 ### Recommended versions and history
 
 - The first imported version of each variant automatically becomes the recommended version (during migration all revisions share one timestamp, so the highest version wins); afterwards importing older versions, new revisions of the same version, or even higher versions never advances the recommendation — advancement only happens through manual reselection (and later through upstream update confirmation).
@@ -323,6 +333,8 @@ Add to your agent's MCP configuration file:
 - `list_library_installs`: read-only list of local Harnesses and library install records; the result matches CLI `library-installs --json`.
 - `match_library_variants`: read-only variant-match install/update distribution preview; the result matches CLI `library-install ... --json`, and installation is never executed.
 - `preview_distribution`: read-only unified distribution preview (installs, updates, and `--remove` removals); the result matches CLI `library-distribute --json` and never writes.
+- `list_harness_category_links`: read-only list of persistent Harness category links; the result matches CLI `harness-category-links --json`.
+- `preview_link_distribution`: read-only link distribution preview; the result matches CLI `library-link-distribute --json` and never executes or writes.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
 - `compare_library_import`: read-only comparison of same-name candidates with the latest revision of each variant, including file-level differences and both sources; the result matches CLI `library-compare <source> --json`.
@@ -437,6 +449,14 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --json
 .\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --preview-id <preview id> --deselect pdf-tools@claudeCode --select pdf-tools@cursor --json
 .\SkillsManager.exe library-installs --json
+
+# Maintain Harness category links and preview linked distribution; uninstall suggestions are unchecked by default and need an explicit select
+.\SkillsManager.exe harness-category-link opencode 开发 文档
+.\SkillsManager.exe harness-category-links --json
+.\SkillsManager.exe library-link-distribute --json
+.\SkillsManager.exe library-link-distribute --preview-id <preview id> --select pdf-tools@opencode --json
+.\SkillsManager.exe library-install-keep pdf-tools --target opencode
+.\SkillsManager.exe library-install-unkeep pdf-tools --target opencode
 
 # Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
 .\SkillsManager.exe scan-mcp --json
