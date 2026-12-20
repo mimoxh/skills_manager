@@ -238,3 +238,171 @@ fn folder_import_takes_only_selected_skills_keeps_source_bytes_and_recommends_fi
     assert_eq!(recommended["revision"], revision["revision"]);
     assert_eq!(recommended["mode"], "auto");
 }
+
+#[test]
+fn scan_lists_name_description_location_unselected_and_writes_nothing() {
+    let fix = three_skill_fixture();
+    let existing_beta = fix.iso.join("inbox/existing-beta");
+    fs::create_dir_all(&existing_beta).unwrap();
+    fs::write(
+        existing_beta.join("SKILL.md"),
+        "---\nname: Beta\ndescription: 既有 Beta\n---\n\n既有正文。\n",
+    )
+    .unwrap();
+    let existing_beta_arg = existing_beta.to_string_lossy().to_string();
+    let output = run(&["library-add", &existing_beta_arg], &fix.iso);
+    assert!(
+        output.status.success(),
+        "library-add existing-beta 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let before = full_snapshot(&fix.iso, &[]);
+    let three_arg = fix.three.to_string_lossy().to_string();
+
+    let output = run(&["library-scan", &three_arg, "--json"], &fix.iso);
+    let scan = json_stdout(&output, "library-scan json");
+    let three_location = fix.three.to_string_lossy().to_string();
+    assert_eq!(
+        scan["source"],
+        json!({
+            "kind": "folder",
+            "input": three_arg,
+            "location": three_location,
+            "ref": null,
+            "subpath": null,
+            "commit": null,
+        })
+    );
+    let skills = scan["skills"].as_array().expect("skills 应为数组");
+    assert_eq!(skills.len(), 3, "扫描应恰好三项：{scan}");
+    let paths: Vec<&str> = skills
+        .iter()
+        .map(|skill| skill["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["alpha", "beta", "nested/gamma"]);
+
+    let alpha_location = fix.three.join("alpha").to_string_lossy().to_string();
+    let beta_location = fix.three.join("beta").to_string_lossy().to_string();
+    let gamma_location = fix.three.join("nested/gamma").to_string_lossy().to_string();
+    assert_eq!(
+        scan["skills"],
+        json!([
+            {
+                "path": "alpha",
+                "name": "alpha",
+                "description": "Alpha 技能",
+                "version": "1.0.0",
+                "location": alpha_location,
+                "selected": false,
+                "existingSkill": null,
+            },
+            {
+                "path": "beta",
+                "name": "beta",
+                "description": "Beta 技能",
+                "version": null,
+                "location": beta_location,
+                "selected": false,
+                "existingSkill": "Beta",
+            },
+            {
+                "path": "nested/gamma",
+                "name": "gamma",
+                "description": null,
+                "version": null,
+                "location": gamma_location,
+                "selected": false,
+                "existingSkill": null,
+            },
+        ])
+    );
+    for skill in skills {
+        let mut keys: Vec<&str> = skill
+            .as_object()
+            .expect("技能项应为对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "description",
+                "existingSkill",
+                "location",
+                "name",
+                "path",
+                "selected",
+                "version"
+            ]
+        );
+    }
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &[]),
+        "library-scan 不得写入任何内容"
+    );
+
+    let output = run(&["library-scan", &three_arg], &fix.iso);
+    assert!(
+        output.status.success(),
+        "人类输出 library-scan 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for name in ["alpha", "beta", "gamma"] {
+        assert!(stdout.contains(name), "人类输出应含 {name}：{stdout}");
+    }
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &[]),
+        "人类输出 library-scan 不得写入任何内容"
+    );
+
+    let output = run(&["library-import", &three_arg, "--json"], &fix.iso);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("未勾选"), "stderr 应含「未勾选」：{stderr}");
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &[]),
+        "未勾选拒绝不得写入任何内容"
+    );
+
+    let output = run(
+        &["library-import", &three_arg, "--select", "beta"],
+        &fix.iso,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("同名"), "stderr 应含「同名」：{stderr}");
+    assert!(
+        stderr.contains("不会自动合并"),
+        "stderr 应含「不会自动合并」：{stderr}"
+    );
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &[]),
+        "同名拒绝不得写入任何内容"
+    );
+
+    let output = run(
+        &[
+            "library-import",
+            &three_arg,
+            "--select",
+            "alpha",
+            "--select",
+            "nope",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("nope"), "stderr 应含未知路径：{stderr}");
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &[]),
+        "未知路径应整体拒绝，alpha 也不得入库"
+    );
+}
