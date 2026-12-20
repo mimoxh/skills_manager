@@ -124,6 +124,11 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
     if (!exists) setCategoryFilter({ kind: "all" });
   }, [categoryListing, categoryFilter]);
 
+  useEffect(() => {
+    setCategoryEditing(false);
+    setCategoryError(null);
+  }, [selectedName]);
+
   async function afterCategoryChange() {
     await Promise.all([reloadCategories(), Promise.resolve(onImported())]);
     setDetailReloadToken((token) => token + 1);
