@@ -1020,3 +1020,63 @@ fn s9_rename_and_delete_apply_to_unmaterialized_presets() {
         "删除后「设计」不得复活"
     );
 }
+
+#[test]
+fn s10_empty_suggestion_categories_rejected_and_noop_rename_unchanged() {
+    let fix = fresh_fixture();
+    add_skill(&fix.iso, "alpha-skill");
+    // 手动设置后解锁：Skill 带分类但未锁定。
+    let output = run(
+        &[
+            "library-category-set",
+            "alpha-skill",
+            "--category",
+            "开发",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "library-category-set");
+    let output = run(
+        &["library-category-unlock", "alpha-skill", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "library-category-unlock");
+
+    let locations = skill_sync_manager_lib::legacy_migration::LegacyLocations {
+        data_dir: fix.iso.join("data"),
+        hub_dir: fix.iso.join("hub"),
+    };
+    let outcome = skill_sync_manager_lib::library_categories::apply_category_suggestions(
+        &locations,
+        &[
+            skill_sync_manager_lib::library_categories::CategorySuggestion {
+                skill: "alpha-skill".to_string(),
+                categories: vec![],
+            },
+        ],
+    )
+    .expect("调用应成功");
+    assert!(outcome.applied.is_empty(), "空分类建议不得应用");
+    assert!(outcome.skipped_locked.is_empty());
+    assert_eq!(outcome.rejected.len(), 1);
+    assert_eq!(outcome.rejected[0].skill, "alpha-skill");
+    assert!(
+        outcome.rejected[0].reason.contains("建议的分类为空"),
+        "拒绝原因应说明建议的分类为空：{}",
+        outcome.rejected[0].reason
+    );
+    let output = run(&["library-show", "alpha-skill", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show");
+    assert_eq!(show["categories"][0]["name"], "开发", "分类不得被清空");
+
+    // 重命名为相同写法：no-op 应报告 unchanged 且零写入。
+    let before = library_bytes(&fix.iso);
+    let output = run(
+        &["library-category-rename", "开发", "开发", "--json"],
+        &fix.iso,
+    );
+    let noop = json_stdout(&output, "library-category-rename no-op");
+    assert_eq!(noop["status"], "unchanged");
+    assert_eq!(library_bytes(&fix.iso), before, "no-op 重命名不得写入");
+}
