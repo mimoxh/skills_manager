@@ -205,6 +205,13 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 - In a batch import, undecided same-name items enter pending, are not imported, and make the CLI exit 1, while confirmed or non-same-name items still import; invalid `--decide` arguments reject the whole batch before anything is written.
 - `history` never advances the recommendation; only the first version of a new variant or new independent Skill becomes recommended automatically. MCP exposes only the read-only `compare_library_import` tool (same JSON as the CLI), never an import or confirmation tool.
 
+### Discover and take over existing skills
+
+- The desktop library view's "Discover existing skills" area and the CLI `harness-scan` / `harness-takeover` commands scan harnesses for skills that are not managed yet: the scan covers the skill directories of detected presets and saved/custom harnesses; the hub (`~/.agents/skills`) itself is never scanned.
+- A copy counts as managed and is no longer listed when it links into the hub or the library, when a legacy distribution record still matches its content unchanged, or when it was registered after distribution-preview confirmation. Identical content is merged into one row by revision fingerprint, showing every harness it appears in and each copy location (including link markers).
+- Takeover goes through the unified import pipeline, and same-name skills still require `library-compare` plus a `--decide` confirmation — nothing is merged automatically. Harness originals are never deleted, moved, or rewritten; symlinks pointing outside the library are only read, never written through. Taken-over copies stay "pending confirmation" until the distribution preview confirms them (see #17); only then are they registered as managed by this program.
+- MCP exposes only the read-only `scan_harness_skills` tool (same JSON as CLI `harness-scan --json`); no takeover tool is exposed.
+
 ### Categories and locking
 
 - A Skill can belong to multiple categories at once. A fresh library ships with 5 preset categories: 开发, 文档, 数据, 设计, 效率; presets can be added to, renamed, and deleted just like custom categories. Deleting a category only removes the association — the Skills themselves are never deleted.
@@ -261,6 +268,7 @@ Add to your agent's MCP configuration file:
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
 - `compare_library_import`: read-only comparison of same-name candidates with the latest revision of each variant, including file-level differences and both sources; the result matches CLI `library-compare <source> --json`.
+- `scan_harness_skills`: read-only scan of harnesses for unmanaged skills (merged by revision fingerprint); the result matches CLI `harness-scan --json`, and no takeover tool is exposed.
 
 ### 2. CLI Usage
 
@@ -308,6 +316,8 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-import <source> --select <path> [--select <path>] [--json]
 .\SkillsManager.exe library-compare <source> [--select <path>] [--json]
 .\SkillsManager.exe library-import <source> --select <path> --decide <path>=<history|variant|separate>[:<name>]
+.\SkillsManager.exe harness-scan --json
+.\SkillsManager.exe harness-takeover --select <id> [--decide <id>=variant]
 .\SkillsManager.exe library-history pdf-tools --json
 .\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
 

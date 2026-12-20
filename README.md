@@ -208,6 +208,13 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 - 批量导入时未确认的同名项进入 pending、退出码为 1 且自身不入库，但其他已确认或非同名项照常导入；无效的 `--decide` 在写入前整体拒绝。
 - 推荐版本不会因 `history` 推进；只有新变体或新独立 Skill 的首个版本自动成为推荐。MCP 只提供只读工具 `compare_library_import`（结果与 CLI JSON 相同），不提供导入或确认工具。
 
+### 发现并接管已有技能
+
+- 桌面资源库列表的「发现已有技能」和 CLI `harness-scan` / `harness-takeover` 扫描各 Harness 中尚未管理的技能：范围是预设识别到的以及已保存/自建的 Harness 技能目录，hub（`~/.agents/skills`）本身不参与扫描。
+- 以下副本算作已管理、不再列出：链接进 hub 或资源库的副本；旧版分发记录中内容未变化的副本；接管后经分发预览确认登记的副本。同一内容按修订指纹合并为一行，显示它出现的全部 Harness 与各副本位置（含链接标记）。
+- 接管走统一导入流程，同名技能同样经过 `library-compare` 查看差异并用 `--decide` 确认归并方式，不会自动合并。Harness 原件绝不删除、移动或改写；指向资源库外的符号链接只读取，不跟随写入。接管的副本在分发预览确认前保持「待确认」，确认后才登记为本程序管理（分发预览见 #17）。
+- MCP 只提供只读工具 `scan_harness_skills`（结果与 CLI `harness-scan --json` 相同），不提供接管工具。
+
 ### 分类与锁定
 
 - 一个 Skill 可同时属于多个分类。全新资源库自带 5 个预设分类：开发、文档、数据、设计、效率；预设与自建分类一样可新增、重命名、删除。删除分类只移除分类关联，Skill 本身不会被删除。
@@ -264,6 +271,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
 - `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
+- `scan_harness_skills`: 只读扫描各 Harness 中尚未管理的技能（按修订指纹合并）；结果与 CLI `harness-scan --json` 一致，不提供接管工具。
 
 ### 2. 命令行 CLI 用法
 
@@ -311,6 +319,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-import <来源> --select <路径> [--select <路径>] [--json]
 .\SkillsManager.exe library-compare <来源> [--select <路径>] [--json]
 .\SkillsManager.exe library-import <来源> --select <路径> --decide <路径>=<history|variant|separate>[:<名称>]
+.\SkillsManager.exe harness-scan --json
+.\SkillsManager.exe harness-takeover --select <id> [--decide <id>=variant]
 .\SkillsManager.exe library-history pdf-tools --json
 .\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
 
