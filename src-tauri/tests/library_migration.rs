@@ -1008,3 +1008,144 @@ fn legacy_tags_become_locked_categories_and_agent_tags_stay_local() {
         "sync 不得改写本机 Harness 标签"
     );
 }
+
+
+// ---------- C5：确认迁移不上传、不写 Harness ----------
+
+fn counting_listener() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::Write as _;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = count.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            match stream {
+                Ok(mut stream) => {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    let _ = stream.flush();
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (port, count)
+}
+
+enum C5SyncFixture {
+    S3(u16),
+    Local,
+}
+
+fn c5_fixture(temp: &tempfile::TempDir, name: &str, variant: &C5SyncFixture) -> PathBuf {
+    let iso = temp.path().join(name);
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(&iso, "pdf-tools", PDF_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let harness_skill = codex_skills.join("pdf-tools");
+    fs::create_dir_all(harness_skill.join("scripts")).unwrap();
+    fs::write(harness_skill.join("SKILL.md"), PDF_SKILL_MD).unwrap();
+    fs::write(harness_skill.join("scripts/run.txt"), PDF_RUN_TXT).unwrap();
+    fs::write(
+        iso.join("home/.codex/config.toml"),
+        "[mcp_servers.demo]\ncommand = \"demo-server\"\n",
+    )
+    .unwrap();
+
+    let sync_config = match variant {
+        C5SyncFixture::S3(port) => json!({
+            "enabled": true,
+            "endpoint": format!("http://127.0.0.1:{port}"),
+            "bucket": "preview-test",
+            "region": "us-east-1",
+            "pathStyle": true,
+            "accessKeyId": "SYNTHETICAK",
+            "pollSecs": 5,
+            "encrypt": false,
+        }),
+        C5SyncFixture::Local => json!({
+            "enabled": true,
+            "endpoint": format!("local://{}", iso.join("remote").display()),
+            "bucket": "",
+            "region": "us-east-1",
+            "pathStyle": true,
+            "accessKeyId": "",
+            "pollSecs": 5,
+            "encrypt": false,
+        }),
+    };
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let state = json!({
+        "agents": [
+            {"id": codex_id, "name": "Codex", "type": "codex", "skillsPath": codex_skills.to_string_lossy()},
+        ],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "syncConfig": sync_config,
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    if matches!(variant, C5SyncFixture::S3(_)) {
+        fs::write(
+            iso.join("secrets/secrets.json"),
+            serde_json::to_string_pretty(&json!({"s3-secret": "synthetic-secret-key"})).unwrap(),
+        )
+        .unwrap();
+    }
+    iso
+}
+
+fn assert_confirm_never_uploads_or_touches_harnesses(
+    iso: &Path,
+    connections: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    label: &str,
+) {
+    use std::sync::atomic::Ordering;
+    let home_before = full_snapshot(&iso.join("home"), &[]);
+    let preview = preview_for(iso);
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    let output = run(
+        &["migration-confirm", "--preview-id", &preview_id, "--json"],
+        iso,
+    );
+    let confirm = json_stdout(&output, "migration-confirm");
+    assert_eq!(confirm["status"], "migrated", "{label}");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "{label} 确认迁移不应产生网络连接"
+    );
+    let remote = iso.join("remote");
+    if remote.exists() {
+        assert!(
+            fs::read_dir(&remote).unwrap().next().is_none(),
+            "{label} local 远端目录应为空"
+        );
+    }
+    assert_eq!(
+        full_snapshot(&iso.join("home"), &[]),
+        home_before,
+        "{label} Harness 目录不应变化"
+    );
+}
+
+#[test]
+fn confirm_never_uploads_or_touches_harnesses() {
+    let temp = tempfile::tempdir().unwrap();
+    let (port, connections) = counting_listener();
+    let iso_s3 = c5_fixture(&temp, "iso-s3", &C5SyncFixture::S3(port));
+    assert_confirm_never_uploads_or_touches_harnesses(&iso_s3, &connections, "S3");
+    let iso_local = c5_fixture(&temp, "iso-local", &C5SyncFixture::Local);
+    assert_confirm_never_uploads_or_touches_harnesses(&iso_local, &connections, "local");
+}
