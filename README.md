@@ -228,7 +228,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - `library-installs` 顶层输出 `updateSuggestions`：只为跟随项给出推荐修订变化后的更新建议；固定项不出现在建议中。建议被阻止时带 `status: "blocked"` 与 `reason`（例如该修订尚未通过此目标验证），可更新时为 `status: "ready"`。
 - `library-update [--skill <Skill>]... [--target <目标>]...` 批量更新所有跟随安装，默认跨 Skill；过滤参数可重复。固定项不会更新，会在预览中列为「保持」并注明因固定而被批量更新跳过。
 - `library-pin <Skill> --target <目标>...` 固定安装：不带版本时按当前修订只改安装记录；带 `--version <版本>` 或 `--revision <修订>` 时先切换内容再固定。目标修订必须完整且已通过该目标验证；同一版本有多个修订时必须用 `--revision` 明确选择。
-- `library-rollback <Skill> --target <目标>... (--version <版本> | --revision <修订>)` 只能回到严格旧于当前版本的修订（同一版本无需回退）；回退成功后自动固定。这里的回退是本机安装版本回退，与迁移预览的回退无关。
+- `library-rollback <Skill> --target <目标>... (--version <版本> | --revision <修订>)` 只能回到版本号不比当前新的修订（同一版本下的其他修订也可以；目标就是当前修订时提示无需回退）；回退成功后自动固定。这里的回退是本机安装版本回退，与迁移预览的回退无关。
 - `library-unpin <Skill> --target <目标>...` 取消固定、恢复跟随；它只改安装记录，不改 Harness 内容。之后该安装会重新出现在 `updateSuggestions` 与批量更新预览中。
 - 这四个版本操作都先预览、再用 `--preview-id` 确认；预览编号以 `vp-` 开头并绑定请求、资源库与目标状态，失效后必须重新预览。确认时仍可用 `--select` / `--deselect` 调整默认勾选。
 - 更新、固定到修订或回退过程中失败（包括写安装记录失败）会尽量恢复到操作前的内容：链接安装恢复原链接，复制安装恢复原目录，命令退出码仍为 0 并在逐项结果中报告失败与恢复情况。
