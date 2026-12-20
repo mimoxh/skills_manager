@@ -241,17 +241,17 @@ pub fn import_selected(
     let mut existing = Vec::new();
     for skill in &chosen {
         if let Some(name) = &skill.existing_skill {
-            existing.push(format!("{}（{}）", name, skill.path));
+            existing.push((name, skill.path.as_str()));
         }
     }
     if !existing.is_empty() {
+        let details = existing
+            .iter()
+            .map(|(name, path)| format!("「{name}」（勾选路径 {path}）"))
+            .collect::<Vec<_>>()
+            .join("、");
         return Err(AppError::Message(format!(
-            "资源库已有同名 Skill{}；导入不会自动合并同名技能，未做任何改动",
-            existing
-                .iter()
-                .map(|item| format!("「{item}」"))
-                .collect::<Vec<_>>()
-                .join("、")
+            "资源库已有同名 Skill{details}；导入不会自动合并同名技能，未做任何改动"
         )));
     }
 
