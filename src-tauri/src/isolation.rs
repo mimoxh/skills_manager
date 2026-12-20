@@ -23,6 +23,99 @@ pub fn is_active() -> bool {
     root().is_some()
 }
 
+/// debug 构建在账户真实主目录启动时的拒绝原因；release 构建与显式隔离/放行不受影响。
+#[cfg(debug_assertions)]
+pub fn debug_real_home_refusal() -> Option<String> {
+    if root().is_some() {
+        return None;
+    }
+    if std::env::var("SKILLS_MANAGER_DEV_ALLOW_REAL_HOME").as_deref() == Ok("1") {
+        return None;
+    }
+    let real_home = debug_account_home_dir()?;
+    let effective_home = debug_effective_home_dir(&real_home);
+    if comparable_home_path(&effective_home) != comparable_home_path(&real_home) {
+        return None;
+    }
+    Some(format!(
+        "debug 构建不得在账户真实主目录 {} 中运行；请改用隔离脚本（设置 SKILLS_MANAGER_ISOLATION_ROOT，或把 HOME 等指向 mktemp 临时目录），或显式设置 SKILLS_MANAGER_DEV_ALLOW_REAL_HOME=1",
+        real_home.display()
+    ))
+}
+
+#[cfg(debug_assertions)]
+fn comparable_home_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(all(debug_assertions, unix))]
+fn debug_account_home_dir() -> Option<PathBuf> {
+    if let Some(path) =
+        std::env::var_os("SKILLS_MANAGER_DEV_TEST_REAL_HOME").filter(|value| !value.is_empty())
+    {
+        return Some(PathBuf::from(path));
+    }
+    unix_account_home_dir()
+}
+
+#[cfg(all(debug_assertions, unix))]
+fn debug_effective_home_dir(real_home: &Path) -> PathBuf {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| real_home.to_path_buf())
+}
+
+#[cfg(all(debug_assertions, unix))]
+fn unix_account_home_dir() -> Option<PathBuf> {
+    use std::{ffi::CStr, os::unix::ffi::OsStrExt};
+
+    unsafe {
+        let mut passwd: libc::passwd = std::mem::zeroed();
+        let mut result = std::ptr::null_mut();
+        let mut size = libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX);
+        if size < 1024 {
+            size = 1024;
+        }
+        for _ in 0..8 {
+            let mut buffer = vec![0u8; size as usize];
+            let status = libc::getpwuid_r(
+                libc::getuid(),
+                &mut passwd,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            );
+            if status == libc::ERANGE {
+                size *= 2;
+                continue;
+            }
+            if status != 0 || result.is_null() || passwd.pw_dir.is_null() {
+                return None;
+            }
+            let bytes = CStr::from_ptr(passwd.pw_dir).to_bytes();
+            return Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)));
+        }
+        None
+    }
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn debug_account_home_dir() -> Option<PathBuf> {
+    if let Some(path) =
+        std::env::var_os("SKILLS_MANAGER_DEV_TEST_REAL_HOME").filter(|value| !value.is_empty())
+    {
+        return Some(PathBuf::from(path));
+    }
+    dirs::home_dir()
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn debug_effective_home_dir(real_home: &Path) -> PathBuf {
+    let _ = real_home;
+    dirs::home_dir().unwrap_or_else(|| real_home.to_path_buf())
+}
+
 /// 用户主目录。
 pub fn home_dir() -> Option<PathBuf> {
     match root() {

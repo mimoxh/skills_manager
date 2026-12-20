@@ -3,6 +3,13 @@
 use skill_sync_manager_lib::{cli, isolation};
 
 fn main() {
+    #[cfg(debug_assertions)]
+    if let Some(message) = isolation::debug_real_home_refusal() {
+        cli::attach_console_if_needed(None);
+        eprintln!("[skills-manager] {message}");
+        std::process::exit(2);
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().map(|s| s.as_str());
 
@@ -97,7 +104,6 @@ fn main() {
         }
         return;
     }
-
 
     if command == Some("library-verify") {
         if let Err(e) = cli::library_verify(&args[1..]) {

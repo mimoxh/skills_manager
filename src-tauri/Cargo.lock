@@ -3893,6 +3893,7 @@ dependencies = [
  "dirs 5.0.1",
  "hmac",
  "keyring",
+ "libc",
  "notify",
  "rand",
  "regex",

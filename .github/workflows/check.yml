@@ -16,3 +16,4 @@ jobs:
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           export HOME="$(mktemp -d)"
           cargo test --manifest-path src-tauri/Cargo.toml --lib -- mcp_server:: app_update::
+          cargo test --manifest-path src-tauri/Cargo.toml --test dev_real_home_guard
