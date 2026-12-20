@@ -1101,6 +1101,16 @@ export interface LibrarySyncSkippedItem {
   reason: string;
 }
 
+export interface LibrarySyncMetadataConflict {
+  kind: string;
+  key: string;
+  localValue: unknown;
+  remoteValue: unknown;
+  remoteDevice: string;
+  remoteStampAt: string;
+  detectedAt: string;
+}
+
 export interface LibrarySyncReport {
   status: string;
   prefix: string;
@@ -1110,6 +1120,7 @@ export interface LibrarySyncReport {
   blocked: LibrarySyncBlockedItem[];
   excluded: LibrarySyncExcludedItem[];
   skipped: LibrarySyncSkippedItem[];
+  metadataConflicts?: LibrarySyncMetadataConflict[];
 }
 
 export interface LibrarySyncDecisionView {
@@ -1165,6 +1176,8 @@ export interface LibrarySyncStatusView {
   pendingUploads: LibrarySyncPendingUpload[];
   sameNameConflictCount: number;
   sameNameConflicts: LibrarySyncSameNameConflict[];
+  metadataConflictCount?: number;
+  metadataConflicts?: LibrarySyncMetadataConflict[];
 }
 
 export interface LibrarySyncConnectionCheck {

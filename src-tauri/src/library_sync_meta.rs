@@ -41,6 +41,18 @@ struct MetaDocument {
     items: BTreeMap<String, MetaItem>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataConflict {
+    pub kind: String,
+    pub key: String,
+    pub local_value: Value,
+    pub remote_value: Value,
+    pub remote_device: String,
+    pub remote_stamp_at: String,
+    pub detected_at: String,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataReportItem {
@@ -771,8 +783,21 @@ pub(crate) fn sync_metadata(
                 if local_value == Some(&remote_item.value) {
                     publish.insert(key.clone(), remote_item.clone());
                     next_base.insert(key.clone(), remote_item.clone());
-                } else if let Some(base) = baseline {
-                    publish.insert(key.clone(), base.clone());
+                } else {
+                    if let Some(local_value) = local_value {
+                        report.metadata_conflicts.push(MetadataConflict {
+                            kind: kind.to_string(),
+                            key: key.clone(),
+                            local_value: local_value.clone(),
+                            remote_value: remote_item.value.clone(),
+                            remote_device: remote_item.stamp.device.clone(),
+                            remote_stamp_at: remote_item.stamp.at.clone(),
+                            detected_at: now.clone(),
+                        });
+                    }
+                    if let Some(base) = baseline {
+                        publish.insert(key.clone(), base.clone());
+                    }
                 }
             }
         }

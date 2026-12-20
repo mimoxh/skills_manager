@@ -2828,6 +2828,15 @@ pub fn library_sync_status(args: &[String]) -> AppResult<()> {
                 );
             }
         }
+        if !view.metadata_conflicts.is_empty() {
+            println!(
+                "元数据冲突待处理 {} 项（处理方式见后续双端冲突处理）",
+                view.metadata_conflicts.len()
+            );
+            for conflict in &view.metadata_conflicts {
+                println!("  {}：{}", conflict.kind, conflict.key);
+            }
+        }
     }
     Ok(())
 }

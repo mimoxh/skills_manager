@@ -10,7 +10,7 @@ use crate::{
         LibraryVersion,
     },
     library_revisions::{revision_integrity, RevisionIntegrity},
-    library_sync_meta::{MetaItem, MetadataReportItem},
+    library_sync_meta::{MetaItem, MetadataConflict, MetadataReportItem},
     sync::{Crypto, S3Transport, SyncTransport},
 };
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,8 @@ pub(crate) struct LibrarySyncState {
     pub(crate) same_name_conflicts: Vec<SameNameConflict>,
     #[serde(default)]
     pub(crate) meta_base: BTreeMap<String, MetaItem>,
+    #[serde(default)]
+    pub(crate) metadata_conflicts: Vec<MetadataConflict>,
 }
 
 fn default_interval_minutes() -> u32 {
@@ -80,6 +82,7 @@ impl Default for LibrarySyncState {
             decisions: BTreeMap::new(),
             same_name_conflicts: Vec::new(),
             meta_base: BTreeMap::new(),
+            metadata_conflicts: Vec::new(),
         }
     }
 }
@@ -218,6 +221,7 @@ pub struct SyncReport {
     pub skipped: Vec<SyncSkippedItem>,
     pub metadata_applied: Vec<MetadataReportItem>,
     pub metadata_deferred: Vec<MetadataReportItem>,
+    pub metadata_conflicts: Vec<MetadataConflict>,
 }
 
 #[derive(Clone, Serialize)]
@@ -252,6 +256,8 @@ pub struct SyncStatusView {
     pub pending_uploads: Vec<PendingUploadItem>,
     pub same_name_conflict_count: usize,
     pub same_name_conflicts: Vec<SameNameConflict>,
+    pub metadata_conflict_count: usize,
+    pub metadata_conflicts: Vec<MetadataConflict>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1720,6 +1726,7 @@ fn sync_inner(
         skipped: Vec::new(),
         metadata_applied: Vec::new(),
         metadata_deferred: Vec::new(),
+        metadata_conflicts: Vec::new(),
     };
     let library = loc.data_dir.join("library");
     let mut index = crate::library_revisions::read_index(loc)?;
@@ -1907,6 +1914,8 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
         pending_uploads,
         same_name_conflict_count: state.same_name_conflicts.len(),
         same_name_conflicts: state.same_name_conflicts.clone(),
+        metadata_conflict_count: state.metadata_conflicts.len(),
+        metadata_conflicts: state.metadata_conflicts.clone(),
     })
 }
 
@@ -2159,6 +2168,25 @@ fn merge_same_name_conflicts(
         .collect()
 }
 
+fn merge_metadata_conflicts(
+    previous: &[MetadataConflict],
+    current: Vec<MetadataConflict>,
+) -> Vec<MetadataConflict> {
+    current
+        .into_iter()
+        .map(|mut conflict| {
+            if let Some(existing) = previous.iter().find(|existing| {
+                existing.key == conflict.key
+                    && existing.remote_device == conflict.remote_device
+                    && existing.remote_stamp_at == conflict.remote_stamp_at
+            }) {
+                conflict.detected_at = existing.detected_at.clone();
+            }
+            conflict
+        })
+        .collect()
+}
+
 fn saved_secret_values() -> Vec<String> {
     let secrets = crate::sync::secrets::default_secret_store();
     [ACCESS_KEY_ID_KEY, SECRET_ACCESS_KEY_KEY, PASSWORD_KEY]
@@ -2201,8 +2229,14 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             }
             state.last_run_at = Some(chrono::Utc::now().to_rfc3339());
             state.last_error = None;
-            state.last_result = serde_json::to_value(&report).ok();
             state.remote_revisions = remote_revisions.into_iter().collect();
+            let previous_metadata_conflicts = std::mem::take(&mut state.metadata_conflicts);
+            state.metadata_conflicts = merge_metadata_conflicts(
+                &previous_metadata_conflicts,
+                report.metadata_conflicts,
+            );
+            report.metadata_conflicts = state.metadata_conflicts.clone();
+            state.last_result = serde_json::to_value(&report).ok();
             let previous_conflicts = std::mem::take(&mut state.same_name_conflicts);
             state.same_name_conflicts =
                 merge_same_name_conflicts(&previous_conflicts, same_name_conflicts);
