@@ -1255,12 +1255,17 @@ fn add_skill_with_files(
 }
 
 fn blocked_item<'a>(report: &'a Value, revision: &str) -> &'a Value {
-    report["blocked"]
+    let items = if report["blocked"].is_array() {
+        &report["blocked"]
+    } else {
+        &report["pendingReview"]
+    };
+    items
         .as_array()
-        .expect("blocked 应为数组")
+        .expect("blocked/pendingReview 应为数组")
         .iter()
         .find(|item| item["revision"] == revision)
-        .unwrap_or_else(|| panic!("blocked 应包含 {revision}：{report}"))
+        .unwrap_or_else(|| panic!("blocked/pendingReview 应包含 {revision}：{report}"))
 }
 
 fn revision_object_file(bucket: &Path, revision: &str) -> PathBuf {
