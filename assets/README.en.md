@@ -163,6 +163,8 @@ $env:SKILLS_MANAGER_ISOLATION_ROOT="$env:TEMP\sm-iso-a"
 pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop isolation smoke
 ```
 
+Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `cargo test`) check at the very start of `main`: when `SKILLS_MANAGER_ISOLATION_ROOT` is not set and `HOME` equals the account's real home directory (taken from `getpwuid` on macOS/Linux rather than trusting `HOME`; on Windows any run without an isolation root counts as the real home), the program refuses to run and exits with code 2, `--help` included. Set an isolation root or point `HOME` and friends at a temporary directory; to use the real home on purpose, set `SKILLS_MANAGER_DEV_ALLOW_REAL_HOME=1` explicitly. Release builds are unaffected.
+
 ### Legacy data backup and migration preview
 
 - When the desktop app starts with legacy data (a `state.json` in the data directory or skills in the hub) and the new library is not initialized yet, it first creates a complete backup in `<data directory>\migration\backups\<timestamp>-<id>\` (`data/`, `hub/` and `manifest.json` with per-file sha256 checksums and MCP config references; MCP configs are referenced by path and digest, never copied), then shows a migration preview.
@@ -202,7 +204,7 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 
 - The first imported version of each variant automatically becomes the recommended version (during migration all revisions share one timestamp, so the highest version wins); afterwards importing older versions, new revisions of the same version, or even higher versions never advances the recommendation — advancement only happens through manual reselection (and later through upstream update confirmation).
 - `library-recommend <name> [--variant <variant>] (--version <version> | --revision <revision>)` manually reselects the recommendation; reselection only writes the library index and never touches any Harness, state.json, or the hub, and missing or ambiguous targets are refused with zero writes.
-- `library-history <name> [--variant <variant>]` lists version history in reverse import order (newest first) with version, revision, origins, integrity, and verification status; verification currently always shows "unverified" (until the verification feature lands).
+- `library-history <name> [--variant <variant>]` lists version history in reverse import order (newest first) with version, revision, origins, integrity, and verification status; verification status comes from the variant isolated load verification records and is listed per target (target name and passed / failed / unverified): the revision is "verified" when any target passed while the revision is intact, otherwise "failed" when any target failed, and "unverified" when there are no records.
 - The desktop library detail shows each variant's recommended version and history list, and non-recommended revisions offer a one-click "Set as recommended"; MCP only exposes queries (`get_library_skill` includes the recommendation, `get_library_skill_history`), not reselection.
 
 ### Unified skill import

@@ -166,6 +166,8 @@ $env:SKILLS_MANAGER_ISOLATION_ROOT="$env:TEMP\sm-iso-a"
 pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离冒烟
 ```
 
+debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程序）在启动最开始检查：未设置 `SKILLS_MANAGER_ISOLATION_ROOT`、且 `HOME` 等于账户真实主目录（macOS/Linux 按 `getpwuid` 取，不信任 `HOME`；Windows 未设隔离根目录时一律视为真实主目录）时拒绝运行并以退出码 2 退出，连 `--help` 也不例外。请设置隔离根目录或把 `HOME` 等指向临时目录后再运行；确需使用真实主目录时显式设置 `SKILLS_MANAGER_DEV_ALLOW_REAL_HOME=1`。release 构建不受影响。
+
 ### 旧版数据备份与迁移预览
 
 - 桌面启动时若检测到旧版数据（数据目录的 `state.json` 或中枢技能）且新版资源库尚未初始化，会先把旧版数据完整备份到 `<数据目录>\migration\backups\<时间>-<id>\`（`data/`、`hub/` 与 `manifest.json`：逐文件 sha256 校验与 MCP 配置引用；MCP 配置只引用路径与摘要，不复制本体），然后展示迁移预览。
@@ -205,7 +207,7 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 
 - 每个变体的首个入库版本自动成为推荐版本（迁移时全部修订时间相同，取版本最高者）；之后入库更早版本、同版本新修订甚至更高版本都不推进推荐，推进只通过手动改选（以后还有上游更新确认）。
 - `library-recommend <名称> [--variant <变体>] (--version <版本> | --revision <修订>)` 手动改选推荐；改选只写资源库索引，不动任何 Harness、state.json 或中枢，目标缺失或不唯一时一律拒绝且零写入。
-- `library-history <名称> [--variant <变体>]` 按入库时间倒序列出历史版本（新的在前），含版本、修订、来源、完整性与验证状态；验证状态目前都显示「未验证」（等验证功能接入）。
+- `library-history <名称> [--variant <变体>]` 按入库时间倒序列出历史版本（新的在前），含版本、修订、来源、完整性与验证状态；验证状态取自变体隔离加载验证的记录，按目标逐一列出（目标名与通过 / 未通过 / 未验证）：任一目标在修订完好时通过即为「已验证」，否则有未通过记录即为「验证未通过」，没有记录时为「未验证」。
 - 桌面资源库详情显示每个变体的推荐版本与历史版本列表，非推荐修订可一键「设为推荐」；MCP 只提供查询（`get_library_skill` 结果含推荐、`get_library_skill_history`），不提供改选。
 
 ### 统一导入技能
