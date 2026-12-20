@@ -685,6 +685,52 @@ fn external_folder_imports_as_draft_and_promotes_after_verification() {
     );
 }
 
+fn copy_dir_recursive(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let path = entry.unwrap().path();
+        let target = destination.join(path.file_name().unwrap());
+        let meta = fs::symlink_metadata(&path).unwrap();
+        if meta.file_type().is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&path).unwrap(), &target).unwrap();
+        } else if meta.is_dir() {
+            copy_dir_recursive(&path, &target);
+        } else {
+            fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+fn empty_isolation() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    (temp, iso)
+}
+
+fn pending_tuples(entry: &Value) -> Vec<(String, String, bool)> {
+    entry["pendingTargets"]
+        .as_array()
+        .expect("pendingTargets")
+        .iter()
+        .map(|target| {
+            (
+                target["target"].as_str().expect("target").to_string(),
+                target["targetName"]
+                    .as_str()
+                    .expect("targetName")
+                    .to_string(),
+                target["targetConfigured"]
+                    .as_bool()
+                    .expect("targetConfigured"),
+            )
+        })
+        .collect()
+}
+
 fn verify_manual_passed(iso: &Path, draft_id: &str, target: &str) -> Value {
     let args = vec![
         "draft-verify".to_string(),
@@ -1118,6 +1164,190 @@ fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
         .find(|variant| variant["name"] == "general")
         .expect("general variant");
     assert_eq!(general["targets"], json!([]));
+}
+
+#[test]
+fn promoted_revision_shows_pending_targets_and_accepts_supplementary_verification() {
+    let fix = copy_fixture();
+    migrate(&fix.iso);
+    let pdf_revision = general_revision(&fix.iso, "pdf-tools");
+
+    let skills_path = fix.iso.join("home/mytool/skills");
+    let skills_path_text = skills_path.to_string_lossy().to_string();
+    let add_agent_output = run(
+        &[
+            "add-agent",
+            "custom",
+            "--name",
+            "MyTool",
+            "--path",
+            &skills_path_text,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let custom_id = json_stdout(&add_agent_output, "add-agent custom")["id"]
+        .as_str()
+        .expect("custom id")
+        .to_string();
+    let custom_target = format!("custom:{custom_id}");
+
+    let draft = create_draft(&fix.iso, &pdf_revision);
+    let draft_id = draft["id"].as_str().unwrap().to_string();
+    let draft_path = PathBuf::from(draft["path"].as_str().unwrap());
+    let mut skill_md = fs::read_to_string(draft_path.join("SKILL.md")).unwrap();
+    skill_md.push_str("\n跨机器补验内容。\n");
+    fs::write(draft_path.join("SKILL.md"), skill_md).unwrap();
+    verify_manual_passed(&fix.iso, &draft_id, "cursor");
+    let promote_args = promote_variant_args(
+        &draft_id,
+        "desk",
+        &["cursor", "trae", "opencode", &custom_id],
+    );
+    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promoted = json_stdout(&promote_output, "draft-promote desk pending");
+    let revision = promoted["revision"].as_str().unwrap().to_string();
+
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "A library-show initial pending");
+    let entry = revision_entry(&show, &revision);
+    assert_eq!(
+        pending_tuples(entry),
+        vec![
+            (custom_target.clone(), "MyTool".to_string(), true),
+            ("opencode".to_string(), "OpenCode".to_string(), true),
+            ("trae".to_string(), "Trae".to_string(), true),
+        ]
+    );
+    let general_entry = revision_entry(&show, &pdf_revision);
+    assert_eq!(
+        pending_tuples(general_entry),
+        vec![
+            ("codex".to_string(), "Codex".to_string(), true),
+            (custom_target.clone(), "MyTool".to_string(), true),
+        ]
+    );
+    let human_output = run(&["library-show", "pdf-tools"], &fix.iso);
+    assert!(
+        String::from_utf8_lossy(&human_output.stdout).contains("待补验："),
+        "人类可读输出应包含待补验：{}",
+        String::from_utf8_lossy(&human_output.stdout)
+    );
+
+    let verify_args = vec![
+        "library-verify".to_string(),
+        revision.clone(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    assert_eq!(
+        json_stdout(&verify_output, "A library-verify trae")["status"],
+        json!("passed")
+    );
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "A library-show after trae");
+    assert!(
+        !pending_tuples(revision_entry(&show, &revision))
+            .iter()
+            .any(|(target, _, _)| target == "trae"),
+        "trae 补验后不应再待补验"
+    );
+
+    // 模拟第二台电脑：不实现真实同步，只复制整个 data/library 到另一个隔离根；
+    // 后面再只复制 verifications.json 回来，模拟验证结果随资源库同步。
+    let (_temp_b, iso_b) = empty_isolation();
+    let list_output = run(&["library-list", "--json"], &iso_b);
+    assert_eq!(
+        json_stdout(&list_output, "B initial library-list")["initialized"],
+        json!(true)
+    );
+    let library_b = iso_b.join("data/library");
+    fs::remove_dir_all(&library_b).unwrap();
+    copy_dir_recursive(&fix.iso.join("data/library"), &library_b);
+
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &iso_b);
+    let show_b = json_stdout(&show_output, "B library-show after copied library");
+    let entry_b = revision_entry(&show_b, &revision);
+    assert_eq!(
+        pending_tuples(entry_b),
+        vec![
+            (custom_target.clone(), custom_target.clone(), false),
+            ("opencode".to_string(), "OpenCode".to_string(), true),
+        ]
+    );
+    let verifications = entry_b["verifications"].as_array().expect("verifications");
+    for target in ["cursor", "trae"] {
+        assert!(
+            verifications
+                .iter()
+                .any(|record| { record["target"] == target && record["status"] == "passed" }),
+            "B 应看到随资源库复制的 {target} passed 记录：{verifications:?}"
+        );
+    }
+
+    let verify_args = vec![
+        "library-verify".to_string(),
+        revision.clone(),
+        "--target".to_string(),
+        "opencode".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &iso_b);
+    assert_eq!(
+        json_stdout(&verify_output, "B library-verify opencode")["status"],
+        json!("passed")
+    );
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &iso_b);
+    let show_b = json_stdout(&show_output, "B library-show after opencode");
+    assert_eq!(
+        pending_tuples(revision_entry(&show_b, &revision)),
+        vec![(custom_target.clone(), custom_target.clone(), false)]
+    );
+
+    fs::copy(
+        iso_b.join("data/library/verifications.json"),
+        fix.iso.join("data/library/verifications.json"),
+    )
+    .unwrap();
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "A library-show after simulated sync back");
+    let entry = revision_entry(&show, &revision);
+    assert_eq!(
+        pending_tuples(entry),
+        vec![(custom_target.clone(), "MyTool".to_string(), true)]
+    );
+    assert!(
+        entry["verifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| { record["target"] == "opencode" && record["status"] == "passed" }),
+        "A 应看到同步回来的 opencode passed 记录"
+    );
+
+    let verify_args = vec![
+        "library-verify".to_string(),
+        revision.clone(),
+        "--target".to_string(),
+        custom_id.clone(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    assert_eq!(
+        json_stdout(&verify_output, "A library-verify custom")["status"],
+        json!("passed")
+    );
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "A library-show final");
+    assert_eq!(pending_tuples(revision_entry(&show, &revision)), Vec::new());
 }
 
 #[test]
