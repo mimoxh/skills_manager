@@ -830,16 +830,13 @@ fn modified_file_diff(path: &str, old_bytes: &[u8], new_bytes: &[u8]) -> Preview
     }
 }
 
-/// 比较两个修订的文件集合，路径均按字典序。
-fn conflict_diff(
-    backup_hub: &Path,
-    base_dir: &str,
-    other_dir: &str,
-    base_revision: &str,
-    other_revision: &str,
-) -> AppResult<PreviewConflictDiff> {
-    let base = revision_content_map(&backup_hub.join(base_dir))?;
-    let other = revision_content_map(&backup_hub.join(other_dir))?;
+/// 比较两个目录的文件集合，路径均按字典序；base 是已有内容，other 是候选内容。
+pub(crate) fn content_diff(
+    base: &Path,
+    other: &Path,
+) -> AppResult<(Vec<String>, Vec<String>, Vec<PreviewModifiedDiff>)> {
+    let base = revision_content_map(base)?;
+    let other = revision_content_map(other)?;
     let added: Vec<String> = other
         .keys()
         .filter(|path| !base.contains_key(*path))
@@ -859,6 +856,19 @@ fn conflict_diff(
             modified.push(modified_file_diff(path, base_bytes, other_bytes));
         }
     }
+    Ok((added, removed, modified))
+}
+
+/// 比较两个修订的文件集合，路径均按字典序。
+fn conflict_diff(
+    backup_hub: &Path,
+    base_dir: &str,
+    other_dir: &str,
+    base_revision: &str,
+    other_revision: &str,
+) -> AppResult<PreviewConflictDiff> {
+    let (added, removed, modified) =
+        content_diff(&backup_hub.join(base_dir), &backup_hub.join(other_dir))?;
     Ok(PreviewConflictDiff {
         base: base_revision.to_string(),
         other: other_revision.to_string(),

@@ -2,7 +2,7 @@ use crate::{
     error::{AppError, AppResult},
     custom_harness::HarnessVerification,
     harness::HarnessPreset,
-    library_import::{ImportDecision, ImportOutcome, ImportScan},
+    library_import::{CompareOutcome, ImportDecision, ImportOutcome, ImportScan},
     library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
@@ -822,6 +822,25 @@ pub async fn import_library_skills(
     let decisions = decisions.unwrap_or_default();
     run_blocking(move || {
         crate::library_import::import_selected(&locations, &source, &paths, &decisions)
+    })
+    .await
+}
+
+/// 正常模式下只读比较统一来源中的同名技能。
+#[tauri::command]
+pub async fn compare_library_import(
+    source: String,
+    paths: Option<Vec<String>>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<CompareOutcome> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || {
+        crate::library_import::compare_import(&locations, &source, paths.as_deref())
     })
     .await
 }

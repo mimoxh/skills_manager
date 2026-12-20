@@ -877,7 +877,13 @@ pub fn print_help() {
     println!("    --json                        以 JSON 输出结果");
     println!("  skills-manager library-scan <来源> 扫描可导入技能（只读，支持 --json）");
     println!(
+        "  skills-manager library-compare <来源> [--select <路径>]... 比较同名技能差异（只读，支持 --json）"
+    );
+    println!(
         "  skills-manager library-import <来源> --select <路径>... 导入勾选技能（支持 --json）"
+    );
+    println!(
+        "    --decide <路径>=<history|variant|separate>[:<名称>]  确认同名技能的处理方式（可重复）"
     );
     println!("  skills-manager library-categories 列出分类与计数（支持 --json）");
     println!("  skills-manager library-category-add <名称> 新增分类（支持 --json）");
@@ -1356,7 +1362,7 @@ pub fn library_scan(args: &[String]) -> AppResult<()> {
         let existing = skill
             .existing_skill
             .as_ref()
-            .map(|name| format!("（资源库已有同名 Skill「{name}」，不能直接导入）"))
+            .map(|name| format!("（资源库已有同名 Skill「{name}」，需确认：library-compare 查看差异，library-import 加 --decide）"))
             .unwrap_or_default();
         println!(
             "[ ] {}  {}  {}{}",
@@ -1365,6 +1371,77 @@ pub fn library_scan(args: &[String]) -> AppResult<()> {
         println!("  来源 {}", skill.location);
     }
     println!("提示：library-import <来源> --select <路径>");
+    Ok(())
+}
+
+/// 只读比较统一导入来源中的同名技能与各变体最新修订。
+pub fn library_compare(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-compare"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut source: Option<String> = None;
+    let mut selected = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--select" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --select 的值".into()));
+                };
+                selected.push(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if source.is_some() {
+                    return Err(AppError::Message(format!("多余的来源参数：{value}")));
+                }
+                source = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(source) = source else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-compare <来源> [--select <路径>]... [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_import::compare_import(
+        &locations,
+        &source,
+        (!selected.is_empty()).then_some(selected.as_slice()),
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+    if outcome.items.is_empty() {
+        println!("没有发现同名技能。");
+    }
+    for item in &outcome.items {
+        println!("{} → 同名 Skill {}", item.path, item.existing_skill);
+        if let Some(identical) = &item.identical {
+            println!(
+                "  内容已与变体 {} 的 {} {} 相同",
+                identical.variant, identical.version, identical.revision
+            );
+        }
+        for comparison in &item.comparisons {
+            println!(
+                "  变体 {} 最新 {} {}：新增 {} 个、删除 {} 个、修改 {} 个文件",
+                comparison.variant,
+                comparison.version,
+                comparison.revision,
+                comparison.added.len(),
+                comparison.removed.len(),
+                comparison.modified.len()
+            );
+        }
+        println!("  可用 --decide {}=<history|variant|separate>", item.path);
+    }
     Ok(())
 }
 

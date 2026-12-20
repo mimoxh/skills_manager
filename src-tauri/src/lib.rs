@@ -211,6 +211,7 @@ pub fn run() {
             set_library_recommended,
             scan_library_import,
             import_library_skills,
+            compare_library_import,
             list_library_categories,
             add_library_category,
             rename_library_category,

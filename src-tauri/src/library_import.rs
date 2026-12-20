@@ -2,9 +2,11 @@
 
 use crate::{
     error::{AppError, AppResult},
-    legacy_migration::{library_initialized, LegacyLocations, PreviewSource},
+    legacy_migration::{library_initialized, LegacyLocations, PreviewModifiedDiff, PreviewSource},
     library::{ArchiveOrigin, LibraryOrigin},
-    library_revisions::{has_skill_manifest, read_index, source_within_isolation, AddOutcome},
+    library_revisions::{
+        has_skill_manifest, read_index, source_within_isolation, AddOutcome, RevisionIntegrity,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -47,6 +49,61 @@ pub struct ImportCandidate {
     pub(crate) real_dir: PathBuf,
     #[serde(skip)]
     pub(crate) container_path: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareOutcome {
+    pub source: ImportSource,
+    pub items: Vec<CompareItem>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareItem {
+    pub path: String,
+    pub name: String,
+    pub version: String,
+    pub version_inferred: bool,
+    pub revision: String,
+    pub location: String,
+    pub(crate) origin: LibraryOrigin,
+    pub existing_skill: String,
+    pub identical: Option<IdenticalRevision>,
+    pub options: Vec<String>,
+    pub suggested: CompareSuggested,
+    pub comparisons: Vec<VariantComparison>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdenticalRevision {
+    pub variant: String,
+    pub version: String,
+    pub revision: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareSuggested {
+    pub variant: String,
+    pub separate: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantComparison {
+    pub variant: String,
+    pub targets: Vec<String>,
+    pub version: String,
+    pub version_inferred: bool,
+    pub revision: String,
+    pub imported_at: String,
+    pub(crate) origins: Vec<LibraryOrigin>,
+    pub integrity: RevisionIntegrity,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub modified: Vec<PreviewModifiedDiff>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -670,6 +727,196 @@ fn origin_for(candidate: &ImportCandidate, source: &ImportSource) -> LibraryOrig
             archive: None,
         },
     }
+}
+
+fn revision_content_dir(loc: &LegacyLocations, revision: &str) -> Option<PathBuf> {
+    let hex = revision.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit())).then(|| {
+        loc.data_dir
+            .join("library/revisions")
+            .join(hex)
+            .join("content")
+    })
+}
+
+fn find_identical_revision<'a>(
+    skill: &'a crate::library::LibrarySkill,
+    revision: &str,
+) -> Option<(&'a str, &'a str)> {
+    skill.variants.iter().find_map(|variant| {
+        variant
+            .versions
+            .iter()
+            .flat_map(|version| {
+                version
+                    .revisions
+                    .iter()
+                    .map(move |entry| (version.version.as_str(), entry))
+            })
+            .find(|(_, entry)| entry.revision == revision)
+            .map(|(version, _)| (variant.name.as_str(), version))
+    })
+}
+
+/// 只读比较导入来源中的同名项：已有修订为 base，候选目录为 other。
+pub fn compare_import(
+    loc: &LegacyLocations,
+    input: &str,
+    paths: Option<&[String]>,
+) -> AppResult<CompareOutcome> {
+    let (scan, prepared) = scan_prepared(loc, input)?;
+    let index = read_index(loc)?;
+    let same_name: Vec<&ImportCandidate> = scan
+        .skills
+        .iter()
+        .filter(|skill| skill.existing_skill.is_some())
+        .collect();
+    let chosen: Vec<&ImportCandidate> = match paths {
+        None => same_name,
+        Some(paths) => {
+            let mut out = Vec::new();
+            for path in paths {
+                let candidate = scan
+                    .skills
+                    .iter()
+                    .find(|skill| &skill.path == path)
+                    .ok_or_else(|| {
+                        AppError::Message(format!("比较路径不在扫描结果中：{path}；资源库未改动"))
+                    })?;
+                if candidate.existing_skill.is_none() {
+                    return Err(AppError::Message(format!(
+                        "比较路径不是同名项：{path}；资源库未改动"
+                    )));
+                }
+                out.push(candidate);
+            }
+            out
+        }
+    };
+
+    let mut items = Vec::new();
+    for candidate in chosen {
+        let existing_skill = candidate
+            .existing_skill
+            .as_ref()
+            .expect("同名项已过滤")
+            .clone();
+        let normalized = crate::util::normalize_title(&existing_skill);
+        let existing = index
+            .skills
+            .iter()
+            .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+            .ok_or_else(|| {
+                AppError::Message(format!("资源库中没有名为「{existing_skill}」的 Skill"))
+            })?;
+        let revision = crate::legacy_migration::revision_fingerprint(&candidate.real_dir)?;
+        let identical = find_identical_revision(existing, &revision).map(|(variant, version)| {
+            IdenticalRevision {
+                variant: variant.to_string(),
+                version: version.to_string(),
+                revision: revision.clone(),
+            }
+        });
+        let base = leaf_name(candidate);
+        let suggested_variant = unique_name(&base, |name| {
+            let normalized = crate::util::normalize_title(name);
+            existing
+                .variants
+                .iter()
+                .any(|variant| crate::util::normalize_title(&variant.name) == normalized)
+        });
+        let suggested_separate = unique_name(&base, |name| {
+            let normalized = crate::util::normalize_title(name);
+            index
+                .skills
+                .iter()
+                .any(|skill| crate::util::normalize_title(&skill.name) == normalized)
+        });
+
+        let mut comparisons = Vec::new();
+        for variant in &existing.variants {
+            let mut latest: Option<(
+                &crate::library::LibraryVersion,
+                &crate::library::LibraryRevision,
+            )> = None;
+            for version in &variant.versions {
+                for entry in &version.revisions {
+                    let replace = latest.is_none_or(|(latest_version, latest_entry)| {
+                        crate::library_recommend::compare_timestamps(
+                            &entry.imported_at,
+                            &latest_entry.imported_at,
+                        )
+                        .then_with(|| {
+                            crate::library_recommend::compare_versions(
+                                &version.version,
+                                &latest_version.version,
+                            )
+                        })
+                        .then_with(|| entry.revision.cmp(&latest_entry.revision))
+                            == std::cmp::Ordering::Greater
+                    });
+                    if replace {
+                        latest = Some((version, entry));
+                    }
+                }
+            }
+            let Some((version, entry)) = latest else {
+                continue;
+            };
+            let integrity = crate::library_revisions::revision_integrity(loc, &entry.revision);
+            let (added, removed, modified) = if integrity == RevisionIntegrity::Ok {
+                let base_dir = revision_content_dir(loc, &entry.revision).ok_or_else(|| {
+                    AppError::Message(format!("修订编号格式无效：{}", entry.revision))
+                })?;
+                crate::legacy_migration::content_diff(&base_dir, &candidate.real_dir)?
+            } else {
+                (Vec::new(), Vec::new(), Vec::new())
+            };
+            comparisons.push(VariantComparison {
+                variant: variant.name.clone(),
+                targets: variant.targets.clone(),
+                version: version.version.clone(),
+                version_inferred: version.version_inferred,
+                revision: entry.revision.clone(),
+                imported_at: entry.imported_at.clone(),
+                origins: entry.origins.clone(),
+                integrity,
+                added,
+                removed,
+                modified,
+            });
+        }
+
+        let version_inferred = candidate.version.is_none();
+        items.push(CompareItem {
+            path: candidate.path.clone(),
+            name: candidate.name.clone(),
+            version: candidate
+                .version
+                .clone()
+                .unwrap_or_else(|| "1.0.0".to_string()),
+            version_inferred,
+            revision,
+            location: candidate.location.clone(),
+            origin: origin_for(candidate, &prepared.source),
+            existing_skill,
+            identical,
+            options: vec![
+                "history".to_string(),
+                "variant".to_string(),
+                "separate".to_string(),
+            ],
+            suggested: CompareSuggested {
+                variant: suggested_variant,
+                separate: suggested_separate,
+            },
+            comparisons,
+        });
+    }
+    Ok(CompareOutcome {
+        source: scan.source,
+        items,
+    })
 }
 
 fn valid_decision_name(name: &str) -> bool {
