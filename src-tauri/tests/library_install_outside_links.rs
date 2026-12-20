@@ -380,8 +380,14 @@ fn install_refuses_revision_with_outside_links_and_installs_other_items() {
     let install_dir = fix.iso.join("home/.trae/skills/link-skill");
     assert_symlink(&install_dir.join("docs/alias.md"), "real.md");
     assert_symlink(&install_dir.join("docs/up-inside.md"), "../SKILL.md");
-    assert!(!install_dir.join("outside-abs.md").exists());
-    assert!(!install_dir.join("outside-rel.md").exists());
+    assert!(
+        fs::symlink_metadata(install_dir.join("outside-abs.md")).is_err(),
+        "outside-abs.md 不得作为文件或符号链接出现在 trae 安装目录"
+    );
+    assert!(
+        fs::symlink_metadata(install_dir.join("outside-rel.md")).is_err(),
+        "outside-rel.md 不得作为文件或符号链接出现在 trae 安装目录"
+    );
 
     let output = run(&["library-installs", "--json"], &fix.iso);
     let listing = json_stdout(&output, "library-installs outside links");
