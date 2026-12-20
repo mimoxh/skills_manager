@@ -513,3 +513,58 @@ fn same_skill_in_several_harnesses_is_merged_by_fingerprint() {
         .collect();
     assert_eq!(statuses, vec!["pendingConfirmation", "pendingConfirmation"]);
 }
+
+#[test]
+fn selected_items_enter_library_and_unselected_stay_unmanaged() {
+    let (_temp, iso) = fixture();
+    write_codex_skill(&iso, "alpha", "alpha", "Alpha 技能", "Alpha 正文。");
+    write_codex_skill(&iso, "beta", "beta", "Beta 技能", "Beta 正文。");
+    write_harness_skill(
+        &iso,
+        "home/.claude/skills",
+        "gamma",
+        "gamma",
+        "Gamma 技能",
+        "Gamma 正文。",
+    );
+    let scan = scan_json(&iso);
+    let alpha_id = scanned_skill(&scan, "alpha")["id"].as_str().unwrap().to_string();
+    let gamma_id = scanned_skill(&scan, "gamma")["id"].as_str().unwrap().to_string();
+
+    let output = run(
+        &[
+            "harness-takeover",
+            "--select",
+            &alpha_id,
+            "--select",
+            &gamma_id,
+            "--json",
+        ],
+        &iso,
+    );
+    let outcome = json_stdout(&output, "接管 alpha 与 gamma");
+    assert_eq!(outcome["imported"].as_array().unwrap().len(), 2);
+    assert!(outcome["pending"].as_array().unwrap().is_empty());
+
+    let output = run(&["library-list", "--json"], &iso);
+    let list = json_stdout(&output, "接管后 library-list");
+    let names: Vec<&str> = list["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["alpha", "gamma"], "beta 不应入库：{list}");
+
+    let scan = scan_json(&iso);
+    let beta = scanned_skill(&scan, "beta");
+    assert_eq!(beta["copies"][0]["status"], "unmanaged");
+    assert!(beta["inLibrary"].is_null(), "beta 不应已在库：{scan}");
+    for name in ["alpha", "gamma"] {
+        let skill = scanned_skill(&scan, name);
+        assert_eq!(skill["copies"][0]["status"], "pendingConfirmation");
+        assert_eq!(skill["inLibrary"]["skill"], name);
+        assert_eq!(skill["inLibrary"]["variant"], "general");
+        assert_eq!(skill["inLibrary"]["version"], "1.0.0");
+    }
+}
