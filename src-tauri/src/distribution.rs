@@ -409,7 +409,7 @@ fn wrap_item(
             .map(|path| observed_state(Path::new(path)))
             .unwrap_or_else(|| "absent".to_string()),
         selectable,
-        default_selected: selectable && action != "remove",
+        default_selected: selectable && !matches!(action, "remove" | "register"),
         method: if matches!(action, "install" | "update") {
             Some("link".to_string())
         } else {
@@ -423,9 +423,89 @@ fn wrap_item(
     })
 }
 
-/// 接管登记占位（#15 confirm_registration 接入前没有接管项）。
-fn takeover_registration_items() -> Vec<DistributionItem> {
-    Vec::new()
+/// 接管待确认副本作为登记项进入分发预览；内容变化或副本缺失的阻断，勾选确认后才登记。
+fn takeover_registration_items(
+    loc: &LegacyLocations,
+    skill_name: &str,
+    harnesses: &[crate::library_install::LocalHarness],
+) -> AppResult<Vec<DistributionItem>> {
+    let mut items = Vec::new();
+    for record in crate::harness_takeover::list_takeovers(loc)?
+        .into_iter()
+        .filter(|record| record.status == "pending" && record.skill == skill_name)
+    {
+        let harness = harnesses
+            .iter()
+            .find(|harness| harness.agent_id == record.harness);
+        let (target, target_name, agent_id, skills_path) = match harness {
+            Some(harness) => (
+                harness.target.clone(),
+                harness.target_name.clone(),
+                harness.agent_id.clone(),
+                Some(harness.skills_path.clone()),
+            ),
+            None => (
+                record.harness_type.clone(),
+                record.harness_name.clone(),
+                record.harness.clone(),
+                None,
+            ),
+        };
+        let mut item = InstallItem {
+            target: target.clone(),
+            target_name: target_name.clone(),
+            agent_id: Some(agent_id),
+            skills_path,
+            path: Some(record.path.clone()),
+            status: "skipped".to_string(),
+            variant: Some(record.variant.clone()),
+            selection: None,
+            mode: None,
+            version: Some(record.version.clone()),
+            revision: Some(record.revision.clone()),
+            candidates: Vec::new(),
+            reason: None,
+            hints: Vec::new(),
+            outside_links: Vec::new(),
+        };
+        if harness.is_none() {
+            item.status = "blocked".to_string();
+            item.reason = Some(format!(
+                "本机未找到 Harness {}（{}），不能登记",
+                record.harness_name, record.harness
+            ));
+        } else if fs::symlink_metadata(Path::new(&record.path)).is_err() {
+            item.status = "blocked".to_string();
+            item.reason = Some(format!("副本 {} 已不存在，不能登记", record.path));
+        } else if !contained_in_isolation(Path::new(&record.path)) {
+            item.reason = Some("目标目录不在隔离根目录内，已跳过".to_string());
+        } else {
+            match revision_fingerprint(Path::new(&record.path)) {
+                Ok(fingerprint) if fingerprint == record.fingerprint => {
+                    item.status = "ready".to_string();
+                }
+                _ => {
+                    item.status = "blocked".to_string();
+                    item.reason = Some(format!(
+                        "副本 {} 内容在接管后已变化，不能登记为本程序管理",
+                        record.path
+                    ));
+                }
+            }
+        }
+        let cause = format!(
+            "接管登记：{} 中的 {} 已接管为 {}/{} {}，待确认；勾选后登记为本程序管理",
+            target_name, record.path, record.skill, record.variant, record.version
+        );
+        let mut wrapped = wrap_item(loc, skill_name, item, "register", cause, None)?;
+        let dir_name = Path::new(&record.path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| record.path.clone());
+        wrapped.id = format!("{skill_name}@{target}#{dir_name}");
+        items.push(wrapped);
+    }
+    Ok(items)
 }
 
 struct NormalizedRequest {
@@ -572,6 +652,28 @@ fn finish_preview(
         });
     }
 
+    let mut covered: BTreeSet<String> = normalized
+        .targets
+        .iter()
+        .chain(normalized.removes.iter())
+        .cloned()
+        .collect();
+    for item in &items {
+        if covered.insert(item.install.target.clone()) {
+            groups.push(DistributionGroup {
+                target: item.install.target.clone(),
+                target_name: item.install.target_name.clone(),
+                agent_id: item.install.agent_id.clone(),
+                skills_path: item.install.skills_path.clone(),
+                items: items
+                    .iter()
+                    .filter(|entry| entry.install.target == item.install.target)
+                    .map(|entry| entry.id.clone())
+                    .collect(),
+            });
+        }
+    }
+
     let fingerprint = crate::hash::stable_fingerprint(&PreviewFingerprint {
         format_version: 1,
         skill: skill_name,
@@ -680,7 +782,7 @@ pub fn preview_distribution(
             from_revision,
         )?);
     }
-    items.extend(takeover_registration_items());
+    items.extend(takeover_registration_items(loc, &req.skill, &harnesses)?);
     finish_preview(&req.skill, &normalized, items)
 }
 
@@ -840,12 +942,6 @@ fn remove_copy(item: &DistributionItem) -> AppResult<Option<String>> {
     }
 }
 
-fn confirm_takeover_registration(_item: &DistributionItem) -> AppResult<()> {
-    Err(AppError::Message(
-        "接管登记接口尚未接入（#15 confirm_registration）".to_string(),
-    ))
-}
-
 fn execute_item(
     loc: &LegacyLocations,
     skill: &str,
@@ -896,7 +992,12 @@ fn execute_item(
             }
             Err(error) => Err(error),
         },
-        "register" => confirm_takeover_registration(item).map(|()| "installed"),
+        "register" => {
+            let agent_id = item.install.agent_id.clone().unwrap_or_default();
+            let path = item.install.path.clone().unwrap_or_default();
+            crate::harness_takeover::confirm_registration(loc, &agent_id, &path)
+                .map(|_record| "registered")
+        }
         action => Err(AppError::Message(format!("未知分发动作：{action}"))),
     };
     match outcome {
@@ -914,7 +1015,7 @@ fn execute_item(
             if matches!(item.action.as_str(), "install" | "update") {
                 item.method = Some(method.clone());
             }
-            if item.action == "remove" {
+            if matches!(item.action.as_str(), "remove" | "register") {
                 return None;
             }
             let revision = item.install.revision.clone().unwrap_or_default();
@@ -944,6 +1045,7 @@ fn execute_item(
             item.install.reason = Some(match item.action.as_str() {
                 "update" => format!("更新失败：{error}"),
                 "remove" => format!("移除失败：{error}"),
+                "register" => format!("登记失败：{error}"),
                 _ => format!("安装失败：{error}"),
             });
             item.result = Some("failed".to_string());

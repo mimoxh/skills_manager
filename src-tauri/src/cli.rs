@@ -2970,6 +2970,7 @@ fn distribution_action_text(action: &str) -> &str {
         "update" => "更新",
         "remove" => "移除",
         "keep" => "保持",
+        "register" => "接管登记",
         other => other,
     }
 }

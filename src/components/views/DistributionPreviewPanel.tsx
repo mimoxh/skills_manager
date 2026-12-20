@@ -17,6 +17,8 @@ function actionText(action: string): string {
       return "移除";
     case "keep":
       return "保持";
+    case "register":
+      return "接管登记";
     default:
       return action;
   }
