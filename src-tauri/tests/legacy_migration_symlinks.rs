@@ -512,3 +512,107 @@ fn manifest_symlink_inside_the_skill_is_followed_and_migrated() {
     assert_eq!(rolled["status"], "rolledBack");
     assert_eq!(full_snapshot(&fixture.iso.join("hub")), before_hub);
 }
+
+#[test]
+fn top_level_hub_symlink_is_listed_as_linked_skill_not_migrated() {
+    let fixture = empty_fixture();
+    fs::write(fixture.iso.join("data/state.json"), "{}").unwrap();
+    let ext_skill = fixture.iso.join("elsewhere/ext-skill");
+    fs::create_dir_all(&ext_skill).unwrap();
+    fs::write(
+        ext_skill.join("SKILL.md"),
+        "---\nname: ext-skill\ndescription: 外部链接技能\n---\n",
+    )
+    .unwrap();
+    symlink(&ext_skill, fixture.iso.join("hub/ext-skill")).unwrap();
+    let plain = fixture.iso.join("hub/plain-skill");
+    fs::create_dir_all(&plain).unwrap();
+    fs::write(
+        plain.join("SKILL.md"),
+        "---\nname: plain-skill\ndescription: 普通\n---\n",
+    )
+    .unwrap();
+
+    let before_hub = full_snapshot(&fixture.iso.join("hub"));
+    let before_elsewhere = full_snapshot(&fixture.iso.join("elsewhere"));
+    let ext_target = ext_skill.to_string_lossy().to_string();
+
+    let preview = migration_preview(&fixture.iso);
+    let skills = preview["skills"].as_array().expect("skills");
+    assert!(
+        skills
+            .iter()
+            .all(|item| item["legacyDir"] != "ext-skill" && item["skill"] != "ext-skill"),
+        "ext-skill 不应作为技能迁移：{skills:?}"
+    );
+    assert!(
+        skills.iter().any(|item| item["legacyDir"] == "plain-skill"),
+        "plain-skill 应在预览中：{skills:?}"
+    );
+    let unrecognized = preview["unrecognized"].as_array().expect("unrecognized");
+    let linked_items: Vec<&Value> = unrecognized
+        .iter()
+        .filter(|item| item["item"] == "hub/ext-skill")
+        .collect();
+    assert_eq!(
+        linked_items.len(),
+        1,
+        "hub/ext-skill 应恰好出现一次：{unrecognized:?}"
+    );
+    let linked = linked_items[0];
+    let expected_path = fixture
+        .iso
+        .join("hub/ext-skill")
+        .to_string_lossy()
+        .to_string();
+    assert_eq!(linked["path"], expected_path);
+    let reason = linked["reason"].as_str().expect("reason");
+    assert!(
+        reason.contains("链接技能，未迁移"),
+        "reason 应说明未迁移：{reason}"
+    );
+    assert!(
+        reason.contains(&ext_target),
+        "reason 应含链接目标 {ext_target}：{reason}"
+    );
+    assert!(
+        reason.contains("library-import"),
+        "reason 应提示 library-import：{reason}"
+    );
+
+    let output = run(&["migration-preview"], &fixture.iso);
+    assert!(
+        output.status.success(),
+        "人类输出 migration-preview 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let human = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        human.contains("链接技能，未迁移"),
+        "人类输出应包含未迁移原因：{human}"
+    );
+
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let confirm = confirm_migration(&fixture.iso, preview_id);
+    assert_eq!(confirm["status"], "migrated");
+
+    let output = run(&["library-show", "ext-skill", "--json"], &fixture.iso);
+    assert!(
+        !output.status.success(),
+        "library-show ext-skill 应失败：{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let detail = library_show(&fixture.iso, "plain-skill");
+    let revision = only_revision(&detail);
+    assert_eq!(revision["integrity"], "ok");
+    assert_eq!(
+        full_snapshot(&fixture.iso.join("elsewhere")),
+        before_elsewhere
+    );
+    assert_symlink(&fixture.iso.join("hub/ext-skill"), &ext_target);
+
+    let output = run(&["migration-rollback", "--yes", "--json"], &fixture.iso);
+    let rolled = json_stdout(&output, "migration-rollback");
+    assert_eq!(rolled["status"], "rolledBack");
+    assert_eq!(full_snapshot(&fixture.iso.join("hub")), before_hub);
+}
