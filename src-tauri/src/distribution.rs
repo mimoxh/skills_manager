@@ -945,6 +945,27 @@ fn execute_item(
                 }
             }
         }
+        "unpin" => {
+            let agent_id = item.install.agent_id.clone().unwrap_or_default();
+            match read_store(loc).and_then(|store| {
+                store
+                    .installs
+                    .into_iter()
+                    .find(|record| record.skill == skill && record.agent_id == agent_id)
+                    .ok_or_else(|| {
+                        AppError::Message(format!(
+                            "安装记录不存在，无法取消固定：{skill} / {agent_id}"
+                        ))
+                    })
+            }) {
+                Ok(mut record) => {
+                    record.mode = "follow".to_string();
+                    metadata_record = Some(record);
+                    Ok("unpinned")
+                }
+                Err(error) => Err(error),
+            }
+        }
         "remove" => match remove_copy(item) {
             Ok(warning) => {
                 cleanup_warning = warning;
@@ -1010,6 +1031,7 @@ fn execute_item(
                 "update" => format!("更新失败：{error}"),
                 "pin" => format!("固定失败：{error}"),
                 "rollback" => format!("回退失败：{error}"),
+                "unpin" => format!("取消固定失败：{error}"),
                 "remove" => format!("移除失败：{error}"),
                 "register" => format!("登记失败：{error}"),
                 _ => format!("安装失败：{error}"),

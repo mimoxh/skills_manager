@@ -11,7 +11,7 @@ use crate::{
         block_outside_links, contained_in_isolation, local_harnesses, read_store,
         record_matches_disk, target_display_name, unsupported_harness, InstallItem, InstallRecord,
     },
-    library_recommend::compare_versions,
+    library_recommend::{compare_versions, effective_recommendation},
     library_revisions::{read_index, revision_distributable_to},
     variant_verification::canonical_target,
 };
@@ -100,9 +100,6 @@ fn normalized_targets(loc: &LegacyLocations, targets: &[String]) -> AppResult<Ve
 }
 
 fn validate_request(req: &VersionRequest) -> AppResult<()> {
-    if req.operation == VersionOperation::Unpin {
-        return Err(AppError::Message("取消固定将在后续切片实现".to_string()));
-    }
     if req.version.is_some() && req.revision.is_some() {
         return Err(AppError::Message(
             "--version 与 --revision 只能指定一个".to_string(),
@@ -136,7 +133,19 @@ fn validate_request(req: &VersionRequest) -> AppResult<()> {
                 ));
             }
         }
-        VersionOperation::Unpin => unreachable!(),
+        VersionOperation::Unpin => {
+            if req.version.is_some() || req.revision.is_some() {
+                return Err(AppError::Message(
+                    "library-unpin 不支持 --version/--revision".to_string(),
+                ));
+            }
+            if req.skills.len() != 1 || req.targets.is_empty() {
+                return Err(AppError::Message(
+                    "用法: skills-manager library-unpin <Skill> --target <目标>... [--preview-id <编号>] [--json]"
+                        .to_string(),
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -461,6 +470,63 @@ fn wrap_versioned_item(
     Ok(wrapped)
 }
 
+fn unpin_item(
+    skill: &crate::library::LibrarySkill,
+    harnesses: &[crate::library_install::LocalHarness],
+    store: &crate::library_install::InstallStore,
+    target: &str,
+) -> DistributionItem {
+    let (mut install, record) = record_item_base(&skill.name, harnesses, store, target, "取消固定");
+    let recommendation = record.as_ref().and_then(|record| {
+        skill
+            .variants
+            .iter()
+            .find(|variant| variant.name == record.variant)
+            .and_then(effective_recommendation)
+    });
+    let recommendation_text = match (&record, &recommendation) {
+        (Some(record), Some(recommended)) if recommended.revision == record.revision => {
+            "当前已是推荐版本".to_string()
+        }
+        (Some(_), Some(recommended)) => format!(
+            "推荐版本为 {}（{}），之后会出现更新建议，可用 library-update 预览更新",
+            recommended.version, recommended.revision
+        ),
+        _ => "当前没有推荐版本".to_string(),
+    };
+    let cause = format!(
+        "取消固定：{} 上的 {} 恢复跟随推荐；{recommendation_text}",
+        install.target_name, skill.name
+    );
+    if let Some(record) = record {
+        if record.mode == "pinned" {
+            install.status = "ready".to_string();
+            install.mode = Some("follow".to_string());
+        } else {
+            install.status = "alreadyInstalled".to_string();
+            install.reason = Some("未固定，已在跟随推荐".to_string());
+        }
+    }
+    let selectable = install.status == "ready";
+    DistributionItem {
+        id: format!("{}@{}", skill.name, install.target),
+        action: "unpin".to_string(),
+        cause,
+        observed: install
+            .path
+            .as_deref()
+            .map(|path| observed_state(Path::new(path)))
+            .unwrap_or_else(|| "absent".to_string()),
+        selectable,
+        default_selected: selectable,
+        method: None,
+        from_revision: install.revision.clone(),
+        diff: None,
+        install,
+        result: None,
+    }
+}
+
 fn missing_skill_item(skill_name: &str, target: &str) -> DistributionItem {
     let mut install = empty_install_item(target);
     install.reason = Some(format!("Skill {skill_name} 已不在资源库中，跳过"));
@@ -626,7 +692,20 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
             }
             items
         }
-        _ => unreachable!("validate_request 已拒绝其他操作"),
+        VersionOperation::Unpin => {
+            let skill_name = skills.first().expect("取消固定已校验单个 Skill");
+            let skill = index
+                .skills
+                .iter()
+                .find(|skill| &skill.name == skill_name)
+                .expect("已校验 Skill 存在");
+            let mut items = Vec::new();
+            for target in &targets {
+                items.push(unpin_item(skill, &harnesses, &store, target));
+                item_skills.push(skill_name.clone());
+            }
+            items
+        }
     };
     finish_preview(req, skills, targets, items, item_skills)
 }

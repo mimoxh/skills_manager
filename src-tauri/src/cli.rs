@@ -937,6 +937,7 @@ pub fn print_help() {
     println!("    参数与 library-install 相同；确认也使用 --preview-id");
     println!("  skills-manager library-update [--skill <名>]... [--target <目标>]... 批量更新跟随推荐的本机安装");
     println!("  skills-manager library-pin <Skill> --target <目标>... 把本机安装固定在当前或指定修订");
+    println!("  skills-manager library-unpin <Skill> --target <目标>... 取消固定并恢复跟随推荐");
     println!("  skills-manager library-rollback <Skill> --target <目标>... (--version <版本> | --revision <修订>) 回退到旧版本并固定");
     println!("    两个命令均先预览，加 --preview-id <编号> 确认，支持 --select/--deselect 与 --json");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
@@ -2976,6 +2977,7 @@ fn distribution_action_text(action: &str) -> &str {
         "keep" => "保持",
         "pin" => "固定",
         "rollback" => "回退",
+        "unpin" => "取消固定",
         "register" => "接管登记",
         other => other,
     }
@@ -3124,7 +3126,10 @@ struct VersionCliArgs {
     json: bool,
 }
 
-fn parse_version_cli(args: &[String], pin_command: bool) -> AppResult<VersionCliArgs> {
+fn parse_version_cli(
+    args: &[String],
+    positional_command: Option<&str>,
+) -> AppResult<VersionCliArgs> {
     let json = args.iter().any(|arg| arg == "--json");
     let mut positional = Vec::new();
     let mut skills = Vec::new();
@@ -3138,7 +3143,7 @@ fn parse_version_cli(args: &[String], pin_command: bool) -> AppResult<VersionCli
     while index < args.len() {
         match args[index].as_str() {
             "--json" => {}
-            "--skill" if !pin_command => {
+            "--skill" if positional_command.is_none() => {
                 index += 1;
                 let Some(value) = args.get(index) else {
                     return Err(AppError::Message("缺少 --skill 的值".into()));
@@ -3197,7 +3202,7 @@ fn parse_version_cli(args: &[String], pin_command: bool) -> AppResult<VersionCli
                 return Err(AppError::Message(format!("未知参数：{value}")));
             }
             value => {
-                if !pin_command || !positional.is_empty() {
+                if positional_command.is_none() || !positional.is_empty() {
                     return Err(AppError::Message(format!("未知参数：{value}")));
                 }
                 positional.push(value.to_string());
@@ -3205,12 +3210,11 @@ fn parse_version_cli(args: &[String], pin_command: bool) -> AppResult<VersionCli
         }
         index += 1;
     }
-    if pin_command {
+    if let Some(command) = positional_command {
         if positional.len() != 1 || targets.is_empty() {
-            return Err(AppError::Message(
-                "用法: skills-manager library-pin <Skill> --target <目标>... [--preview-id <编号>] [--json]"
-                    .to_string(),
-            ));
+            return Err(AppError::Message(format!(
+                "用法: skills-manager {command} <Skill> --target <目标>... [--preview-id <编号>] [--json]"
+            )));
         }
         skills = positional;
     } else if !positional.is_empty() {
@@ -3312,14 +3316,13 @@ fn run_version_cli(
     command: &'static str,
 ) -> AppResult<()> {
     attach_console_if_needed(Some(command));
-    let parsed = parse_version_cli(
-        args,
-        matches!(
-            operation,
-            crate::install_versions::VersionOperation::Pin
-                | crate::install_versions::VersionOperation::Rollback
-        ),
-    )?;
+    let positional_command = match operation {
+        crate::install_versions::VersionOperation::Pin => Some("library-pin"),
+        crate::install_versions::VersionOperation::Unpin => Some("library-unpin"),
+        crate::install_versions::VersionOperation::Rollback => Some("library-rollback"),
+        crate::install_versions::VersionOperation::Update => None,
+    };
+    let parsed = parse_version_cli(args, positional_command)?;
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let request = crate::install_versions::VersionRequest {
         operation,
@@ -3359,6 +3362,15 @@ pub fn library_pin(args: &[String]) -> AppResult<()> {
         args,
         crate::install_versions::VersionOperation::Pin,
         "library-pin",
+    )
+}
+
+/// 预览或按编号确认取消固定并恢复跟随推荐。
+pub fn library_unpin(args: &[String]) -> AppResult<()> {
+    run_version_cli(
+        args,
+        crate::install_versions::VersionOperation::Unpin,
+        "library-unpin",
     )
 }
 

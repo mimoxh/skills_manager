@@ -353,6 +353,14 @@ fn main() {
         return;
     }
 
+    if command == Some("library-unpin") {
+        if let Err(e) = cli::library_unpin(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("library-rollback") {
         if let Err(e) = cli::library_rollback(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);
