@@ -765,8 +765,10 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             )))
         }
         "list_library_skills" => {
-            let locations = crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
-            let listing = crate::library_revisions::list_library(&locations).map_err(to_jsonrpc_err)?;
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let listing =
+                crate::library_revisions::list_library(&locations).map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&listing).unwrap_or_default(),
             ))
@@ -776,7 +778,8 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .get("name")
                 .and_then(|value| value.as_str())
                 .ok_or_else(|| invalid_params("缺失必填参数 'name'"))?;
-            let locations = crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
             let detail = crate::library_revisions::show_library_skill(&locations, name)
                 .map_err(to_jsonrpc_err)?;
             Ok(tool_success(

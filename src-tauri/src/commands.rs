@@ -1,5 +1,6 @@
 use crate::{
     error::{AppError, AppResult},
+    library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
         CatalogSafetyMode, CatalogSearchResult, CatalogSort, CatalogSource, ConflictPolicy,
@@ -9,7 +10,6 @@ use crate::{
         SyncConflict, SyncConflictChoice, SyncStatus, SkillUpdateInfo, SkillUpdateResult,
         AppUpdateInfo, AppUpdateInstallResult,
     },
-    library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     service::AppService,
     store::PendingHubSkill,
 };
@@ -667,10 +667,8 @@ pub async fn read_library_revision_file(
         }
         MigrationStartupMode::Normal { locations, .. } => locations.clone(),
     };
-    run_blocking(move || {
-        crate::library_revisions::read_revision_file(&locations, &revision, &path)
-    })
-    .await
+    run_blocking(move || crate::library_revisions::read_revision_file(&locations, &revision, &path))
+        .await
 }
 
 /// 请求重启后执行回退；先只读验证计划，成功后只写一次性请求文件。

@@ -260,7 +260,10 @@ fn validate_decisions(
                 continue;
             };
             if *key == conflict.group
-                || anchor.legacy_dirs.iter().any(|legacy_dir| legacy_dir == key)
+                || anchor
+                    .legacy_dirs
+                    .iter()
+                    .any(|legacy_dir| legacy_dir == key)
             {
                 let choices = conflict
                     .members
@@ -276,7 +279,10 @@ fn validate_decisions(
                 )));
             }
             if let Some(member) = conflict.members.iter().skip(1).find(|member| {
-                member.legacy_dirs.iter().any(|legacy_dir| legacy_dir == key)
+                member
+                    .legacy_dirs
+                    .iter()
+                    .any(|legacy_dir| legacy_dir == key)
             }) {
                 return Err(AppError::Message(format!(
                     "同名待决定成员的旧目录 {key} 已合并为同一修订，请使用该份的最小旧目录名 {} 作为 --decide 键，未做任何改动",
@@ -572,7 +578,11 @@ fn build_library_index(
 }
 
 /// 复制一个修订内容（跳过 .git）并写 revision.json；返回文件数。
-pub(crate) fn copy_revision(source: &Path, revision_dir: &Path, revision: &str) -> AppResult<usize> {
+pub(crate) fn copy_revision(
+    source: &Path,
+    revision_dir: &Path,
+    revision: &str,
+) -> AppResult<usize> {
     let content = revision_dir.join("content");
     fs::create_dir_all(&content)?;
     let mut files = Vec::new();

@@ -613,10 +613,7 @@ fn each_non_anchor_member_is_decided_individually() {
     assert!(!output.status.success(), "旧的按组写法应非零退出");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("按份选择"), "stderr：{stderr}");
-    assert!(
-        stderr.contains("--decide <旧目录名>="),
-        "stderr：{stderr}"
-    );
+    assert!(stderr.contains("--decide <旧目录名>="), "stderr：{stderr}");
     assert_eq!(full_snapshot(&fix.iso, &[]), before);
     assert!(!fix.iso.join("data/library").exists());
 
