@@ -939,7 +939,7 @@ pub fn print_help() {
     println!("  skills-manager library-pin <Skill> --target <目标>... 把本机安装固定在当前或指定修订");
     println!("  skills-manager library-unpin <Skill> --target <目标>... 取消固定并恢复跟随推荐");
     println!("  skills-manager library-rollback <Skill> --target <目标>... (--version <版本> | --revision <修订>) 回退到旧版本并固定");
-    println!("    两个命令均先预览，加 --preview-id <编号> 确认，支持 --select/--deselect 与 --json");
+    println!("    以上版本操作均先预览，加 --preview-id <编号> 确认，支持 --select/--deselect 与 --json");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
