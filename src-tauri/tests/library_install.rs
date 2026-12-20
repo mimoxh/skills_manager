@@ -1353,3 +1353,130 @@ fn new_install_follows_recommendation_and_record_stays_local() {
         "manifest excluded 应列出 library-installs.json：{manifest_text}"
     );
 }
+
+#[test]
+fn revision_not_verified_for_target_is_not_installed() {
+    let fix = cursor_trae_fixture();
+    write_hub_skill(
+        &fix.iso,
+        "note-taker",
+        "---\nname: note-taker\ndescription: 笔记\nversion: \"1.0.0\"\n---\n\n笔记正文。\n",
+        &[],
+    );
+    migrate(&fix.iso);
+    let pdf_revision = general_revision(&fix.iso, "pdf-tools");
+    let note_revision = general_revision(&fix.iso, "note-taker");
+    let verify_args = vec![
+        "library-verify".to_string(),
+        pdf_revision.clone(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    json_stdout(&verify_output, "library-verify pdf trae");
+
+    let output = run_owned(
+        &install_args("pdf-tools", &["cursor", "trae"], true),
+        &fix.iso,
+    );
+    let installed = json_stdout(&output, "library-install unverified cursor");
+    let items = installed["items"].as_array().expect("items");
+    let cursor = items
+        .iter()
+        .find(|item| item["target"] == "cursor")
+        .expect("cursor item");
+    let trae = items
+        .iter()
+        .find(|item| item["target"] == "trae")
+        .expect("trae item");
+    assert_eq!(cursor["status"], "blocked");
+    let reason = cursor["reason"].as_str().expect("cursor blocked reason");
+    assert!(reason.contains("未通过"), "原因应说明未通过：{reason}");
+    assert!(reason.contains("Cursor"), "原因应含 Cursor：{reason}");
+    assert_eq!(trae["status"], "installed");
+    assert!(
+        !fix.iso.join("home/.cursor/skills/pdf-tools").exists(),
+        "未验证目标不得写入 Cursor 技能目录"
+    );
+    assert!(
+        fix.iso.join("home/.trae/skills/pdf-tools").exists(),
+        "已验证 Trae 应在同一运行中安装"
+    );
+    let list_output = run(&["library-installs", "--json"], &fix.iso);
+    let listing = json_stdout(&list_output, "library-installs after mixed gate");
+    let installs = listing["installs"].as_array().expect("installs");
+    assert_eq!(installs.len(), 1);
+    assert_eq!(installs[0]["target"], "trae");
+
+    let verify_args = vec![
+        "library-verify".to_string(),
+        pdf_revision.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "failed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verified = json_stdout(&verify_output, "library-verify pdf cursor failed");
+    assert_eq!(verified["status"], "failed");
+    let installs_path = fix.iso.join("data/library-installs.json");
+    let installs_before = fs::read(&installs_path).expect("install records before failed retry");
+    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let retry = json_stdout(&output, "library-install failed verification retry");
+    assert_eq!(retry["items"][0]["status"], "blocked");
+    let reason = retry["items"][0]["reason"].as_str().expect("retry reason");
+    assert!(reason.contains("未通过"), "失败验证仍应阻止：{reason}");
+    assert!(
+        !fix.iso.join("home/.cursor/skills/pdf-tools").exists(),
+        "failed 验证不得写入 Cursor 技能目录"
+    );
+    assert_eq!(
+        fs::read(&installs_path).expect("install records after failed retry"),
+        installs_before,
+        "失败验证不得新增安装记录"
+    );
+
+    let verify_args = vec![
+        "library-verify".to_string(),
+        note_revision.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    json_stdout(&verify_output, "library-verify note cursor passed");
+    let content_path = fix
+        .iso
+        .join("data/library/revisions")
+        .join(revision_hex(&note_revision))
+        .join("content/SKILL.md");
+    let mut bytes = fs::read(&content_path).expect("revision SKILL.md bytes");
+    bytes[0] ^= 1;
+    fs::write(&content_path, bytes).unwrap();
+    let installs_before = fs::read(&installs_path).expect("install records before tampered install");
+    let output = run_owned(&install_args("note-taker", &["cursor"], true), &fix.iso);
+    let tampered = json_stdout(&output, "library-install tampered revision");
+    assert_eq!(tampered["items"][0]["status"], "blocked");
+    let reason = tampered["items"][0]["reason"]
+        .as_str()
+        .expect("tampered reason");
+    assert!(
+        reason.contains("修订不完整") || reason.contains("未通过"),
+        "篡改后原因应说明不可分发：{reason}"
+    );
+    assert!(
+        !fix.iso.join("home/.cursor/skills/note-taker").exists(),
+        "篡改修订不得写入 Cursor 技能目录"
+    );
+    assert_eq!(
+        fs::read(&installs_path).expect("install records after tampered install"),
+        installs_before,
+        "篡改修订不得新增安装记录"
+    );
+}
