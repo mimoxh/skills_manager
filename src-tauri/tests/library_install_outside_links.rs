@@ -111,7 +111,6 @@ fn json_stdout(output: &Output, label: &str) -> Value {
         .unwrap_or_else(|error| panic!("{label} stdout 应为 JSON：{error}"))
 }
 
-
 /// 安装意图统一走预览加编号确认：先取 previewId，再用同一组参数确认。
 fn run_install_confirmed(args: &[&str], iso: &Path) -> Output {
     let preview_output = run(args, iso);
