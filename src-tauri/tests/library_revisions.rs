@@ -771,3 +771,91 @@ fn mcp_lists_library_same_as_cli() {
     drop(stdin);
     let _ = child.kill();
 }
+
+fn note_revision() -> String {
+    spec_fingerprint(&[("SKILL.md", NOTE_SKILL_MD.as_bytes())])
+}
+
+fn revision_by_id<'a>(skill: &'a Value, revision: &str) -> &'a Value {
+    skill["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|variant| variant["versions"].as_array().unwrap().iter())
+        .flat_map(|version| version["revisions"].as_array().unwrap().iter())
+        .find(|entry| entry["revision"] == revision)
+        .unwrap_or_else(|| panic!("应有修订 {revision}"))
+}
+
+#[test]
+fn tampered_revision_is_flagged_and_not_distributable() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let pdf_b = fix.iso.join("inbox/pdf-b");
+    write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    let pdf_b_arg = pdf_b.to_string_lossy().to_string();
+    let output = run(
+        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&output, "library-add pdf-b")["status"], "added");
+
+    let a_revision = pdf_a_revision();
+    let b_revision = pdf_b_revision();
+    let note_revision = note_revision();
+    let b_dir = fix
+        .iso
+        .join("data/library/revisions")
+        .join(b_revision.strip_prefix("sha256:").unwrap());
+    use std::io::Write as _;
+    let mut tampered = fs::OpenOptions::new()
+        .append(true)
+        .open(b_dir.join("content/SKILL.md"))
+        .unwrap();
+    writeln!(tampered, "篡改").unwrap();
+    drop(tampered);
+    let note_dir = fix
+        .iso
+        .join("data/library/revisions")
+        .join(note_revision.strip_prefix("sha256:").unwrap());
+    fs::remove_dir_all(note_dir.join("content")).unwrap();
+
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "library-list");
+    let pdf = pdf_tools(&list);
+    let a = revision_by_id(pdf, &a_revision);
+    let b = revision_by_id(pdf, &b_revision);
+    assert_eq!(a["integrity"], "ok");
+    assert_eq!(a["distributable"], true);
+    assert_eq!(b["integrity"], "mismatch");
+    assert_eq!(b["distributable"], false);
+    let note = list["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == "note-taker")
+        .expect("note-taker");
+    let missing = revision_by_id(note, &note_revision);
+    assert_eq!(missing["integrity"], "missing");
+    assert_eq!(missing["distributable"], false);
+
+    let output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let detail = json_stdout(&output, "library-show");
+    let shown_b = revision_by_id(&detail, &b_revision);
+    assert_eq!(shown_b["integrity"], "mismatch");
+    assert_eq!(shown_b["distributable"], false);
+
+    let output = run(&["library-list"], &fix.iso);
+    assert!(
+        output.status.success(),
+        "library-list 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let human = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        human
+            .lines()
+            .any(|line| line.contains(&b_revision) && line.contains("指纹不符，不可分发")),
+        "B 行应含指纹不符与不可分发：\n{human}"
+    );
+}

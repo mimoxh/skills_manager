@@ -723,3 +723,53 @@ mod tests {
         assert_eq!(file.text.len(), 256 * 1024);
     }
 }
+
+#[cfg(test)]
+mod distributable_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn revision_distributable_only_for_intact_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let loc = LegacyLocations {
+            data_dir: temp.path().join("data"),
+            hub_dir: temp.path().join("hub"),
+        };
+        let content = loc
+            .data_dir
+            .join("library/revisions/content-holder/content");
+        fs::create_dir_all(&content).unwrap();
+        fs::write(content.join("note.txt"), b"intact\n").unwrap();
+        let revision = revision_fingerprint(&content).unwrap();
+        let hex = revision.strip_prefix("sha256:").unwrap();
+        let revision_dir = loc.data_dir.join("library/revisions").join(hex);
+        fs::create_dir_all(&revision_dir).unwrap();
+        fs::rename(&content, revision_dir.join("content")).unwrap();
+        fs::remove_dir_all(loc.data_dir.join("library/revisions/content-holder")).unwrap();
+        fs::write(
+            revision_dir.join("revision.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "formatVersion": 1,
+                "revision": revision,
+                "files": [{
+                    "path": "note.txt",
+                    "sha256": "0".repeat(64),
+                    "size": 7,
+                }],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert!(revision_distributable(&loc, &revision), "完好修订应可分发");
+        fs::write(revision_dir.join("content/note.txt"), b"tampered\n").unwrap();
+        assert!(!revision_distributable(&loc, &revision), "篡改后不可分发");
+        fs::remove_dir_all(revision_dir.join("content")).unwrap();
+        assert!(!revision_distributable(&loc, &revision), "缺失后不可分发");
+        assert!(
+            !revision_distributable(&loc, "not-a-revision"),
+            "非法指纹串不可分发"
+        );
+    }
+}
