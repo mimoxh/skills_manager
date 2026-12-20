@@ -702,3 +702,71 @@ fn category_list_and_preset_edits_match_on_both_instances() {
     );
     assert_eq!(names_a, names_b, "双向编辑后两端分类清单应一致");
 }
+
+fn apply_auto_categories(
+    iso: &Path,
+    skill: &str,
+    category: &str,
+) -> skill_sync_manager_lib::library_categories::SuggestionOutcome {
+    let locations = skill_sync_manager_lib::legacy_migration::LegacyLocations {
+        data_dir: iso.join("data"),
+        hub_dir: iso.join("hub"),
+    };
+    let suggestions = vec![
+        skill_sync_manager_lib::library_categories::CategorySuggestion {
+            skill: skill.to_string(),
+            categories: vec![category.to_string()],
+        },
+    ];
+    skill_sync_manager_lib::library_categories::apply_category_suggestions(&locations, &suggestions)
+        .expect("apply_category_suggestions 应成功")
+}
+
+/// 同步来的锁定阻止对端自动分类；解锁同步后对端才允许自动分类。
+/// 自动分类目前只有库 API 入口（#21 尚无 CLI/MCP），沿用 #20 S7 的接缝。
+#[test]
+fn synced_lock_blocks_auto_classification_until_unlocked() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let skill = "sm24-locked";
+    add_skill(
+        &iso_a,
+        "locked-skill",
+        skill,
+        "1.0.0",
+        &token("sm24-locked"),
+    );
+    category_command(
+        &iso_a,
+        &["library-category-set", skill, "--category", "开发"],
+        "A 手动设置分类",
+    );
+    sync_json(&iso_a, "A 同步锁定");
+    sync_json(&iso_b, "B 拉取锁定");
+
+    let outcome = apply_auto_categories(&iso_b, skill, "效率");
+    assert!(outcome.applied.is_empty(), "锁定的 Skill 不得被自动分类");
+    assert_eq!(outcome.skipped_locked, [skill.to_string()]);
+    let show_b = show_json(&iso_b, skill, "B 自动分类后");
+    assert_eq!(
+        show_b["categories"],
+        json!([{"name": "开发", "locked": true}])
+    );
+
+    category_command(&iso_a, &["library-category-unlock", skill], "A 解锁");
+    sync_json(&iso_a, "A 同步解锁");
+    sync_json(&iso_b, "B 拉取解锁");
+    let show_b = show_json(&iso_b, skill, "B 解锁后");
+    assert_eq!(
+        show_b["categoriesLocked"], false,
+        "解锁应同步到 B：{show_b}"
+    );
+    let outcome = apply_auto_categories(&iso_b, skill, "效率");
+    assert_eq!(outcome.applied, [skill.to_string()], "解锁后允许自动分类");
+    let show_b = show_json(&iso_b, skill, "B 解锁后自动分类");
+    assert_eq!(
+        show_b["categories"],
+        json!([{"name": "效率", "locked": false}])
+    );
+}
