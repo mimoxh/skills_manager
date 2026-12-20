@@ -614,3 +614,138 @@ fn library_change_triggers_one_sync_within_coalescing_window() {
         );
     }
 }
+
+fn list_contains_revision(iso: &Path, skill: &str, revision: &str) -> bool {
+    let output = run(&["library-list", "--json"], iso);
+    let list = json_stdout(&output, "library-list");
+    list["skills"]
+        .as_array()
+        .expect("skills 应为数组")
+        .iter()
+        .filter(|entry| entry["name"] == skill)
+        .any(|entry| {
+            entry["variants"]
+                .as_array()
+                .expect("variants 应为数组")
+                .iter()
+                .flat_map(|variant| variant["versions"].as_array().expect("versions 应为数组"))
+                .flat_map(|version| version["revisions"].as_array().expect("revisions 应为数组"))
+                .any(|entry| entry["revision"] == revision)
+        })
+}
+
+#[test]
+fn scheduled_sync_runs_at_configured_interval_and_can_be_turned_off() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        configure_ok(iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    }
+
+    let output = run(
+        &["library-sync-config", "--interval", "1", "--json"],
+        &iso_a,
+    );
+    let config = json_stdout(&output, "library-sync-config --interval 1");
+    assert_eq!(
+        config["intervalMinutes"], 1,
+        "配置输出应含 intervalMinutes 1：{config}"
+    );
+    let output = run(&["library-sync-status", "--json"], &iso_a);
+    let status = json_stdout(&output, "library-sync-status");
+    assert_eq!(
+        status["intervalMinutes"], 1,
+        "状态输出应含 intervalMinutes 1：{status}"
+    );
+
+    let mut watcher = Watcher::spawn_with(&iso_a, &[("SKILLS_MANAGER_TEST_SYNC_MINUTE_MS", "500")]);
+    let started_event = watcher.wait_event(
+        |event| event["event"] == "started",
+        Duration::from_secs(10),
+    );
+    assert_eq!(
+        started_event["intervalMinutes"], 1,
+        "started 事件应报告实际间隔：{started_event}"
+    );
+    watcher.wait_event(
+        |event| event["event"] == "syncFinished" && event["trigger"] == "startup",
+        Duration::from_secs(20),
+    );
+
+    let revision_r1 = add_skill(&iso_b, "schedule-skill-r1", "schedule-skill-r1", "1.2.0", "sm25-sched-r1");
+    let output = run(&["library-sync", "--json"], &iso_b);
+    json_stdout(&output, "B library-sync R1");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "5 秒内 A 应通过定时同步看到 R1");
+        watcher.wait_event(
+            |event| event["event"] == "syncFinished" && event["trigger"] == "schedule",
+            remaining,
+        );
+        if list_contains_revision(&iso_a, "schedule-skill-r1", &revision_r1) {
+            break;
+        }
+    }
+    assert!(
+        watcher.count_seen(|event| event["event"] == "syncStarted" && event["trigger"] == "schedule")
+            >= 1,
+        "应观察到 schedule 触发的 syncStarted"
+    );
+
+    let output = run(
+        &["library-sync-config", "--interval", "off", "--json"],
+        &iso_a,
+    );
+    let config = json_stdout(&output, "library-sync-config --interval off");
+    assert_eq!(
+        config["intervalMinutes"], 0,
+        "关闭后配置输出 intervalMinutes 应为 0：{config}"
+    );
+
+    watcher.collect_for(Duration::from_millis(1500));
+    let schedule_starts_at_off = watcher
+        .count_seen(|event| event["event"] == "syncStarted" && event["trigger"] == "schedule");
+
+    let revision_r2 = add_skill(&iso_b, "schedule-skill-r2", "schedule-skill-r2", "1.2.0", "sm25-sched-r2");
+    let output = run(&["library-sync", "--json"], &iso_b);
+    json_stdout(&output, "B library-sync R2");
+
+    watcher.collect_for(Duration::from_secs(4));
+    let schedule_starts_after = watcher
+        .count_seen(|event| event["event"] == "syncStarted" && event["trigger"] == "schedule");
+    assert_eq!(
+        schedule_starts_after, schedule_starts_at_off,
+        "关闭定时后不应再有 schedule 触发：{:?}",
+        watcher.seen()
+    );
+    assert!(
+        !list_contains_revision(&iso_a, "schedule-skill-r2", &revision_r2),
+        "定时关闭后 A 不应看到 R2"
+    );
+    drop(watcher);
+
+    for value in ["0", "abc", "1441"] {
+        let state_path = iso_a.join("data/library-sync.json");
+        let before = std::fs::read(&state_path).expect("library-sync.json 应存在");
+        let output = run(
+            &["library-sync-config", "--interval", value, "--json"],
+            &iso_a,
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "--interval {value} 应退出 1：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let after = std::fs::read(&state_path).expect("library-sync.json 应存在");
+        assert_eq!(before, after, "--interval {value} 不得改动 library-sync.json");
+    }
+}
