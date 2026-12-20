@@ -388,7 +388,12 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
     let first_args = confirm_args(
         distribute_args(true),
         preview_id,
-        &["--deselect", "pdf-tools@trae"],
+        &[
+            "--deselect",
+            "pdf-tools@trae",
+            "--select",
+            "pdf-tools@cursor",
+        ],
     );
     let first_output = run_owned(&first_args, &fix.iso);
     let first = json_stdout(&first_output, "library-distribute first confirm");
@@ -802,4 +807,120 @@ fn distribution_conflict_requires_exactly_one_selected_source() {
     assert_eq!(installs.len(), 1, "只能写 trae 一条记录：{records}");
     assert_eq!(installs[0]["target"], "trae");
     assert_eq!(installs[0]["revision"], json!(trae_revision));
+}
+
+#[cfg(unix)]
+struct RestorePermissions {
+    path: PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl Drop for RestorePermissions {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+    }
+}
+
+#[cfg(unix)]
+fn make_read_only(path: &Path) -> RestorePermissions {
+    use std::os::unix::fs::PermissionsExt;
+    let original = fs::metadata(path).unwrap().permissions().mode();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o555)).unwrap();
+    RestorePermissions {
+        path: path.to_path_buf(),
+        mode: original,
+    }
+}
+
+#[cfg(unix)]
+fn assert_s4_json_result() {
+    let (fix, _r1, _r2) = prepare_r1_to_r2_scenario();
+    let preview_output = run_owned(&distribute_args(true), &fix.iso);
+    let preview = json_stdout(&preview_output, "S4 preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let cursor_skills = fix.iso.join("home/.cursor/skills");
+    let _guard = make_read_only(&cursor_skills);
+    let args = confirm_args(
+        distribute_args(true),
+        preview_id,
+        &[
+            "--deselect",
+            "pdf-tools@trae",
+            "--select",
+            "pdf-tools@cursor",
+        ],
+    );
+    let output = run_owned(&args, &fix.iso);
+    let result = json_stdout(&output, "S4 confirm");
+    assert_eq!(result["executed"], true);
+    assert_eq!(item(&result, "pdf-tools@opencode")["result"], "succeeded");
+    assert_eq!(item(&result, "pdf-tools@opencode")["status"], "installed");
+    assert_eq!(item(&result, "pdf-tools@trae")["result"], "skipped");
+    assert_eq!(item(&result, "pdf-tools@trae")["status"], "skipped");
+    assert_eq!(item(&result, "pdf-tools@cursor")["result"], "failed");
+    assert_eq!(item(&result, "pdf-tools@cursor")["status"], "failed");
+    assert!(
+        item(&result, "pdf-tools@cursor")["reason"]
+            .as_str()
+            .expect("failed reason")
+            .contains("移除失败"),
+        "失败项应有原因：{}",
+        item(&result, "pdf-tools@cursor")
+    );
+    assert_eq!(result["summary"]["succeeded"], 1);
+    assert_eq!(result["summary"]["skipped"], 1);
+    assert_eq!(result["summary"]["failed"], 1);
+}
+
+#[cfg(unix)]
+fn assert_s4_human_output() {
+    let (fix, _r1, _r2) = prepare_r1_to_r2_scenario();
+    let preview_output = run_owned(&distribute_args(true), &fix.iso);
+    let preview = json_stdout(&preview_output, "S4 human preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let cursor_skills = fix.iso.join("home/.cursor/skills");
+    let _guard = make_read_only(&cursor_skills);
+    let mut args = distribute_args(true);
+    assert_eq!(args.pop().as_deref(), Some("--json"));
+    args.extend([
+        "--preview-id".to_string(),
+        preview_id.to_string(),
+        "--deselect".to_string(),
+        "pdf-tools@trae".to_string(),
+        "--select".to_string(),
+        "pdf-tools@cursor".to_string(),
+    ]);
+    let output = run_owned(&args, &fix.iso);
+    assert!(
+        output.status.success(),
+        "逐项失败不应让确认命令失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for (id, label) in [
+        ("pdf-tools@opencode", "结果：成功"),
+        ("pdf-tools@trae", "结果：跳过"),
+        ("pdf-tools@cursor", "结果：失败"),
+    ] {
+        let item_pos = stdout
+            .find(id)
+            .unwrap_or_else(|| panic!("缺少 {id}：\n{stdout}"));
+        let result_pos = stdout[item_pos..]
+            .find(label)
+            .unwrap_or_else(|| panic!("{id} 后缺少 {label}：\n{stdout}"));
+        assert!(result_pos < 500, "{label} 应随 {id} 逐项输出：\n{stdout}");
+    }
+    assert!(
+        stdout.contains("汇总：成功 1，跳过 1，失败 1"),
+        "人类输出应含逐项汇总：\n{stdout}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn distribution_confirm_reports_per_item_success_skip_failure() {
+    assert_s4_json_result();
+    assert_s4_human_output();
 }
