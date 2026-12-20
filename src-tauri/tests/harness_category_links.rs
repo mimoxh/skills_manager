@@ -180,9 +180,11 @@ fn write_source_skill(fix: &Fixture, name: &str) -> PathBuf {
     dir
 }
 
-fn library_add(iso: &Path, folder: &Path) {
+fn library_add(iso: &Path, folder: &Path) -> Value {
     let output = run(&["library-add", folder.to_str().unwrap(), "--json"], iso);
-    assert_eq!(json_stdout(&output, "library-add")["status"], "added");
+    let added = json_stdout(&output, "library-add");
+    assert_eq!(added["status"], "added");
+    added
 }
 
 fn set_categories(iso: &Path, skill: &str, categories: &[&str]) {
@@ -197,6 +199,97 @@ fn set_categories(iso: &Path, skill: &str, categories: &[&str]) {
         json_stdout(&output, "library-category-set")["status"],
         "updated"
     );
+}
+
+fn verify_revision(iso: &Path, revision: &str, target: &str) {
+    let output = run(
+        &[
+            "library-verify",
+            revision,
+            "--target",
+            target,
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        iso,
+    );
+    assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
+}
+
+#[test]
+fn uncategorized_skill_is_not_suggested_and_confirm_tracks_linked_install() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let link_output = run(
+        &["harness-category-link", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&link_output, "harness-category-link");
+
+    let source = write_source_skill(&fix, "linked-skill");
+    let added = library_add(&fix.iso, &source);
+    let revision = added["revision"].as_str().expect("revision").to_string();
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let uncategorized = json_stdout(&output, "uncategorized library-link-distribute");
+    assert!(
+        uncategorized["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .all(|item| item["skill"] != "linked-skill"),
+        "待分类 Skill 不得触发关联建议：{uncategorized}"
+    );
+
+    set_categories(&fix.iso, "linked-skill", &["开发"]);
+    verify_revision(&fix.iso, &revision, "opencode");
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "categorized library-link-distribute");
+    let items = preview["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "已分类 Skill 应产生一个建议项：{preview}");
+    assert_eq!(items[0]["skill"], "linked-skill");
+    assert_eq!(items[0]["target"], "opencode");
+    assert_eq!(items[0]["action"], "install");
+    assert_eq!(items[0]["status"], "ready");
+    assert_eq!(items[0]["defaultSelected"], true);
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+
+    let confirm_output = run(
+        &["library-link-distribute", "--preview-id", preview_id, "--json"],
+        &fix.iso,
+    );
+    let confirmed = json_stdout(&confirm_output, "library-link-distribute confirm");
+    assert_eq!(confirmed["executed"], true);
+    let confirmed_items = confirmed["items"].as_array().expect("confirmed items");
+    assert_eq!(confirmed_items[0]["result"], "succeeded");
+    assert!(
+        fix.iso
+            .join("home/.config/opencode/skills/linked-skill/SKILL.md")
+            .exists(),
+        "确认后 opencode skills 目录应能读取 linked-skill"
+    );
+
+    let installs_output = run(&["library-installs", "--json"], &fix.iso);
+    let installs = json_stdout(&installs_output, "library-installs");
+    assert!(
+        installs["installs"]
+            .as_array()
+            .expect("installs")
+            .iter()
+            .any(|record| record["skill"] == "linked-skill" && record["target"] == "opencode"),
+        "安装记录应包含 linked-skill/opencode：{installs}"
+    );
+
+    let links_output = run(&["harness-category-links", "--json"], &fix.iso);
+    let links = json_stdout(&links_output, "harness-category-links after confirm");
+    let opencode = links["links"]
+        .as_array()
+        .expect("links")
+        .iter()
+        .find(|link| link["target"] == "opencode")
+        .expect("opencode 关联");
+    assert_eq!(opencode["linkedInstalls"], json!(["linked-skill"]));
 }
 
 #[test]
