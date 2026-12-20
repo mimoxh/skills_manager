@@ -225,3 +225,79 @@ fn custom_harness_with_only_name_and_dir_is_a_distribution_target_but_not_an_mcp
         "技能文件应落入自定义 Harness 目录"
     );
 }
+
+#[test]
+fn custom_harness_with_mcp_path_and_format_becomes_an_mcp_write_target() {
+    let sb = sandbox();
+    let generic_dir = sb.home.join("tools").join("acme");
+    let generic_skills = generic_dir.join("skills");
+    let generic_config = generic_dir.join("mcp.json");
+    write_file(&generic_config, "{\"theme\":\"dark\"}\n");
+    let generic_config_text = text(&generic_config);
+    let generic_id = add_custom(
+        &sb.root,
+        "Acme MCP",
+        &generic_skills,
+        &["--mcp-config", &generic_config_text, "--mcp-format", "generic"],
+    );
+
+    let codex_dir = sb.home.join("tools").join("codexlike");
+    let codex_skills = codex_dir.join("skills");
+    let codex_config = codex_dir.join("config.toml");
+    write_file(&codex_config, "model = \"synthetic\"\n");
+    let codex_config_text = text(&codex_config);
+    let codex_id = add_custom(
+        &sb.root,
+        "Codex Like",
+        &codex_skills,
+        &["--mcp-config", &codex_config_text, "--mcp-format", "codex"],
+    );
+
+    let cli_agents = cli_json(&sb.root, &["list-agents"]);
+    for id in [&generic_id, &codex_id] {
+        let agent = cli_agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| &agent["id"].as_str().unwrap_or_default() == id)
+            .unwrap_or_else(|| panic!("list-agents 缺少 {id}：{cli_agents:#?}"));
+        assert_eq!(agent["supportsMcp"], true, "{agent:#?}");
+    }
+
+    let results = mcp_results(
+        &sb.root,
+        &[
+            ("install_mcp_server", json!({"name":"demo","command":"echo"})),
+            ("install_mcp_server", json!({"name":"demo","command":"echo","agent_ids":[generic_id]})),
+            ("install_mcp_server", json!({"name":"demo","command":"echo","agent_ids":[codex_id]})),
+        ],
+    );
+    let available = results[0]["metadata"]["availableMcpAgents"].as_array().unwrap();
+    for id in [&generic_id, &codex_id] {
+        assert!(
+            available.iter().any(|agent| &agent["id"].as_str().unwrap_or_default() == id),
+            "availableMcpAgents 缺少 {id}：{available:#?}"
+        );
+    }
+    for result in &results[1..] {
+        assert!(
+            result_text(result).contains("\"action\": \"added\""),
+            "MCP 写入应成功：{}",
+            result_text(result)
+        );
+    }
+
+    let generic_json: Value = serde_json::from_str(&fs::read_to_string(&generic_config).unwrap())
+        .unwrap_or_else(|e| panic!("generic MCP 配置不是 JSON：{e}"));
+    assert_eq!(generic_json["theme"], "dark", "无关键 theme 应保留");
+    assert_eq!(generic_json["mcpServers"]["demo"]["command"], "echo");
+
+    let codex_toml: toml::Value = toml::from_str(&fs::read_to_string(&codex_config).unwrap())
+        .unwrap_or_else(|e| panic!("codex MCP 配置不是 TOML：{e}"));
+    assert_eq!(codex_toml["model"].as_str(), Some("synthetic"));
+    assert_eq!(
+        codex_toml["mcp_servers"]["demo"]["command"].as_str(),
+        Some("echo"),
+        "codex 格式应写入 [mcp_servers.demo]：{codex_toml:#?}"
+    );
+}
