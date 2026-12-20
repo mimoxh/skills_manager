@@ -388,7 +388,7 @@ fn scan_harness_copies(
         }
         if registry.iter().any(|record| {
             record.harness == agent.id
-                && same_path(Path::new(&record.path), &path)
+                && record.path == path.to_string_lossy()
                 && record.status == "registered"
                 && record.fingerprint == fingerprint
         }) {
@@ -400,7 +400,7 @@ fn scan_harness_copies(
             crate::skill_scan::read_agent_skill_info(&path, false);
         let status = if registry.iter().any(|record| {
             record.harness == agent.id
-                && same_path(Path::new(&record.path), &path)
+                && record.path == path.to_string_lossy()
                 && record.status == "pending"
                 && record.fingerprint == fingerprint
         }) {
