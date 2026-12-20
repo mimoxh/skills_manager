@@ -120,7 +120,13 @@ fn write_skill(dir: &Path, name: &str, description: &str, body: &str) {
     .unwrap();
 }
 
-fn write_codex_skill(iso: &Path, dir_name: &str, name: &str, description: &str, body: &str) -> PathBuf {
+fn write_codex_skill(
+    iso: &Path,
+    dir_name: &str,
+    name: &str,
+    description: &str,
+    body: &str,
+) -> PathBuf {
     let dir = iso.join("home/.codex/skills").join(dir_name);
     write_skill(&dir, name, description, body);
     dir
@@ -153,16 +159,16 @@ fn takeover_one_of_two_codex_skills_adds_exactly_one_library_skill_and_leaves_co
         .expect("alpha id 应为字符串")
         .to_string();
 
-    let output = run(
-        &["harness-takeover", "--select", &alpha_id, "--json"],
-        &iso,
-    );
+    let output = run(&["harness-takeover", "--select", &alpha_id, "--json"], &iso);
     let outcome = json_stdout(&output, "harness-takeover alpha");
     let imported = outcome["imported"].as_array().expect("imported 应为数组");
     assert_eq!(imported.len(), 1, "应恰好接管一项：{outcome}");
     assert_eq!(imported[0]["id"], alpha_id);
     assert_eq!(imported[0]["status"], "added");
-    assert!(outcome["pending"].as_array().expect("pending 应为数组").is_empty());
+    assert!(outcome["pending"]
+        .as_array()
+        .expect("pending 应为数组")
+        .is_empty());
 
     let output = run(&["library-list", "--json"], &iso);
     let list = json_stdout(&output, "接管后 library-list");
@@ -202,7 +208,10 @@ fn write_harness_skill(
 
 fn add_custom_harness(iso: &Path, name: &str, skills_dir: &Path) -> String {
     let path = skills_dir.to_string_lossy().to_string();
-    let output = run(&["add-agent", "custom", "--name", name, "--path", &path], iso);
+    let output = run(
+        &["add-agent", "custom", "--name", name, "--path", &path],
+        iso,
+    );
     assert!(
         output.status.success(),
         "add-agent custom 应成功：{}",
@@ -273,7 +282,9 @@ fn scan_lists_unmanaged_skills_per_harness_with_name_description_and_harness() {
         ("Codex", codex_skills.to_string_lossy().to_string(), "codex"),
         (
             "Claude Code",
-            iso.join("home/.claude/skills").to_string_lossy().to_string(),
+            iso.join("home/.claude/skills")
+                .to_string_lossy()
+                .to_string(),
             "claudeCode",
         ),
         ("Acme", acme_skills.to_string_lossy().to_string(), "custom"),
@@ -288,14 +299,24 @@ fn scan_lists_unmanaged_skills_per_harness_with_name_description_and_harness() {
     let skills = scan["skills"].as_array().expect("skills 应为数组");
     assert_eq!(skills.len(), 3, "隐藏/无清单/受管副本不应列出：{scan}");
     for (name, description, harness_name, path) in [
-        ("alpha", "Alpha 技能", "Codex", alpha_dir.to_string_lossy().to_string()),
+        (
+            "alpha",
+            "Alpha 技能",
+            "Codex",
+            alpha_dir.to_string_lossy().to_string(),
+        ),
         (
             "beta",
             "Beta 技能",
             "Claude Code",
             beta_dir.to_string_lossy().to_string(),
         ),
-        ("gamma", "Gamma 技能", "Acme", gamma_dir.to_string_lossy().to_string()),
+        (
+            "gamma",
+            "Gamma 技能",
+            "Acme",
+            gamma_dir.to_string_lossy().to_string(),
+        ),
     ] {
         let skill = scanned_skill(&scan, name);
         assert_eq!(skill["description"], description);
@@ -303,7 +324,10 @@ fn scan_lists_unmanaged_skills_per_harness_with_name_description_and_harness() {
         assert_eq!(skill["copies"][0]["path"], path);
         assert_eq!(skill["copies"][0]["status"], "unmanaged");
         assert_eq!(skill["selected"], false);
-        assert!(skill["existingSkill"].is_null(), "{name} 不应有同名：{scan}");
+        assert!(
+            skill["existingSkill"].is_null(),
+            "{name} 不应有同名：{scan}"
+        );
         assert!(skill["inLibrary"].is_null(), "{name} 不应已在库：{scan}");
     }
 
@@ -315,12 +339,22 @@ fn scan_lists_unmanaged_skills_per_harness_with_name_description_and_harness() {
     );
     let human = String::from_utf8_lossy(&output.stdout);
     for text in [
-        "alpha", "Alpha 技能", "Codex", "beta", "Beta 技能", "Claude Code", "gamma",
-        "Gamma 技能", "Acme",
+        "alpha",
+        "Alpha 技能",
+        "Codex",
+        "beta",
+        "Beta 技能",
+        "Claude Code",
+        "gamma",
+        "Gamma 技能",
+        "Acme",
     ] {
         assert!(human.contains(text), "人类输出缺少 {text}：\n{human}");
     }
-    assert!(!human.contains("hidden-skill"), "隐藏目录不应出现在人类输出：\n{human}");
+    assert!(
+        !human.contains("hidden-skill"),
+        "隐藏目录不应出现在人类输出：\n{human}"
+    );
     assert_eq!(
         before,
         full_snapshot(&iso.join("home"), &[]),
@@ -346,7 +380,8 @@ fn mcp_tools_and_scan(iso: &Path) -> (Value, Value) {
         stdin.flush().unwrap();
         let mut line = String::new();
         stdout.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}\n{line}"))
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}\n{line}"))
     };
     request(serde_json::json!({
         "jsonrpc":"2.0","id":0,"method":"initialize",
@@ -406,13 +441,20 @@ fn mcp_scan_harness_skills_matches_cli_and_offers_no_takeover_tool() {
             .any(|name| name.contains("takeover") || name.contains("take_over")),
         "MCP 不应提供接管工具：{tool_names:?}"
     );
-    assert_ne!(result["isError"], true, "scan_harness_skills 不应报错：{result}");
+    assert_ne!(
+        result["isError"], true,
+        "scan_harness_skills 不应报错：{result}"
+    );
     let text = result["content"][0]["text"]
         .as_str()
         .unwrap_or_else(|| panic!("MCP 结果缺少文本：{result}"));
     let mcp_scan: Value = serde_json::from_str(text)
         .unwrap_or_else(|error| panic!("MCP 文本不是 JSON：{error}\n{text}"));
-    assert_eq!(mcp_scan, scan_json(&iso), "MCP 文本 JSON 应与 CLI JSON 相同");
+    assert_eq!(
+        mcp_scan,
+        scan_json(&iso),
+        "MCP 文本 JSON 应与 CLI JSON 相同"
+    );
 }
 
 fn scanned_skill_with_copy<'a>(scan: &'a Value, path: &Path) -> &'a Value {
@@ -528,8 +570,14 @@ fn selected_items_enter_library_and_unselected_stay_unmanaged() {
         "Gamma 正文。",
     );
     let scan = scan_json(&iso);
-    let alpha_id = scanned_skill(&scan, "alpha")["id"].as_str().unwrap().to_string();
-    let gamma_id = scanned_skill(&scan, "gamma")["id"].as_str().unwrap().to_string();
+    let alpha_id = scanned_skill(&scan, "alpha")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let gamma_id = scanned_skill(&scan, "gamma")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let output = run(
         &[
@@ -575,8 +623,14 @@ fn takeover_is_not_registered_until_distribution_preview_confirms() {
     let alpha_dir = write_codex_skill(&iso, "alpha", "alpha", "Alpha 技能", "Alpha 正文。");
     let beta_dir = write_codex_skill(&iso, "beta", "beta", "Beta 技能", "Beta 正文。");
     let scan = scan_json(&iso);
-    let alpha_id = scanned_skill(&scan, "alpha")["id"].as_str().unwrap().to_string();
-    let beta_id = scanned_skill(&scan, "beta")["id"].as_str().unwrap().to_string();
+    let alpha_id = scanned_skill(&scan, "alpha")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let beta_id = scanned_skill(&scan, "beta")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let output = run(
         &[
             "harness-takeover",
@@ -623,9 +677,7 @@ fn takeover_is_not_registered_until_distribution_preview_confirms() {
         .unwrap()
         .to_string();
     let error = skill_sync_manager_lib::harness_takeover::confirm_registration(
-        &locations,
-        &codex_id,
-        &beta_path,
+        &locations, &codex_id, &beta_path,
     )
     .expect_err("内容变化后 confirm_registration 应拒绝");
     assert!(
@@ -684,7 +736,13 @@ fn same_name_takeover_goes_through_compare_and_decide() {
     write_skill(&library_alpha, "alpha", "资源库甲", "甲正文。");
     let library_alpha_text = library_alpha.to_string_lossy().to_string();
     let output = run(
-        &["library-import", &library_alpha_text, "--select", ".", "--json"],
+        &[
+            "library-import",
+            &library_alpha_text,
+            "--select",
+            ".",
+            "--json",
+        ],
         &iso,
     );
     json_stdout(&output, "预先入库 alpha 甲");
@@ -696,7 +754,10 @@ fn same_name_takeover_goes_through_compare_and_decide() {
     let scan = scan_json(&iso);
     let different = scanned_skill_with_copy(&scan, &codex_alpha);
     assert_eq!(different["existingSkill"], "alpha");
-    assert!(different["inLibrary"].is_null(), "内容乙不应匹配已有修订：{scan}");
+    assert!(
+        different["inLibrary"].is_null(),
+        "内容乙不应匹配已有修订：{scan}"
+    );
     let same = scanned_skill_with_copy(&scan, &claude_same);
     assert_eq!(same["inLibrary"]["skill"], "alpha");
     let different_id = different["id"].as_str().unwrap().to_string();
@@ -760,10 +821,7 @@ fn same_name_takeover_goes_through_compare_and_decide() {
     );
     let revisions_before_duplicate = revision_count(&show);
 
-    let output = run(
-        &["harness-takeover", "--select", &same_id, "--json"],
-        &iso,
-    );
+    let output = run(&["harness-takeover", "--select", &same_id, "--json"], &iso);
     let outcome = json_stdout(&output, "接管相同内容副本");
     assert_eq!(outcome["imported"].as_array().unwrap().len(), 1);
     assert_eq!(outcome["imported"][0]["status"], "duplicate");
@@ -801,7 +859,13 @@ fn scan_and_takeover_never_delete_move_or_rewrite_harness_files() {
     write_skill(&existing_source, "conflict", "既有冲突", "既有正文。");
     let existing_source_text = existing_source.to_string_lossy().to_string();
     let output = run(
-        &["library-import", &existing_source_text, "--select", ".", "--json"],
+        &[
+            "library-import",
+            &existing_source_text,
+            "--select",
+            ".",
+            "--json",
+        ],
         &iso,
     );
     json_stdout(&output, "预先入库 conflict");
@@ -809,7 +873,10 @@ fn scan_and_takeover_never_delete_move_or_rewrite_harness_files() {
 
     let home_before = full_snapshot(&iso.join("home"), &[]);
     let mut library_before = full_snapshot(&iso.join("data/library"), &[]);
-    for args in [["harness-scan"].as_slice(), ["harness-scan", "--json"].as_slice()] {
+    for args in [
+        ["harness-scan"].as_slice(),
+        ["harness-scan", "--json"].as_slice(),
+    ] {
         let output = run(args, &iso);
         assert!(
             output.status.success(),
@@ -824,14 +891,25 @@ fn scan_and_takeover_never_delete_move_or_rewrite_harness_files() {
     );
 
     let scan = scan_json(&iso);
-    let alpha_id = scanned_skill(&scan, "alpha")["id"].as_str().unwrap().to_string();
-    let beta_id = scanned_skill(&scan, "beta")["id"].as_str().unwrap().to_string();
+    let alpha_id = scanned_skill(&scan, "alpha")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let beta_id = scanned_skill(&scan, "beta")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let conflict_id = scanned_skill(&scan, "conflict")["id"]
         .as_str()
         .unwrap()
         .to_string();
     let bad_decision = format!("{alpha_id}=variant");
-    let conflict_decisionless = ["harness-takeover", "--select", conflict_id.as_str(), "--json"];
+    let conflict_decisionless = [
+        "harness-takeover",
+        "--select",
+        conflict_id.as_str(),
+        "--json",
+    ];
     let failures: Vec<Vec<&str>> = vec![
         vec!["harness-takeover", "--select", "ffffffffffff", "--json"],
         vec![
@@ -932,15 +1010,29 @@ fn links_outside_library_are_read_but_never_written_through() {
     symlink_dir(&hub_skill, &hub_link);
 
     let outside_target = temp.path().join("outside-skill");
-    write_skill(&outside_target, "outside-skill", "隔离外技能", "隔离外正文。");
+    write_skill(
+        &outside_target,
+        "outside-skill",
+        "隔离外技能",
+        "隔离外正文。",
+    );
     let trae_skills = iso.join("home/.trae/skills");
     fs::create_dir_all(&trae_skills).unwrap();
     let outside_link = trae_skills.join("outside");
     symlink_dir(&outside_target, &outside_link);
 
-    let ext_mtime = fs::metadata(ext_target.join("SKILL.md")).unwrap().modified().unwrap();
-    let notes_mtime = fs::metadata(ext_target.join("notes.md")).unwrap().modified().unwrap();
-    let shared_mtime = fs::metadata(elsewhere.join("shared.md")).unwrap().modified().unwrap();
+    let ext_mtime = fs::metadata(ext_target.join("SKILL.md"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let notes_mtime = fs::metadata(ext_target.join("notes.md"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let shared_mtime = fs::metadata(elsewhere.join("shared.md"))
+        .unwrap()
+        .modified()
+        .unwrap();
     let home_before = full_snapshot(&iso.join("home"), &[]);
 
     let scan = scan_json(&iso);
@@ -956,14 +1048,19 @@ fn links_outside_library_are_read_but_never_written_through() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|skill| skill["copies"].as_array().unwrap().iter().any(|copy| {
-                copy["path"] == hub_link.to_string_lossy().to_string()
-                    || copy["path"] == outside_link.to_string_lossy().to_string()
-            })),
+            .any(
+                |skill| skill["copies"].as_array().unwrap().iter().any(|copy| {
+                    copy["path"] == hub_link.to_string_lossy().to_string()
+                        || copy["path"] == outside_link.to_string_lossy().to_string()
+                })
+            ),
         "hub-link 与隔离外 outside 都不应列出：{scan}"
     );
     assert!(
-        scan_harness_entry(&scan, "Cursor")["managed"].as_u64().unwrap() >= 1,
+        scan_harness_entry(&scan, "Cursor")["managed"]
+            .as_u64()
+            .unwrap()
+            >= 1,
         "hub-link 应计入 Cursor managed：{scan}"
     );
     let warnings = scan["warnings"].as_array().expect("warnings 应为数组");
@@ -1007,8 +1104,7 @@ fn links_outside_library_are_read_but_never_written_through() {
         .join("data/library/revisions")
         .join(hex)
         .join("content/SKILL.md");
-    let stored_meta = fs::symlink_metadata(&stored_skill)
-        .expect("入库后的 ext SKILL.md 应存在");
+    let stored_meta = fs::symlink_metadata(&stored_skill).expect("入库后的 ext SKILL.md 应存在");
     assert!(
         stored_meta.is_file() && !stored_meta.file_type().is_symlink(),
         "资源库中 ext 的 SKILL.md 必须是普通文件"
@@ -1019,9 +1115,27 @@ fn links_outside_library_are_read_but_never_written_through() {
         full_snapshot(&iso.join("home"), &[]),
         "扫描与接管后 home（含链接目标原文）必须完全相等"
     );
-    assert_eq!(fs::metadata(ext_target.join("SKILL.md")).unwrap().modified().unwrap(), ext_mtime);
-    assert_eq!(fs::metadata(ext_target.join("notes.md")).unwrap().modified().unwrap(), notes_mtime);
-    assert_eq!(fs::metadata(elsewhere.join("shared.md")).unwrap().modified().unwrap(), shared_mtime);
+    assert_eq!(
+        fs::metadata(ext_target.join("SKILL.md"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        ext_mtime
+    );
+    assert_eq!(
+        fs::metadata(ext_target.join("notes.md"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        notes_mtime
+    );
+    assert_eq!(
+        fs::metadata(elsewhere.join("shared.md"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        shared_mtime
+    );
 
     let lib_link = cursor_skills.join("lib-link");
     symlink_dir(
@@ -1034,9 +1148,11 @@ fn links_outside_library_are_read_but_never_written_through() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|skill| skill["copies"].as_array().unwrap().iter().any(|copy| {
-                copy["path"] == lib_link.to_string_lossy().to_string()
-            })),
+            .any(|skill| skill["copies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|copy| { copy["path"] == lib_link.to_string_lossy().to_string() })),
         "指向资源库修订内容的 lib-link 不应列出：{scan}"
     );
 }
