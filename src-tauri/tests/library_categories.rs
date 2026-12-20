@@ -978,3 +978,45 @@ fn s8_delete_in_use_category_requires_confirmation_and_linked_harness_blocks() {
         "删除分类不得改动 harness-tags.json"
     );
 }
+
+fn sorted_category_names(listing: &Value) -> Vec<&str> {
+    listing["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .map(|category| category["name"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn s9_rename_and_delete_apply_to_unmaterialized_presets() {
+    // 夹具 A：从未写过分类（预设未物化），重命名预设必须生效。
+    let fix_a = fresh_fixture();
+    let output = run(
+        &["library-category-rename", "效率", "生产力", "--json"],
+        &fix_a.iso,
+    );
+    let renamed = json_stdout(&output, "library-category-rename 未物化");
+    assert_eq!(renamed["status"], "renamed");
+    let output = run(&["library-categories", "--json"], &fix_a.iso);
+    let listing = json_stdout(&output, "library-categories A");
+    // Rust String 排序按 UTF-8 字节：开(5F00) < 数(6570) < 文(6587) < 生(751F) < 设(8BBE)。
+    assert_eq!(
+        sorted_category_names(&listing),
+        ["开发", "数据", "文档", "生产力", "设计"],
+        "重命名后「效率」不得复活、「生产力」必须在清单中"
+    );
+
+    // 夹具 B：从未写过分类，删除未使用的预设必须生效。
+    let fix_b = fresh_fixture();
+    let output = run(&["library-category-delete", "设计", "--json"], &fix_b.iso);
+    let deleted = json_stdout(&output, "library-category-delete 未物化");
+    assert_eq!(deleted["status"], "deleted");
+    let output = run(&["library-categories", "--json"], &fix_b.iso);
+    let listing = json_stdout(&output, "library-categories B");
+    assert_eq!(
+        sorted_category_names(&listing),
+        ["开发", "效率", "数据", "文档"],
+        "删除后「设计」不得复活"
+    );
+}
