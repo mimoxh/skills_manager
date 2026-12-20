@@ -182,3 +182,70 @@ fn s1_set_two_categories_locks_skill() {
     assert_eq!(show["categories"], json!([]));
     assert_eq!(show["categoriesLocked"], false);
 }
+
+fn skill_names(listing: &Value) -> Vec<&str> {
+    listing["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect()
+}
+
+fn category_count<'a>(listing: &'a Value, name: &str) -> &'a Value {
+    listing["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .find(|category| category["name"] == name)
+        .unwrap_or_else(|| panic!("应有分类 {name}"))
+}
+
+#[test]
+fn s2_multi_membership_counts_under_both_categories() {
+    let fix = fresh_fixture();
+    add_skill(&fix.iso, "alpha-skill");
+    add_skill(&fix.iso, "beta-skill");
+    let output = run(
+        &[
+            "library-category-set",
+            "alpha-skill",
+            "--category",
+            "开发",
+            "--category",
+            "效率",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "library-category-set");
+
+    for category in ["开发", "效率"] {
+        let output = run(
+            &["library-list", "--category", category, "--json"],
+            &fix.iso,
+        );
+        let listing = json_stdout(&output, "library-list --category");
+        assert_eq!(
+            skill_names(&listing),
+            ["alpha-skill"],
+            "分类 {category} 应只含 alpha-skill"
+        );
+    }
+    let output = run(&["library-list", "--category", "文档", "--json"], &fix.iso);
+    let listing = json_stdout(&output, "library-list --category 文档");
+    assert_eq!(skill_names(&listing), Vec::<&str>::new());
+
+    let output = run(&["library-categories", "--json"], &fix.iso);
+    let listing = json_stdout(&output, "library-categories");
+    for category in ["开发", "效率"] {
+        let count = category_count(&listing, category);
+        assert_eq!(count["skillCount"], 1, "{category} skillCount");
+        assert_eq!(count["lockedSkillCount"], 1, "{category} lockedSkillCount");
+    }
+    for category in ["文档", "数据", "设计"] {
+        assert_eq!(category_count(&listing, category)["skillCount"], 0);
+    }
+    assert_eq!(listing["uncategorizedCount"], 1);
+    assert_eq!(listing["skillCount"], 2);
+}
