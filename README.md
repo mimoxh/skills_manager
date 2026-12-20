@@ -200,7 +200,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - `draft-promote` 只有在当前内容至少通过一个目标验证后才能入库；全部未通过、未验证或验证后内容已变化时拒绝并列出原因，桌面入库按钮同样不可用。
 - 入库可选择通用变体或专用变体：通用变体 `general` 不限目标且不能带目标；专用变体用 `--variant <名称>`，`--target` 可重复指定一个或多个 Harness。目标保存为排序去重后的规范键：预设为预设 id，自定义 Harness 一律为 `custom:<id>`。
 - 草稿创建 7 天过期；最后 24 小时会在后续草稿命令中提醒，过期后在后续草稿命令中清理。已入库的修订不受草稿清理影响。
-- `library-show` 的修订详情显示「待补验」（`pendingTargets`）和「可分发到」（`distributableTo`）。可用 `library-verify` 在其他目标或电脑上补充验证；结果写入 `<数据目录>\library\verifications.json`，该文件位于资源库内；新版同步（S3）目前不传验证结果，接入在后续工单中实现。未通过某目标的修订不会列入该目标的可分发集合。
+- `library-show` 的修订详情显示「待补验」（`pendingTargets`）和「可分发到」（`distributableTo`）。可用 `library-verify` 在其他目标或电脑上补充验证；结果写入 `<数据目录>\library\verifications.json`，该文件位于资源库内；预设 Harness 的验证结果随新版同步传到其他设备，自定义 Harness 的验证只留在本机。未通过某目标的修订不会列入该目标的可分发集合。
 - MCP 只暴露只读工具 `list_drafts`；草稿创建、导入、验证与入库仍由 CLI 或桌面执行。
 
 ### 推荐版本与历史版本
@@ -247,7 +247,8 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 ### 新版同步（S3）
 
 - 新版同步可以复用同一个桶，但只读写独立的 `skills-manager-v2/` 前缀；旧版同步的 `blobs/`、`devices/`、`_format.json` 等对象保持原样，不会被读取或改动。
-- #26 同步的内容是技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；Harness 设置、分发关系、`harness-tags.json`、`library-mcp-local.json` 也不同步；草稿、验证运行目录、接管后待确认的登记，以及同步自己的配置、锁与待补传队列都只留在本机。专用变体的目标、推荐版本、分类、验证结果与 MCP 服务将在后续工单接入；在此之前，其他设备拉到的专用变体目标为空，修订显示未验证。
+- 同步的内容包括技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。#27 起还同步专用变体的目标、推荐版本与改选记录（`mode`、`setAt`）、分类清单（含预设改名/删除）与锁定状态、预设 Harness 的验证结果（`passed` / `failed`，按修订 × 目标），以及可分享的 MCP 服务。MCP 服务中的密钥与本机路径只以 `<secret:…>` / `<local:…>` 占位符同步；对端用 `library-mcp-fill` 填齐本机值后，服务才标记为可写入。元数据保存在 `skills-manager-v2/meta/<设备>.json|.bin`；启用客户端加密时元数据同样加密。推荐所指修订本机尚未就绪时会推迟应用，不会让推荐指向不存在的修订；含疑似密钥的 MCP 服务会在上传前拦下并列入 `mcpBlocked`（`status=needsReview`）；两端都修改同一元数据项时保留本机值，并在 `library-sync-status` / MCP `get_library_sync_status` 的 `metadataConflicts` 中列出，处理方式见后续双端冲突处理。
+- 环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；自定义 Harness 的验证结果、验证备注里的本机路径、草稿、分发关系、Harness 设置、`harness-tags.json`、`library-mcp-local.json` 也不同步；验证运行目录、接管后待确认的登记，以及同步自己的配置、锁与待补传队列都只留在本机。
 - 下载时不自动归并同名 Skill：本机已有同名 Skill、且与远端某设备的同名项没有任何共同修订时，跳过该设备的这些修订，并在同步结果的 `skipped` 中注明「同名」，本机内容不变；同一 Skill 在其他设备上的后续修订（与本机有共同修订）照常并入。被跳过的项在 `library-sync-status` 与 MCP `get_library_sync_status` 中列为「同名冲突待处理」（`sameNameConflicts`：远端 Skill 名、本机 Skill 名、来源设备、涉及的修订、发现时间），每次成功同步后按当时情况刷新，同步失败时保留上一次的列表；处理方式由后续的双端冲突处理提供。
 - `envFile` 与 `privateKey` 属于硬排除；疑似密钥、令牌或本机路径的修订会先拦截为「待确认」，用户可查看脱敏摘录后选择「排除」或「确认非敏感」。含硬排除内容的修订不能确认为非敏感。
 - 可选客户端加密使用 Argon2id 派生密钥并以 ChaCha20-Poly1305 加密；每台设备必须使用相同口令，口令无法找回。口令不一致时同步会以「口令不一致」拒绝，且不写远端也不写本机资源库。
@@ -260,10 +261,12 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 ### MCP 资源库
 
-- MCP 资源库集中保存可分享的 MCP 服务定义（一个服务一个文件，位于 `<数据目录>\library\mcp\servers\`），需先通过迁移预览与 `migration-confirm` 初始化新版资源库；未初始化时 `scan-mcp`、`import-mcp`、`add-library-mcp`、`list-library-mcp` 与 MCP 工具 `list_library_mcp_servers` 一律拒绝且不写任何文件。
+- MCP 资源库集中保存可分享的 MCP 服务定义（一个服务一个文件，位于 `<数据目录>\library\mcp\servers\`），需先通过迁移预览与 `migration-confirm` 初始化新版资源库；未初始化时 `scan-mcp`、`import-mcp`、`add-library-mcp`、`list-library-mcp`、`library-mcp-fill` 与 MCP 工具 `list_library_mcp_servers` 一律拒绝且不写任何文件。
 - 手填 JSON 添加：支持 `stdio`、`http`、`sse` 三种传输；JSON 可以是带 `mcpServers` 对象的形式，也可以是带 `name` 字段的单个服务对象。格式或语义错误会指出具体位置（行号列号或 `mcpServers.<名>.<字段>` 路径），任一服务非法则整条命令零写入。
 - 扫描导入：`scan-mcp` 只读列出各 Harness 已配置的 MCP 服务候选；同名且配置完全相同（含密钥真实值，真实值不出现在任何输出）的合并为一个候选并记录全部来源，同名不同配置则以 `<名称>@<harnessId>` 区分。`import-mcp --select <候选>[=<新名称>]` 只导入勾选项，目标名与资源库已有服务冲突（同名不同配置）时整条拒绝、零写入；已相同的记为 unchanged 不重复写入。
 - 密钥与路径脱敏：资源库文件中密钥值只记占位符 `<secret:…>`（如 `<secret:env.GITHUB_TOKEN>`），真实值只保存在本机机密存储；本机路径只记占位符 `<local:…>`，真实值单独保存在 `<数据目录>\library-mcp-local.json`（资源库目录之外，不作为可分享内容）。无法判断是否为密钥的环境变量一律按密钥处理。
+- `list-library-mcp --json` 的每项额外报告 `missingSecrets`、`missingLocalPaths` 与 `writable`；两类缺失都为空时 `writable=true`。
+- `library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]...` 只填写本机密钥与本机路径：密钥值只从指定环境变量读取（变量不存在或为空时报错），本机路径直接给出；任一字段不属于该服务或值为空时整条拒绝、零写入。真实密钥不出现在输出中，也不会进入资源库或同步。
 - 扫描和导入绝不修改任何 Harness 配置文件（包括失败的导入）；桌面端「MCP」页的「MCP 资源库」区提供相同的列表、手填与扫描勾选导入能力。
 
 ## 外部 Agent 接入 (MCP Server & CLI)
@@ -418,8 +421,11 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 手填 JSON 添加 MCP 服务到资源库（也可用 --config 直接传 JSON 文本）
 .\SkillsManager.exe add-library-mcp --file .\mcp-servers.json
 
-# 列出 MCP 资源库中的服务
+# 列出 MCP 资源库中的服务（含 missingSecrets / missingLocalPaths / writable）
 .\SkillsManager.exe list-library-mcp --json
+
+# 填写同步来的 MCP 服务在本机的密钥与路径（密钥只从环境变量读取）
+.\SkillsManager.exe library-mcp-fill github --secret env.GITHUB_TOKEN=SM_EXAMPLE_GITHUB_TOKEN --local command=C:\tools\github-mcp.exe
 ```
 
 资源库命令说明：同名文件夹不带 `--skill` 会被拒绝，不会自动合并同名 Skill；资源库未初始化时这些命令拒绝并提示先完成迁移。
