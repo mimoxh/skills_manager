@@ -624,3 +624,137 @@ fn claude_code_verification_recognizes_skill_without_running_scripts() {
     );
     assert!(!fix.iso.join("SCRIPT_RAN").exists(), "结束时附带脚本也不应执行");
 }
+
+fn spawn_product(args: &[&str], iso: &Path) -> std::process::Child {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    command.spawn().expect("启动程序失败")
+}
+
+fn revision_verification_targets(iso: &Path, skill: &str, revision: &str) -> Vec<String> {
+    let show_output = run(&["library-show", skill, "--json"], iso);
+    let show = json_stdout(&show_output, "library-show");
+    let revisions = show["variants"][0]["versions"][0]["revisions"]
+        .as_array()
+        .expect("revisions");
+    let entry = revisions
+        .iter()
+        .find(|entry| entry["revision"] == json!(revision))
+        .expect("详情应含验证过的修订");
+    entry["verifications"]
+        .as_array()
+        .expect("verifications")
+        .iter()
+        .map(|verification| {
+            verification["target"]
+                .as_str()
+                .expect("target")
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn isolated_loads_do_not_interfere_across_revisions_and_targets() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let alpha_dir = fix.iso.join("inbox/alpha-skill");
+    write_skill(
+        &alpha_dir,
+        "---\nname: alpha-skill\ndescription: Alpha.\n---\n\nA\n",
+        &[],
+    );
+    let beta_dir = fix.iso.join("inbox/beta-skill");
+    write_skill(
+        &beta_dir,
+        "---\nname: beta-skill\ndescription: Beta.\n---\n\nB\n",
+        &[],
+    );
+    let alpha = add_skill(&fix.iso, &alpha_dir, None);
+    let beta = add_skill(&fix.iso, &beta_dir, None);
+    let ra = alpha["revision"].as_str().expect("RA").to_string();
+    let rb = beta["revision"].as_str().expect("RB").to_string();
+
+    let jobs = [
+        ("alpha-codex", ra.as_str(), "codex"),
+        ("beta-codex", rb.as_str(), "codex"),
+        ("alpha-claude", ra.as_str(), "claudeCode"),
+    ];
+    let children: Vec<_> = jobs
+        .iter()
+        .map(|(label, revision, target)| {
+            (
+                *label,
+                spawn_product(
+                    &["library-verify", revision, "--target", target, "--json"],
+                    &fix.iso,
+                ),
+            )
+        })
+        .collect();
+    let mut outputs = BTreeMap::new();
+    for (label, child) in children {
+        let output = child.wait_with_output().expect("等待验证程序失败");
+        outputs.insert(
+            label,
+            json_stdout(&output, &format!("library-verify {label}")),
+        );
+    }
+
+    if on_path("codex") {
+        assert_eq!(outputs["alpha-codex"]["status"], "passed");
+        assert_eq!(
+            outputs["alpha-codex"]["load"]["skills"],
+            json!(["alpha-skill"])
+        );
+        assert_eq!(outputs["beta-codex"]["status"], "passed");
+        assert_eq!(
+            outputs["beta-codex"]["load"]["skills"],
+            json!(["beta-skill"])
+        );
+    } else {
+        eprintln!("T4 未验证：本机没有 codex");
+        assert_eq!(outputs["alpha-codex"]["status"], "unverified");
+        assert_eq!(outputs["beta-codex"]["status"], "unverified");
+    }
+
+    if on_path("claude") {
+        assert_eq!(outputs["alpha-claude"]["status"], "passed");
+        assert_eq!(
+            outputs["alpha-claude"]["load"]["skills"],
+            json!(["alpha-skill"])
+        );
+        assert_eq!(outputs["alpha-claude"]["load"]["harness"], "claudeCode");
+    } else {
+        eprintln!("T4 未验证：本机没有 claude");
+        assert_eq!(outputs["alpha-claude"]["status"], "unverified");
+    }
+
+    assert_eq!(
+        revision_verification_targets(&fix.iso, "alpha-skill", &ra),
+        vec!["claudeCode".to_string(), "codex".to_string()]
+    );
+    assert_eq!(
+        revision_verification_targets(&fix.iso, "beta-skill", &rb),
+        vec!["codex".to_string()]
+    );
+
+    let runs = fix.iso.join("data/verification/runs");
+    assert!(
+        !runs.exists() || fs::read_dir(&runs).unwrap().next().is_none(),
+        "运行目录应删除或为空：{}",
+        runs.display()
+    );
+    assert!(
+        !fix.iso.join("data/library/.verifications.lock").exists(),
+        "不应留下验证记录锁"
+    );
+}
