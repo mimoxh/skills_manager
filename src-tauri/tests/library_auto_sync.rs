@@ -1259,7 +1259,13 @@ fn unconfigured_instance_reports_no_pending_uploads() {
         Policy::default(),
     );
     let iso = isolated_instance(temp.path(), "iso-a");
-    add_skill(&iso, "never-synced-skill", "never-synced-skill", "1.2.0", "sm25-never");
+    add_skill(
+        &iso,
+        "never-synced-skill",
+        "never-synced-skill",
+        "1.2.0",
+        "sm25-never",
+    );
 
     let status = status_json(&iso, "未配置状态");
     assert_eq!(
