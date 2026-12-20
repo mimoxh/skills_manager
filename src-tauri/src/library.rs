@@ -8,7 +8,7 @@ use crate::{
         PreviewSource,
     },
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -762,6 +762,411 @@ pub fn confirm_migration(
                 let _ = fs::rename(&harness_previous, &harness_target);
             }
             let _ = fs::remove_dir_all(&staging_root);
+            Err(error)
+        }
+    }
+}
+
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackPlan {
+    pub backup: String,
+    #[serde(skip)]
+    pub backup_path: PathBuf,
+    #[serde(skip)]
+    pub backup_name: String,
+    #[serde(skip)]
+    pub legacy_fingerprint: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RollbackOutcome {
+    RolledBack { backup: String, replaced: String },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RollbackManifest {
+    files: Vec<RollbackManifestFile>,
+    #[serde(default)]
+    links: Vec<RollbackManifestLink>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RollbackManifestFile {
+    path: String,
+    sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RollbackManifestLink {
+    path: String,
+    target: String,
+}
+
+fn rollback_refusal(reason: impl std::fmt::Display) -> AppError {
+    AppError::Message(format!(
+        "无法回退：备份缺失或损坏（{reason}），当前数据未做任何改动"
+    ))
+}
+
+fn rollback_failure(reason: impl std::fmt::Display) -> AppError {
+    AppError::Message(format!(
+        "回退失败：{reason}；已恢复到回退前状态"
+    ))
+}
+
+/// 只读回退检查：资源库记录、备份存在性与 manifest/files 校验；不做任何写入。
+pub fn rollback_plan(loc: &LegacyLocations) -> AppResult<RollbackPlan> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，没有可回退的迁移".to_string(),
+        ));
+    }
+    let index_path = loc.data_dir.join("library/library.json");
+    let text = fs::read_to_string(&index_path).map_err(|error| {
+        AppError::Message(format!("资源库记录损坏：{error}，无法确定备份"))
+    })?;
+    let index: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        AppError::Message(format!("资源库记录损坏：{error}，无法确定备份"))
+    })?;
+    let migration = index.get("migration").ok_or_else(|| {
+        AppError::Message("资源库记录损坏：缺少 migration，无法确定备份".to_string())
+    })?;
+    let backup_name = migration
+        .get("backup")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| {
+            AppError::Message("资源库记录损坏：缺少 migration.backup，无法确定备份".to_string())
+        })?
+        .to_string();
+    let legacy_fingerprint = migration
+        .get("legacyFingerprint")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| {
+            AppError::Message(
+                "资源库记录损坏：缺少 migration.legacyFingerprint，无法确定备份".to_string(),
+            )
+        })?
+        .to_string();
+    let backup_path = validate_backup(loc, &backup_name, &legacy_fingerprint)
+        .map_err(|error| rollback_refusal(error))?;
+    Ok(RollbackPlan {
+        backup: backup_path.to_string_lossy().to_string(),
+        backup_path,
+        backup_name,
+        legacy_fingerprint,
+    })
+}
+
+fn read_rollback_manifest(backup: &Path) -> AppResult<RollbackManifest> {
+    let text = fs::read_to_string(backup.join("manifest.json"))
+        .map_err(|error| rollback_failure(format!("manifest 不可读：{error}")))?;
+    serde_json::from_str(&text)
+        .map_err(|error| rollback_failure(format!("manifest 无法解析：{error}")))
+}
+
+fn copy_file_verified(source: &Path, destination: &Path, expected_sha256: &str) -> AppResult<()> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let bytes = fs::read(source)?;
+    fs::write(destination, &bytes)?;
+    let copied = fs::read(destination)?;
+    if sha256_bytes(&copied) != expected_sha256 {
+        return Err(AppError::Message(format!(
+            "备份副本校验不一致：{}",
+            source.display()
+        )));
+    }
+    Ok(())
+}
+
+/// 把备份内容放入 staging/data 与 staging/hub：文件按 manifest 校验，空目录随备份树恢复，链接按 manifest 重建。
+fn stage_backup_contents(
+    backup: &Path,
+    staging: &Path,
+    manifest: &RollbackManifest,
+) -> AppResult<()> {
+    let expected: BTreeMap<&str, &str> = manifest
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.sha256.as_str()))
+        .collect();
+    for prefix in ["data", "hub"] {
+        let source_root = backup.join(prefix);
+        let staging_root = staging.join(prefix);
+        fs::create_dir_all(&staging_root)?;
+        if !source_root.is_dir() {
+            continue;
+        }
+        for entry in WalkDir::new(&source_root).follow_links(false) {
+            let entry = entry.map_err(|error| AppError::Message(error.to_string()))?;
+            let path = entry.path();
+            if path == source_root {
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&source_root)
+                .map_err(|error| AppError::Message(error.to_string()))?;
+            let destination = staging_root.join(relative);
+            if entry.file_type().is_dir() {
+                fs::create_dir_all(&destination)?;
+            } else if entry.file_type().is_file() {
+                let backup_relative = path
+                    .strip_prefix(backup)
+                    .map_err(|error| AppError::Message(error.to_string()))?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let Some(hash) = expected.get(backup_relative.as_str()) else {
+                    return Err(AppError::Message(format!(
+                        "备份文件未列入 manifest：{backup_relative}"
+                    )));
+                };
+                copy_file_verified(path, &destination, hash)?;
+            }
+        }
+    }
+    for link in &manifest.links {
+        let Some(staging_path) = safe_backup_file_path(staging, &link.path) else {
+            return Err(AppError::Message(format!(
+                "备份链接路径不安全：{}",
+                link.path
+            )));
+        };
+        if fs::symlink_metadata(&staging_path).is_ok() {
+            return Err(AppError::Message(format!(
+                "备份链接与文件冲突：{}",
+                link.path
+            )));
+        }
+        if let Some(parent) = staging_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&link.target, &staging_path)?;
+        #[cfg(not(unix))]
+        return Err(AppError::Message(format!(
+            "暂不支持在此平台重建符号链接：{}",
+            link.path
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct MoveRecord {
+    source: PathBuf,
+    destination: PathBuf,
+}
+
+fn is_cross_device(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(18) // EXDEV
+    }
+    #[cfg(windows)]
+    {
+        error.raw_os_error() == Some(17) // ERROR_NOT_SAME_DEVICE
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+fn copy_entry_recursive(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(source)?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(source)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, destination)?;
+        #[cfg(not(unix))]
+        return Err(std::io::Error::other("暂不支持复制符号链接"));
+    } else if meta.is_dir() {
+        fs::create_dir_all(destination)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_entry_recursive(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+    } else if meta.is_file() {
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(source, destination)?;
+    }
+    Ok(())
+}
+
+/// rename 优先；只在跨卷错误时递归复制并删除源。权限等其他错误原样失败。
+fn move_entry_filesystem(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::rename(source, destination) {
+        Ok(()) => Ok(()),
+        Err(error) if is_cross_device(&error) => {
+            if let Err(copy_error) = copy_entry_recursive(source, destination) {
+                let _ = remove_entry(destination);
+                return Err(copy_error);
+            }
+            if let Err(remove_error) = remove_entry(source) {
+                let _ = remove_entry(destination);
+                return Err(remove_error);
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn journaled_move(
+    source: &Path,
+    destination: &Path,
+    journal: &mut Vec<MoveRecord>,
+) -> AppResult<()> {
+    move_entry_filesystem(source, destination)
+        .map_err(|error| rollback_failure(format!("移动 {} 失败：{error}", source.display())))?;
+    journal.push(MoveRecord {
+        source: source.to_path_buf(),
+        destination: destination.to_path_buf(),
+    });
+    Ok(())
+}
+
+fn undo_journal(journal: &[MoveRecord]) {
+    for record in journal.iter().rev() {
+        if fs::symlink_metadata(&record.destination).is_ok() {
+            let _ = move_entry_filesystem(&record.destination, &record.source);
+        }
+    }
+}
+
+fn swap_top_level(
+    current_root: &Path,
+    staging_root: &Path,
+    replaced_root: &Path,
+    exclusions: &[&str],
+    journal: &mut Vec<MoveRecord>,
+) -> AppResult<()> {
+    fs::create_dir_all(replaced_root).map_err(rollback_failure)?;
+    if current_root.is_dir() {
+        let mut entries: Vec<PathBuf> = fs::read_dir(current_root)
+            .map_err(rollback_failure)?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            if exclusions.iter().any(|excluded| name == *excluded) {
+                continue;
+            }
+            journaled_move(&path, &replaced_root.join(&name), journal)?;
+        }
+    }
+    if staging_root.is_dir() {
+        let mut entries: Vec<PathBuf> = fs::read_dir(staging_root)
+            .map_err(rollback_failure)?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap_or_default();
+            journaled_move(&path, &current_root.join(name), journal)?;
+        }
+    }
+    Ok(())
+}
+
+/// 执行回退。所有移动写入日志；任何错误都逆序撤销并删除整个 rollback 工作目录。
+pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
+    let plan = rollback_plan(loc)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let rollbacks_root = loc.data_dir.join("migration").join("rollbacks");
+    let rollbacks_preexisted = rollbacks_root.exists();
+    let rollback_root = rollbacks_root.join(format!("{stamp}-{}", &id[..8]));
+    let staging = rollback_root.join("staging");
+    let replaced = rollback_root.join("replaced");
+    let mut journal: Vec<MoveRecord> = Vec::new();
+    let hub_preexisted = loc.hub_dir.exists();
+
+    let result = (|| -> AppResult<()> {
+        fs::create_dir_all(&staging).map_err(rollback_failure)?;
+        fs::create_dir_all(&replaced).map_err(rollback_failure)?;
+        let manifest = read_rollback_manifest(&plan.backup_path)?;
+        stage_backup_contents(&plan.backup_path, &staging, &manifest)
+            .map_err(rollback_failure)?;
+        fail_point("rollback:staged").map_err(rollback_failure)?;
+
+        swap_top_level(
+            &loc.data_dir,
+            &staging.join("data"),
+            &replaced.join("data"),
+            &["migration", "webview", "catalog-repositories"],
+            &mut journal,
+        )?;
+        fail_point("rollback:data").map_err(rollback_failure)?;
+
+        if !loc.hub_dir.exists() {
+            fs::create_dir_all(&loc.hub_dir).map_err(rollback_failure)?;
+        }
+        swap_top_level(
+            &loc.hub_dir,
+            &staging.join("hub"),
+            &replaced.join("hub"),
+            &[],
+            &mut journal,
+        )?;
+        fail_point("rollback:hub").map_err(rollback_failure)?;
+
+        let record = serde_json::json!({
+            "rolledBackAt": chrono::Utc::now().to_rfc3339(),
+            "backup": plan.backup,
+            "replaced": replaced.to_string_lossy(),
+        });
+        fs::write(
+            rollback_root.join("rollback.json"),
+            serde_json::to_string_pretty(&record)?,
+        )
+        .map_err(rollback_failure)?;
+        fs::remove_dir_all(&staging).map_err(rollback_failure)?;
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => Ok(RollbackOutcome::RolledBack {
+            backup: plan.backup,
+            replaced: replaced.to_string_lossy().to_string(),
+        }),
+        Err(error) => {
+            undo_journal(&journal);
+            if !hub_preexisted && loc.hub_dir.exists() {
+                let _ = fs::remove_dir(&loc.hub_dir);
+            }
+            let _ = fs::remove_dir_all(&rollback_root);
+            if !rollbacks_preexisted && rollbacks_root.exists() {
+                let _ = fs::remove_dir(&rollbacks_root);
+            }
             Err(error)
         }
     }

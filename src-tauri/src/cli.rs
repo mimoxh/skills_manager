@@ -351,6 +351,8 @@ fn print_help() {
     println!("    --json                        以 JSON 输出结果");
     println!("  skills-manager migration-status 显示新版资源库迁移状态");
     println!("    --json                        以 JSON 输出状态");
+    println!("  skills-manager migration-rollback [--yes] 回退到迁移备份时的旧版数据与旧中枢");
+    println!("    --json                        以 JSON 输出计划或结果");
 }
 
 /// 迁移预览：备份旧版数据并输出预览，绝不构造 AppService、不改动任何 Harness。
@@ -570,5 +572,50 @@ pub fn migration_status(args: &[String]) -> AppResult<()> {
         println!("新版资源库：未初始化");
     }
     println!("需要迁移预览：{}", if status.needs_preview { "是" } else { "否" });
+    Ok(())
+}
+
+/// 回退到迁移备份时的旧版数据与旧中枢；不带 --yes 只做只读计划。
+pub fn migration_rollback(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("migration-rollback"));
+    let json = args.iter().any(|a| a == "--json");
+    let yes = args.iter().any(|a| a == "--yes");
+    for arg in args {
+        if arg != "--json" && arg != "--yes" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let plan = crate::library::rollback_plan(&locations)?;
+    if !yes {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "status": "planned",
+                    "backup": plan.backup,
+                }))?
+            );
+        } else {
+            println!(
+                "回退计划：将用备份 {} 恢复旧版数据目录与旧中枢；新版资源库会被移到 data/migration/rollbacks/ 下并标记为未初始化。",
+                plan.backup
+            );
+            println!("未执行回退：确认请加 --yes。");
+        }
+        return Ok(());
+    }
+    let outcome = crate::library::rollback(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+    match outcome {
+        crate::library::RollbackOutcome::RolledBack { backup, replaced } => {
+            println!(
+                "已回退到备份 {backup} 时的旧版数据与旧中枢；新版资源库已移到 {replaced}/data/library，标记为未初始化。"
+            );
+        }
+    }
     Ok(())
 }
