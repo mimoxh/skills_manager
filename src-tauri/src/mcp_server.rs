@@ -979,8 +979,8 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             let skill = args.get("skill").and_then(|value| value.as_str());
             let locations =
                 crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
-            let listing = crate::library_install::list_installs(&locations, skill)
-                .map_err(to_jsonrpc_err)?;
+            let listing =
+                crate::library_install::list_installs(&locations, skill).map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&listing).unwrap_or_default(),
             ))
@@ -1001,9 +1001,9 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     .as_object()
                     .ok_or_else(|| invalid_params("参数 'choices' 必须是对象"))?;
                 for (target, variant) in object {
-                    let variant = variant.as_str().ok_or_else(|| {
-                        invalid_params("参数 'choices' 的值必须是变体名字符串")
-                    })?;
+                    let variant = variant
+                        .as_str()
+                        .ok_or_else(|| invalid_params("参数 'choices' 的值必须是变体名字符串"))?;
                     choices.push((target.clone(), variant.to_string()));
                 }
             }

@@ -2333,14 +2333,10 @@ pub fn library_install(args: &[String]) -> AppResult<()> {
                     return Err(AppError::Message("缺少 --variant 的值".into()));
                 };
                 let Some((target, variant)) = value.split_once('=') else {
-                    return Err(AppError::Message(
-                        "--variant 应为 <目标>=<变体>".into(),
-                    ));
+                    return Err(AppError::Message("--variant 应为 <目标>=<变体>".into()));
                 };
                 if target.is_empty() || variant.is_empty() {
-                    return Err(AppError::Message(
-                        "--variant 应为 <目标>=<变体>".into(),
-                    ));
+                    return Err(AppError::Message("--variant 应为 <目标>=<变体>".into()));
                 }
                 choices.push((target.to_string(), variant.to_string()));
             }
@@ -2441,7 +2437,11 @@ pub fn library_installs(args: &[String]) -> AppResult<()> {
     }
     println!("本机 Harness（共 {} 个）：", listing.harnesses.len());
     for harness in &listing.harnesses {
-        let supported = if harness.supported { "支持" } else { "暂不支持" };
+        let supported = if harness.supported {
+            "支持"
+        } else {
+            "暂不支持"
+        };
         println!(
             "  {}（{}，{}）{}",
             harness.target_name, harness.target, supported, harness.skills_path
@@ -2452,7 +2452,12 @@ pub fn library_installs(args: &[String]) -> AppResult<()> {
         let record = &view.record;
         println!(
             "  {} → {}（{}）：{} / {} / {}",
-            record.skill, record.target_name, record.target, record.variant, record.version, record.revision
+            record.skill,
+            record.target_name,
+            record.target,
+            record.variant,
+            record.version,
+            record.revision
         );
         println!("    目录 {}", record.path);
         for hint in &view.hints {
