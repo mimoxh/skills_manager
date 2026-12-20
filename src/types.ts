@@ -1129,6 +1129,20 @@ export interface LibrarySyncPendingUpload {
   lastError: string | null;
 }
 
+export interface LibrarySyncSameNameConflictRevision {
+  revision: string;
+  variant: string;
+  version: string;
+}
+
+export interface LibrarySyncSameNameConflict {
+  skill: string;
+  localSkill: string;
+  deviceId: string;
+  revisions: LibrarySyncSameNameConflictRevision[];
+  detectedAt: string;
+}
+
 export interface LibrarySyncStatusView {
   configured: boolean;
   endpoint: string | null;
@@ -1149,6 +1163,8 @@ export interface LibrarySyncStatusView {
   decisions: LibrarySyncDecisionView[];
   pendingUploadCount: number;
   pendingUploads: LibrarySyncPendingUpload[];
+  sameNameConflictCount: number;
+  sameNameConflicts: LibrarySyncSameNameConflict[];
 }
 
 export interface LibrarySyncConnectionCheck {

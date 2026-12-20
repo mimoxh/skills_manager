@@ -2724,6 +2724,24 @@ pub fn library_sync_status(args: &[String]) -> AppResult<()> {
             view.decisions.len(),
             view.pending_upload_count
         );
+        if !view.same_name_conflicts.is_empty() {
+            println!(
+                "同名冲突待处理 {} 项（处理方式见后续双端冲突处理）",
+                view.same_name_conflicts.len()
+            );
+            for conflict in &view.same_name_conflicts {
+                let revisions = conflict
+                    .revisions
+                    .iter()
+                    .map(|revision| revision.revision.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                println!(
+                    "  {}：来自设备 {}，修订 {}",
+                    conflict.skill, conflict.device_id, revisions
+                );
+            }
+        }
     }
     Ok(())
 }

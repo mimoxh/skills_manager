@@ -52,6 +52,8 @@ pub(crate) struct LibrarySyncState {
     pub(crate) remote_revisions: Vec<String>,
     #[serde(default)]
     pub(crate) decisions: BTreeMap<String, SyncDecision>,
+    #[serde(default)]
+    pub(crate) same_name_conflicts: Vec<SameNameConflict>,
 }
 
 fn default_interval_minutes() -> u32 {
@@ -73,6 +75,7 @@ impl Default for LibrarySyncState {
             last_result: None,
             remote_revisions: Vec::new(),
             decisions: BTreeMap::new(),
+            same_name_conflicts: Vec::new(),
         }
     }
 }
@@ -172,6 +175,24 @@ pub struct SyncSkippedItem {
     pub reason: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SameNameConflictRevision {
+    pub revision: String,
+    pub variant: String,
+    pub version: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SameNameConflict {
+    pub skill: String,
+    pub local_skill: String,
+    pub device_id: String,
+    pub revisions: Vec<SameNameConflictRevision>,
+    pub detected_at: String,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncReport {
@@ -215,6 +236,8 @@ pub struct SyncStatusView {
     pub decisions: Vec<SyncDecisionView>,
     pub pending_upload_count: usize,
     pub pending_uploads: Vec<PendingUploadItem>,
+    pub same_name_conflict_count: usize,
+    pub same_name_conflicts: Vec<SameNameConflict>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1244,8 +1267,9 @@ fn pull_remote_entries(
     index: &mut LibraryIndex,
     report: &mut SyncReport,
     crypto: Option<&Crypto>,
-) -> AppResult<bool> {
+) -> AppResult<(bool, Vec<SameNameConflict>)> {
     let mut changed = false;
+    let mut same_name_conflicts: Vec<SameNameConflict> = Vec::new();
     for key in transport.list(DEVICES_PREFIX)? {
         let encrypted = crypto.is_some();
         if encrypted != key.ends_with(".bin") {
@@ -1303,6 +1327,25 @@ fn pull_remote_entries(
                         "本机已有同名 Skill「{local_name}」，与远端设备的同名项没有共同修订，未自动归并"
                     ),
                 });
+                let conflict_revision = SameNameConflictRevision {
+                    revision: entry.revision.clone(),
+                    variant: entry.variant.clone(),
+                    version: entry.version.clone(),
+                };
+                if let Some(conflict) = same_name_conflicts.iter_mut().find(|conflict| {
+                    conflict.device_id == manifest.device_id
+                        && crate::util::normalize_title(&conflict.skill) == normalized
+                }) {
+                    conflict.revisions.push(conflict_revision);
+                } else {
+                    same_name_conflicts.push(SameNameConflict {
+                        skill: entry.skill.clone(),
+                        local_skill: local_name.clone(),
+                        device_id: manifest.device_id.clone(),
+                        revisions: vec![conflict_revision],
+                        detected_at: chrono::Utc::now().to_rfc3339(),
+                    });
+                }
                 continue;
             }
             if placement_has_revision(index, &entry) {
@@ -1327,7 +1370,7 @@ fn pull_remote_entries(
             }
         }
     }
-    Ok(changed)
+    Ok((changed, same_name_conflicts))
 }
 
 fn sync_finding(finding: &crate::library_sync_scan::ScanFinding) -> SyncFinding {
@@ -1536,7 +1579,7 @@ fn sync_inner(
     loc: &LegacyLocations,
     state: &LibrarySyncState,
     resolved: &ResolvedConfig,
-) -> AppResult<(SyncReport, BTreeSet<String>)> {
+) -> AppResult<(SyncReport, BTreeSet<String>, Vec<SameNameConflict>)> {
     let transport = S3Transport::new(
         &resolved.endpoint,
         &resolved.bucket,
@@ -1654,7 +1697,8 @@ fn sync_inner(
     };
     let library = loc.data_dir.join("library");
     let mut index = crate::library_revisions::read_index(loc)?;
-    let changed = pull_remote_entries(loc, &transport, &mut index, &mut report, crypto.as_ref())?;
+    let (changed, same_name_conflicts) =
+        pull_remote_entries(loc, &transport, &mut index, &mut report, crypto.as_ref())?;
     if changed {
         crate::library_revisions::sort_index(&mut index);
         crate::library_recommend::fill_missing_recommendations(&mut index);
@@ -1665,7 +1709,7 @@ fn sync_inner(
     if !report.blocked.is_empty() {
         report.status = "needsReview".to_string();
     }
-    Ok((report, remote_revisions))
+    Ok((report, remote_revisions, same_name_conflicts))
 }
 
 fn revision_content_path(loc: &LegacyLocations, revision: &str) -> Option<PathBuf> {
@@ -1824,6 +1868,8 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
             .collect(),
         pending_upload_count,
         pending_uploads,
+        same_name_conflict_count: state.same_name_conflicts.len(),
+        same_name_conflicts: state.same_name_conflicts.clone(),
     })
 }
 
@@ -1993,7 +2039,10 @@ fn merge_queue_items(
     items
 }
 
-fn pending_upload_item(placement: &PendingPlacement, enqueued_at: Option<String>) -> PendingUploadItem {
+fn pending_upload_item(
+    placement: &PendingPlacement,
+    enqueued_at: Option<String>,
+) -> PendingUploadItem {
     PendingUploadItem {
         revision: placement.revision.clone(),
         skill: placement.skill.clone(),
@@ -2021,7 +2070,9 @@ fn refresh_queue_items(
 fn refresh_and_save_queue(loc: &LegacyLocations, state: &LibrarySyncState) -> AppResult<()> {
     let index = crate::library_revisions::read_index(loc)?;
     let pending = pending_upload_placements(loc, state, &index)?;
-    let existing = load_queue(loc)?.map(|queue| queue.items).unwrap_or_default();
+    let existing = load_queue(loc)?
+        .map(|queue| queue.items)
+        .unwrap_or_default();
     let queue = SyncQueue {
         format_version: 1,
         items: refresh_queue_items(existing, &pending),
@@ -2036,6 +2087,39 @@ pub(crate) fn persisted_pending_upload_count(loc: &LegacyLocations) -> usize {
         .flatten()
         .map(|queue| queue.items.len())
         .unwrap_or(0)
+}
+
+fn conflict_revision_set(conflict: &SameNameConflict) -> BTreeSet<(&str, &str, &str)> {
+    conflict
+        .revisions
+        .iter()
+        .map(|revision| {
+            (
+                revision.revision.as_str(),
+                revision.variant.as_str(),
+                revision.version.as_str(),
+            )
+        })
+        .collect()
+}
+
+fn merge_same_name_conflicts(
+    previous: &[SameNameConflict],
+    current: Vec<SameNameConflict>,
+) -> Vec<SameNameConflict> {
+    current
+        .into_iter()
+        .map(|mut conflict| {
+            if let Some(existing) = previous.iter().find(|existing| {
+                existing.device_id == conflict.device_id
+                    && existing.skill == conflict.skill
+                    && conflict_revision_set(existing) == conflict_revision_set(&conflict)
+            }) {
+                conflict.detected_at = existing.detected_at.clone();
+            }
+            conflict
+        })
+        .collect()
 }
 
 fn saved_secret_values() -> Vec<String> {
@@ -2073,7 +2157,7 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
     let secret_refs = secret_values.iter().map(String::as_str).collect::<Vec<_>>();
 
     match result {
-        Ok((mut report, remote_revisions)) => {
+        Ok((mut report, remote_revisions, same_name_conflicts)) => {
             for skipped in &mut report.skipped {
                 skipped.reason = redact_external(&skipped.reason, &secret_refs);
             }
@@ -2081,6 +2165,9 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             state.last_error = None;
             state.last_result = serde_json::to_value(&report).ok();
             state.remote_revisions = remote_revisions.into_iter().collect();
+            let previous_conflicts = std::mem::take(&mut state.same_name_conflicts);
+            state.same_name_conflicts =
+                merge_same_name_conflicts(&previous_conflicts, same_name_conflicts);
             save_state(loc, &state)?;
             // 成功后用新的 remote_revisions 刷新队列：已上传项移除，全部上传后队列为空。
             refresh_and_save_queue(loc, &state)?;
