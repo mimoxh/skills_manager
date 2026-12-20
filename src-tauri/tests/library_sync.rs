@@ -510,3 +510,143 @@ fn both_instances_converge_to_the_union_of_revisions() {
         "最终同步不应再下载：{final_b}"
     );
 }
+
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if !root.exists() {
+        return out;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.is_dir() {
+                stack.push(path);
+            } else if metadata.is_file() {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn encrypted_bucket_hides_plaintext_and_same_password_decrypts() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        configure_ok(
+            iso,
+            &s3.endpoint,
+            "nas-skills",
+            &["--encrypt", "on", "--password-env", "SM23_PW"],
+            &[("SM23_PW", "fake-pass-sm23-same")],
+        );
+    }
+
+    let marker = format!("sm23-encrypted-marker-{}", uuid::Uuid::new_v4());
+    let revision = add_skill(&iso_a, "pdf-tools-a", "pdf-tools", "1.2.0", &marker);
+    let report_a = sync_json(&iso_a, "A 加密同步");
+    assert_eq!(report_a["status"], "ok", "A 同步报告：{report_a}");
+    assert_eq!(report_a["encrypted"], true, "A 同步报告：{report_a}");
+    let report_b = sync_json(&iso_b, "B 加密同步");
+    assert_eq!(report_b["status"], "ok", "B 同步报告：{report_b}");
+    assert!(
+        report_b["downloaded"]
+            .as_array()
+            .expect("downloaded 应为数组")
+            .iter()
+            .any(|item| placement_matches(item, "pdf-tools", "general", "1.2.0", &revision)),
+        "B 应下载加密修订：{report_b}"
+    );
+
+    let output = run(&["library-show", "pdf-tools", "--json"], &iso_a);
+    let show_a = json_stdout(&output, "A library-show");
+    let output = run(&["library-show", "pdf-tools", "--json"], &iso_b);
+    let show_b = json_stdout(&output, "B library-show");
+    assert_eq!(
+        file_facts(&show_b, &revision),
+        file_facts(&show_a, &revision),
+        "B 解密后的修订文件清单应与 A 一致"
+    );
+
+    let revision_hex = revision.strip_prefix("sha256:").expect("修订前缀");
+    let forbidden = [
+        marker.as_str(),
+        "pdf-tools",
+        "SKILL.md",
+        "reference.md",
+        revision_hex,
+        "sha256:",
+    ];
+    let prefix_dir = s3.bucket_dir("nas-skills").join("skills-manager-v2");
+    let files = files_under(&prefix_dir);
+    assert!(!files.is_empty(), "加密同步应写入远端对象");
+    for path in &files {
+        let relative = path.strip_prefix(&prefix_dir).unwrap().to_string_lossy();
+        let bytes = fs::read(path).unwrap();
+        if relative == "format.json" {
+            continue;
+        }
+        for needle in forbidden {
+            assert!(
+                !bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes()),
+                "{relative} 不得包含明文 {needle}"
+            );
+        }
+        assert!(
+            !bytes.starts_with(b"PK\x03\x04"),
+            "{relative} 不得是明文 zip"
+        );
+        if relative.starts_with("devices/") {
+            assert!(
+                serde_json::from_slice::<Value>(&bytes).is_err(),
+                "设备清单 {relative} 不得是可解析 JSON"
+            );
+        }
+        if relative.starts_with("revisions/") {
+            assert!(
+                !relative.contains(revision_hex),
+                "加密修订对象名不得包含修订 hex：{relative}"
+            );
+        }
+    }
+
+    let format_path = prefix_dir.join("format.json");
+    let format_bytes = fs::read(&format_path).expect("format.json 应存在");
+    let format: Value = serde_json::from_slice(&format_bytes).expect("format.json 应为 JSON");
+    assert_eq!(format["formatVersion"], 1);
+    assert_eq!(format["encryption"]["cipher"], "chacha20poly1305");
+    assert_eq!(format["encryption"]["kdf"], "argon2id");
+    assert!(
+        format["encryption"]["salt"]
+            .as_str()
+            .is_some_and(|salt| !salt.is_empty()),
+        "format.json 应有 salt：{format}"
+    );
+    assert!(
+        format["encryption"]["check"]
+            .as_str()
+            .is_some_and(|check| !check.is_empty()),
+        "format.json 应有 check：{format}"
+    );
+    for needle in forbidden {
+        assert!(
+            !format_bytes
+                .windows(needle.len())
+                .any(|window| window == needle.as_bytes()),
+            "format.json 不得包含明文 {needle}"
+        );
+    }
+}
