@@ -489,3 +489,129 @@ fn s4_unlock_relock_and_none_cycle_plus_migrated_categories_locked() {
     assert_eq!(show["categories"][0]["locked"], true);
     assert_eq!(show["categoriesLocked"], true);
 }
+
+#[test]
+fn s5_filters_and_error_cases() {
+    let fix = fresh_fixture();
+    add_skill(&fix.iso, "alpha-skill");
+    add_skill(&fix.iso, "beta-skill");
+    let output = run(
+        &[
+            "library-category-set",
+            "alpha-skill",
+            "--category",
+            "开发",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "library-category-set");
+
+    // --uncategorized 只列出无分类的 Skill。
+    let output = run(&["library-list", "--uncategorized", "--json"], &fix.iso);
+    let listing = json_stdout(&output, "library-list --uncategorized");
+    assert_eq!(skill_names(&listing), ["beta-skill"]);
+    let output = run(&["library-list", "--json"], &fix.iso);
+    assert_eq!(
+        skill_names(&json_stdout(&output, "library-list")),
+        ["alpha-skill", "beta-skill"]
+    );
+
+    // 未知 --category：退出 1，错误列出可用分类。
+    let output = run(
+        &["library-list", "--category", "不存在", "--json"],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "未知分类应退出 1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("可用分类"), "应列出可用分类：{stderr}");
+    assert!(stderr.contains("开发"), "可用分类应含开发：{stderr}");
+
+    // 两个筛选同时使用：退出 1。
+    let output = run(
+        &[
+            "library-list",
+            "--category",
+            "开发",
+            "--uncategorized",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "两个筛选并用应退出 1");
+
+    // set 未知分类 / 未知 Skill：退出 1 且零写入。
+    let before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let output = run(
+        &[
+            "library-category-set",
+            "alpha-skill",
+            "--category",
+            "不存在",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "未知分类 set 应退出 1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("library-category-add"),
+        "应提示先新增分类：{stderr}"
+    );
+    let output = run(
+        &[
+            "library-category-set",
+            "ghost-skill",
+            "--category",
+            "开发",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "未知 Skill set 应退出 1");
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        before,
+        "拒绝后 data/library 不得有任何变化"
+    );
+
+    // 迁移前：新命令一律被拒绝并提示先完成迁移。
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(&iso, "pdf-tools");
+    let codex_skills = iso.join("home/.codex/skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let state = json!({
+        "agents": [{
+            "id": codex_id,
+            "name": "Codex",
+            "type": "codex",
+            "skillsPath": codex_skills.to_string_lossy(),
+        }],
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    for args in [
+        vec!["library-categories"],
+        vec!["library-category-add", "新分类"],
+        vec!["library-category-set", "pdf-tools", "--category", "开发"],
+        vec!["library-category-unlock", "pdf-tools"],
+        vec!["library-category-delete", "开发", "--yes"],
+        vec!["library-category-rename", "开发", "新名"],
+        vec!["library-list", "--category", "开发"],
+    ] {
+        let output = run(&args, &iso);
+        assert!(!output.status.success(), "迁移前 {args:?} 应退出 1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("请先完成迁移"),
+            "迁移前 {args:?} 应提示先完成迁移：{stderr}"
+        );
+    }
+}
