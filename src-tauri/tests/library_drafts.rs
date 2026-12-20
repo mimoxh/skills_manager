@@ -686,6 +686,227 @@ fn external_folder_imports_as_draft_and_promotes_after_verification() {
 }
 
 #[test]
+fn promotion_requires_at_least_one_passed_target_and_explains_why() {
+    let fix = copy_fixture();
+    migrate(&fix.iso);
+
+    let source = fix.iso.join("inbox/broken-skill");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: broken-skill\n---\n\n# Broken\n",
+    )
+    .unwrap();
+    let source_arg = source.to_string_lossy().to_string();
+    let import_output = run(&["draft-import", &source_arg, "--json"], &fix.iso);
+    let imported = json_stdout(&import_output, "draft-import broken-skill");
+    let draft_id = imported["id"].as_str().unwrap().to_string();
+    let draft_path = PathBuf::from(imported["path"].as_str().unwrap());
+    let draft_json = draft_path.parent().unwrap().join("draft.json");
+
+    let show_output = run(&["draft-show", &draft_id, "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "draft-show initial");
+    assert_eq!(show["promotable"], false);
+    assert_eq!(
+        show["blockers"],
+        json!(["尚未验证任何目标，请先运行 draft-verify"])
+    );
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let draft_json_before = fs::read(&draft_json).unwrap();
+    let refused = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    assert_eq!(refused.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("尚未验证任何目标"), "{stderr}");
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before
+    );
+    assert_eq!(
+        fs::read(&draft_json).unwrap(),
+        draft_json_before,
+        "入库拒绝不得改写 draft.json"
+    );
+
+    let verify_output = run(
+        &["draft-verify", &draft_id, "--target", "codex", "--json"],
+        &fix.iso,
+    );
+    let verified = json_stdout(&verify_output, "draft-verify codex broken");
+    assert_eq!(verified["status"], "failed");
+    assert_eq!(verified["structure"]["ok"], false);
+    assert_eq!(verified["load"]["status"], "skipped");
+
+    let cursor_args = vec![
+        "draft-verify".to_string(),
+        draft_id.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "failed".to_string(),
+        "--note".to_string(),
+        "无法触发".to_string(),
+        "--json".to_string(),
+    ];
+    let cursor_output = run_owned(&cursor_args, &fix.iso);
+    assert_eq!(
+        json_stdout(&cursor_output, "draft-verify cursor failed")["status"],
+        json!("failed")
+    );
+
+    let show_output = run(&["draft-show", &draft_id, "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "draft-show failed records");
+    assert_eq!(show["promotable"], false);
+    let blockers = show["blockers"].as_array().expect("blockers");
+    let codex_blocker = blockers
+        .iter()
+        .filter_map(|item| item.as_str())
+        .find(|item| item.contains("（codex）"))
+        .expect("codex blocker");
+    assert!(codex_blocker.contains("未通过"), "{codex_blocker}");
+    assert!(
+        codex_blocker.contains("缺少 description"),
+        "{codex_blocker}"
+    );
+    let cursor_blocker = blockers
+        .iter()
+        .filter_map(|item| item.as_str())
+        .find(|item| item.contains("（cursor）"))
+        .expect("cursor blocker");
+    assert!(cursor_blocker.contains("未通过"), "{cursor_blocker}");
+    assert!(cursor_blocker.contains("无法触发"), "{cursor_blocker}");
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let refused = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    assert_eq!(refused.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("草稿未通过任何目标验证"), "{stderr}");
+    assert!(stderr.contains("缺少 description"), "{stderr}");
+    assert!(stderr.contains("无法触发"), "{stderr}");
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before
+    );
+
+    // 结构失败会按既有 #10 语义直接 failed/skipped，不可能在同一指纹上得到
+    // claudeCode 的 unverified；先修正 description，再在空 PATH 下验证 claudeCode。
+    fs::write(
+        draft_path.join("SKILL.md"),
+        "---\nname: broken-skill\ndescription: 修复后的说明\n---\n\n# Broken\n",
+    )
+    .unwrap();
+    let empty_path = fix.iso.join("empty-path");
+    fs::create_dir_all(&empty_path).unwrap();
+    let empty_path_text = empty_path.to_string_lossy().to_string();
+    let claude_output = run_with_env(
+        &[
+            "draft-verify",
+            &draft_id,
+            "--target",
+            "claudeCode",
+            "--json",
+        ],
+        &fix.iso,
+        &[("PATH", &empty_path_text)],
+    );
+    let claude = json_stdout(&claude_output, "draft-verify claudeCode missing");
+    assert_eq!(claude["status"], "unverified");
+
+    let show_output = run(&["draft-show", &draft_id, "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "draft-show unverified");
+    assert_eq!(show["promotable"], false);
+    let blockers = show["blockers"].as_array().expect("blockers");
+    let claude_blocker = blockers
+        .iter()
+        .filter_map(|item| item.as_str())
+        .find(|item| item.contains("（claudeCode）"))
+        .expect("claudeCode blocker");
+    assert!(claude_blocker.contains("未验证"), "{claude_blocker}");
+
+    fs::write(
+        draft_path.join("SKILL.md"),
+        "---\nname: broken-skill\ndescription: 修复后的说明\n---\n\n# Broken\n再次编辑。\n",
+    )
+    .unwrap();
+    let show_output = run(&["draft-show", &draft_id, "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "draft-show all stale");
+    assert_eq!(show["promotable"], false);
+    let verifications = show["verifications"].as_array().expect("verifications");
+    assert_eq!(verifications.len(), 3);
+    assert!(
+        verifications.iter().all(|record| record["stale"] == true),
+        "三条记录都应过期：{verifications:?}"
+    );
+    let blockers = show["blockers"].as_array().expect("blockers");
+    assert_eq!(blockers.len(), 3);
+    assert!(
+        blockers.iter().all(|blocker| blocker
+            .as_str()
+            .is_some_and(|text| text.contains("需要重新验证"))),
+        "全部 blocker 应要求重新验证：{blockers:?}"
+    );
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let draft_json_before = fs::read(&draft_json).unwrap();
+    let refused = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before
+    );
+    assert_eq!(fs::read(&draft_json).unwrap(), draft_json_before);
+
+    let pass_args = vec![
+        "draft-verify".to_string(),
+        draft_id.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let pass_output = run_owned(&pass_args, &fix.iso);
+    assert_eq!(
+        json_stdout(&pass_output, "draft-verify cursor passed")["status"],
+        json!("passed")
+    );
+    let show_output = run(&["draft-show", &draft_id, "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "draft-show promotable");
+    assert_eq!(show["promotable"], true);
+    assert_eq!(show["blockers"], json!([]));
+
+    let mut skill_md = fs::read_to_string(draft_path.join("SKILL.md")).unwrap();
+    skill_md.push_str("通过后的再次编辑。\n");
+    fs::write(draft_path.join("SKILL.md"), skill_md).unwrap();
+    let show_output = run(&["draft-show", &draft_id, "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "draft-show stale after pass");
+    assert_eq!(show["promotable"], false);
+    let cursor = show["verifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["target"] == "cursor")
+        .expect("cursor record");
+    assert_eq!(cursor["stale"], true);
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let draft_json_before = fs::read(&draft_json).unwrap();
+    let refused = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before
+    );
+    assert_eq!(fs::read(&draft_json).unwrap(), draft_json_before);
+
+    let pass_output = run_owned(&pass_args, &fix.iso);
+    assert_eq!(
+        json_stdout(&pass_output, "draft-verify cursor passed again")["status"],
+        json!("passed")
+    );
+    let promote_output = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    let promoted = json_stdout(&promote_output, "draft-promote fixed draft");
+    assert_eq!(promoted["status"], "added");
+    assert_eq!(promoted["skill"], "broken-skill");
+}
+
+#[test]
 fn drafts_expire_after_seven_days_with_prior_notice_and_cleanup_keeps_promoted_revisions() {
     const T0: &str = "2026-01-01T00:00:00Z";
     const T0_PLUS_3D: &str = "2026-01-04T00:00:00Z";
