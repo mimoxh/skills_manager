@@ -353,3 +353,55 @@ fn scan_and_import_from_codex_and_claude_code_keeps_only_placeholders_and_leaves
         "claude 配置被改动"
     );
 }
+
+#[test]
+fn manual_json_adds_stdio_http_and_sse_servers() {
+    let sb = sandbox();
+    init_library(&sb.root);
+
+    let (ok, stdout, stderr) = cli(
+        &sb.root,
+        &[
+            "add-library-mcp",
+            "--config",
+            r#"{"mcpServers":{"local-tool":{"command":"uvx","args":["mcp-server-time"]}}}"#,
+        ],
+    );
+    assert!(ok, "add-library-mcp stdio 失败：\n{stdout}{stderr}");
+
+    let (ok, stdout, stderr) = cli(
+        &sb.root,
+        &[
+            "add-library-mcp",
+            "--config",
+            r#"{"name":"remote-http","type":"http","url":"https://h.example.invalid/mcp"}"#,
+        ],
+    );
+    assert!(ok, "add-library-mcp http 失败：\n{stdout}{stderr}");
+
+    let file = sb.root.join("manual-sse.json");
+    write_file(
+        &file,
+        r#"{"mcpServers":{"remote-sse":{"type":"sse","url":"https://s.example.invalid/sse"}}}"#,
+    );
+    let (ok, stdout, stderr) = cli(&sb.root, &["add-library-mcp", "--file", &text(&file)]);
+    assert!(ok, "add-library-mcp sse 失败：\n{stdout}{stderr}");
+
+    let list = cli_json(&sb.root, &["list-library-mcp"]);
+    let arr = list
+        .as_array()
+        .unwrap_or_else(|| panic!("list-library-mcp 不是数组：{list}"));
+    assert_eq!(arr.len(), 3, "应有三个服务：{list}");
+    let by_name = |name: &str| {
+        arr.iter()
+            .find(|server| server["name"] == name)
+            .unwrap_or_else(|| panic!("缺少 {name}：{list}"))
+            .clone()
+    };
+    assert_eq!(by_name("local-tool")["transport"], json!("stdio"));
+    assert_eq!(by_name("local-tool")["origin"], json!("manual"));
+    assert_eq!(by_name("remote-http")["transport"], json!("http"));
+    assert_eq!(by_name("remote-http")["origin"], json!("manual"));
+    assert_eq!(by_name("remote-sse")["transport"], json!("sse"));
+    assert_eq!(by_name("remote-sse")["origin"], json!("manual"));
+}
