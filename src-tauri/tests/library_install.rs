@@ -1480,3 +1480,138 @@ fn revision_not_verified_for_target_is_not_installed() {
         "篡改修订不得新增安装记录"
     );
 }
+
+#[test]
+fn install_choices_on_one_machine_do_not_change_another() {
+    let fix = cursor_trae_fixture();
+    migrate(&fix.iso);
+    let general = general_revision(&fix.iso, "pdf-tools");
+    let verify_args = vec![
+        "library-verify".to_string(),
+        general.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    json_stdout(&verify_output, "A library-verify general cursor");
+    let (_cursor_a_revision, cursor_a_marker) =
+        promote_edited_draft(&fix.iso, &general, "cursor-a", "cursor", "CURSOR-A");
+    let (_cursor_b_revision, cursor_b_marker) =
+        promote_edited_draft(&fix.iso, &general, "cursor-b", "cursor", "CURSOR-B");
+
+    let (_temp_b, iso_b) = empty_isolation();
+    let initial_output = run(&["library-list", "--json"], &iso_b);
+    assert_eq!(
+        json_stdout(&initial_output, "B initial library-list")["initialized"],
+        json!(true)
+    );
+    let cursor_skills_b = iso_b.join("home/.cursor/skills");
+    fs::create_dir_all(&cursor_skills_b).unwrap();
+    let state_b = json!({
+        "agents": [{
+            "id": format!("cursor:{}", cursor_skills_b.display()),
+            "name": "Cursor",
+            "type": "cursor",
+            "skillsPath": cursor_skills_b.to_string_lossy(),
+        }],
+        "skillTags": {},
+    });
+    fs::write(
+        iso_b.join("data/state.json"),
+        serde_json::to_vec_pretty(&state_b).unwrap(),
+    )
+    .unwrap();
+    let library_b = iso_b.join("data/library");
+    fs::remove_dir_all(&library_b).unwrap();
+    copy_dir_recursive(&fix.iso.join("data/library"), &library_b);
+
+    let install_a_args = vec![
+        "library-install".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--variant".to_string(),
+        "cursor=cursor-a".to_string(),
+        "--yes".to_string(),
+        "--json".to_string(),
+    ];
+    let output = run_owned(&install_a_args, &fix.iso);
+    let installed_a = json_stdout(&output, "A install cursor-a");
+    assert_eq!(installed_a["items"][0]["status"], "installed");
+    assert_eq!(installed_a["items"][0]["variant"], "cursor-a");
+    let install_dir_a = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let install_snapshot_a = full_snapshot(&install_dir_a, &[]);
+    let skill_md_a = fs::read_to_string(install_dir_a.join("SKILL.md")).unwrap();
+    assert!(
+        skill_md_a.contains(&cursor_a_marker),
+        "A 应安装 cursor-a 内容"
+    );
+    let installs_path_a = fix.iso.join("data/library-installs.json");
+    let installs_bytes_a = fs::read(&installs_path_a).expect("A install record bytes");
+
+    let list_output = run(&["library-installs", "--json"], &iso_b);
+    let listing_b = json_stdout(&list_output, "B initial library-installs");
+    assert_eq!(
+        listing_b["installs"].as_array().expect("installs").len(),
+        0,
+        "A 的本机安装记录不得出现在 B"
+    );
+    assert!(
+        !iso_b.join("home/.cursor/skills/pdf-tools").exists(),
+        "A 的安装不得写入 B 的 Cursor 目录"
+    );
+
+    let install_b_args = vec![
+        "library-install".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--variant".to_string(),
+        "cursor=cursor-b".to_string(),
+        "--yes".to_string(),
+        "--json".to_string(),
+    ];
+    let output = run_owned(&install_b_args, &iso_b);
+    let installed_b = json_stdout(&output, "B install cursor-b");
+    assert_eq!(installed_b["items"][0]["status"], "installed");
+    assert_eq!(installed_b["items"][0]["variant"], "cursor-b");
+    let install_dir_b = iso_b.join("home/.cursor/skills/pdf-tools");
+    let install_snapshot_b = full_snapshot(&install_dir_b, &[]);
+    let skill_md_b = fs::read_to_string(install_dir_b.join("SKILL.md")).unwrap();
+    assert!(
+        skill_md_b.contains(&cursor_b_marker),
+        "B 应安装 cursor-b 内容"
+    );
+
+    let list_output = run(&["library-installs", "--json"], &fix.iso);
+    let listing_a = json_stdout(&list_output, "A library-installs after B choice");
+    assert_eq!(listing_a["installs"][0]["variant"], "cursor-a");
+    assert_eq!(
+        full_snapshot(&install_dir_a, &[]),
+        install_snapshot_a,
+        "B 的选择不得改动 A 的已安装目录"
+    );
+
+    fs::remove_dir_all(&library_b).unwrap();
+    copy_dir_recursive(&fix.iso.join("data/library"), &library_b);
+    let list_output = run(&["library-installs", "--json"], &iso_b);
+    let listing_b = json_stdout(&list_output, "B library-installs after simulated library sync");
+    assert_eq!(
+        listing_b["installs"][0]["variant"],
+        "cursor-b",
+        "再次同步资源库不得覆盖 B 的本机选择"
+    );
+    assert_eq!(
+        full_snapshot(&install_dir_b, &[]),
+        install_snapshot_b,
+        "再次同步资源库不得改动 B 的已安装目录"
+    );
+    assert_eq!(
+        fs::read(&installs_path_a).expect("A install record bytes after simulated sync"),
+        installs_bytes_a,
+        "模拟同步不得改动 A 的本机安装记录"
+    );
+}
