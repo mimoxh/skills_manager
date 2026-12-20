@@ -6,7 +6,7 @@ use crate::{
     library::{ArchiveOrigin, LibraryOrigin},
     library_revisions::{has_skill_manifest, read_index, source_within_isolation, AddOutcome},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -49,11 +49,69 @@ pub struct ImportCandidate {
     pub(crate) container_path: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportDecision {
+    pub path: String,
+    pub choice: DecisionChoice,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DecisionChoice {
+    History,
+    Variant,
+    Separate,
+}
+
+impl DecisionChoice {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::History => "history",
+            Self::Variant => "variant",
+            Self::Separate => "separate",
+        }
+    }
+}
+
+/// 解析 CLI 的 <路径>=<history|variant|separate>[:<名称>]；`=` 与 `:` 均只取第一个。
+pub fn parse_decision(text: &str) -> AppResult<ImportDecision> {
+    let Some((path, decision)) = text.split_once('=') else {
+        return Err(AppError::Message(format!(
+            "--decide 格式应为 <路径>=<history|variant|separate>[:<名称>]：{text}"
+        )));
+    };
+    let (choice, name) = match decision.split_once(':') {
+        Some((choice, name)) => (choice, Some(name.to_string())),
+        None => (decision, None),
+    };
+    let choice = match choice {
+        "history" => DecisionChoice::History,
+        "variant" => DecisionChoice::Variant,
+        "separate" => DecisionChoice::Separate,
+        _ => {
+            return Err(AppError::Message(format!(
+                "--decide 选择必须是 history、variant 或 separate：{text}"
+            )))
+        }
+    };
+    if path.is_empty() {
+        return Err(AppError::Message(format!("--decide 路径不能为空：{text}")));
+    }
+    Ok(ImportDecision {
+        path: path.to_string(),
+        choice,
+        name,
+    })
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportOutcome {
     pub source: ImportSource,
     pub imported: Vec<ImportedSkill>,
+    pub pending: Vec<PendingImport>,
 }
 
 #[derive(Serialize)]
@@ -62,6 +120,16 @@ pub struct ImportedSkill {
     pub path: String,
     #[serde(flatten)]
     pub outcome: AddOutcome,
+    pub decision: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingImport {
+    pub path: String,
+    pub name: String,
+    pub existing_skill: String,
+    pub options: Vec<String>,
 }
 
 struct ImportTempDir {
@@ -604,11 +672,57 @@ fn origin_for(candidate: &ImportCandidate, source: &ImportSource) -> LibraryOrig
     }
 }
 
+fn valid_decision_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.chars().any(|ch| ch.is_control())
+}
+
+fn leaf_name(candidate: &ImportCandidate) -> String {
+    candidate
+        .real_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&candidate.name)
+        .to_string()
+}
+
+fn unique_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(base) {
+        return base.to_string();
+    }
+    for suffix in 2.. {
+        let candidate = format!("{base}-{suffix}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn find_revision_in_skill<'a>(
+    skill: &'a crate::library::LibrarySkill,
+    revision: &str,
+) -> Option<&'a str> {
+    skill.variants.iter().find_map(|variant| {
+        variant
+            .versions
+            .iter()
+            .flat_map(|version| version.revisions.iter())
+            .any(|entry| entry.revision == revision)
+            .then_some(variant.name.as_str())
+    })
+}
+
+fn decision_error(reason: impl std::fmt::Display) -> AppError {
+    AppError::Message(format!("--decide 无效：{reason}；资源库未改动"))
+}
+
 /// 重新扫描来源并只导入勾选项；预检失败时整体拒绝、零写入。
 pub fn import_selected(
     loc: &LegacyLocations,
     input: &str,
     selected: &[String],
+    decisions: &[ImportDecision],
 ) -> AppResult<ImportOutcome> {
     let (scan, prepared) = scan_prepared(loc, input)?;
     if selected.is_empty() {
@@ -640,25 +754,114 @@ pub fn import_selected(
         .iter()
         .filter(|skill| wanted.contains(skill.path.as_str()))
         .collect();
-    let mut existing = Vec::new();
-    for skill in &chosen {
-        if let Some(name) = &skill.existing_skill {
-            existing.push((name, skill.path.as_str()));
+    let initial_index = read_index(loc)?;
+    let mut decision_by_path: BTreeMap<&str, &ImportDecision> = BTreeMap::new();
+    for decision in decisions {
+        if decision_by_path
+            .insert(decision.path.as_str(), decision)
+            .is_some()
+        {
+            return Err(decision_error(format!(
+                "路径 {} 重复指定处理方式",
+                decision.path
+            )));
         }
     }
-    if !existing.is_empty() {
-        let details = existing
+    let mut explicit_variants: BTreeMap<(String, String), &str> = BTreeMap::new();
+    let mut explicit_separates: BTreeMap<String, &str> = BTreeMap::new();
+    for decision in decisions {
+        if !wanted.contains(decision.path.as_str()) {
+            return Err(decision_error(format!(
+                "路径 {} 未用 --select 勾选",
+                decision.path
+            )));
+        }
+        let candidate = chosen
             .iter()
-            .map(|(name, path)| format!("「{name}」（勾选路径 {path}）"))
-            .collect::<Vec<_>>()
-            .join("、");
-        return Err(AppError::Message(format!(
-            "资源库已有同名 Skill{details}；导入不会自动合并同名技能，未做任何改动"
-        )));
+            .find(|skill| skill.path == decision.path)
+            .expect("勾选路径已校验");
+        let Some(existing_skill) = &candidate.existing_skill else {
+            return Err(decision_error(format!(
+                "路径 {} 在资源库中没有同名 Skill",
+                decision.path
+            )));
+        };
+        if let Some(name) = &decision.name {
+            if !valid_decision_name(name) {
+                return Err(decision_error(format!("名称为空或含控制字符：{name:?}")));
+            }
+        }
+        let skill = initial_index
+            .skills
+            .iter()
+            .find(|skill| {
+                crate::util::normalize_title(&skill.name)
+                    == crate::util::normalize_title(existing_skill)
+            })
+            .expect("扫描同名索引");
+        match decision.choice {
+            DecisionChoice::History => {
+                let variant = decision.name.as_deref().unwrap_or("general");
+                let wanted_variant = crate::util::normalize_title(variant);
+                if !skill
+                    .variants
+                    .iter()
+                    .any(|entry| crate::util::normalize_title(&entry.name) == wanted_variant)
+                {
+                    return Err(decision_error(format!(
+                        "history 指定的变体不存在：{variant}"
+                    )));
+                }
+            }
+            DecisionChoice::Variant => {
+                if let Some(name) = &decision.name {
+                    let normalized = crate::util::normalize_title(name);
+                    if skill
+                        .variants
+                        .iter()
+                        .any(|entry| crate::util::normalize_title(&entry.name) == normalized)
+                    {
+                        return Err(decision_error(format!(
+                            "variant 名称与该 Skill 已有变体重名：{name}"
+                        )));
+                    }
+                    let key = (crate::util::normalize_title(&skill.name), normalized);
+                    if let Some(previous) = explicit_variants.insert(key, &decision.path) {
+                        return Err(decision_error(format!(
+                            "同批两个 variant 显式名称冲突：{}、{}",
+                            previous, decision.path
+                        )));
+                    }
+                }
+            }
+            DecisionChoice::Separate => {
+                if let Some(name) = &decision.name {
+                    let normalized = crate::util::normalize_title(name);
+                    if initial_index
+                        .skills
+                        .iter()
+                        .any(|entry| crate::util::normalize_title(&entry.name) == normalized)
+                    {
+                        return Err(decision_error(format!(
+                            "separate 名称与已有 Skill 重名：{name}"
+                        )));
+                    }
+                    if let Some(previous) = explicit_separates.insert(normalized, &decision.path) {
+                        return Err(decision_error(format!(
+                            "同批两个 separate 显式名称冲突：{}、{}",
+                            previous, decision.path
+                        )));
+                    }
+                }
+            }
+        }
     }
 
     let mut names: BTreeMap<String, &str> = BTreeMap::new();
     for skill in &chosen {
+        if skill.existing_skill.is_some() {
+            continue;
+        }
         let normalized = crate::util::normalize_title(&skill.name);
         if let Some(previous) = names.insert(normalized, &skill.path) {
             return Err(AppError::Message(format!(
@@ -669,22 +872,127 @@ pub fn import_selected(
     }
 
     let mut imported = Vec::new();
+    let mut pending = Vec::new();
     for skill in chosen {
-        let outcome = crate::library_revisions::add_to_library(
+        let Some(existing_skill) = &skill.existing_skill else {
+            let outcome = crate::library_revisions::add_to_library_at(
+                loc,
+                &crate::library_revisions::AddRequest {
+                    source: skill.real_dir.clone(),
+                    skill: None,
+                    origin: Some(origin_for(skill, &prepared.source)),
+                },
+                &crate::library_revisions::AddTarget::Default,
+            )?;
+            imported.push(ImportedSkill {
+                path: skill.path.clone(),
+                outcome,
+                decision: None,
+            });
+            continue;
+        };
+
+        let current_index = read_index(loc)?;
+        let normalized_existing = crate::util::normalize_title(existing_skill);
+        let existing = current_index
+            .skills
+            .iter()
+            .find(|entry| crate::util::normalize_title(&entry.name) == normalized_existing)
+            .ok_or_else(|| {
+                AppError::Message(format!("资源库中没有名为「{existing_skill}」的 Skill"))
+            })?;
+        let fingerprint = crate::legacy_migration::revision_fingerprint(&skill.real_dir)?;
+        let duplicate_variant = find_revision_in_skill(existing, &fingerprint).map(str::to_string);
+        let decision = decision_by_path.get(skill.path.as_str()).copied();
+        let (target, decision_text) = if let Some(variant) = duplicate_variant {
+            (
+                crate::library_revisions::AddTarget::ExistingVariant {
+                    skill: existing.name.clone(),
+                    variant,
+                },
+                None,
+            )
+        } else if let Some(decision) = decision {
+            match decision.choice {
+                DecisionChoice::History => {
+                    let variant = decision
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| "general".to_string());
+                    (
+                        crate::library_revisions::AddTarget::ExistingVariant {
+                            skill: existing.name.clone(),
+                            variant,
+                        },
+                        Some(decision.choice.as_str().to_string()),
+                    )
+                }
+                DecisionChoice::Variant => {
+                    let variant = decision.name.clone().unwrap_or_else(|| {
+                        let base = leaf_name(skill);
+                        unique_name(&base, |name| {
+                            let normalized = crate::util::normalize_title(name);
+                            existing.variants.iter().any(|variant| {
+                                crate::util::normalize_title(&variant.name) == normalized
+                            })
+                        })
+                    });
+                    (
+                        crate::library_revisions::AddTarget::NewVariant {
+                            skill: existing.name.clone(),
+                            variant,
+                        },
+                        Some(decision.choice.as_str().to_string()),
+                    )
+                }
+                DecisionChoice::Separate => {
+                    let name = decision.name.clone().unwrap_or_else(|| {
+                        let base = leaf_name(skill);
+                        unique_name(&base, |name| {
+                            let normalized = crate::util::normalize_title(name);
+                            current_index.skills.iter().any(|skill| {
+                                crate::util::normalize_title(&skill.name) == normalized
+                            })
+                        })
+                    });
+                    (
+                        crate::library_revisions::AddTarget::NewSkill { name },
+                        Some(decision.choice.as_str().to_string()),
+                    )
+                }
+            }
+        } else {
+            pending.push(PendingImport {
+                path: skill.path.clone(),
+                name: skill.name.clone(),
+                existing_skill: existing.name.clone(),
+                options: vec![
+                    "history".to_string(),
+                    "variant".to_string(),
+                    "separate".to_string(),
+                ],
+            });
+            continue;
+        };
+
+        let outcome = crate::library_revisions::add_to_library_at(
             loc,
             &crate::library_revisions::AddRequest {
                 source: skill.real_dir.clone(),
                 skill: None,
                 origin: Some(origin_for(skill, &prepared.source)),
             },
+            &target,
         )?;
         imported.push(ImportedSkill {
             path: skill.path.clone(),
             outcome,
+            decision: decision_text,
         });
     }
     Ok(ImportOutcome {
         source: scan.source,
         imported,
+        pending,
     })
 }

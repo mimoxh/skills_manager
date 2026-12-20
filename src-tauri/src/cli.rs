@@ -1374,6 +1374,7 @@ pub fn library_import(args: &[String]) -> AppResult<()> {
     let json = args.iter().any(|arg| arg == "--json");
     let mut source: Option<String> = None;
     let mut selected = Vec::new();
+    let mut decisions = Vec::new();
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -1384,6 +1385,13 @@ pub fn library_import(args: &[String]) -> AppResult<()> {
                     return Err(AppError::Message("缺少 --select 的值".into()));
                 };
                 selected.push(value.clone());
+            }
+            "--decide" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --decide 的值".into()));
+                };
+                decisions.push(crate::library_import::parse_decision(value)?);
             }
             value if value.starts_with('-') => {
                 return Err(AppError::Message(format!("未知参数：{value}")));
@@ -1404,7 +1412,8 @@ pub fn library_import(args: &[String]) -> AppResult<()> {
         ));
     };
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
-    let outcome = crate::library_import::import_selected(&locations, &source, &selected)?;
+    let outcome =
+        crate::library_import::import_selected(&locations, &source, &selected, &decisions)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
     } else {
@@ -1414,6 +1423,20 @@ pub fn library_import(args: &[String]) -> AppResult<()> {
                 item.path, item.outcome.skill, item.outcome.revision
             );
         }
+        for item in &outcome.pending {
+            println!("待确认 {} → 同名 Skill {}", item.path, item.existing_skill);
+        }
+    }
+    if !outcome.pending.is_empty() {
+        let paths = outcome
+            .pending
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+            .join("、");
+        return Err(AppError::Message(format!(
+            "同名 Skill 待确认：{paths}；不会自动合并同名技能。请用 library-compare 查看差异，并用 library-import --decide <路径>=<history|variant|separate> 确认"
+        )));
     }
     Ok(())
 }

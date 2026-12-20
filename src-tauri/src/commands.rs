@@ -2,7 +2,7 @@ use crate::{
     error::{AppError, AppResult},
     custom_harness::HarnessVerification,
     harness::HarnessPreset,
-    library_import::{ImportOutcome, ImportScan},
+    library_import::{ImportDecision, ImportOutcome, ImportScan},
     library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
@@ -810,6 +810,7 @@ pub async fn scan_library_import(
 pub async fn import_library_skills(
     source: String,
     paths: Vec<String>,
+    decisions: Option<Vec<ImportDecision>>,
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<ImportOutcome> {
     let locations = match mode.inner() {
@@ -818,7 +819,11 @@ pub async fn import_library_skills(
         }
         MigrationStartupMode::Normal { locations, .. } => locations.clone(),
     };
-    run_blocking(move || crate::library_import::import_selected(&locations, &source, &paths)).await
+    let decisions = decisions.unwrap_or_default();
+    run_blocking(move || {
+        crate::library_import::import_selected(&locations, &source, &paths, &decisions)
+    })
+    .await
 }
 
 fn category_locations(
