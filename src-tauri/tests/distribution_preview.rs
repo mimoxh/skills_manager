@@ -1998,3 +1998,200 @@ fn cleanup_failure_after_update_or_remove_keeps_new_state_and_reports_leftover()
         "移除后不应有 trae 记录：{installs}"
     );
 }
+
+#[cfg(unix)]
+fn distribute_skill_args(skill: &str, targets: &[&str]) -> Vec<String> {
+    let mut args = vec!["library-distribute".to_string(), skill.to_string()];
+    for target in targets {
+        args.push("--target".to_string());
+        args.push((*target).to_string());
+    }
+    args.push("--json".to_string());
+    args
+}
+
+#[cfg(unix)]
+fn add_source_skill(iso: &Path, source: &Path) -> Value {
+    let source = source.to_string_lossy().to_string();
+    let output = run(&["library-add", &source, "--json"], iso);
+    json_stdout(&output, "library-add symlink source")
+}
+
+#[test]
+#[cfg(unix)]
+fn revision_with_escaping_symlinks_is_blocked_but_internal_links_distribute() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let sources = fix.iso.join("sources");
+    let link_ok = sources.join("link-ok");
+    let link_escape = sources.join("link-escape");
+    fs::create_dir_all(link_ok.join("docs")).unwrap();
+    fs::create_dir_all(link_escape.join("scripts")).unwrap();
+    fs::write(
+        link_ok.join("SKILL.md"),
+        "---\nname: link-ok\ndescription: 内部链接\nversion: \"1.0.0\"\n---\n\nok\n",
+    )
+    .unwrap();
+    fs::write(link_ok.join("docs/guide.md"), "guide-content\n").unwrap();
+    fs::write(
+        link_escape.join("SKILL.md"),
+        "---\nname: link-escape\ndescription: 越界链接\nversion: \"1.0.0\"\n---\n\nescape\n",
+    )
+    .unwrap();
+    let outside = fix.iso.join("outside.txt");
+    fs::write(&outside, "outside-content\n").unwrap();
+    std::os::unix::fs::symlink("guide.md", link_ok.join("docs/alias.md")).unwrap();
+    std::os::unix::fs::symlink("docs/guide.md", link_ok.join("top-alias.md")).unwrap();
+    std::os::unix::fs::symlink(&outside, link_escape.join("leak-abs")).unwrap();
+    std::os::unix::fs::symlink("../../outside.txt", link_escape.join("scripts/leak-rel")).unwrap();
+    std::os::unix::fs::symlink("SKILL.md", link_escape.join("ok-alias.md")).unwrap();
+
+    let escape_add = add_source_skill(&fix.iso, &link_escape);
+    let ok_add = add_source_skill(&fix.iso, &link_ok);
+    assert_eq!(escape_add["status"], "added");
+    assert_eq!(ok_add["status"], "added");
+    let escape_revision = escape_add["revision"].as_str().expect("escape revision");
+    let ok_revision = ok_add["revision"].as_str().expect("ok revision");
+    assert_eq!(general_revision(&fix.iso, "link-escape"), escape_revision);
+    assert_eq!(general_revision(&fix.iso, "link-ok"), ok_revision);
+
+    let escape_content = revision_content_dir(&fix.iso, escape_revision);
+    assert_eq!(
+        fs::read_link(escape_content.join("leak-abs")).expect("leak-abs 应保留为链接"),
+        outside
+    );
+    assert_eq!(
+        fs::read_link(escape_content.join("scripts/leak-rel")).expect("leak-rel 应保留为链接"),
+        PathBuf::from("../../outside.txt")
+    );
+    assert_eq!(
+        fs::read_link(escape_content.join("ok-alias.md")).expect("ok-alias 应保留为链接"),
+        PathBuf::from("SKILL.md")
+    );
+    let ok_content = revision_content_dir(&fix.iso, ok_revision);
+    assert_eq!(
+        fs::read_link(ok_content.join("docs/alias.md")).expect("alias 应保留为链接"),
+        PathBuf::from("guide.md")
+    );
+    assert_eq!(
+        fs::read_link(ok_content.join("top-alias.md")).expect("top alias 应保留为链接"),
+        PathBuf::from("docs/guide.md")
+    );
+
+    for target in ["trae", "cursor"] {
+        verify_revision(&fix.iso, escape_revision, target);
+    }
+    verify_revision(&fix.iso, ok_revision, "trae");
+
+    let escape_args = distribute_skill_args("link-escape", &["trae", "cursor"]);
+    let preview_output = run_owned(&escape_args, &fix.iso);
+    let preview = json_stdout(&preview_output, "link-escape distribute preview");
+    let expected_links = json!([
+        {"path": "leak-abs", "target": outside.to_string_lossy()},
+        {"path": "scripts/leak-rel", "target": "../../outside.txt"},
+    ]);
+    for target in ["trae", "cursor"] {
+        let entry = item(&preview, &format!("link-escape@{target}"));
+        assert_eq!(entry["status"], "blocked", "{target} 应阻断：{entry}");
+        assert_eq!(entry["selectable"], false, "{target} 不可选择");
+        assert_eq!(entry["defaultSelected"], false, "{target} 默认不选");
+        assert_eq!(entry["escapingLinks"], expected_links, "{target} 越界链接清单");
+        let reason = entry["reason"].as_str().expect("blocked reason");
+        assert!(
+            reason.contains("指向修订内容之外的符号链接"),
+            "reason 应说明越界链接：{reason}"
+        );
+        assert!(reason.contains("leak-abs"), "reason 应含 leak-abs：{reason}");
+        assert!(
+            reason.contains("scripts/leak-rel"),
+            "reason 应含 scripts/leak-rel：{reason}"
+        );
+        assert!(
+            !reason.contains("ok-alias.md"),
+            "内部链接不应列入 reason：{reason}"
+        );
+    }
+
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let before_select = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let select_args = confirm_args(
+        escape_args.clone(),
+        preview_id,
+        &["--select", "link-escape@trae"],
+    );
+    let select_output = run_owned(&select_args, &fix.iso);
+    assert!(
+        !select_output.status.success(),
+        "不可执行项不应允许 --select：{}",
+        String::from_utf8_lossy(&select_output.stdout)
+    );
+    assert!(
+        select_output.stdout.is_empty(),
+        "拒绝 --select 时 stdout 应为空"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_select,
+        "拒绝 --select 不得写入隔离根"
+    );
+
+    let default_args = confirm_args(escape_args, preview_id, &[]);
+    let default_output = run_owned(&default_args, &fix.iso);
+    let default_confirm = json_stdout(&default_output, "link-escape default confirm");
+    for target in ["trae", "cursor"] {
+        let entry = item(&default_confirm, &format!("link-escape@{target}"));
+        assert_eq!(entry["result"], "skipped", "{target} 默认确认应跳过");
+    }
+    assert!(
+        !fix.iso.join("home/.trae/skills/link-escape").exists(),
+        "trae 不应安装 link-escape"
+    );
+    assert!(
+        !fix.iso.join("home/.cursor/skills/link-escape").exists(),
+        "cursor 不应安装 link-escape"
+    );
+    assert!(
+        !fix.iso.join("data/library-installs.json").exists(),
+        "没有成功分发时不应写安装记录"
+    );
+
+    let install_output = run(
+        &[
+            "library-install",
+            "link-escape",
+            "--target",
+            "trae",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let install_preview = json_stdout(&install_output, "link-escape library-install preview");
+    let install_item = item(&install_preview, "link-escape@trae");
+    assert_eq!(install_item["status"], "blocked");
+    assert_eq!(install_item["selectable"], false);
+    assert_eq!(install_item["escapingLinks"], expected_links);
+
+    let ok_args = distribute_skill_args("link-ok", &["trae"]);
+    let ok_preview_output = run_owned(&ok_args, &fix.iso);
+    let ok_preview = json_stdout(&ok_preview_output, "link-ok preview");
+    let ok_item = item(&ok_preview, "link-ok@trae");
+    assert_eq!(ok_item["status"], "ready", "内部链接不应阻断：{ok_item}");
+    assert_eq!(ok_item["selectable"], true);
+    let ok_preview_id = ok_preview["previewId"].as_str().expect("ok previewId");
+    let ok_confirm_args = confirm_args(ok_args, ok_preview_id, &[]);
+    let ok_confirm_output = run_owned(&ok_confirm_args, &fix.iso);
+    let ok_confirm = json_stdout(&ok_confirm_output, "link-ok confirm");
+    let installed = item(&ok_confirm, "link-ok@trae");
+    assert_eq!(installed["result"], "succeeded", "link-ok 应安装：{ok_confirm}");
+    assert_eq!(installed["method"], "link", "link-ok 应链接安装：{ok_confirm}");
+    let installed_path = fix.iso.join("home/.trae/skills/link-ok");
+    assert_eq!(
+        fs::read_to_string(installed_path.join("docs/alias.md")).expect("读取 docs alias"),
+        "guide-content\n"
+    );
+    assert_eq!(
+        fs::read_to_string(installed_path.join("top-alias.md")).expect("读取 top alias"),
+        "guide-content\n"
+    );
+}
