@@ -1,0 +1,655 @@
+//! 工单 16：变体匹配与本机独立安装。
+//!
+//! 只通过真实程序调用；真实 Harness 只经产品的隔离命令启动。
+
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const MARKER: &str = ".skills-manager-isolation";
+
+fn token(prefix: &str) -> String {
+    format!(
+        "{}-{}",
+        prefix,
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    )
+}
+
+/// 预先创建隔离入场每次启动都会创建的空目录，使快照只反映被测行为本身。
+fn isolation_scaffold(iso: &Path) {
+    for dir in [
+        "home",
+        "data",
+        "hub",
+        "tmp",
+        "secrets",
+        "home/.config",
+        "home/.local/share",
+        "home/.cache",
+        "data/webview",
+    ] {
+        fs::create_dir_all(iso.join(dir)).unwrap();
+    }
+    if cfg!(windows) {
+        fs::create_dir_all(iso.join("home/AppData/Roaming")).unwrap();
+        fs::create_dir_all(iso.join("home/AppData/Local")).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+/// 不跟随符号链接的完整快照：文件 → 字节，符号链接 → 链接目标，目录 → 标记。
+fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
+    fn walk(dir: &Path, root: &Path, exclude: &[&str], out: &mut BTreeMap<String, SnapEntry>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
+            {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if meta.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if meta.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
+fn write_hub_skill(iso: &Path, dir_name: &str, skill_md: &str, extra: &[(&str, &str)]) {
+    let dir = iso.join("hub").join(dir_name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("SKILL.md"), skill_md).unwrap();
+    for (rel, content) in extra {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+}
+
+fn run(args: &[&str], iso: &Path) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .env_remove("SKILLS_MANAGER_TEST_NOW");
+    command.output().expect("启动程序失败")
+}
+
+fn run_owned(args: &[String], iso: &Path) -> Output {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&refs, iso)
+}
+
+fn json_stdout(output: &Output, label: &str) -> Value {
+    assert!(
+        output.status.success(),
+        "{label} 退出码应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .unwrap_or_else(|e| panic!("{label} stdout 应为 JSON：{e}"))
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n",
+        &[("scripts/run.txt", "run-script-bytes\n")],
+    );
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let claude_skills = iso.join("home/.claude/skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let claude_id = format!("claudeCode:{}", claude_skills.display());
+    let state = json!({
+        "agents": [
+            {
+                "id": codex_id,
+                "name": "Codex",
+                "type": "codex",
+                "skillsPath": codex_skills.to_string_lossy(),
+            },
+            {
+                "id": claude_id,
+                "name": "Claude Code",
+                "type": "claudeCode",
+                "skillsPath": claude_skills.to_string_lossy(),
+            }
+        ],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "syncConfig": {
+            "enabled": true,
+            "endpoint": format!("local://{}", iso.join("remote").display()),
+            "bucket": "",
+            "region": "us-east-1",
+            "pathStyle": true,
+            "accessKeyId": "",
+            "pollSecs": 5,
+            "encrypt": false,
+        },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    Fixture { iso, _temp: temp }
+}
+
+fn migrate(iso: &Path) {
+    let preview_output = run(&["migration-preview", "--json"], iso);
+    let preview = json_stdout(&preview_output, "migration-preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let confirm_output = run(
+        &["migration-confirm", "--preview-id", preview_id, "--json"],
+        iso,
+    );
+    let confirm = json_stdout(&confirm_output, "migration-confirm");
+    assert_eq!(confirm["status"], "migrated");
+}
+
+fn general_revision(iso: &Path, skill: &str) -> String {
+    let output = run(&["library-show", skill, "--json"], iso);
+    let show = json_stdout(&output, "library-show");
+    show["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .find(|variant| variant["name"] == "general")
+        .expect("general 变体")["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .next()
+        .expect("general 修订")["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string()
+}
+
+fn revision_hex(revision: &str) -> &str {
+    revision.strip_prefix("sha256:").expect("sha256 修订指纹")
+}
+
+/// 只检查 PATH 项中是否存在这个文件，绝不执行它。
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let paths = env::var_os("PATH")?;
+    for dir in env::split_paths(&paths) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        if let Some(pathext) = env::var_os("PATHEXT") {
+            for extension in pathext.to_string_lossy().split(';') {
+                let candidate = dir.join(format!("{name}{extension}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn on_path(name: &str) -> bool {
+    find_on_path(name).is_some()
+}
+
+struct Captured {
+    stdout: String,
+    stderr: String,
+    timed_out: bool,
+}
+
+fn capture(mut command: Command, timeout: Duration) -> Captured {
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    let mut child = command.spawn().expect("启动隔离 Harness 失败");
+    let mut stdout = child.stdout.take().expect("stdout pipe");
+    let mut stderr = child.stderr.take().expect("stderr pipe");
+    let stdout_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    let mut timed_out = false;
+    loop {
+        if child.try_wait().expect("检查 Harness 进程失败").is_some() {
+            break;
+        }
+        if started.elapsed() >= timeout {
+            timed_out = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Captured {
+        stdout: String::from_utf8_lossy(&stdout).to_string(),
+        stderr: String::from_utf8_lossy(&stderr).to_string(),
+        timed_out,
+    }
+}
+
+fn assert_codex_output_references_install(stdout: &str, skills_root: &Path) {
+    assert!(
+        stdout.contains("<skills_instructions>"),
+        "Codex stdout 应含 <skills_instructions>：{stdout}"
+    );
+    let items: Value = serde_json::from_str(stdout).expect("Codex stdout 应为 JSON 数组");
+    let text = items
+        .as_array()
+        .expect("Codex stdout 应为数组")
+        .iter()
+        .find_map(|item| {
+            item.get("content")?.as_array()?.iter().find_map(|content| {
+                let text = content.get("text")?.as_str()?;
+                text.contains("<skills_instructions>").then_some(text)
+            })
+        })
+        .expect("Codex 输出应含 skills_instructions 文本");
+    let mut roots = BTreeMap::new();
+    let mut referenced = false;
+    let expected_root = fs::canonicalize(skills_root).expect("canonical skills root");
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("- `r") && line.contains("` = `") {
+            let root = line
+                .strip_prefix("- `")
+                .and_then(|rest| rest.split('`').next())
+                .expect("root id");
+            let path = line.rsplit('`').nth(1).expect("root path");
+            roots.insert(root.to_string(), path.to_string());
+            continue;
+        }
+        let Some((_, file_part)) = line
+            .strip_prefix("- ")
+            .and_then(|rest| rest.split_once(": (file: "))
+        else {
+            continue;
+        };
+        let Some(file) = file_part.strip_suffix(')') else {
+            continue;
+        };
+        let Some((root, relative)) = file.split_once('/') else {
+            continue;
+        };
+        let same_root = roots
+            .get(root)
+            .and_then(|path| fs::canonicalize(path).ok())
+            .is_some_and(|actual| actual == expected_root);
+        if same_root && relative == "pdf-tools/SKILL.md" {
+            referenced = true;
+        }
+    }
+    assert!(
+        referenced,
+        "Codex 输出应引用隔离 .codex/skills 下的 pdf-tools/SKILL.md：{text}"
+    );
+}
+
+fn claude_init_line(line: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    (value.get("type").and_then(Value::as_str) == Some("system")
+        && value.get("subtype").and_then(Value::as_str) == Some("init"))
+    .then_some(value)
+}
+
+fn capture_claude_init(mut command: Command, timeout: Duration) -> (Option<Value>, bool, String) {
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    let mut child = command.spawn().expect("启动隔离 Claude Code 失败");
+    let stdout = child.stdout.take().expect("stdout pipe");
+    let mut stderr = child.stderr.take().expect("stderr pipe");
+    let (sender, receiver) = mpsc::channel();
+    let stdout_reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    let mut init = None;
+    let mut timed_out = false;
+    loop {
+        while let Ok(line) = receiver.try_recv() {
+            if let Some(value) = claude_init_line(&line) {
+                init = Some(value);
+                break;
+            }
+        }
+        if init.is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        if child.try_wait().expect("检查 Claude 进程失败").is_some() {
+            break;
+        }
+        if started.elapsed() >= timeout {
+            timed_out = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = stdout_reader.join();
+    while init.is_none() {
+        match receiver.try_recv() {
+            Ok(line) => init = claude_init_line(&line),
+            Err(_) => break,
+        }
+    }
+    let stderr = stderr_reader.join().unwrap_or_default();
+    (
+        init,
+        timed_out,
+        String::from_utf8_lossy(&stderr).to_string(),
+    )
+}
+
+#[test]
+fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    if !on_path("codex") || !on_path("claude") {
+        eprintln!("T4 未验证：本机没有 codex/claude");
+        return;
+    }
+
+    let general = general_revision(&fix.iso, "pdf-tools");
+    let verify_output = run(
+        &["library-verify", &general, "--target", "codex", "--json"],
+        &fix.iso,
+    );
+    let verified = json_stdout(&verify_output, "library-verify codex");
+    assert_eq!(verified["status"], "passed");
+
+    let create_output = run(&["draft-create", "--from", &general, "--json"], &fix.iso);
+    let created = json_stdout(&create_output, "draft-create");
+    let draft_id = created["id"].as_str().expect("draft id").to_string();
+    let draft_path = PathBuf::from(created["path"].as_str().expect("draft path"));
+    let marker = token("CC-VARIANT");
+    let skill_md_path = draft_path.join("SKILL.md");
+    let mut skill_md = fs::read_to_string(&skill_md_path).unwrap();
+    skill_md.push_str(&format!("\n{marker}\n"));
+    fs::write(&skill_md_path, skill_md).unwrap();
+
+    let draft_verify_output = run(
+        &[
+            "draft-verify",
+            &draft_id,
+            "--target",
+            "claudeCode",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let draft_verified = json_stdout(&draft_verify_output, "draft-verify claudeCode");
+    assert_eq!(draft_verified["status"], "passed");
+
+    let promote_args = vec![
+        "draft-promote".to_string(),
+        draft_id,
+        "--variant".to_string(),
+        "claude-code".to_string(),
+        "--target".to_string(),
+        "claudeCode".to_string(),
+        "--json".to_string(),
+    ];
+    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promoted = json_stdout(&promote_output, "draft-promote claude-code");
+    assert_eq!(promoted["status"], "added");
+    let dedicated_revision = promoted["revision"]
+        .as_str()
+        .expect("dedicated revision")
+        .to_string();
+    assert_ne!(dedicated_revision, general);
+
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let plan_args = vec![
+        "library-install".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "codex".to_string(),
+        "--target".to_string(),
+        "claudeCode".to_string(),
+        "--json".to_string(),
+    ];
+    let plan_output = run_owned(&plan_args, &fix.iso);
+    let plan = json_stdout(&plan_output, "library-install plan");
+    assert_eq!(plan["skill"], "pdf-tools");
+    assert_eq!(plan["executed"], false);
+    let items = plan["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2);
+    let codex_item = items
+        .iter()
+        .find(|item| item["target"] == "codex")
+        .expect("codex item");
+    assert_eq!(codex_item["status"], "ready");
+    assert_eq!(codex_item["variant"], "general");
+    assert_eq!(codex_item["selection"], "auto");
+    assert_eq!(codex_item["mode"], "follow");
+    assert_eq!(codex_item["revision"], json!(general));
+    let claude_item = items
+        .iter()
+        .find(|item| item["target"] == "claudeCode")
+        .expect("claudeCode item");
+    assert_eq!(claude_item["status"], "ready");
+    assert_eq!(claude_item["variant"], "claude-code");
+    assert_eq!(claude_item["selection"], "auto");
+    assert_eq!(claude_item["mode"], "follow");
+    assert_eq!(claude_item["revision"], json!(dedicated_revision));
+
+    assert!(
+        !fix.iso.join("data/library-installs.json").exists(),
+        "计划不得写安装记录"
+    );
+    assert!(
+        !fix.iso.join("home/.codex/skills/pdf-tools").exists(),
+        "计划不得写 Codex 技能目录"
+    );
+    assert!(
+        !fix.iso.join("home/.claude/skills/pdf-tools").exists(),
+        "计划不得写 Claude Code 技能目录"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before,
+        "计划不得改资源库"
+    );
+
+    let mut execute_args = plan_args.clone();
+    execute_args.insert(execute_args.len() - 1, "--yes".to_string());
+    let execute_output = run_owned(&execute_args, &fix.iso);
+    let executed = json_stdout(&execute_output, "library-install execute");
+    assert_eq!(executed["executed"], true);
+    let items = executed["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2);
+    assert!(
+        items.iter().all(|item| item["status"] == "installed"),
+        "两个目标都应安装：{executed}"
+    );
+
+    let general_hex = revision_hex(&general);
+    let dedicated_hex = revision_hex(&dedicated_revision);
+    assert_eq!(
+        full_snapshot(&fix.iso.join("home/.codex/skills/pdf-tools"), &[]),
+        full_snapshot(
+            &fix.iso
+                .join("data/library/revisions")
+                .join(general_hex)
+                .join("content"),
+            &[]
+        ),
+        "Codex 应安装通用修订的逐字节副本"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("home/.claude/skills/pdf-tools"), &[]),
+        full_snapshot(
+            &fix.iso
+                .join("data/library/revisions")
+                .join(dedicated_hex)
+                .join("content"),
+            &[]
+        ),
+        "Claude Code 应安装专用修订的逐字节副本"
+    );
+    let claude_skill = fs::read_to_string(fix.iso.join("home/.claude/skills/pdf-tools/SKILL.md"))
+        .expect("Claude 已安装 SKILL.md");
+    assert!(claude_skill.contains(&marker), "专用副本应含 marker");
+    let codex_skill = fs::read_to_string(fix.iso.join("home/.codex/skills/pdf-tools/SKILL.md"))
+        .expect("Codex 已安装 SKILL.md");
+    assert!(!codex_skill.contains(&marker), "通用副本不应含 marker");
+
+    let list_output = run(&["library-installs", "--json"], &fix.iso);
+    let listing = json_stdout(&list_output, "library-installs");
+    let installs = listing["installs"].as_array().expect("installs");
+    assert_eq!(installs.len(), 2);
+    for record in installs {
+        let target = record["target"].as_str().expect("target");
+        let expected_revision = if target == "codex" {
+            &general
+        } else {
+            &dedicated_revision
+        };
+        assert_eq!(record["skill"], "pdf-tools");
+        assert_eq!(record["revision"], json!(expected_revision));
+        assert_eq!(record["fingerprint"], json!(expected_revision));
+        assert_eq!(record["mode"], "follow");
+        assert_eq!(record["method"], "copy");
+        let path = PathBuf::from(record["path"].as_str().expect("path"));
+        let expected_path = if target == "codex" {
+            fix.iso.join("home/.codex/skills/pdf-tools")
+        } else {
+            fix.iso.join("home/.claude/skills/pdf-tools")
+        };
+        assert_eq!(path, expected_path);
+        let expected_variant = if target == "codex" {
+            "general"
+        } else {
+            "claude-code"
+        };
+        assert_eq!(record["variant"], expected_variant);
+    }
+
+    fs::create_dir_all(fix.iso.join("work")).unwrap();
+
+    let codex_binary = find_on_path("codex").expect("codex binary");
+    let codex_command = skill_sync_manager_lib::variant_verification::isolated_command(
+        &codex_binary,
+        &["debug", "prompt-input"],
+        &fix.iso,
+    )
+    .expect("构造 Codex 隔离命令");
+    let codex_capture = capture(codex_command, Duration::from_secs(90));
+    assert!(
+        !codex_capture.timed_out,
+        "Codex 加载超时：{}",
+        codex_capture.stderr
+    );
+    assert_codex_output_references_install(
+        &codex_capture.stdout,
+        &fix.iso.join("home/.codex/skills"),
+    );
+
+    let claude_binary = find_on_path("claude").expect("claude binary");
+    let claude_args = [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "noop",
+    ];
+    let claude_command = skill_sync_manager_lib::variant_verification::isolated_command(
+        &claude_binary,
+        &claude_args,
+        &fix.iso,
+    )
+    .expect("构造 Claude Code 隔离命令");
+    let (init, timed_out, stderr) = capture_claude_init(claude_command, Duration::from_secs(90));
+    assert!(!timed_out, "Claude Code 加载超时：{stderr}");
+    let init = init.expect("Claude Code 应输出 system init");
+    let skills = init["skills"].as_array().expect("init.skills");
+    assert!(
+        skills
+            .iter()
+            .any(|skill| skill.as_str() == Some("pdf-tools")),
+        "Claude Code init.skills 应含 pdf-tools：{init}"
+    );
+}
