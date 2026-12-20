@@ -358,7 +358,11 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
         println!("{}", serde_json::to_string_pretty(&preview)?);
         return Ok(());
     }
-    println!("已备份旧版数据：{}", preview.backup.path);
+    if preview.backup.reused {
+        println!("沿用已有完整备份：{}（旧版数据未变化）", preview.backup.path);
+    } else {
+        println!("已备份旧版数据：{}", preview.backup.path);
+    }
     println!("迁移预览（尚未做任何改动；预览阶段不上传任何内容、不改动任何 Harness）：");
     println!("技能映射：");
     if preview.skills.is_empty() {

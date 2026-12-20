@@ -44,6 +44,7 @@ pub struct MigrationPreview {
 pub struct BackupInfo {
     pub path: String,
     pub manifest: String,
+    pub reused: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +106,7 @@ struct Manifest {
     links: Vec<ManifestLink>,
     excluded: Vec<String>,
     mcp_config_refs: Vec<McpConfigRef>,
+    legacy_fingerprint: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -145,14 +147,32 @@ fn backup_error(reason: impl std::fmt::Display) -> AppError {
     AppError::Message(format!("旧版数据备份失败：{reason}，未生成迁移预览"))
 }
 
-/// 复制目录镜像：不跟随符号链接（记入 links），逐文件 sha256 校验副本与源一致，错误向上传播。
-fn copy_mirror(
+/// 扫描条目：备份与指纹共用的最小事实——文件（绝对路径、摘要、大小）、符号链接（目标）、目录。
+enum ScanEntry {
+    File {
+        abs: PathBuf,
+        sha256: String,
+        size: u64,
+    },
+    Link {
+        target: String,
+    },
+    Dir,
+}
+
+/// 旧版数据只读扫描：同一 walker 产出 data/ 与 hub/ 的条目清单及 legacyFingerprint。
+struct LegacyScan {
+    /// `/` 规范化的相对路径（含 data/ 或 hub/ 前缀）→ 条目；BTreeMap 即按 rel 排序。
+    entries: std::collections::BTreeMap<String, ScanEntry>,
+    fingerprint: String,
+}
+
+/// 只读遍历一个树：不跟随符号链接，depth-1 排除指定顶层项，错误向上传播。
+fn walk_scan_into(
     source: &Path,
-    target: &Path,
     prefix: &str,
     excluded_top_level: &[&str],
-    files: &mut Vec<ManifestFile>,
-    links: &mut Vec<ManifestLink>,
+    entries: &mut std::collections::BTreeMap<String, ScanEntry>,
 ) -> AppResult<()> {
     if !source.is_dir() {
         return Ok(());
@@ -176,36 +196,103 @@ fn copy_mirror(
         if relative.is_empty() {
             continue;
         }
-        let manifest_path = format!("{prefix}/{relative}");
-        let dest = target.join(&relative);
+        let rel = format!("{prefix}/{relative}");
         let file_type = entry.file_type();
         if file_type.is_symlink() {
-            let link_target = fs::read_link(path).map_err(|e| backup_error(e))?;
-            links.push(ManifestLink {
-                path: manifest_path,
-                target: link_target.to_string_lossy().to_string(),
-            });
+            let target = fs::read_link(path).map_err(|e| backup_error(e))?;
+            entries.insert(
+                rel,
+                ScanEntry::Link {
+                    target: target.to_string_lossy().to_string(),
+                },
+            );
         } else if file_type.is_dir() {
-            fs::create_dir_all(&dest).map_err(|e| backup_error(e))?;
+            entries.insert(rel, ScanEntry::Dir);
         } else if file_type.is_file() {
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent).map_err(|e| backup_error(e))?;
-            }
             let bytes = fs::read(path).map_err(|e| backup_error(e))?;
-            let digest = sha256_bytes(&bytes);
-            fs::write(&dest, &bytes).map_err(|e| backup_error(e))?;
-            let copied = fs::read(&dest).map_err(|e| backup_error(e))?;
-            if sha256_bytes(&copied) != digest {
-                return Err(backup_error(format!("副本校验不一致：{manifest_path}")));
-            }
-            files.push(ManifestFile {
-                path: manifest_path,
-                sha256: digest,
-                size: bytes.len() as u64,
-            });
+            entries.insert(
+                rel,
+                ScanEntry::File {
+                    abs: path.to_path_buf(),
+                    sha256: sha256_bytes(&bytes),
+                    size: bytes.len() as u64,
+                },
+            );
         }
     }
     Ok(())
+}
+
+/// 只读扫描旧版数据与旧中枢；legacyFingerprint = sha256 over 排序条目 `rel \0 ("file:"+sha256 | "link:"+target) \0`。
+fn scan_legacy(loc: &LegacyLocations) -> AppResult<LegacyScan> {
+    let mut entries = std::collections::BTreeMap::new();
+    walk_scan_into(&loc.data_dir, "data", &EXCLUDED_DATA_DIRS, &mut entries)?;
+    walk_scan_into(&loc.hub_dir, "hub", &[], &mut entries)?;
+    let mut hasher = Sha256::new();
+    for (rel, entry) in &entries {
+        let payload = match entry {
+            ScanEntry::File { sha256, .. } => format!("file:{sha256}"),
+            ScanEntry::Link { target } => format!("link:{target}"),
+            ScanEntry::Dir => continue,
+        };
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(payload.as_bytes());
+        hasher.update(b"\0");
+    }
+    Ok(LegacyScan {
+        entries,
+        fingerprint: format!("sha256:{:x}", hasher.finalize()),
+    })
+}
+
+/// 在既有备份中找可复用者：manifest 可解析、legacyFingerprint 相同、files[] 每项存在且重哈希一致。
+/// 按 (createdAt, 目录名) 新到旧；被篡改或残缺的备份只跳过，绝不删除或修改。
+fn find_reusable_backup(backups_root: &Path, fingerprint: &str) -> Option<PathBuf> {
+    let mut candidates: Vec<(String, String, PathBuf, serde_json::Value)> = Vec::new();
+    for entry in fs::read_dir(backups_root).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(".partial-") || !entry.path().is_dir() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(entry.path().join("manifest.json")) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if manifest.get("legacyFingerprint").and_then(|v| v.as_str()) != Some(fingerprint) {
+            continue;
+        }
+        let created_at = manifest
+            .get("createdAt")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        candidates.push((created_at, name, entry.path(), manifest));
+    }
+    candidates.sort_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
+    for (_, _, path, manifest) in candidates {
+        let Some(files) = manifest.get("files").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let intact = files.iter().all(|file| {
+            let Some(rel) = file.get("path").and_then(|v| v.as_str()) else {
+                return false;
+            };
+            let Some(expected) = file.get("sha256").and_then(|v| v.as_str()) else {
+                return false;
+            };
+            fs::read(path.join(rel))
+                .map(|bytes| sha256_bytes(&bytes) == expected)
+                .unwrap_or(false)
+        });
+        if intact {
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// 宽松解析 state.json 的 agents：逐项 `from_value`，返回 (有效 Agent, 无效下标)。
@@ -270,7 +357,8 @@ fn check_isolation_containment(loc: &LegacyLocations) -> AppResult<()> {
 }
 
 /// 先写入 `.partial-<id>`，全部成功后 rename 为最终目录；失败删除 partial。
-fn create_backup(loc: &LegacyLocations) -> AppResult<PathBuf> {
+/// 复制由扫描条目驱动：每个文件先校验源 sha256 仍等于扫描值（源中途变化即失败），写入后校验副本一致。
+fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf> {
     let backups_root = loc.data_dir.join("migration").join("backups");
     fs::create_dir_all(&backups_root).map_err(|e| backup_error(e))?;
     let id = uuid::Uuid::new_v4().simple().to_string();
@@ -285,22 +373,39 @@ fn create_backup(loc: &LegacyLocations) -> AppResult<PathBuf> {
         let mut files = Vec::new();
         let mut links = Vec::new();
 
-        copy_mirror(
-            &loc.data_dir,
-            &partial.join("data"),
-            "data",
-            &EXCLUDED_DATA_DIRS,
-            &mut files,
-            &mut links,
-        )?;
-        copy_mirror(
-            &loc.hub_dir,
-            &partial.join("hub"),
-            "hub",
-            &[],
-            &mut files,
-            &mut links,
-        )?;
+        for (rel, entry) in &scan.entries {
+            let dest = partial.join(rel);
+            match entry {
+                ScanEntry::Dir => {
+                    fs::create_dir_all(&dest).map_err(|e| backup_error(e))?;
+                }
+                ScanEntry::Link { target } => {
+                    links.push(ManifestLink {
+                        path: rel.clone(),
+                        target: target.clone(),
+                    });
+                }
+                ScanEntry::File { abs, sha256, size } => {
+                    if let Some(parent) = dest.parent() {
+                        fs::create_dir_all(parent).map_err(|e| backup_error(e))?;
+                    }
+                    let bytes = fs::read(abs).map_err(|e| backup_error(e))?;
+                    if sha256_bytes(&bytes) != *sha256 {
+                        return Err(backup_error(format!("源文件在备份过程中发生变化：{rel}")));
+                    }
+                    fs::write(&dest, &bytes).map_err(|e| backup_error(e))?;
+                    let copied = fs::read(&dest).map_err(|e| backup_error(e))?;
+                    if sha256_bytes(&copied) != *sha256 {
+                        return Err(backup_error(format!("副本校验不一致：{rel}")));
+                    }
+                    files.push(ManifestFile {
+                        path: rel.clone(),
+                        sha256: sha256.clone(),
+                        size: *size,
+                    });
+                }
+            }
+        }
 
         // MCP 配置引用在写 manifest 前从 partial 备份副本的 state.json 计算。
         let mcp_config_refs = fs::read_to_string(partial.join("data").join("state.json"))
@@ -321,6 +426,7 @@ fn create_backup(loc: &LegacyLocations) -> AppResult<PathBuf> {
             links,
             excluded: EXCLUDED_DATA_DIRS.iter().map(|s| s.to_string()).collect(),
             mcp_config_refs,
+            legacy_fingerprint: scan.fingerprint.clone(),
         };
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| backup_error(e))?;
         fs::write(partial.join("manifest.json"), text).map_err(|e| backup_error(e))?;
@@ -446,7 +552,12 @@ fn tag_map(
 /// 先完整备份，再基于备份副本生成预览。备份失败返回 Err，绝不生成预览。
 pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
     check_isolation_containment(loc)?;
-    let backup = create_backup(loc)?;
+    let scan = scan_legacy(loc)?;
+    let backups_root = loc.data_dir.join("migration").join("backups");
+    let (backup, reused) = match find_reusable_backup(&backups_root, &scan.fingerprint) {
+        Some(path) => (path, true),
+        None => (create_backup(loc, &scan)?, false),
+    };
     let state_value = fs::read_to_string(backup.join("data").join("state.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
@@ -609,6 +720,7 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
         backup: BackupInfo {
             path: backup.to_string_lossy().to_string(),
             manifest: backup.join("manifest.json").to_string_lossy().to_string(),
+            reused,
         },
         skills,
         categories,
