@@ -992,3 +992,99 @@ fn leftover_staging_from_killed_process_is_ignored_and_cleaned() {
         "成功入库后应清理 .staging"
     );
 }
+
+#[test]
+fn library_commands_refuse_before_migration() {
+    let fix = fixture();
+    let inbox_skill = fix.iso.join("inbox/pdf-b");
+    write_skill(
+        &inbox_skill,
+        PDF_B_SKILL_MD,
+        &[("scripts/run.txt", PDF_RUN_TXT)],
+    );
+    let inbox_arg = inbox_skill.to_string_lossy().to_string();
+    let before = full_snapshot(&fix.iso, &[]);
+
+    let invocations: Vec<Vec<&str>> = vec![
+        vec!["library-list"],
+        vec!["library-list", "--json"],
+        vec!["library-show", "pdf-tools"],
+        vec!["library-add", &inbox_arg],
+    ];
+    for args in invocations {
+        let label = args.join(" ");
+        let output = run(&args, &fix.iso);
+        assert!(
+            !output.status.success(),
+            "{label} 迁移前应失败，stdout：{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(output.status.code(), Some(1), "{label} 退出码应为 1");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("请先完成迁移"),
+            "{label} stderr 应提示先迁移：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before,
+        "迁移前资源库命令应零写入"
+    );
+
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", &fix.iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().expect("MCP stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+    let mut call = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    };
+    call(json!({
+        "jsonrpc":"2.0",
+        "id":1,
+        "method":"initialize",
+        "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"library-test","version":"0"}}
+    }));
+
+    for (id, params) in [
+        (2, json!({"name":"list_library_skills","arguments":{}})),
+        (
+            3,
+            json!({"name":"get_library_skill","arguments":{"name":"pdf-tools"}}),
+        ),
+    ] {
+        let response = call(json!({
+            "jsonrpc":"2.0",
+            "id":id,
+            "method":"tools/call",
+            "params":params
+        }));
+        let message = response["error"]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("MCP 应返回 JSON-RPC error：{response}"));
+        assert!(
+            message.contains("请先完成迁移"),
+            "MCP 错误应提示先迁移：{message}"
+        );
+    }
+    assert!(
+        !fix.iso.join("data/library").exists(),
+        "MCP 调用不得创建资源库"
+    );
+
+    drop(call);
+    drop(stdin);
+    let _ = child.kill();
+}
