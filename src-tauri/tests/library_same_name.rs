@@ -966,3 +966,107 @@ fn compare_human_output_lists_files_and_both_sources() {
         assert!(stdout.contains(expected), "输出缺少 {expected}：\n{stdout}");
     }
 }
+
+#[test]
+fn separate_name_conflicting_with_batch_new_item_is_rejected_and_new_items_go_first() {
+    let fix = fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+    let existing_x = fix.iso.join("inbox/existing-x");
+    write_skill(&existing_x, "x", Some("1.0.0"), "既有 X 正文", &[]);
+    let output = import_dir(&fix, &existing_x, &[]);
+    json_stdout(&output, "导入既有 x");
+
+    let batch = fix.iso.join("inbox/batch-a");
+    write_skill(
+        &batch.join("alpha"),
+        "alpha",
+        Some("1.0.0"),
+        "新 Alpha 正文",
+        &[],
+    );
+    write_skill(&batch.join("x"), "x", Some("1.1.0"), "候选 X 正文", &[]);
+    let batch_arg = batch.to_string_lossy().to_string();
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(
+        &[
+            "library-import",
+            &batch_arg,
+            "--select",
+            "alpha",
+            "--select",
+            "x",
+            "--decide",
+            "x=separate:alpha",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "显式 separate 与新项冲突应预检拒绝：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before,
+        "显式 separate 与新项冲突必须零写入"
+    );
+
+    let fix = fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+    let existing_pdf = fix.iso.join("inbox/existing-pdf-tools");
+    write_skill(
+        &existing_pdf,
+        "pdf-tools",
+        Some("1.0.0"),
+        "既有 PDF 正文",
+        &[],
+    );
+    let output = import_dir(&fix, &existing_pdf, &[]);
+    json_stdout(&output, "导入既有 pdf-tools");
+
+    let batch = fix.iso.join("inbox/batch-b");
+    write_skill(
+        &batch.join("pdf-tools"),
+        "pdf-tools",
+        Some("1.1.0"),
+        "候选 PDF 正文",
+        &[],
+    );
+    write_skill(
+        &batch.join("pdf-tools-2"),
+        "pdf-tools-2",
+        Some("1.0.0"),
+        "新 PDF Tools 2 正文",
+        &[],
+    );
+    let batch_arg = batch.to_string_lossy().to_string();
+    let output = run(
+        &[
+            "library-import",
+            &batch_arg,
+            "--select",
+            "pdf-tools",
+            "--select",
+            "pdf-tools-2",
+            "--decide",
+            "pdf-tools=separate",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let outcome = json_stdout(&output, "批量独立 Skill 默认命名");
+    let imported = outcome["imported"].as_array().expect("imported 应为数组");
+    let by_path = |path: &str| {
+        imported
+            .iter()
+            .find(|item| item["path"] == path)
+            .unwrap_or_else(|| panic!("缺少导入项 {path}：{outcome}"))
+    };
+    assert_eq!(by_path("pdf-tools-2")["skill"], "pdf-tools-2");
+    assert_eq!(by_path("pdf-tools")["skill"], "pdf-tools-3");
+    assert_eq!(by_path("pdf-tools")["decision"], "separate");
+}
