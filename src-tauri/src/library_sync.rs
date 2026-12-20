@@ -1792,6 +1792,14 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
         ));
     }
+    // 跨进程互斥：手动同步等待进行中的自动同步结束后串行执行；进程退出由系统释放锁。
+    fs::create_dir_all(&loc.data_dir)?;
+    let lock_file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(loc.data_dir.join("library-sync.lock"))?;
+    lock_file.lock()?;
     let mut state = load_state(loc)?.ok_or_else(|| {
         AppError::Message(
             "新版同步未配置：缺少 endpoint、bucket、访问密钥、私有访问密钥".to_string(),
