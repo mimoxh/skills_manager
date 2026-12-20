@@ -451,9 +451,10 @@ fn write_tool_kit(root: &Path, skill_md: &str, script: &str, notes: &str, includ
     }
 }
 
-fn assert_cursor_unverified(out: &Value) {
-    assert_eq!(out["status"], "unverified");
-    assert_eq!(out["load"]["reason"], json!("该目标暂不支持自动隔离加载"));
+fn assert_cursor_pending(out: &Value) {
+    assert_eq!(out["status"], "pending");
+    assert_eq!(out["recorded"], false);
+    assert_eq!(out["load"]["status"], "manual");
 }
 
 #[test]
@@ -473,7 +474,7 @@ fn content_check_flags_new_or_changed_sensitive_and_executable_files() {
     assert_eq!(add1["skill"], "tool-kit");
     let r1 = add1["revision"].as_str().expect("R1").to_string();
     let out1 = verify_revision(&fix.iso, &r1, "cursor");
-    assert_cursor_unverified(&out1);
+    assert_cursor_pending(&out1);
     assert!(out1["content"]["previousRevision"].is_null());
     assert_eq!(
         out1["content"]["flags"],
@@ -491,7 +492,7 @@ fn content_check_flags_new_or_changed_sensitive_and_executable_files() {
     let add2 = add_skill(&fix.iso, &rev2_dir, Some("tool-kit"));
     let r2 = add2["revision"].as_str().expect("R2").to_string();
     let out2 = verify_revision(&fix.iso, &r2, "cursor");
-    assert_cursor_unverified(&out2);
+    assert_cursor_pending(&out2);
     assert_eq!(out2["content"]["previousRevision"], json!(r1));
     assert_eq!(
         out2["content"]["flags"],
@@ -514,7 +515,7 @@ fn content_check_flags_new_or_changed_sensitive_and_executable_files() {
     let add3 = add_skill(&fix.iso, &rev3_dir, Some("tool-kit"));
     let r3 = add3["revision"].as_str().expect("R3").to_string();
     let out3 = verify_revision(&fix.iso, &r3, "cursor");
-    assert_cursor_unverified(&out3);
+    assert_cursor_pending(&out3);
     assert_eq!(out3["content"]["previousRevision"], json!(r2));
     assert_eq!(out3["content"]["flags"], json!([]));
 
@@ -1019,7 +1020,23 @@ fn verification_results_visible_in_cli_and_mcp_details() {
     let add = add_skill(&fix.iso, &skill_dir, None);
     let revision = add["revision"].as_str().expect("revision").to_string();
     let cli_verify = verify_revision(&fix.iso, &revision, "cursor");
-    assert_eq!(cli_verify["status"], "unverified");
+    assert_eq!(cli_verify["status"], "pending");
+    let manual_output = run(
+        &[
+            "library-verify",
+            &revision,
+            "--target",
+            "cursor",
+            "--manual",
+            "passed",
+            "--note",
+            "人工确认",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let manual = json_stdout(&manual_output, "library-verify cursor manual");
+    assert_eq!(manual["recorded"], true);
 
     let mut mcp = McpSession::start(&fix.iso);
     let tools = mcp.call(json!({"method":"tools/list"}));
@@ -1043,7 +1060,7 @@ fn verification_results_visible_in_cli_and_mcp_details() {
     let mut cli_compare = cli_verify.clone();
     mcp_verify.as_object_mut().unwrap().remove("recordedAt");
     cli_compare.as_object_mut().unwrap().remove("recordedAt");
-    assert_eq!(mcp_verify["status"], "unverified");
+    assert_eq!(mcp_verify["status"], "pending");
     assert_eq!(mcp_verify, cli_compare, "MCP 验证结果应与 CLI 一致");
 
     let missing = mcp.call_tool("verify_library_revision", json!({"revision": revision}));
@@ -1061,7 +1078,7 @@ fn verification_results_visible_in_cli_and_mcp_details() {
     assert!(human_output.status.success());
     let human = String::from_utf8_lossy(&human_output.stdout);
     assert!(
-        human.contains("验证 cursor（Cursor）：未验证（自动，"),
+        human.contains("验证 cursor（Cursor）：通过（人工，"),
         "人类详情应含验证行：\n{human}"
     );
 }
