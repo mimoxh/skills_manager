@@ -1737,3 +1737,156 @@ fn connection_test_reports_address_credentials_and_bucket_problems_separately() 
         }
     }
 }
+
+fn assert_files_do_not_contain(root: &Path, secrets: &[&str], label: &str) {
+    for path in files_under(root) {
+        let bytes = fs::read(&path).unwrap();
+        for secret in secrets {
+            assert!(
+                !bytes
+                    .windows(secret.len())
+                    .any(|window| window == secret.as_bytes()),
+                "{label} 文件 {} 不得包含机密 {secret}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn credentials_and_password_live_only_in_the_secret_store() {
+    const LEAK_AK: &str = "FAKEAKIDSM23LEAKCHECK";
+    const LEAK_SK: &str = "fake-secret-sm23-leak-check-value";
+    const WRONG_SK: &str = "fake-secret-sm23-leak-check-wrong";
+    const LEAK_PASSWORD: &str = "fake-pass-sm23-leak-check";
+
+    let temp = tempfile::tempdir().unwrap();
+    let s3_root = temp.path().join("s3");
+    let s3 = LocalS3::start(
+        &s3_root,
+        &["nas-skills"],
+        &[(LEAK_AK, LEAK_SK)],
+        Policy::default(),
+    );
+    let iso = isolated_instance(temp.path(), "iso-a");
+    let mut outputs = Vec::new();
+
+    let output = configure(
+        &iso,
+        &s3.endpoint,
+        "nas-skills",
+        &["--encrypt", "on", "--password-env", "SM23_PW"],
+        &[
+            ("SM23_AK", LEAK_AK),
+            ("SM23_SK", LEAK_SK),
+            ("SM23_PW", LEAK_PASSWORD),
+        ],
+    );
+    json_stdout(&output, "泄露检查 library-sync-config");
+    outputs.push(output);
+
+    let output = run(&["library-sync-test", "--json"], &iso);
+    let report = json_stdout(&output, "泄露检查 library-sync-test");
+    assert_eq!(report["ok"], true, "连接测试应成功：{report}");
+    outputs.push(output);
+
+    add_skill(
+        &iso,
+        "leak-check-skill",
+        "leak-check-skill",
+        "1.0.0",
+        "s8-leak-check",
+    );
+    let output = run(&["library-sync", "--json"], &iso);
+    let synced = json_stdout(&output, "泄露检查首次同步");
+    assert_eq!(synced["status"], "ok", "首次同步应成功：{synced}");
+    outputs.push(output);
+
+    let output = run(&["library-sync-status", "--json"], &iso);
+    let status_before = json_stdout(&output, "泄露检查首次状态");
+    outputs.push(output);
+
+    let output = configure(
+        &iso,
+        &s3.endpoint,
+        "nas-skills",
+        &["--encrypt", "on"],
+        &[("SM23_AK", LEAK_AK), ("SM23_SK", WRONG_SK)],
+    );
+    json_stdout(&output, "泄露检查重配错误私有密钥");
+    outputs.push(output);
+
+    let output = run(&["library-sync", "--json"], &iso);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "错误私有密钥同步应退出 1：stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    outputs.push(output);
+
+    let output = run(&["library-sync-status", "--json"], &iso);
+    let status_after = json_stdout(&output, "泄露检查错误后状态");
+    assert!(
+        status_after["lastError"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "错误后状态应有 lastError：{status_after}"
+    );
+    outputs.push(output);
+
+    let secrets = [LEAK_AK, LEAK_SK, WRONG_SK, LEAK_PASSWORD];
+    for output in &outputs {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for secret in secrets {
+            assert!(
+                !stdout.contains(secret) && !stderr.contains(secret),
+                "stdout/stderr 不得泄露 {secret}：stdout={stdout} stderr={stderr}"
+            );
+        }
+    }
+
+    assert_files_do_not_contain(&s3_root, &secrets, "S3 根目录");
+    let secret_store_dir = iso.join("secrets");
+    for path in files_under(&iso) {
+        if path.starts_with(&secret_store_dir) {
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap();
+        for secret in secrets {
+            assert!(
+                !bytes
+                    .windows(secret.len())
+                    .any(|window| window == secret.as_bytes()),
+                "隔离根目录非机密存储文件 {} 不得包含机密 {secret}",
+                path.display()
+            );
+        }
+    }
+
+    let secrets_json: Value = serde_json::from_slice(
+        &fs::read(iso.join("secrets/secrets.json")).expect("secrets.json 应存在"),
+    )
+    .expect("secrets.json 应为 JSON");
+    assert_eq!(secrets_json["library-sync:access-key-id"], LEAK_AK);
+    assert_eq!(secrets_json["library-sync:secret-access-key"], WRONG_SK);
+    assert_eq!(secrets_json["library-sync:password"], LEAK_PASSWORD);
+
+    let state: Value = serde_json::from_slice(
+        &fs::read(iso.join("data/library-sync.json")).expect("library-sync.json 应存在"),
+    )
+    .expect("library-sync.json 应为 JSON");
+    assert_eq!(
+        state["encrypt"], true,
+        "状态文件应记录 encrypt:true：{state}"
+    );
+    for field in ["hasAccessKeyId", "hasSecretAccessKey", "hasPassword"] {
+        assert_eq!(
+            status_after[field], true,
+            "状态应显示 {field}: true：{status_after}"
+        );
+    }
+    assert_eq!(status_before["hasPassword"], true, "首次状态应显示已有口令");
+}
