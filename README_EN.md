@@ -116,10 +116,16 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 
 - When the desktop app starts with legacy data (a `state.json` in the data directory or skills in the hub) and the new library is not initialized yet, it first creates a complete backup in `<data directory>\migration\backups\<timestamp>-<id>\` (`data/`, `hub/` and `manifest.json` with per-file sha256 checksums and MCP config references; MCP configs are referenced by path and digest, never copied), then shows a migration preview.
 - The preview maps legacy skills to Skill / variant / version / revision (byte-identical legacy copies merge into one revision by fingerprint), legacy skill tags to locked categories, keeps agent tags as local-only Harness tags (not linked to categories), and lists unrecognized items (kept as-is in the backup, never silently dropped).
-- Skills with the same title but different content are not merged automatically. They are listed as pending groups, and each group needs an explicit choice: `history` (historical versions of the same variant), `variant` (a new variant), or `separate` (independent Skills). The desktop preview shows member sources and line-level diffs for each choice; the CLI uses `--decide <group>=<history|variant|separate>`.
-- Confirming the migration is a one-time initialization: click "Confirm migration" in the desktop preview, or run `migration-confirm --preview-id <id> [--decide <group>=<history|variant|separate>] [--json]`. The new library is created at `<data directory>\library\`, and local Harness tags at `<data directory>\harness-tags.json`; migration runs only once and repeated confirmation does not migrate again. Use `migration-status [--json]` to check initialization, whether a preview is needed, and the source backup.
+- Skills with the same title but different content are not merged automatically. They are listed as pending groups. In each group, the first member by smallest legacy directory name is the anchor and fixed as the Skill's general variant; every remaining member is chosen individually: `history` (a historical version under the anchor's general variant), `variant` (a new variant of the same Skill), or `separate` (an independent Skill). The desktop preview shows member sources and line-level diffs with one choice per member; the CLI uses `--decide <legacy dir>=<history|variant|separate>` (repeatable). The old per-group form is rejected with a hint for the new form.
+- Confirming the migration is a one-time initialization: click "Confirm migration" in the desktop preview, or run `migration-confirm --preview-id <id> [--decide <legacy dir>=<history|variant|separate>] [--json]`. The new library is created at `<data directory>\library\`, and local Harness tags at `<data directory>\harness-tags.json`; migration runs only once and repeated confirmation does not migrate again. Use `migration-status [--json]` to check initialization, whether a preview is needed, and the source backup.
 - Unchanged legacy data reuses the existing complete backup instead of backing up again; if the backup fails, no preview is produced and the reason is shown. "Cancel and quit" leaves legacy data, the old hub and every Harness directory and config byte-identical; preview and confirmation never upload anything.
 - Rollback: use **Settings → Data & maintenance → Legacy data migration** in the desktop app to request rollback and restart, or run `migration-rollback [--yes] [--json]`. Without `--yes` it only shows the plan and writes nothing; with `--yes` it restores legacy data and the old hub from the backup. The new library and local Harness tags move into a rollback archive under `<data directory>\migration\rollbacks\` and the library is marked uninitialized. If any step fails, moves are undone in reverse order. Backups and rollback archives are never cleaned automatically; delete them yourself when they are no longer needed.
+
+### Multi-revision library
+
+- The library stores Skills (with categories) → variants → versions → immutable revisions. Revisions are deduplicated by content fingerprint; different content under the same version is kept separately, with origins and import time shown in the detail view.
+- If a revision is tampered with on disk, it is marked "fingerprint mismatch" and is not distributable.
+- Once the library is initialized, the Skills page offers a "Library / Local installs" toggle: the library view has a compact list in the middle and collapsible details on the right. The collapsed state is stored only on this machine, never in the library or synchronized.
 
 ## External Agent Integration (MCP Server & CLI)
 
@@ -152,6 +158,8 @@ Add to your agent's MCP configuration file:
 - `install_mcp_server`: install an MCP server to target agents.
 - `remove_mcp_server`: remove an MCP server from specified agents. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
 - `sync_skills`: trigger multi-device skills sync.
+- `list_library_skills`: list Skills, variants, versions, revisions, origins, and integrity in the new library; the result matches CLI `library-list --json`.
+- `get_library_skill`: show one library Skill's detail and file list using the required `name` parameter; the result matches CLI `library-show <name> --json`.
 
 ### 2. CLI Usage
 
@@ -177,13 +185,20 @@ Add to your agent's MCP configuration file:
 # Back up legacy data and view the migration preview (read-only; --json prints machine-readable output)
 .\SkillsManager.exe migration-preview
 
-# Confirm the one-time migration (pass previewId; repeat --decide for pending groups)
-.\SkillsManager.exe migration-confirm --preview-id <id> --decide <group>=<history|variant|separate>
+# Confirm the one-time migration (pass previewId; repeat --decide once per pending member)
+.\SkillsManager.exe migration-confirm --preview-id <id> --decide <legacy dir>=<history|variant|separate>
 
 # Show library migration status / show or execute rollback (without --yes it only plans)
 .\SkillsManager.exe migration-status
 .\SkillsManager.exe migration-rollback --yes
+
+# List library Skills, show details, and add a folder to the library
+.\SkillsManager.exe library-list [--json]
+.\SkillsManager.exe library-show <name> [--json]
+.\SkillsManager.exe library-add <folder> [--skill <existing Skill name>] [--json]
 ```
+
+Library command notes: a same-named folder without `--skill` is refused instead of being merged automatically; before the library is initialized, these commands refuse and ask you to complete migration first.
 
 ## Portable Release
 
