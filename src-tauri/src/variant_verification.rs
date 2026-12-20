@@ -1492,4 +1492,20 @@ mod tests {
         fs::write(revision_dir.join("content/note.txt"), b"tampered\n").unwrap();
         assert!(!revision_verified_for(&loc, &revision, "codex"));
     }
+
+    #[test]
+    fn revision_verified_for_counts_manual_pass() {
+        let (_temp, loc, revision, _revision_dir) = intact_revision_fixture();
+
+        let mut manual_pass = record(&revision, "cursor", "passed");
+        manual_pass.method = "manual".to_string();
+        assert!(record_verification(&loc, &manual_pass).unwrap());
+        assert!(revision_verified_for(&loc, &revision, "cursor"));
+
+        let mut manual_fail = record(&revision, "trae", "failed");
+        manual_fail.method = "manual".to_string();
+        assert!(record_verification(&loc, &manual_fail).unwrap());
+        assert!(!revision_verified_for(&loc, &revision, "trae"));
+    }
+
 }

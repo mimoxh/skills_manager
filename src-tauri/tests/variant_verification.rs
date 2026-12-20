@@ -1413,3 +1413,205 @@ fn library_verify_refuses_before_migration_without_writes() {
         "MCP 迁移前拒绝不得创建 data/library"
     );
 }
+
+#[test]
+fn manual_presets_show_steps_and_record_manual_result() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let skill_dir = fix.iso.join("inbox/preset-skill");
+    write_skill(
+        &skill_dir,
+        "---\nname: preset-skill\ndescription: Preset.\n---\n\nP\n",
+        &[],
+    );
+    let add = add_skill(&fix.iso, &skill_dir, None);
+    assert_eq!(add["skill"], "preset-skill");
+    let revision = add["revision"].as_str().expect("revision").to_string();
+
+    let broken_dir = fix.iso.join("inbox/broken-preset");
+    write_skill(&broken_dir, "# x\n", &[]);
+    let broken_add = add_skill(&fix.iso, &broken_dir, None);
+    let broken_skill = broken_add["skill"].as_str().expect("broken skill").to_string();
+    let broken_revision = broken_add["revision"]
+        .as_str()
+        .expect("broken revision")
+        .to_string();
+
+    for (target, target_name) in [
+        ("claude", "Claude"),
+        ("claudeCowork", "Claude Desktop Cowork"),
+        ("cursor", "Cursor"),
+        ("trae", "Trae"),
+        ("opencode", "OpenCode"),
+        ("cherryStudio", "Cherry Studio"),
+    ] {
+        let output = run(
+            &["library-verify", &revision, "--target", target, "--json"],
+            &fix.iso,
+        );
+        let out = json_stdout(&output, "library-verify preset");
+        assert_eq!(out["status"], "pending", "{target}: {out}");
+        assert_eq!(out["method"], "manual", "{target}: {out}");
+        assert_eq!(out["recorded"], false, "{target}: {out}");
+        assert_eq!(out["targetName"], target_name, "{target}: {out}");
+        assert_eq!(out["structure"]["ok"], true, "{target}: {out}");
+        assert_eq!(out["load"]["status"], "manual", "{target}: {out}");
+        let steps = out["steps"].as_array().expect("steps");
+        assert_eq!(steps.len(), 4, "{target}: {steps:?}");
+        assert!(
+            steps[2]
+                .as_str()
+                .expect("step 3")
+                .contains(target_name)
+                && steps[2]
+                    .as_str()
+                    .expect("step 3")
+                    .contains("preset-skill"),
+            "{target} step 3: {}",
+            steps[2]
+        );
+        assert!(
+            steps[3]
+                .as_str()
+                .expect("step 4")
+                .contains(&format!("--target {target} --manual passed|failed")),
+            "{target} step 4: {}",
+            steps[3]
+        );
+    }
+    assert!(
+        verification_entries(&fix.iso, "preset-skill", &revision).is_empty(),
+        "待人工验收不应记录"
+    );
+
+    let passed_output = run(
+        &[
+            "library-verify",
+            &revision,
+            "--target",
+            "cursor",
+            "--manual",
+            "passed",
+            "--note",
+            "已在 Cursor 中确认",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let passed = json_stdout(&passed_output, "library-verify cursor manual");
+    assert_eq!(passed["status"], "passed");
+    assert_eq!(passed["method"], "manual");
+    assert_eq!(passed["recorded"], true);
+    assert_eq!(passed["note"], "已在 Cursor 中确认");
+
+    let failed_output = run(
+        &[
+            "library-verify",
+            &revision,
+            "--target",
+            "trae",
+            "--manual",
+            "failed",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let failed = json_stdout(&failed_output, "library-verify trae manual");
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["method"], "manual");
+    assert_eq!(failed["recorded"], true);
+
+    let entries = verification_entries(&fix.iso, "preset-skill", &revision);
+    let summary: Vec<(&str, &str, &str)> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["target"].as_str().expect("target"),
+                entry["status"].as_str().expect("status"),
+                entry["method"].as_str().expect("method"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("cursor", "passed", "manual"),
+            ("trae", "failed", "manual")
+        ]
+    );
+
+    let human_output = run(&["library-show", "preset-skill"], &fix.iso);
+    assert!(human_output.status.success());
+    let human = String::from_utf8_lossy(&human_output.stdout);
+    assert!(
+        human.contains("验证 cursor（Cursor）：通过（人工，"),
+        "human detail:\n{human}"
+    );
+    assert!(
+        human.contains("验证 trae（Trae）：未通过（人工，"),
+        "human detail:\n{human}"
+    );
+
+    let broken_output = run(
+        &[
+            "library-verify",
+            &broken_revision,
+            "--target",
+            "cursor",
+            "--manual",
+            "passed",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(broken_output.status.code(), Some(1));
+    let broken_stderr = String::from_utf8_lossy(&broken_output.stderr);
+    assert!(
+        broken_stderr.contains("结构检查未通过，不能记录人工通过"),
+        "stderr: {broken_stderr}"
+    );
+    assert!(
+        verification_entries(&fix.iso, &broken_skill, &broken_revision).is_empty(),
+        "结构失败的人工通过不应记录"
+    );
+
+    for target in ["codex", "claudeCode"] {
+        let output = run(
+            &[
+                "library-verify",
+                &revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+            ],
+            &fix.iso,
+        );
+        assert_eq!(output.status.code(), Some(1), "{target}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("不提供人工验收"),
+            "{target} stderr: {stderr}"
+        );
+    }
+
+    let mut mcp = McpSession::start(&fix.iso);
+    let response = mcp.call_tool(
+        "verify_library_revision",
+        json!({"revision": revision, "target": "opencode"}),
+    );
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    let outcome = mcp_result_json(&response);
+    assert_eq!(outcome["status"], "pending", "{outcome}");
+    assert_eq!(
+        outcome["steps"].as_array().expect("steps").len(),
+        4,
+        "{outcome}"
+    );
+    drop(mcp);
+    assert!(
+        verification_entries(&fix.iso, "preset-skill", &revision)
+            .iter()
+            .all(|entry| entry["target"] != "opencode"),
+        "MCP 待人工验收不应记录 opencode"
+    );
+}
