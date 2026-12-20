@@ -784,3 +784,105 @@ fn same_name_takeover_goes_through_compare_and_decide() {
         "pendingConfirmation"
     );
 }
+
+#[test]
+fn scan_and_takeover_never_delete_move_or_rewrite_harness_files() {
+    let (_temp, iso) = fixture();
+    write_codex_skill(&iso, "alpha", "alpha", "Alpha 技能", "Alpha 正文。");
+    write_harness_skill(
+        &iso,
+        "home/.claude/skills",
+        "beta",
+        "beta",
+        "Beta 技能",
+        "Beta 正文。",
+    );
+    let existing_source = iso.join("inbox/conflict");
+    write_skill(&existing_source, "conflict", "既有冲突", "既有正文。");
+    let existing_source_text = existing_source.to_string_lossy().to_string();
+    let output = run(
+        &["library-import", &existing_source_text, "--select", ".", "--json"],
+        &iso,
+    );
+    json_stdout(&output, "预先入库 conflict");
+    write_codex_skill(&iso, "conflict", "conflict", "冲突副本", "不同正文。");
+
+    let home_before = full_snapshot(&iso.join("home"), &[]);
+    let mut library_before = full_snapshot(&iso.join("data/library"), &[]);
+    for args in [["harness-scan"].as_slice(), ["harness-scan", "--json"].as_slice()] {
+        let output = run(args, &iso);
+        assert!(
+            output.status.success(),
+            "{args:?} 应成功：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_eq!(
+        library_before,
+        full_snapshot(&iso.join("data/library"), &[]),
+        "扫描不得写资源库"
+    );
+
+    let scan = scan_json(&iso);
+    let alpha_id = scanned_skill(&scan, "alpha")["id"].as_str().unwrap().to_string();
+    let beta_id = scanned_skill(&scan, "beta")["id"].as_str().unwrap().to_string();
+    let conflict_id = scanned_skill(&scan, "conflict")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let bad_decision = format!("{alpha_id}=variant");
+    let conflict_decisionless = ["harness-takeover", "--select", conflict_id.as_str(), "--json"];
+    let failures: Vec<Vec<&str>> = vec![
+        vec!["harness-takeover", "--select", "ffffffffffff", "--json"],
+        vec![
+            "harness-takeover",
+            "--select",
+            alpha_id.as_str(),
+            "--decide",
+            bad_decision.as_str(),
+            "--json",
+        ],
+        vec!["harness-takeover", "--json"],
+        conflict_decisionless.to_vec(),
+    ];
+    for args in failures {
+        let output = run(&args, &iso);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{args:?} 应退出 1：stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            library_before,
+            full_snapshot(&iso.join("data/library"), &[]),
+            "{args:?} 失败路径不得写资源库"
+        );
+    }
+
+    let output = run(
+        &[
+            "harness-takeover",
+            "--select",
+            &alpha_id,
+            "--select",
+            &beta_id,
+            "--json",
+        ],
+        &iso,
+    );
+    let outcome = json_stdout(&output, "成功接管 alpha beta");
+    assert_eq!(outcome["imported"].as_array().unwrap().len(), 2);
+    library_before = full_snapshot(&iso.join("data/library"), &[]);
+    assert_eq!(
+        library_before,
+        full_snapshot(&iso.join("data/library"), &[]),
+        "成功接管后的资源库快照读取自身应稳定"
+    );
+    assert_eq!(
+        home_before,
+        full_snapshot(&iso.join("home"), &[]),
+        "扫描、全部失败路径与成功接管后 home 必须完全相等"
+    );
+}
