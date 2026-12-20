@@ -1442,7 +1442,10 @@ pub fn library_compare(args: &[String]) -> AppResult<()> {
                 comparison.modified.len()
             );
             for origin in &comparison.origins {
-                println!("    已有来源 {}", library_origin_text(std::slice::from_ref(origin)));
+                println!(
+                    "    已有来源 {}",
+                    library_origin_text(std::slice::from_ref(origin))
+                );
             }
             for path in &comparison.added {
                 println!("    新增 {path}");
