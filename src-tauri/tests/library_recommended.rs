@@ -521,3 +521,98 @@ fn manual_reselect_is_visible_in_list_detail_and_human_output_with_time() {
         "unchanged 不得改写 library.json"
     );
 }
+
+fn pdf_a_revision() -> String {
+    spec_fingerprint(&[("SKILL.md", PDF_SKILL_MD.as_bytes())])
+}
+
+fn add_pdf_tool(iso: &Path, dir: &str, version: &str, body: &str) -> String {
+    let md = format!(
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"{version}\"\n---\n\n{body}\n"
+    );
+    let path = iso.join("inbox").join(dir);
+    write_skill(&path, &md, &[]);
+    let revision = spec_fingerprint(&[("SKILL.md", md.as_bytes())]);
+    let arg = path.to_string_lossy().to_string();
+    let output = run(
+        &["library-add", &arg, "--skill", "pdf-tools", "--json"],
+        iso,
+    );
+    assert_eq!(json_stdout(&output, "library-add")["status"], "added");
+    revision
+}
+
+#[test]
+fn backfilling_older_versions_or_revisions_never_moves_recommendation() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let a_revision = pdf_a_revision();
+
+    let assert_still_a = |label: &str| {
+        let show = show_skill(&fix.iso, "pdf-tools");
+        let recommended = &variant_by_name(&show, "general")["recommended"];
+        assert_eq!(recommended["version"], "1.2.0", "{label} 后推荐不得移动");
+        assert_eq!(recommended["revision"], json!(a_revision), "{label}");
+        assert_eq!(recommended["mode"], "auto", "{label}");
+    };
+    assert_still_a("迁移");
+
+    // 同版本不同内容的新修订不推进推荐。
+    add_pdf_tool(&fix.iso, "pdf-b", "1.2.0", "正文 B");
+    assert_still_a("补录同版本新修订");
+    // 更早版本不推进推荐。
+    add_pdf_tool(&fix.iso, "pdf-1-0", "1.0.0", "早期版本");
+    assert_still_a("补录更早版本");
+    // 更高版本同样不推进：推进只经手动改选或 #23 上游更新确认，这是本工单的设计。
+    add_pdf_tool(&fix.iso, "pdf-1-3", "1.3.0", "更高版本");
+    assert_still_a("补录更高版本");
+
+    // 旧格式资源库：模拟 #12 之前创建的资源库（变体没有 recommended 键）。
+    let old = fixture();
+    migrate(&old.iso);
+    let library_path = old.iso.join("data/library/library.json");
+    let mut stored: Value =
+        serde_json::from_str(&fs::read_to_string(&library_path).expect("library.json"))
+            .expect("library.json 应为 JSON");
+    for skill in stored["skills"].as_array_mut().expect("skills") {
+        for variant in skill["variants"].as_array_mut().expect("variants") {
+            variant.as_object_mut().expect("变体").remove("recommended");
+        }
+    }
+    fs::write(
+        &library_path,
+        serde_json::to_string_pretty(&stored).expect("序列化"),
+    )
+    .expect("写回 library.json");
+
+    // 读取时按初始规则现场推断，不写盘也可见。
+    let show = show_skill(&old.iso, "pdf-tools");
+    let recommended = &variant_by_name(&show, "general")["recommended"];
+    assert_eq!(recommended["version"], "1.2.0");
+    assert_eq!(recommended["revision"], json!(a_revision));
+    assert_eq!(recommended["mode"], "auto");
+
+    add_pdf_tool(&old.iso, "pdf-1-0", "1.0.0", "早期版本");
+    let show = show_skill(&old.iso, "pdf-tools");
+    let recommended = &variant_by_name(&show, "general")["recommended"];
+    assert_eq!(
+        recommended["version"], "1.2.0",
+        "旧资源库补录后推荐不得移动"
+    );
+    assert_eq!(recommended["revision"], json!(a_revision));
+
+    // 存储格式断言（只在这里直接读 library.json）：入库时的冻结已把推断出的推荐持久化。
+    let stored: Value =
+        serde_json::from_str(&fs::read_to_string(&library_path).expect("library.json"))
+            .expect("library.json 应为 JSON");
+    let stored_pdf = stored["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .find(|skill| skill["name"] == "pdf-tools")
+        .expect("pdf-tools");
+    let stored_recommended = &variant_by_name(stored_pdf, "general")["recommended"];
+    assert_eq!(stored_recommended["version"], "1.2.0");
+    assert_eq!(stored_recommended["revision"], json!(a_revision));
+    assert_eq!(stored_recommended["mode"], "auto");
+}
