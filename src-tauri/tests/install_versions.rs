@@ -4,8 +4,9 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -233,7 +234,7 @@ fn install_confirmed(iso: &Path, targets: &[&str]) -> Value {
     json_stdout(&confirm_output, "library-install confirm")
 }
 
-fn make_r2(iso: &Path, r1: &str) -> String {
+fn make_r2(iso: &Path, r1: &str, verify_targets: &[&str]) -> String {
     let create_output = run(&["draft-create", "--from", r1, "--json"], iso);
     let created = json_stdout(&create_output, "draft-create");
     let draft_id = created["id"].as_str().expect("draft id").to_string();
@@ -246,7 +247,7 @@ fn make_r2(iso: &Path, r1: &str) -> String {
     fs::write(&skill_md, text).unwrap();
     fs::write(draft_path.join("notes.txt"), "notes-r2\n").unwrap();
     fs::remove_file(draft_path.join("scripts/run.txt")).unwrap();
-    for target in ["opencode", "trae"] {
+    for target in verify_targets {
         let args = vec![
             "draft-verify",
             &draft_id,
@@ -322,6 +323,90 @@ fn assert_points_to_revision(iso: &Path, path: &Path, revision: &str) {
             path.display()
         );
     }
+}
+
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(iso: &Path) -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        let stdin = child.stdin.take().expect("MCP stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+        let mut session = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        session.call(json!({
+            "method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"install-versions-test","version":"0"}}
+        }));
+        session
+    }
+
+    fn call(&mut self, mut request: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        request["jsonrpc"] = json!("2.0");
+        request["id"] = json!(id);
+        writeln!(self.stdin, "{request}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call(json!({
+            "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        }))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn mcp_result_json(response: &Value) -> Value {
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP 文本结果");
+    serde_json::from_str(text).expect("MCP 文本应为 JSON")
+}
+
+fn pin_current_confirmed(iso: &Path, target: &str) -> Value {
+    let args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        target.to_string(),
+        "--json".to_string(),
+    ];
+    let preview_output = run_owned(&args, iso);
+    let preview = json_stdout(&preview_output, "library-pin preview");
+    let preview_id = preview["previewId"].as_str().expect("pin previewId");
+    let confirm_output = run_owned(&confirm_args(args, preview_id), iso);
+    json_stdout(&confirm_output, "library-pin confirm")
 }
 
 #[test]
@@ -405,7 +490,7 @@ fn pinned_and_following_installs_only_following_is_batch_updated() {
         "固定不得改变 trae 内容"
     );
 
-    let r2 = make_r2(&fix.iso, &r1);
+    let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
     assert_ne!(r1, r2);
     let recommend_output = run(
         &[
@@ -506,4 +591,92 @@ fn pinned_and_following_installs_only_following_is_batch_updated() {
     let final_trae = install_record(&final_listing, "trae");
     assert_eq!(final_trae["revision"], json!(r1));
     assert_eq!(final_trae["mode"], "pinned");
+}
+
+#[test]
+fn follow_install_gets_update_suggestion_and_pinned_does_not() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae", "cursor"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    let installed = install_confirmed(&fix.iso, &["opencode", "trae", "cursor"]);
+    assert_eq!(installed["executed"], true);
+    let pinned = pin_current_confirmed(&fix.iso, "trae");
+    assert_eq!(item(&pinned, "pdf-tools@trae")["result"], "succeeded");
+
+    let initial_listing = list_installs(&fix.iso);
+    for record in initial_listing["installs"].as_array().expect("installs") {
+        assert!(
+            record.get("updateSuggestion").is_none(),
+            "推荐未变化时不应有 updateSuggestion：{record}"
+        );
+    }
+
+    let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
+    let recommend_output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--revision",
+            &r2,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&recommend_output, "library-recommend R2");
+
+    let before_readonly = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let listing = list_installs(&fix.iso);
+    let opencode = install_record(&listing, "opencode");
+    assert_eq!(
+        opencode["updateSuggestion"],
+        json!({"version":"1.3.0","revision":r2,"status":"ready"}),
+        "opencode 更新建议：{opencode}"
+    );
+    assert!(
+        opencode["updateSuggestion"].get("reason").is_none(),
+        "ready 更新建议不应有 reason：{opencode}"
+    );
+    let cursor = install_record(&listing, "cursor");
+    assert_eq!(cursor["updateSuggestion"]["status"], "blocked");
+    assert_eq!(cursor["updateSuggestion"]["revision"], json!(r2));
+    assert!(
+        cursor["updateSuggestion"]["reason"]
+            .as_str()
+            .expect("cursor 更新建议原因")
+            .contains("未通过"),
+        "cursor 更新建议：{cursor}"
+    );
+    let trae = install_record(&listing, "trae");
+    assert_eq!(trae["mode"], "pinned");
+    assert!(
+        trae.get("updateSuggestion").is_none(),
+        "pinned 记录不应有 updateSuggestion：{trae}"
+    );
+
+    let human_output = run(&["library-installs"], &fix.iso);
+    assert!(
+        human_output.status.success(),
+        "library-installs 人类输出失败：{}",
+        String::from_utf8_lossy(&human_output.stderr)
+    );
+    let human = String::from_utf8_lossy(&human_output.stdout);
+    assert!(human.contains("更新建议"), "人类输出缺少更新建议：{human}");
+    assert!(human.contains("固定"), "人类输出缺少固定模式：{human}");
+
+    let mut mcp = McpSession::start(&fix.iso);
+    let response = mcp.call_tool("list_library_installs", json!({}));
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    let mcp_listing = mcp_result_json(&response);
+    drop(mcp);
+    assert_eq!(mcp_listing, listing, "MCP 列表应与 CLI JSON 相同");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_readonly,
+        "读取更新建议、人类输出与 MCP 不得写入隔离根"
+    );
 }
