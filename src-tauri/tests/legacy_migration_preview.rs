@@ -775,3 +775,273 @@ fn control_legacy_sync_config_really_uploads_through_sync_command() {
         "对照（S3）：sync 应产生至少一条网络连接，证明夹具确实具备上传能力"
     );
 }
+
+// ---------- S5：备份失败保护 ----------
+
+/// S5 小型旧版夹具：state.json（含 skillTags）、hub/pdf-tools、codex Harness 副本与 MCP 配置。
+fn s5_fixture(temp: &tempfile::TempDir, name: &str) -> PathBuf {
+    let iso = temp.path().join(name);
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(&iso, "pdf-tools", S3_PDF_MD, &[]);
+    let codex_skills = iso.join("home/.codex/skills");
+    let harness_skill = codex_skills.join("pdf-tools");
+    fs::create_dir_all(&harness_skill).unwrap();
+    fs::write(harness_skill.join("SKILL.md"), S3_PDF_MD).unwrap();
+    fs::write(
+        iso.join("home/.codex/config.toml"),
+        "[mcp_servers.demo]\ncommand = \"demo-server\"\n",
+    )
+    .unwrap();
+    let state = json!({
+        "agents": [{"id": format!("codex:{}", codex_skills.display()), "name": "Codex", "type": "codex", "skillsPath": codex_skills.to_string_lossy()}],
+        "skillTags": { "pdf-tools": ["文档"] },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    iso
+}
+
+#[test]
+fn backup_failure_stops_before_preview_and_explains_why() {
+    let temp = tempfile::tempdir().unwrap();
+
+    // (a) 备份位置不可写（跨平台）：data/migration 是一个普通文件
+    let iso_a = s5_fixture(&temp, "iso-a");
+    fs::write(iso_a.join("data/migration"), "not a directory").unwrap();
+    let before_a = full_snapshot(&iso_a, &[]);
+    let output = run(&["migration-preview", "--json"], &iso_a);
+    assert!(!output.status.success(), "(a) 应非零退出");
+    assert!(
+        output.stdout.is_empty(),
+        "(a) stdout 应为空（无 JSON、无预览）：{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("备份失败"),
+        "(a) stderr 应含 备份失败：{stderr}"
+    );
+    assert!(
+        stderr.contains("未生成迁移预览"),
+        "(a) stderr 应含 未生成迁移预览：{stderr}"
+    );
+    let reason = stderr
+        .split("备份失败：")
+        .nth(1)
+        .and_then(|rest| rest.split("，未生成迁移预览").next())
+        .unwrap_or("");
+    assert!(
+        !reason.trim().is_empty(),
+        "(a) 冒号后应有系统原因：{stderr}"
+    );
+    assert_eq!(
+        full_snapshot(&iso_a, &[]),
+        before_a,
+        "(a) 任何位置都不应有写入"
+    );
+
+    // (b) 源文件复制中途不可读（仅 unix）
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let iso_b = s5_fixture(&temp, "iso-b");
+        let secret = iso_b.join("hub/pdf-tools/secret.txt");
+        fs::write(&secret, "secret-bytes").unwrap();
+        // 快照在 chmod 之前取：快照只记录字节，不记录权限。
+        let home_before = full_snapshot(&iso_b.join("home"), &[]);
+        let hub_before = full_snapshot(&iso_b.join("hub"), &[]);
+        let state_before = fs::read(iso_b.join("data/state.json")).unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let output = run(&["migration-preview"], &iso_b);
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(!output.status.success(), "(b) 应非零退出");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !stdout.contains("技能映射"),
+            "(b) stdout 不应包含预览内容：{stdout}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("备份失败"),
+            "(b) stderr 应含 备份失败：{stderr}"
+        );
+        let backups = iso_b.join("data/migration/backups");
+        let leftover: Vec<_> = match fs::read_dir(&backups) {
+            Ok(entries) => entries.collect(),
+            Err(_) => Vec::new(),
+        };
+        assert!(
+            leftover.is_empty(),
+            "(b) backups 不应有任何条目（无 partial、无最终目录）：{leftover:?}"
+        );
+        assert_eq!(full_snapshot(&iso_b.join("home"), &[]), home_before);
+        assert_eq!(full_snapshot(&iso_b.join("hub"), &[]), hub_before);
+        assert_eq!(
+            fs::read(iso_b.join("data/state.json")).unwrap(),
+            state_before
+        );
+    }
+}
+
+// ---------- S6：损坏旧版状态保留 + 无法识别项列出 ----------
+
+fn unrecognized_items(preview: &Value) -> Vec<String> {
+    preview["unrecognized"]
+        .as_array()
+        .expect("unrecognized")
+        .iter()
+        .map(|u| u["item"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn corrupt_legacy_state_is_kept_and_unrecognized_items_are_listed() {
+    let temp = tempfile::tempdir().unwrap();
+
+    // (a) state.json 不是合法 JSON
+    let iso_a = s5_fixture(&temp, "iso-a");
+    let corrupt = b"{ \"agents\": [ broken";
+    fs::write(iso_a.join("data/state.json"), corrupt).unwrap();
+    let preview = migration_preview_json(&iso_a);
+    let items = unrecognized_items(&preview);
+    assert!(
+        items.iter().any(|i| i == "state.json"),
+        "(a) unrecognized 应含 state.json：{items:?}"
+    );
+    let entry = preview["unrecognized"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["item"] == "state.json")
+        .unwrap();
+    assert_eq!(
+        entry["path"],
+        json!(iso_a.join("data/state.json").to_string_lossy().to_string()),
+        "(a) path 应为原始 state.json 路径"
+    );
+    let reason = entry["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("无法解析"),
+        "(a) reason 应含 无法解析：{reason}"
+    );
+    // 技能仍列出 pdf-tools；分类与 Harness 标签为空
+    let skills = preview["skills"].as_array().unwrap();
+    assert!(skills.iter().any(|s| s["legacyDir"] == "pdf-tools"));
+    assert_eq!(preview["categories"], json!([]));
+    assert_eq!(preview["harnessTags"], json!([]));
+    // 原文件原字节保留；data/ 内不出现 state.json.corrupt 等新文件（data/migration 除外）
+    assert_eq!(fs::read(iso_a.join("data/state.json")).unwrap(), corrupt);
+    let data_entries: Vec<String> = fs::read_dir(iso_a.join("data"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(
+        data_entries
+            .iter()
+            .filter(|n| *n != "migration" && *n != "webview")
+            .count(),
+        1,
+        "(a) data/ 下应只有原 state.json：{data_entries:?}"
+    );
+    assert!(data_entries.contains(&"state.json".to_string()));
+    // 备份中的副本等于损坏字节
+    let backup_path = PathBuf::from(preview["backup"]["path"].as_str().unwrap());
+    assert_eq!(
+        fs::read(backup_path.join("data/state.json")).unwrap(),
+        corrupt,
+        "(a) 备份应原样保留损坏字节"
+    );
+
+    // (b) 合法 JSON 但部分形状错误 + hub 中的非技能项
+    let iso_b = s5_fixture(&temp, "iso-b");
+    let state_b = json!({
+        "agents": [],
+        "skillTags": { "pdf-tools": ["文档", 5], "broken-skill": 42 },
+        "agentTags": { "codex:x": "not-an-array", "codex:y": ["工作"] },
+    });
+    fs::write(
+        iso_b.join("data/state.json"),
+        serde_json::to_vec_pretty(&state_b).unwrap(),
+    )
+    .unwrap();
+    // hub：mystery/ 无 SKILL.md/skill.json；stray.txt 顶层文件；.skill-lock.json 点文件（静默忽略）
+    let mystery = iso_b.join("hub/mystery");
+    fs::create_dir_all(&mystery).unwrap();
+    fs::write(mystery.join("notes.txt"), "not a skill\n").unwrap();
+    fs::write(iso_b.join("hub/stray.txt"), "stray\n").unwrap();
+    fs::write(iso_b.join("hub/.skill-lock.json"), "{}").unwrap();
+
+    let preview = migration_preview_json(&iso_b);
+    assert_eq!(
+        preview["categories"],
+        json!([{ "legacySkill": "pdf-tools", "legacyTag": "文档", "category": "文档", "locked": true }]),
+        "(b) 合法字符串仍映射"
+    );
+    assert_eq!(
+        preview["harnessTags"],
+        json!([{ "harness": "codex:y", "tags": ["工作"], "localOnly": true, "linkedCategories": [] }])
+    );
+    let mut items = unrecognized_items(&preview);
+    items.sort();
+    let mut expected = vec![
+        "agentTags.codex:x",
+        "hub/mystery",
+        "hub/stray.txt",
+        "skillTags.broken-skill",
+        "skillTags.pdf-tools",
+    ];
+    expected.sort();
+    assert_eq!(items, expected, "(b) unrecognized 项集合");
+    for u in preview["unrecognized"].as_array().unwrap() {
+        assert!(
+            !u["reason"].as_str().unwrap().is_empty(),
+            "(b) 每项应有非空 reason：{u}"
+        );
+    }
+    let skills = preview["skills"].as_array().unwrap();
+    assert!(
+        !skills.iter().any(|s| s["legacyDir"] == "mystery"),
+        "(b) mystery 不应是技能"
+    );
+    assert!(
+        !items.iter().any(|i| i.contains("skill-lock")),
+        "(b) 点文件应静默忽略：{items:?}"
+    );
+    // 备份中仍有点文件
+    let backup_path = PathBuf::from(preview["backup"]["path"].as_str().unwrap());
+    assert!(backup_path.join("hub/.skill-lock.json").exists());
+
+    // 人类可读输出列出 hub/mystery
+    let output = run(&["migration-preview"], &iso_b);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("hub/mystery"),
+        "(b) 人类输出应列出 hub/mystery：{stdout}"
+    );
+
+    // (c) 顶层字段类型错误：skillTags 是字符串
+    let iso_c = s5_fixture(&temp, "iso-c");
+    let state_c = json!({
+        "agents": [],
+        "skillTags": "not-an-object",
+    });
+    fs::write(
+        iso_c.join("data/state.json"),
+        serde_json::to_vec_pretty(&state_c).unwrap(),
+    )
+    .unwrap();
+    let preview = migration_preview_json(&iso_c);
+    let items = unrecognized_items(&preview);
+    assert!(
+        items.iter().any(|i| i == "skillTags"),
+        "(c) unrecognized 应含 skillTags：{items:?}"
+    );
+}
