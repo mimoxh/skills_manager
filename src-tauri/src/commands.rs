@@ -9,6 +9,7 @@ use crate::{
         SyncConflict, SyncConflictChoice, SyncStatus, SkillUpdateInfo, SkillUpdateResult,
         AppUpdateInfo, AppUpdateInstallResult,
     },
+    library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     service::AppService,
     store::PendingHubSkill,
 };
@@ -622,6 +623,54 @@ pub async fn get_migration_status(
         MigrationStartupMode::Normal { locations, .. } => locations.clone(),
     };
     run_blocking(move || Ok(crate::library::migration_status(&locations))).await
+}
+
+/// 正常模式下列出资源库 Skill。
+#[tauri::command]
+pub async fn list_library_skills(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<LibraryListing> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || crate::library_revisions::list_library(&locations)).await
+}
+
+/// 正常模式下查看资源库 Skill 详情。
+#[tauri::command]
+pub async fn get_library_skill(
+    name: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<LibrarySkillEntry> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || crate::library_revisions::show_library_skill(&locations, &name)).await
+}
+
+/// 正常模式下读取资源库修订中的文本文件预览。
+#[tauri::command]
+pub async fn read_library_revision_file(
+    revision: String,
+    path: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<RevisionFileText> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || {
+        crate::library_revisions::read_revision_file(&locations, &revision, &path)
+    })
+    .await
 }
 
 /// 请求重启后执行回退；先只读验证计划，成功后只写一次性请求文件。
