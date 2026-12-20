@@ -9,7 +9,9 @@ use crate::{
         copy_revision, fail_point, LibraryIndex, LibraryOrigin, LibraryRevision, LibrarySkill,
         LibraryVariant, LibraryVersion, RevisionFile, RevisionIndex,
     },
-    variant_verification::{revision_verifications, RevisionVerificationEntry},
+    variant_verification::{
+        record_verification, revision_verifications, RevisionVerificationEntry, VerificationRecord,
+    },
 };
 use serde::Serialize;
 use std::{
@@ -387,7 +389,7 @@ fn write_index_atomic(library: &std::path::Path, index: &LibraryIndex) -> AppRes
     result
 }
 
-fn source_within_isolation(source: &std::path::Path) -> AppResult<()> {
+pub(crate) fn source_within_isolation(source: &std::path::Path) -> AppResult<()> {
     let Some(root) = crate::isolation::root() else {
         return Ok(());
     };
@@ -407,7 +409,7 @@ fn source_within_isolation(source: &std::path::Path) -> AppResult<()> {
     Ok(())
 }
 
-fn has_skill_manifest(source: &std::path::Path) -> bool {
+pub(crate) fn has_skill_manifest(source: &std::path::Path) -> bool {
     ["SKILL.md", "skill.json", "skill.yaml", "skill.yml"]
         .iter()
         .any(|name| source.join(name).is_file())
@@ -438,6 +440,7 @@ pub(crate) struct PreparedAddRequest {
     pub(crate) version_inferred: bool,
     pub(crate) revision: String,
     pub(crate) origin: LibraryOrigin,
+    pub(crate) verifications: Vec<VerificationRecord>,
 }
 
 pub(crate) struct PreparedAddOutcome {
@@ -655,6 +658,9 @@ pub(crate) fn add_prepared_to_library(
             origins: vec![origin],
         });
         sort_index(&mut index);
+        for record in &request.verifications {
+            record_verification(loc, record)?;
+        }
         write_index_atomic(&library, &index)?;
         return Ok(PreparedAddOutcome {
             status: "added".to_string(),
@@ -707,6 +713,9 @@ pub(crate) fn add_prepared_to_library(
         sort_index(&mut index);
         write_index_file(&index, &staging_root.join("library.json")).map_err(add_failure)?;
         fail_point("library-add:index").map_err(add_failure)?;
+        for record in &request.verifications {
+            record_verification(loc, record).map_err(add_failure)?;
+        }
         fs::rename(
             staging_root.join("library.json"),
             library.join("library.json"),
@@ -774,6 +783,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
                 folder: Some(folder),
                 derived_from: None,
             },
+            verifications: Vec::new(),
         },
     )?;
     Ok(AddOutcome {

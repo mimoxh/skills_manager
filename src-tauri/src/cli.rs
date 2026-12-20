@@ -873,6 +873,8 @@ pub fn print_help() {
     println!("    --manual passed|failed        记录自定义 Harness 的人工验收结果");
     println!("    --note <说明>                 人工验收备注");
     println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager draft-import <文件夹> 将外部文件夹导入为可编辑草稿");
+    println!("    --json                        以 JSON 输出草稿");
     println!("  skills-manager draft-create --from <修订> 从资源库修订创建可编辑草稿");
     println!("    --json                        以 JSON 输出草稿");
     println!("  skills-manager draft-verify <id> --target <目标> 验证草稿当前内容");
@@ -1275,6 +1277,40 @@ pub fn library_verify(args: &[String]) -> AppResult<()> {
         }
     } else if !outcome.recorded {
         println!("已有确定结果，未覆盖");
+    }
+    Ok(())
+}
+
+/// 将外部文件夹导入为可编辑草稿。
+pub fn draft_import(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("draft-import"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut folder: Option<String> = None;
+    for value in args {
+        match value.as_str() {
+            "--json" => {}
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if folder.is_some() {
+                    return Err(AppError::Message(format!("多余的文件夹参数：{value}")));
+                }
+                folder = Some(value.to_string());
+            }
+        }
+    }
+    let Some(folder) = folder else {
+        return Err(AppError::Message(
+            "用法: skills-manager draft-import <文件夹> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_drafts::import_folder(&locations, std::path::Path::new(&folder))?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!("已创建草稿 {}：{}", outcome.id, outcome.path);
     }
     Ok(())
 }

@@ -7,12 +7,13 @@ use crate::{
     },
     library::{copy_content_tree, LibraryIndex, LibraryOrigin},
     library_revisions::{
-        add_prepared_to_library, revision_integrity, PreparedAddRequest, RevisionIntegrity,
+        add_prepared_to_library, has_skill_manifest, revision_integrity, source_within_isolation,
+        PreparedAddRequest, RevisionIntegrity,
     },
     variant_verification::{
-        content_check_from_files, evaluate_content, read_revision_index, record_verification,
-        scan_content_files, validate_target, ManualVerdict, VerificationOutcome,
-        VerificationRecord, VerificationSubject,
+        content_check_from_files, evaluate_content, read_revision_index, scan_content_files,
+        validate_target, ManualVerdict, VerificationOutcome, VerificationRecord,
+        VerificationSubject,
     },
 };
 use chrono::{SecondsFormat, Utc};
@@ -186,6 +187,53 @@ fn uninitialized_error() -> AppError {
     )
 }
 
+fn create_draft_copy(
+    loc: &LegacyLocations,
+    source_content: &std::path::Path,
+    fingerprint: &str,
+    source: DraftSource,
+) -> AppResult<DraftDetail> {
+    let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+    let dir = drafts_root(loc).join(&id);
+    let content = dir.join("content");
+    let now = draft_now();
+    let created_at = now_text(now);
+    let expires_at = now_text(now + chrono::Duration::days(7));
+    let result = (|| -> AppResult<()> {
+        fs::create_dir_all(&dir)?;
+        copy_content_tree(source_content, &content)?;
+        if revision_fingerprint(&content)? != fingerprint {
+            return Err(AppError::Message(
+                "源内容在创建草稿过程中发生变化".to_string(),
+            ));
+        }
+        let draft = DraftFile {
+            format_version: 1,
+            id: id.clone(),
+            created_at: created_at.clone(),
+            expires_at: expires_at.clone(),
+            warned_at: None,
+            source: source.clone(),
+            verifications: Vec::new(),
+            promoted: Vec::new(),
+        };
+        write_draft_atomic(&dir, &draft)
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(error);
+    }
+
+    Ok(DraftDetail {
+        id,
+        path: std::path::absolute(&content)?.to_string_lossy().to_string(),
+        fingerprint: fingerprint.to_string(),
+        created_at,
+        expires_at,
+        source,
+    })
+}
+
 /// 从资源库修订复制一个可编辑草稿；源修订必须先存在且完整，校验失败时不写入。
 pub fn create_from_revision(loc: &LegacyLocations, revision: &str) -> AppResult<DraftDetail> {
     check_isolation_containment(loc)?;
@@ -203,55 +251,47 @@ pub fn create_from_revision(loc: &LegacyLocations, revision: &str) -> AppResult<
         )));
     }
 
-    let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
-    let dir = drafts_root(loc).join(&id);
-    let content = dir.join("content");
     let source_content = loc
         .data_dir
         .join("library/revisions")
         .join(revision_hex(&revision)?)
         .join("content");
-    let now = draft_now();
-    let created_at = now_text(now);
-    let expires_at = now_text(now + chrono::Duration::days(7));
-    let result = (|| -> AppResult<()> {
-        fs::create_dir_all(&dir)?;
-        copy_content_tree(&source_content, &content)?;
-        let draft = DraftFile {
-            format_version: 1,
-            id: id.clone(),
-            created_at: created_at.clone(),
-            expires_at: expires_at.clone(),
-            warned_at: None,
-            source: DraftSource::Revision {
-                revision: revision.clone(),
-                skill: skill.clone(),
-                variant: variant.clone(),
-                version: version.clone(),
-            },
-            verifications: Vec::new(),
-            promoted: Vec::new(),
-        };
-        write_draft_atomic(&dir, &draft)
-    })();
-    if let Err(error) = result {
-        let _ = fs::remove_dir_all(&dir);
-        return Err(error);
-    }
-
-    Ok(DraftDetail {
-        id,
-        path: std::path::absolute(&content)?.to_string_lossy().to_string(),
-        fingerprint: revision.clone(),
-        created_at,
-        expires_at,
-        source: DraftSource::Revision {
-            revision,
+    create_draft_copy(
+        loc,
+        &source_content,
+        &revision,
+        DraftSource::Revision {
+            revision: revision.clone(),
             skill,
             variant,
             version,
         },
-    })
+    )
+}
+
+/// 将隔离根目录内的外部文件夹复制为草稿；源文件夹只读。
+pub fn import_folder(loc: &LegacyLocations, folder: &std::path::Path) -> AppResult<DraftDetail> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    source_within_isolation(folder)?;
+    if !folder.is_dir() || !has_skill_manifest(folder) {
+        return Err(AppError::Message(format!(
+            "草稿导入来源必须是含 SKILL.md、skill.json、skill.yaml 或 skill.yml 的目录：{}",
+            folder.display()
+        )));
+    }
+    let fingerprint = revision_fingerprint(folder)?;
+    let folder = std::path::absolute(folder)?.to_string_lossy().to_string();
+    create_draft_copy(
+        loc,
+        std::path::Path::new(&folder),
+        &fingerprint,
+        DraftSource::Folder {
+            folder: folder.clone(),
+        },
+    )
 }
 
 fn record_draft_verification(draft: &mut DraftFile, record: &VerificationRecord) -> bool {
@@ -391,6 +431,10 @@ pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResu
         )));
     }
 
+    let (title, detected_version, _, _) =
+        crate::skill_scan::read_agent_skill_info(&content_dir, false);
+    let version_inferred = detected_version.is_none();
+    let version = detected_version.unwrap_or_else(|| "1.0.0".to_string());
     let (default_skill, default_variant, derived_from, folder) = match &draft.source {
         DraftSource::Revision {
             revision,
@@ -399,7 +443,7 @@ pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResu
             ..
         } => (skill.clone(), variant.clone(), Some(revision.clone()), None),
         DraftSource::Folder { folder } => (
-            crate::skill_scan::read_agent_skill_info(&content_dir, false).0,
+            title.clone(),
             "general".to_string(),
             None,
             Some(folder.clone()),
@@ -468,28 +512,24 @@ pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResu
         )));
     }
 
-    let (title, detected_version, _, _) =
-        crate::skill_scan::read_agent_skill_info(&content_dir, false);
-    let version_inferred = detected_version.is_none();
-    let version = detected_version.unwrap_or_else(|| "1.0.0".to_string());
-
-    for record in draft
+    let transfer_records = draft
         .verifications
         .iter()
         .filter(|record| {
             record.revision == fingerprint && matches!(record.status.as_str(), "passed" | "failed")
         })
         .cloned()
-        .collect::<Vec<_>>()
-    {
-        record_verification(loc, &record)?;
-    }
+        .collect::<Vec<_>>();
+    let prepared_skill = match &draft.source {
+        DraftSource::Revision { .. } => Some(skill.clone()),
+        DraftSource::Folder { .. } => request.skill.clone(),
+    };
 
     let outcome = add_prepared_to_library(
         loc,
         &PreparedAddRequest {
             source: content_dir,
-            skill: Some(skill.clone()),
+            skill: prepared_skill,
             title,
             variant: variant.clone(),
             targets,
@@ -502,6 +542,7 @@ pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResu
                 folder,
                 derived_from,
             },
+            verifications: transfer_records,
         },
     )?;
 
