@@ -89,6 +89,8 @@ fn metadata_kind(key: &str) -> Option<&'static str> {
         Some("recommended")
     } else if key.starts_with("skill/") && key.ends_with("/categories") {
         Some("skillCategories")
+    } else if key.starts_with("category/") {
+        Some("category")
     } else if key.starts_with("verification/") {
         Some("verification")
     } else if key.starts_with("mcp/") {
@@ -239,10 +241,61 @@ fn preset_target(target: &str) -> bool {
         .any(|preset| preset.as_str() == target)
 }
 
+fn category_key(name: &str) -> String {
+    format!("category/{}", name.trim().to_lowercase())
+}
+
+fn category_referenced(index: &LibraryIndex, normalized: &str) -> bool {
+    index
+        .categories
+        .iter()
+        .any(|name| crate::util::normalize_title(name) == normalized)
+        || index.skills.iter().any(|skill| {
+            skill
+                .categories
+                .iter()
+                .any(|category| crate::util::normalize_title(&category.name) == normalized)
+        })
+}
+
+fn collect_category_items(
+    index: &LibraryIndex,
+    baseline: &BTreeMap<String, MetaItem>,
+    items: &mut BTreeMap<String, Value>,
+) -> BTreeSet<String> {
+    let effective = crate::library_categories::effective_categories(index);
+    let mut effective_keys = BTreeSet::new();
+    for name in &effective {
+        let key = category_key(name);
+        effective_keys.insert(key.clone());
+        items.insert(key, Value::String(name.clone()));
+    }
+
+    let mut implicit_presets = BTreeSet::new();
+    for preset in crate::library_categories::PRESET_CATEGORIES {
+        let normalized = crate::util::normalize_title(preset);
+        let key = category_key(preset);
+        if index.category_presets_applied {
+            if !effective_keys.contains(&key) {
+                items.insert(key, Value::Null);
+            }
+        } else if !category_referenced(index, &normalized) {
+            implicit_presets.insert(key);
+        }
+    }
+    for key in baseline.keys().filter(|key| key.starts_with("category/")) {
+        if !effective_keys.contains(key) {
+            items.insert(key.clone(), Value::Null);
+        }
+    }
+    implicit_presets
+}
+
 fn collect_local_items(
     loc: &LegacyLocations,
     index: &LibraryIndex,
-) -> AppResult<BTreeMap<String, Value>> {
+    baseline: &BTreeMap<String, MetaItem>,
+) -> AppResult<(BTreeMap<String, Value>, BTreeSet<String>)> {
     let mut items = BTreeMap::new();
     for skill in &index.skills {
         let normalized_skill = crate::util::normalize_title(&skill.name);
@@ -284,7 +337,8 @@ fn collect_local_items(
             shareable.value(),
         );
     }
-    Ok(items)
+    let implicit_presets = collect_category_items(index, baseline, &mut items);
+    Ok((items, implicit_presets))
 }
 
 fn split_variant_key<'a>(key: &'a str, suffix: &str) -> Option<(&'a str, &'a str)> {
@@ -433,6 +487,56 @@ fn apply_skill_categories(
     Ok(true)
 }
 
+fn apply_category(index: &mut LibraryIndex, key: &str, value: &Value) -> Result<bool, String> {
+    let Some(normalized) = key.strip_prefix("category/") else {
+        return Err("malformed".to_string());
+    };
+    if normalized.is_empty() {
+        return Err("malformed".to_string());
+    }
+    let display = if value.is_null() {
+        None
+    } else {
+        let Some(display) = value.as_str() else {
+            return Err("malformed".to_string());
+        };
+        if display.trim() != display
+            || display.is_empty()
+            || display.chars().count() > 64
+            || display.chars().any(|ch| ch.is_control())
+            || category_key(display) != key
+        {
+            return Err("malformed".to_string());
+        }
+        Some(display.to_string())
+    };
+
+    let mut changed = false;
+    if !index.category_presets_applied {
+        index.categories = crate::library_categories::effective_categories(index);
+        index.category_presets_applied = true;
+        changed = true;
+    }
+    if let Some(display) = display {
+        if !index
+            .categories
+            .iter()
+            .any(|name| crate::util::normalize_title(name) == normalized)
+        {
+            index.categories.push(display);
+            index.categories.sort();
+            changed = true;
+        }
+    } else {
+        let before = index.categories.len();
+        index
+            .categories
+            .retain(|name| crate::util::normalize_title(name) != normalized);
+        changed |= index.categories.len() != before;
+    }
+    Ok(changed)
+}
+
 fn apply_verification(loc: &LegacyLocations, key: &str, value: &Value) -> Result<bool, String> {
     let Some((revision, target)) = split_verification_key(key) else {
         return Err("malformed".to_string());
@@ -504,6 +608,7 @@ fn apply_remote_item(
         Some("variantTargets") => apply_variant_targets(index, key, value),
         Some("recommended") => apply_recommended(loc, index, key, value),
         Some("skillCategories") => apply_skill_categories(index, key, value),
+        Some("category") => apply_category(index, key, value),
         Some("verification") => apply_verification(loc, key, value),
         Some("mcpServer") => apply_mcp_server(loc, key, value),
         _ => Err("unsupported".to_string()),
@@ -519,7 +624,7 @@ fn non_user_local_value(key: &str, value: &Value, has_baseline: bool) -> bool {
     {
         return true;
     }
-    value.is_null() && !has_baseline
+    value.is_null() && !has_baseline && metadata_kind(key) != Some("category")
 }
 
 fn report_item(kind: &str, key: &str, reason: Option<String>) -> MetadataReportItem {
@@ -540,7 +645,7 @@ pub(crate) fn sync_metadata(
     report: &mut SyncReport,
     crypto: Option<&Crypto>,
 ) -> AppResult<BTreeMap<String, MetaItem>> {
-    let local = collect_local_items(loc, index)?;
+    let (local, implicit_presets) = collect_local_items(loc, index, &state.meta_base)?;
     let remote_documents = read_remote_documents(transport, &state.device_id, crypto)?;
     let remote = merge_remote_items(&remote_documents, same_name_conflicts);
     let mut keys = BTreeSet::new();
@@ -566,12 +671,15 @@ pub(crate) fn sync_metadata(
         let baseline = state.meta_base.get(&key);
         let remote_item = remote.get(&key);
         let local_value = local.get(&key);
+        let implicit_nonuser = implicit_presets.contains(&key);
         let local_changed = match (baseline, local_value) {
             (Some(base), Some(value)) => {
-                value != &base.value && !non_user_local_value(&key, value, true)
+                value != &base.value
+                    && !implicit_nonuser
+                    && !non_user_local_value(&key, value, true)
             }
             (Some(_), None) => false,
-            (None, Some(value)) => !non_user_local_value(&key, value, false),
+            (None, Some(value)) => !implicit_nonuser && !non_user_local_value(&key, value, false),
             (None, None) => false,
         };
         let remote_changed = remote_item.is_some_and(|item| match baseline {

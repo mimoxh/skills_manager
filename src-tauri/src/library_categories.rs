@@ -102,7 +102,7 @@ fn normalize(name: &str) -> String {
 
 /// 有效分类清单 = 顶层 categories ∪ 所有 Skill 条目里的分类名 ∪（未 applied 时）预设清单；
 /// 去重按 normalize_title（保留先出现的写法），按字符串排序。
-fn effective_categories(index: &LibraryIndex) -> Vec<String> {
+pub(crate) fn effective_categories(index: &LibraryIndex) -> Vec<String> {
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     let mut insert = |name: &str| {
         seen.entry(normalize(name))
