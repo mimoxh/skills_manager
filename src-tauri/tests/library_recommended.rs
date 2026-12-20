@@ -616,3 +616,143 @@ fn backfilling_older_versions_or_revisions_never_moves_recommendation() {
     assert_eq!(stored_recommended["revision"], json!(a_revision));
     assert_eq!(stored_recommended["mode"], "auto");
 }
+
+fn add_fmt_helper(iso: &Path, dir: &str, version: &str, body: &str) -> (String, String) {
+    let md = format!(
+        "---\nname: fmt-helper\ndescription: 格式化\nversion: \"{version}\"\n---\n\n{body}\n"
+    );
+    let path = iso.join("inbox").join(dir);
+    write_skill(&path, &md, &[]);
+    let revision = spec_fingerprint(&[("SKILL.md", md.as_bytes())]);
+    let arg = path.to_string_lossy().to_string();
+    let output = run(
+        &["library-add", &arg, "--skill", "fmt-helper", "--json"],
+        iso,
+    );
+    assert_eq!(json_stdout(&output, "library-add")["status"], "added");
+    (revision, arg)
+}
+
+#[test]
+fn history_lists_versions_by_time_with_revision_origin_and_verification_status() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let v1_md =
+        "---\nname: fmt-helper\ndescription: 格式化\nversion: \"1.0.0\"\n---\n\n格式化 1.0\n";
+    let v1_dir = fix.iso.join("inbox/fmt-v1");
+    write_skill(&v1_dir, v1_md, &[]);
+    let v1_revision = spec_fingerprint(&[("SKILL.md", v1_md.as_bytes())]);
+    let v1_arg = v1_dir.to_string_lossy().to_string();
+    let output = run(&["library-add", &v1_arg, "--json"], &fix.iso);
+    assert_eq!(json_stdout(&output, "library-add v1")["status"], "added");
+
+    let (v09_revision, v09_arg) = add_fmt_helper(&fix.iso, "fmt-v09", "0.9.0", "格式化 0.9");
+    let (v1b_revision, v1b_arg) = add_fmt_helper(&fix.iso, "fmt-v1b", "1.0.0", "格式化 1.0 另一份");
+
+    let output = run(&["library-history", "fmt-helper", "--json"], &fix.iso);
+    let history = json_stdout(&output, "library-history fmt-helper");
+    assert_eq!(history["skill"], "fmt-helper");
+    let variants = history["variants"].as_array().expect("variants");
+    assert_eq!(variants.len(), 1);
+    assert_eq!(variants[0]["name"], "general");
+    let entries = variants[0]["history"].as_array().expect("history");
+    assert_eq!(entries.len(), 3, "应恰好三条历史：{entries:?}");
+
+    // importedAt 降序（新的在前）：v1b 最新，v09 次之，v1 最早。
+    let expected = [
+        ("1.0.0", &v1b_revision, &v1b_arg),
+        ("0.9.0", &v09_revision, &v09_arg),
+        ("1.0.0", &v1_revision, &v1_arg),
+    ];
+    for (entry, (version, revision, folder)) in entries.iter().zip(expected.iter()) {
+        assert_eq!(entry["version"], *version);
+        assert_eq!(entry["revision"], json!(revision));
+        assert_eq!(entry["versionInferred"], false);
+        assert!(
+            entry["importedAt"].as_str().expect("importedAt").len() > 10,
+            "importedAt 应为时间串"
+        );
+        assert_eq!(
+            entry["origins"][0]["folder"],
+            json!(folder),
+            "origins 应记录入库文件夹"
+        );
+        assert_eq!(entry["integrity"], "ok");
+        assert_eq!(entry["distributable"], true);
+        assert_eq!(entry["verification"], json!({"status": "unverified"}));
+    }
+    // 推荐标记：只有首个入库的 v1 是推荐。
+    assert_eq!(entries[0]["recommended"], false, "v1b 不是推荐");
+    assert_eq!(entries[1]["recommended"], false, "v09 不是推荐");
+    assert_eq!(entries[2]["recommended"], true, "v1 应是推荐");
+
+    let show = show_skill(&fix.iso, "fmt-helper");
+    assert_eq!(
+        variants[0]["recommended"],
+        variant_by_name(&show, "general")["recommended"],
+        "history 的变体推荐应与 library-show 一致"
+    );
+
+    let human_output = run(&["library-history", "fmt-helper"], &fix.iso);
+    assert!(
+        human_output.status.success(),
+        "人类输出应成功：{}",
+        String::from_utf8_lossy(&human_output.stderr)
+    );
+    let human = String::from_utf8_lossy(&human_output.stdout);
+    assert!(human.contains("未验证"), "应含验证状态：\n{human}");
+    assert!(
+        human
+            .lines()
+            .any(|line| line.contains(&v1_revision) && line.contains("（推荐）")),
+        "v1 行应有（推荐）：\n{human}"
+    );
+
+    // 迁移并列：同一时间戳按版本降序。
+    let fix2 = fixture();
+    let alt_md =
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n不同的正文\n";
+    let v2_md = "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"2.0.0\"\n---\n\n第二版\n";
+    write_hub_skill(&fix2.iso, "pdf-tools-alt", alt_md, &[]);
+    write_hub_skill(&fix2.iso, "pdf-tools-v2", v2_md, &[]);
+    migrate_with_decisions(
+        &fix2.iso,
+        &["pdf-tools-alt=variant", "pdf-tools-v2=history"],
+    );
+    let output = run(
+        &[
+            "library-history",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--json",
+        ],
+        &fix2.iso,
+    );
+    let history = json_stdout(&output, "library-history pdf-tools --variant general");
+    let variants = history["variants"].as_array().expect("variants");
+    assert_eq!(variants.len(), 1, "--variant 应只含该变体");
+    let entries = variants[0]["history"].as_array().expect("history");
+    let versions: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry["version"].as_str().expect("version"))
+        .collect();
+    assert_eq!(versions, ["2.0.0", "1.2.0"], "并列时间戳应按版本降序");
+
+    let output = run(
+        &[
+            "library-history",
+            "pdf-tools",
+            "--variant",
+            "nope",
+            "--json",
+        ],
+        &fix2.iso,
+    );
+    assert!(!output.status.success(), "不存在的变体应失败");
+    assert_eq!(output.status.code(), Some(1));
+    let output = run(&["library-history", "no-such-skill", "--json"], &fix2.iso);
+    assert!(!output.status.success(), "未知 Skill 应失败");
+    assert_eq!(output.status.code(), Some(1));
+}
