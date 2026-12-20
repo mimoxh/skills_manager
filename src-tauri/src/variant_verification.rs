@@ -1497,6 +1497,21 @@ pub fn verify_revision(
     Ok(outcome)
 }
 
+pub(crate) fn passed_verification_targets(loc: &LegacyLocations) -> Vec<String> {
+    read_store(loc)
+        .map(|store| {
+            store
+                .records
+                .into_iter()
+                .filter(|record| record.status == "passed")
+                .map(|record| record.target)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 修订完好且当前存在该目标的 passed 记录时才可视为已验证。
 pub fn revision_verified_for(loc: &LegacyLocations, revision: &str, target: &str) -> bool {
     let Ok(revision) = normalize_revision(revision) else {

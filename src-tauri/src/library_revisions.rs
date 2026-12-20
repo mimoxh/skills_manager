@@ -10,8 +10,8 @@ use crate::{
         LibraryVariant, LibraryVersion, RevisionFile, RevisionIndex,
     },
     variant_verification::{
-        pending_targets, record_verification, revision_verifications, revision_verified_for,
-        PendingTarget, RevisionVerificationEntry, VerificationRecord,
+        passed_verification_targets, pending_targets, record_verification, revision_verifications,
+        revision_verified_for, PendingTarget, RevisionVerificationEntry, VerificationRecord,
     },
 };
 use serde::Serialize;
@@ -167,18 +167,11 @@ fn revision_entry(
 ) -> LibraryRevisionEntry {
     let integrity = revision_integrity(loc, &revision.revision);
     let verifications = include_files.then(|| revision_verifications(loc, &revision.revision));
-    let distributable_to = verifications.as_ref().map(|entries| {
-        let mut targets: Vec<String> = entries
-            .iter()
-            .filter(|entry| entry.record.status == "passed")
-            .filter(|entry| {
-                revision_distributable_to(loc, &revision.revision, &entry.record.target)
-            })
-            .map(|entry| entry.record.target.clone())
-            .collect();
-        targets.sort();
-        targets.dedup();
-        targets
+    let distributable_to = include_files.then(|| {
+        passed_verification_targets(loc)
+            .into_iter()
+            .filter(|target| revision_distributable_to(loc, &revision.revision, target))
+            .collect()
     });
     let pending_targets =
         include_files.then(|| pending_targets(loc, &revision.revision, variant_targets, general));
@@ -696,7 +689,9 @@ pub(crate) fn add_prepared_to_library(
         });
         sort_index(&mut index);
         for record in &request.verifications {
-            record_verification(loc, record)?;
+            let mut record = record.clone();
+            record.revision = revision.clone();
+            record_verification(loc, &record)?;
         }
         write_index_atomic(&library, &index)?;
         return Ok(PreparedAddOutcome {
@@ -751,7 +746,9 @@ pub(crate) fn add_prepared_to_library(
         write_index_file(&index, &staging_root.join("library.json")).map_err(add_failure)?;
         fail_point("library-add:index").map_err(add_failure)?;
         for record in &request.verifications {
-            record_verification(loc, record).map_err(add_failure)?;
+            let mut record = record.clone();
+            record.revision = revision.clone();
+            record_verification(loc, &record).map_err(add_failure)?;
         }
         fs::rename(
             staging_root.join("library.json"),
