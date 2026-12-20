@@ -851,3 +851,72 @@ fn undecided_same_name_items_wait_individually_without_blocking_others() {
         );
     }
 }
+
+#[test]
+fn no_choice_rewrites_existing_revision_content() {
+    let fix = fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+
+    let base = fix.iso.join("inbox/pdf-tools");
+    write_skill(
+        &base,
+        "pdf-tools",
+        Some("1.0.0"),
+        "第一修订正文",
+        &[("notes.txt", "第一修订笔记\n")],
+    );
+    let output = import_dir(&fix, &base, &[]);
+    json_stdout(&output, "导入第一修订");
+    let second = fix.iso.join("inbox/pdf-tools-second");
+    write_skill(
+        &second,
+        "pdf-tools",
+        Some("1.0.0"),
+        "第二修订正文",
+        &[("notes.txt", "第二修订笔记\n")],
+    );
+    let output = import_dir(&fix, &second, &["--decide", ".=history"]);
+    json_stdout(&output, "导入第二修订");
+    let before_show = show(&fix, "pdf-tools");
+    let revision_count: usize = variant(&before_show, "general")["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .map(|version| version["revisions"].as_array().expect("revisions").len())
+        .sum();
+    assert_eq!(revision_count, 2, "种子应有两个修订：{before_show}");
+
+    let revisions_root = fix.iso.join("data/library/revisions");
+    let before_revisions = full_snapshot(&revisions_root, &[]);
+
+    let history = fix.iso.join("inbox/pdf-tools-history-new");
+    write_skill(&history, "pdf-tools", Some("1.0.0"), "历史新增正文", &[]);
+    let output = import_dir(&fix, &history, &["--decide", ".=history"]);
+    json_stdout(&output, "history 导入");
+
+    let variant = fix.iso.join("inbox/pdf-tools-variant-new");
+    write_skill(&variant, "pdf-tools", Some("1.2.0"), "变体新增正文", &[]);
+    let output = import_dir(&fix, &variant, &["--decide", ".=variant"]);
+    json_stdout(&output, "variant 导入");
+
+    let separate = fix.iso.join("inbox/separate/pdf-tools");
+    write_skill(&separate, "pdf-tools", Some("1.3.0"), "独立新增正文", &[]);
+    let output = import_dir(&fix, &separate, &["--decide", ".=separate"]);
+    json_stdout(&output, "separate 导入");
+
+    let duplicate = fix.iso.join("inbox/pdf-tools-duplicate");
+    copy_dir_recursive(&variant, &duplicate);
+    let output = import_dir(&fix, &duplicate, &[]);
+    let duplicate_outcome = json_stdout(&output, "duplicate 导入");
+    assert_eq!(duplicate_outcome["imported"][0]["status"], "duplicate");
+
+    let after_revisions = full_snapshot(&revisions_root, &[]);
+    for (path, before) in &before_revisions {
+        assert_eq!(
+            after_revisions.get(path),
+            Some(before),
+            "既有修订路径不得变化：{path}"
+        );
+    }
+}
