@@ -608,3 +608,105 @@ fn separate_choice_creates_new_skill_and_leaves_existing_skill_untouched() {
         "separate 规范化重名必须零写入"
     );
 }
+
+fn copy_dir_recursive(source: &Path, target: &Path) {
+    fs::create_dir_all(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let path = entry.unwrap().path();
+        let destination = target.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir_recursive(&path, &destination);
+        } else {
+            fs::copy(&path, &destination).unwrap();
+        }
+    }
+}
+
+#[test]
+fn identical_content_reports_existing_revision_without_new_revision() {
+    let fix = fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+
+    let base = fix.iso.join("inbox/pdf-tools");
+    write_skill(&base, "pdf-tools", Some("1.0.0"), "原正文", &[]);
+    let output = import_dir(&fix, &base, &[]);
+    json_stdout(&output, "导入原 pdf-tools");
+
+    let source_a = fix.iso.join("inbox/pdf-tools-alt");
+    write_skill(
+        &source_a,
+        "pdf-tools",
+        Some("1.5.0"),
+        "变体正文",
+        &[("notes.txt", "同一笔记\n")],
+    );
+    let output = import_dir(&fix, &source_a, &["--decide", ".=variant"]);
+    let variant_import = json_stdout(&output, "创建 pdf-tools-alt");
+    let expected_revision = variant_import["imported"][0]["revision"].clone();
+    assert_eq!(variant_import["imported"][0]["variant"], "pdf-tools-alt");
+
+    let source_a2 = fix.iso.join("inbox/pdf-tools-alt-copy");
+    copy_dir_recursive(&source_a, &source_a2);
+    let a2_arg = source_a2.to_string_lossy().to_string();
+    let output = run(&["library-compare", &a2_arg, "--json"], &fix.iso);
+    let compare = json_stdout(&output, "library-compare identical");
+    assert_eq!(compare["items"].as_array().expect("items").len(), 1);
+    assert_eq!(
+        compare["items"][0]["identical"],
+        serde_json::json!({
+            "variant": "pdf-tools-alt",
+            "version": "1.5.0",
+            "revision": expected_revision,
+        })
+    );
+
+    let revisions_root = fix.iso.join("data/library/revisions");
+    let revision_count_before = fs::read_dir(&revisions_root)
+        .expect("revisions 目录")
+        .count();
+    let revision_files_before = full_snapshot(&revisions_root, &[]);
+    let output = import_dir(&fix, &source_a2, &[]);
+    let outcome = json_stdout(&output, "无决定导入相同内容");
+    assert_eq!(outcome["imported"].as_array().expect("imported").len(), 1);
+    assert_eq!(outcome["imported"][0]["status"], "duplicate");
+    assert_eq!(outcome["imported"][0]["variant"], "pdf-tools-alt");
+    assert_eq!(outcome["imported"][0]["decision"], serde_json::Value::Null);
+    assert_eq!(outcome["pending"], serde_json::json!([]));
+    assert_eq!(
+        fs::read_dir(&revisions_root)
+            .expect("revisions 目录")
+            .count(),
+        revision_count_before,
+        "duplicate 不得新增修订目录"
+    );
+    assert_eq!(
+        revision_files_before,
+        full_snapshot(&revisions_root, &[]),
+        "duplicate 不得改动任何既有修订文件"
+    );
+
+    let output = import_dir(&fix, &source_a2, &["--decide", ".=separate"]);
+    let outcome = json_stdout(&output, "带 separate 决定导入相同内容");
+    assert_eq!(outcome["imported"][0]["status"], "duplicate");
+    assert_eq!(outcome["imported"][0]["variant"], "pdf-tools-alt");
+    assert_eq!(outcome["imported"][0]["decision"], serde_json::Value::Null);
+    assert_eq!(
+        fs::read_dir(&revisions_root)
+            .expect("revisions 目录")
+            .count(),
+        revision_count_before,
+        "带决定的 duplicate 也不得新增修订目录"
+    );
+    assert_eq!(
+        revision_files_before,
+        full_snapshot(&revisions_root, &[]),
+        "带决定的 duplicate 也不得改动既有修订文件"
+    );
+    let output = run(&["library-show", "pdf-tools-2", "--json"], &fix.iso);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "duplicate 不得创建 separate 新 Skill"
+    );
+}
