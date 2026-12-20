@@ -594,6 +594,14 @@ fn migration_failure(reason: impl std::fmt::Display) -> AppError {
     ))
 }
 
+fn migration_failure_reason(error: &AppError) -> String {
+    let text = error.to_string();
+    text.strip_prefix("迁移失败：")
+        .and_then(|text| text.strip_suffix("；已恢复到迁移前状态，未留下资源库"))
+        .unwrap_or(text.as_str())
+        .to_string()
+}
+
 pub(crate) fn fail_point_from(active: bool, value: Option<&str>, name: &str) -> bool {
     active && value == Some(name)
 }
@@ -758,11 +766,20 @@ pub fn confirm_migration(
             if harness_committed {
                 let _ = fs::remove_file(&harness_target);
             }
+            let mut harness_restored = true;
             if harness_original_saved && harness_previous.exists() {
-                let _ = fs::rename(&harness_previous, &harness_target);
+                harness_restored = fs::rename(&harness_previous, &harness_target).is_ok();
             }
-            let _ = fs::remove_dir_all(&staging_root);
-            Err(error)
+            if harness_restored {
+                let _ = fs::remove_dir_all(&staging_root);
+                Err(error)
+            } else {
+                Err(AppError::Message(format!(
+                    "迁移失败：{}；自动恢复未能完成，原 harness-tags.json 保留在 {}",
+                    migration_failure_reason(&error),
+                    harness_previous.display()
+                )))
+            }
         }
     }
 }
@@ -822,6 +839,14 @@ fn rollback_failure(reason: impl std::fmt::Display) -> AppError {
     AppError::Message(format!(
         "回退失败：{reason}；已恢复到回退前状态"
     ))
+}
+
+fn rollback_failure_reason(error: &AppError) -> String {
+    let text = error.to_string();
+    text.strip_prefix("回退失败：")
+        .and_then(|text| text.strip_suffix("；已恢复到回退前状态"))
+        .unwrap_or(text.as_str())
+        .to_string()
 }
 
 /// 只读回退检查：资源库记录、备份存在性与 manifest/files 校验；不做任何写入。
@@ -1062,12 +1087,16 @@ fn journaled_move(
     Ok(())
 }
 
-fn undo_journal(journal: &[MoveRecord]) {
+fn undo_journal(journal: &[MoveRecord]) -> bool {
+    let mut all_succeeded = true;
     for record in journal.iter().rev() {
-        if fs::symlink_metadata(&record.destination).is_ok() {
-            let _ = move_entry_filesystem(&record.destination, &record.source);
+        if fs::symlink_metadata(&record.destination).is_ok()
+            && move_entry_filesystem(&record.destination, &record.source).is_err()
+        {
+            all_succeeded = false;
         }
     }
+    all_succeeded
 }
 
 fn swap_top_level(
@@ -1168,15 +1197,23 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
             replaced: replaced.to_string_lossy().to_string(),
         }),
         Err(error) => {
-            undo_journal(&journal);
+            let recovered = undo_journal(&journal);
             if !hub_preexisted && loc.hub_dir.exists() {
                 let _ = fs::remove_dir(&loc.hub_dir);
             }
-            let _ = fs::remove_dir_all(&rollback_root);
-            if !rollbacks_preexisted && rollbacks_root.exists() {
-                let _ = fs::remove_dir(&rollbacks_root);
+            if recovered {
+                let _ = fs::remove_dir_all(&rollback_root);
+                if !rollbacks_preexisted && rollbacks_root.exists() {
+                    let _ = fs::remove_dir(&rollbacks_root);
+                }
+                Err(error)
+            } else {
+                Err(AppError::Message(format!(
+                    "回退失败：{}；自动恢复未能完成，被替换的数据保留在 {}，请勿删除该目录",
+                    rollback_failure_reason(&error),
+                    rollback_root.display()
+                )))
             }
-            Err(error)
         }
     }
 }
@@ -1217,6 +1254,23 @@ pub fn migration_status(loc: &LegacyLocations) -> MigrationStatus {
 #[cfg(test)]
 mod tests {
     use super::fail_point_from;
+    use std::fs;
+
+    #[test]
+    fn undo_journal_reports_failure_without_deleting_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let blocked_parent = temp.path().join("blocked-parent");
+        fs::write(&blocked_parent, "not a directory").unwrap();
+        let destination = temp.path().join("destination");
+        fs::create_dir_all(&destination).unwrap();
+        let journal = vec![super::MoveRecord {
+            source: blocked_parent.join("original"),
+            destination: destination.clone(),
+        }];
+
+        assert!(!super::undo_journal(&journal));
+        assert!(destination.is_dir(), "恢复失败时不得删除仍在 replaced 中的数据");
+    }
 
     #[test]
     fn fail_point_requires_active_isolation_and_exact_name() {
