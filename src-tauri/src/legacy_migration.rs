@@ -9,9 +9,10 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
+    ffi::OsString,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::SystemTime,
 };
 use walkdir::WalkDir;
@@ -1145,6 +1146,68 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
     preview_from_backup(loc, &backup, reused)
 }
 
+/// 在技能目录内逐段解析清单路径：遇到符号链接就按相对目标继续，绝对目标、`..` 越出技能目录或链接层数过多都视为越界；
+/// 只做 symlink_metadata / read_link，绝不访问技能目录之外。返回 true 表示解析始终留在技能目录内。
+fn manifest_stays_inside(root: &Path, name: &str) -> bool {
+    let mut pending: VecDeque<OsString> = VecDeque::new();
+    for component in Path::new(name).components() {
+        pending.push_back(component.as_os_str().to_os_string());
+    }
+    let mut current: Vec<OsString> = Vec::new();
+    let mut hops = 0usize;
+
+    while let Some(part) = pending.pop_front() {
+        let Some(component) = Path::new(&part).components().next() else {
+            continue;
+        };
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if current.pop().is_none() {
+                    return false;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+            Component::Normal(part) => {
+                current.push(part.to_os_string());
+                let mut candidate = root.to_path_buf();
+                for segment in &current {
+                    candidate.push(segment);
+                }
+                let Ok(meta) = fs::symlink_metadata(&candidate) else {
+                    return true;
+                };
+                if !meta.file_type().is_symlink() {
+                    continue;
+                }
+                hops += 1;
+                if hops > 40 {
+                    return false;
+                }
+                let Ok(target) = fs::read_link(&candidate) else {
+                    return false;
+                };
+                if target.is_absolute()
+                    || target.components().any(|component| {
+                        matches!(component, Component::RootDir | Component::Prefix(_))
+                    })
+                {
+                    return false;
+                }
+                current.pop();
+                let target_parts: Vec<OsString> = target
+                    .components()
+                    .map(|component| component.as_os_str().to_os_string())
+                    .collect();
+                for part in target_parts.into_iter().rev() {
+                    pending.push_front(part);
+                }
+            }
+        }
+    }
+    true
+}
+
 /// 从一份完整备份重建预览；prepare_preview 与确认迁移共用。
 pub(crate) fn preview_from_backup(
     loc: &LegacyLocations,
@@ -1187,12 +1250,13 @@ pub(crate) fn preview_from_backup(
                 .find(|manifest| {
                     fs::symlink_metadata(entry.join(manifest))
                         .is_ok_and(|meta| meta.file_type().is_symlink())
+                        && !manifest_stays_inside(&entry, manifest)
                 })
             {
                 unrecognized.push(PreviewUnrecognized {
                     item: format!("hub/{name}"),
                     path: original,
-                    reason: format!("{manifest} 是符号链接，迁移不跟随读取"),
+                    reason: format!("{manifest} 是指向技能目录之外的符号链接，迁移不跟随读取"),
                 });
                 continue;
             }
