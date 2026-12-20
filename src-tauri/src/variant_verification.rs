@@ -1530,5 +1530,4 @@ mod tests {
         assert!(record_verification(&loc, &manual_fail).unwrap());
         assert!(!revision_verified_for(&loc, &revision, "trae"));
     }
-
 }

@@ -1448,7 +1448,10 @@ fn manual_presets_show_steps_and_record_manual_result() {
     let broken_dir = fix.iso.join("inbox/broken-preset");
     write_skill(&broken_dir, "# x\n", &[]);
     let broken_add = add_skill(&fix.iso, &broken_dir, None);
-    let broken_skill = broken_add["skill"].as_str().expect("broken skill").to_string();
+    let broken_skill = broken_add["skill"]
+        .as_str()
+        .expect("broken skill")
+        .to_string();
     let broken_revision = broken_add["revision"]
         .as_str()
         .expect("broken revision")
@@ -1476,14 +1479,8 @@ fn manual_presets_show_steps_and_record_manual_result() {
         let steps = out["steps"].as_array().expect("steps");
         assert_eq!(steps.len(), 4, "{target}: {steps:?}");
         assert!(
-            steps[2]
-                .as_str()
-                .expect("step 3")
-                .contains(target_name)
-                && steps[2]
-                    .as_str()
-                    .expect("step 3")
-                    .contains("preset-skill"),
+            steps[2].as_str().expect("step 3").contains(target_name)
+                && steps[2].as_str().expect("step 3").contains("preset-skill"),
             "{target} step 3: {}",
             steps[2]
         );
@@ -1551,10 +1548,7 @@ fn manual_presets_show_steps_and_record_manual_result() {
         .collect();
     assert_eq!(
         summary,
-        vec![
-            ("cursor", "passed", "manual"),
-            ("trae", "failed", "manual")
-        ]
+        vec![("cursor", "passed", "manual"), ("trae", "failed", "manual")]
     );
 
     let human_output = run(&["library-show", "preset-skill"], &fix.iso);
