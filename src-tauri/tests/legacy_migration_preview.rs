@@ -275,3 +275,139 @@ fn preview_backs_up_legacy_data_and_maps_skills_tags_without_touching_harnesses(
         PDF_SKILL_MD.as_bytes()
     );
 }
+
+/// 构造带指定文件的 hub 技能目录。
+fn write_hub_skill(iso: &Path, dir_name: &str, skill_md: &str, extra: &[(&str, &str)]) {
+    let dir = iso.join("hub").join(dir_name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("SKILL.md"), skill_md).unwrap();
+    for (rel, content) in extra {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+}
+
+fn migration_preview_json(iso: &Path) -> Value {
+    let output = run(&["migration-preview", "--json"], iso);
+    assert!(
+        output.status.success(),
+        "退出码应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("stdout 应为 JSON")
+}
+
+/// 按 DESIGN.md 规格直接计算预期指纹：条目按 `/` 分隔相对路径字符串排序，
+/// 依次 update(相对路径) update(\0) update(内容) update(\0)。
+fn spec_fingerprint(entries: &[(&str, &[u8])]) -> String {
+    let mut sorted: Vec<(&str, &[u8])> = entries.to_vec();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    let mut hasher = Sha256::new();
+    for (rel, content) in sorted {
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(content);
+        hasher.update(b"\0");
+    }
+    format!("sha256:{:x}", hasher.finalize())
+}
+
+#[test]
+fn identical_legacy_copies_merge_into_one_revision_and_distinct_content_stays_separate() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+
+    let pdf_md = "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文 A\n";
+    let alt_md =
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n不同的正文\n";
+    let v2_md = "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"2.0.0\"\n---\n\n正文 A\n";
+    let note_md = "---\nname: note-taker\ndescription: 笔记\n---\n\n# Note\n";
+    let pdf_files: [(&str, &str); 2] = [("a/b.txt", "nested\n"), ("a-b.txt", "flat\n")];
+
+    write_hub_skill(&iso, "pdf-tools", pdf_md, &pdf_files);
+    write_hub_skill(&iso, "pdf-tools-20240101120000000", pdf_md, &pdf_files);
+    write_hub_skill(&iso, "pdf-tools-alt", alt_md, &[]);
+    write_hub_skill(&iso, "pdf-tools-v2", v2_md, &[]);
+    write_hub_skill(&iso, "note-taker", note_md, &[]);
+
+    let preview = migration_preview_json(&iso);
+    let skills = preview["skills"].as_array().expect("skills");
+    assert_eq!(skills.len(), 5);
+
+    let by_dir = |name: &str| {
+        skills
+            .iter()
+            .find(|s| s["legacyDir"] == name)
+            .unwrap_or_else(|| panic!("应有 {name} 项"))
+    };
+    let pdf = by_dir("pdf-tools");
+    let dated = by_dir("pdf-tools-20240101120000000");
+    let alt = by_dir("pdf-tools-alt");
+    let v2 = by_dir("pdf-tools-v2");
+
+    // 全部映射到同一 Skill / 通用变体
+    for item in [pdf, dated, alt, v2] {
+        assert_eq!(item["skill"], "pdf-tools");
+        assert_eq!(item["variant"], "general");
+    }
+    assert_eq!(by_dir("note-taker")["skill"], "note-taker");
+
+    // 内容相同的旧副本合并为同一修订
+    assert_eq!(pdf["revision"], dated["revision"], "字节相同副本应同修订");
+    assert_eq!(
+        pdf["mergedWith"],
+        serde_json::json!(["pdf-tools-20240101120000000"]),
+        "pdf-tools mergedWith"
+    );
+    assert_eq!(
+        dated["mergedWith"],
+        serde_json::json!(["pdf-tools"]),
+        "dated copy mergedWith"
+    );
+
+    // 内容不同则修订不同、不合并
+    assert_eq!(alt["version"], "1.2.0");
+    assert_ne!(alt["revision"], pdf["revision"]);
+    assert_eq!(alt["mergedWith"], serde_json::json!([]));
+    assert_eq!(v2["version"], "2.0.0");
+    assert_ne!(v2["revision"], pdf["revision"]);
+    assert_ne!(v2["revision"], alt["revision"]);
+
+    // pdf-tools* 中恰好 3 个不同修订
+    let distinct: std::collections::HashSet<&str> = [pdf, dated, alt, v2]
+        .iter()
+        .map(|s| s["revision"].as_str().unwrap())
+        .collect();
+    assert_eq!(distinct.len(), 3, "应恰好 3 个不同修订");
+
+    // 工作实例指纹校验：按规格直接计算（不调用产品代码）
+    let note_expected = spec_fingerprint(&[("SKILL.md", note_md.as_bytes())]);
+    assert_eq!(by_dir("note-taker")["revision"], json!(note_expected));
+    // 字符串排序：'-'(0x2D) < '/'(0x2F)，顺序为 SKILL.md, a-b.txt, a/b.txt
+    let pdf_expected = spec_fingerprint(&[
+        ("SKILL.md", pdf_md.as_bytes()),
+        ("a-b.txt", "flat\n".as_bytes()),
+        ("a/b.txt", "nested\n".as_bytes()),
+    ]);
+    assert_eq!(pdf["revision"], json!(pdf_expected));
+
+    // 人类可读输出
+    let output = run(&["migration-preview"], &iso);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let pdf_line = stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("pdf-tools →"))
+        .expect("应有 pdf-tools 映射行");
+    assert!(
+        pdf_line.contains("合并为同一修订"),
+        "技能行应说明合并：{pdf_line}"
+    );
+    assert!(
+        pdf_line.contains("pdf-tools-20240101120000000"),
+        "技能行应列出相同副本：{pdf_line}"
+    );
+}
