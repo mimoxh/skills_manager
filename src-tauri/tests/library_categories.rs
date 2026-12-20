@@ -861,3 +861,120 @@ fn s7_apply_category_suggestions_respects_locks() {
     assert!(skipped.applied.is_empty());
     assert_eq!(library_bytes(&fix.iso), before, "全部跳过时不得写入");
 }
+
+#[test]
+fn s8_delete_in_use_category_requires_confirmation_and_linked_harness_blocks() {
+    let fix = fresh_fixture();
+    add_skill(&fix.iso, "alpha-skill");
+    add_skill(&fix.iso, "beta-skill");
+    for (skill, categories) in [
+        ("alpha-skill", vec!["开发"]),
+        ("beta-skill", vec!["开发", "效率"]),
+    ] {
+        let mut args = vec!["library-category-set", skill];
+        for category in &categories {
+            args.push("--category");
+            args.push(category);
+        }
+        args.push("--json");
+        json_stdout(&run(&args, &fix.iso), "library-category-set");
+    }
+
+    // 不带 --yes：confirmationRequired、退出 0、零写入，影响列明锁定与待分类去向。
+    let before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let output = run(&["library-category-delete", "开发", "--json"], &fix.iso);
+    assert!(
+        output.status.success(),
+        "confirmationRequired 应退出 0：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let outcome: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    assert_eq!(outcome["status"], "confirmationRequired");
+    assert_eq!(outcome["category"], "开发");
+    let skills = outcome["impact"]["skills"]
+        .as_array()
+        .expect("impact.skills");
+    let names: Vec<&str> = skills.iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["alpha-skill", "beta-skill"]);
+    for skill in skills {
+        assert_eq!(skill["locked"], true);
+    }
+    assert_eq!(
+        outcome["impact"]["becomesUncategorized"],
+        json!(["alpha-skill"]),
+        "beta 仍有效率，只有 alpha 变为待分类"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        before,
+        "confirmationRequired 不得写入"
+    );
+
+    // 带 --yes：删除成功；Skill 保留，分类按预期移除。
+    let output = run(
+        &["library-category-delete", "开发", "--yes", "--json"],
+        &fix.iso,
+    );
+    let outcome = json_stdout(&output, "library-category-delete --yes");
+    assert_eq!(outcome["status"], "deleted");
+    let output = run(&["library-list", "--json"], &fix.iso);
+    assert_eq!(
+        skill_names(&json_stdout(&output, "library-list")),
+        ["alpha-skill", "beta-skill"],
+        "删除分类不得删除 Skill"
+    );
+    let output = run(&["library-show", "alpha-skill", "--json"], &fix.iso);
+    assert_eq!(json_stdout(&output, "show alpha")["categories"], json!([]));
+    let output = run(&["library-show", "beta-skill", "--json"], &fix.iso);
+    let show = json_stdout(&output, "show beta");
+    assert_eq!(show["categories"][0]["name"], "效率");
+    assert_eq!(show["categories"][0]["locked"], true);
+
+    // Harness 关联：未被 Skill 使用但有关联分类的删除同样需要确认。
+    let harness_tags = json!({
+        "formatVersion": 1,
+        "harnessTags": [{
+            "harness": "codex",
+            "tags": [],
+            "localOnly": true,
+            "linkedCategories": ["设计"],
+        }],
+    });
+    fs::write(
+        fix.iso.join("data/harness-tags.json"),
+        serde_json::to_vec_pretty(&harness_tags).unwrap(),
+    )
+    .unwrap();
+    let harness_before = fs::read(fix.iso.join("data/harness-tags.json")).unwrap();
+    let before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let output = run(&["library-category-delete", "设计", "--json"], &fix.iso);
+    assert!(output.status.success(), "关联确认场景应退出 0");
+    let outcome: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    assert_eq!(outcome["status"], "confirmationRequired");
+    assert_eq!(
+        outcome["impact"]["linkedHarnesses"],
+        json!(["codex"]),
+        "影响应列出关联 Harness"
+    );
+    assert_eq!(outcome["impact"]["skills"], json!([]));
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        before,
+        "关联确认场景不得写入"
+    );
+
+    // --yes 删除后 harness-tags.json 保持原样（关联语义归 #22）。
+    let output = run(
+        &["library-category-delete", "设计", "--yes", "--json"],
+        &fix.iso,
+    );
+    assert_eq!(
+        json_stdout(&output, "delete 设计 --yes")["status"],
+        "deleted"
+    );
+    assert_eq!(
+        fs::read(fix.iso.join("data/harness-tags.json")).unwrap(),
+        harness_before,
+        "删除分类不得改动 harness-tags.json"
+    );
+}
