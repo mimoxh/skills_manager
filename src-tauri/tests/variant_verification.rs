@@ -420,3 +420,123 @@ fn structure_check_fails_and_lists_reasons() {
         "stdout: {stdout}"
     );
 }
+
+fn tool_kit_skill_md(description: &str, version: &str) -> String {
+    format!(
+        "---\nname: tool-kit\ndescription: {description}\nversion: \"{version}\"\n---\n\nv1\n"
+    )
+}
+
+fn write_tool_kit(
+    root: &Path,
+    skill_md: &str,
+    script: &str,
+    notes: &str,
+    include_sensitive: bool,
+) {
+    write_skill(
+        root,
+        skill_md,
+        &[("scripts/run.sh", script), ("notes.txt", notes)],
+    );
+    if include_sensitive {
+        fs::write(root.join(".env"), "API_TOKEN=placeholder-not-a-secret\n").unwrap();
+        let pem = root.join("certs/server.pem");
+        fs::create_dir_all(pem.parent().unwrap()).unwrap();
+        fs::write(
+            pem,
+            "-----BEGIN CERTIFICATE-----\nplaceholder\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let tool = root.join("bin/tool");
+        fs::create_dir_all(tool.parent().unwrap()).unwrap();
+        fs::write(tool, b"\x7fELF\x02\x01\x01\x00placeholder").unwrap();
+    }
+}
+
+fn assert_cursor_unverified(out: &Value) {
+    assert_eq!(out["status"], "unverified");
+    assert_eq!(
+        out["load"]["reason"],
+        json!("该目标暂不支持自动隔离加载")
+    );
+}
+
+#[test]
+fn content_check_flags_new_or_changed_sensitive_and_executable_files() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let rev1_dir = fix.iso.join("inbox/tool-kit-1");
+    write_tool_kit(
+        &rev1_dir,
+        &tool_kit_skill_md("Tool kit v1.", "1.0.0"),
+        "#!/bin/sh\necho v1\n",
+        "notes\n",
+        false,
+    );
+    let add1 = add_skill(&fix.iso, &rev1_dir, None);
+    assert_eq!(add1["skill"], "tool-kit");
+    let r1 = add1["revision"].as_str().expect("R1").to_string();
+    let out1 = verify_revision(&fix.iso, &r1, "cursor");
+    assert_cursor_unverified(&out1);
+    assert!(out1["content"]["previousRevision"].is_null());
+    assert_eq!(
+        out1["content"]["flags"],
+        json!([{"path":"scripts/run.sh","kinds":["executable"],"change":"added"}])
+    );
+
+    let rev2_dir = fix.iso.join("inbox/tool-kit-2");
+    write_tool_kit(
+        &rev2_dir,
+        &tool_kit_skill_md("Tool kit v2.", "1.1.0"),
+        "#!/bin/sh\necho v2\n",
+        "notes\n",
+        true,
+    );
+    let add2 = add_skill(&fix.iso, &rev2_dir, Some("tool-kit"));
+    let r2 = add2["revision"].as_str().expect("R2").to_string();
+    let out2 = verify_revision(&fix.iso, &r2, "cursor");
+    assert_cursor_unverified(&out2);
+    assert_eq!(out2["content"]["previousRevision"], json!(r1));
+    assert_eq!(
+        out2["content"]["flags"],
+        json!([
+            {"path":".env","kinds":["sensitive"],"change":"added"},
+            {"path":"bin/tool","kinds":["executable"],"change":"added"},
+            {"path":"certs/server.pem","kinds":["sensitive"],"change":"added"},
+            {"path":"scripts/run.sh","kinds":["executable"],"change":"changed"}
+        ])
+    );
+
+    let rev3_dir = fix.iso.join("inbox/tool-kit-3");
+    write_tool_kit(
+        &rev3_dir,
+        &tool_kit_skill_md("Tool kit v2.", "1.2.0"),
+        "#!/bin/sh\necho v2\n",
+        "notes v3\n",
+        true,
+    );
+    let add3 = add_skill(&fix.iso, &rev3_dir, Some("tool-kit"));
+    let r3 = add3["revision"].as_str().expect("R3").to_string();
+    let out3 = verify_revision(&fix.iso, &r3, "cursor");
+    assert_cursor_unverified(&out3);
+    assert_eq!(out3["content"]["previousRevision"], json!(r2));
+    assert_eq!(out3["content"]["flags"], json!([]));
+
+    let human_output = run(
+        &["library-verify", &r2, "--target", "cursor"],
+        &fix.iso,
+    );
+    assert!(
+        human_output.status.success(),
+        "人类输出 library-verify 应成功：{}",
+        String::from_utf8_lossy(&human_output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&human_output.stdout);
+    assert!(stdout.contains("  - [新增] .env  敏感文件"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("  - [变化] scripts/run.sh  可执行文件"),
+        "stdout: {stdout}"
+    );
+}
