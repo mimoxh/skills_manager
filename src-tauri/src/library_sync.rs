@@ -891,6 +891,7 @@ fn push_local_entries(
     };
     let mut manifest_entries = Vec::new();
     let mut packed = BTreeMap::<String, Vec<u8>>::new();
+    let mut scans = BTreeMap::new();
 
     for placement in local_placements(index) {
         if revision_integrity(loc, &placement.revision) != RevisionIntegrity::Ok {
@@ -914,19 +915,37 @@ fn push_local_entries(
             .join("library/revisions")
             .join(hex)
             .join("content");
-        if revision_has_symlink(&content)? {
-            report.excluded.push(SyncExcludedItem {
-                revision: placement.revision.clone(),
-                skill: placement.skill.clone(),
-                variant: placement.variant.clone(),
-                version: placement.version.clone(),
-                reason: "symlink".to_string(),
-            });
-            continue;
+        let key = revision_object_key(&placement.revision, crypto)?.expect("revision_hex 已校验");
+        let already_remote = remote_keys.contains(&key);
+        if !already_remote {
+            if revision_has_symlink(&content)? {
+                report.excluded.push(SyncExcludedItem {
+                    revision: placement.revision.clone(),
+                    skill: placement.skill.clone(),
+                    variant: placement.variant.clone(),
+                    version: placement.version.clone(),
+                    reason: "symlink".to_string(),
+                });
+                continue;
+            }
+            if !scans.contains_key(&placement.revision) {
+                let scan = crate::library_sync_scan::scan_revision_content(&content)?;
+                scans.insert(placement.revision.clone(), scan);
+            }
+            let scan = scans.get(&placement.revision).expect("扫描结果刚写入");
+            if let Some(hit) = scan.hard.first() {
+                report.excluded.push(SyncExcludedItem {
+                    revision: placement.revision.clone(),
+                    skill: placement.skill.clone(),
+                    variant: placement.variant.clone(),
+                    version: placement.version.clone(),
+                    reason: hit.rule.clone(),
+                });
+                continue;
+            }
         }
 
-        let key = revision_object_key(&placement.revision, crypto)?.expect("revision_hex 已校验");
-        if !remote_keys.contains(&key) {
+        if !already_remote {
             let bytes = match packed.get(&placement.revision) {
                 Some(bytes) => bytes.clone(),
                 None => {
