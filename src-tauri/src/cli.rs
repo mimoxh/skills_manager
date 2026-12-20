@@ -877,6 +877,8 @@ pub fn print_help() {
     println!("    --json                        以 JSON 输出草稿");
     println!("  skills-manager draft-list       列出草稿并执行过期提醒/清理");
     println!("    --json                        以 JSON 输出草稿与清理结果");
+    println!("  skills-manager draft-show <id>  显示草稿文件、验证状态与入库阻塞原因");
+    println!("    --json                        以 JSON 输出详情");
     println!("  skills-manager draft-create --from <修订> 从资源库修订创建可编辑草稿");
     println!("    --json                        以 JSON 输出草稿");
     println!("  skills-manager draft-verify <id> --target <目标> 验证草稿当前内容");
@@ -1336,6 +1338,74 @@ pub fn draft_list(args: &[String]) -> AppResult<()> {
         }
         for cleaned in &outcome.cleaned {
             println!("已清理过期草稿 {}（{}）", cleaned.id, cleaned.name);
+        }
+    }
+    Ok(())
+}
+
+/// 显示一个草稿的文件、验证状态与入库阻塞原因。
+pub fn draft_show(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("draft-show"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut id: Option<String> = None;
+    for value in args {
+        match value.as_str() {
+            "--json" => {}
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if id.is_some() {
+                    return Err(AppError::Message(format!("多余的草稿参数：{value}")));
+                }
+                id = Some(value.to_string());
+            }
+        }
+    }
+    let Some(id) = id else {
+        return Err(AppError::Message(
+            "用法: skills-manager draft-show <id> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    sweep_before_draft_command(&locations, true);
+    let outcome = crate::library_drafts::show_draft(
+        &locations,
+        &id,
+        crate::library_drafts::draft_now(),
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+    println!("草稿 {}（{}）：{}", outcome.id, outcome.name, outcome.path);
+    println!("文件：{} 个", outcome.files.len());
+    for verification in &outcome.verifications {
+        let record = &verification.record;
+        let method = match record.method.as_str() {
+            "automatic" => "自动",
+            "manual" => "人工",
+            other => other,
+        };
+        println!(
+            "验证 {}（{}）：{}（{}）{}",
+            record.target,
+            record.target_name,
+            verification_status_text(&record.status),
+            method,
+            if verification.stale {
+                "［内容已变化，需重新验证］"
+            } else {
+                ""
+            }
+        );
+    }
+    if outcome.promotable {
+        println!("可以入库");
+    } else {
+        println!("不能入库：");
+        for blocker in &outcome.blockers {
+            println!("  - {blocker}");
         }
     }
     Ok(())

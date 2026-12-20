@@ -5,7 +5,7 @@ use crate::{
     legacy_migration::{
         check_isolation_containment, library_initialized, revision_fingerprint, LegacyLocations,
     },
-    library::{copy_content_tree, LibraryIndex, LibraryOrigin},
+    library::{copy_content_tree, LibraryIndex, LibraryOrigin, RevisionFile},
     library_revisions::{
         add_prepared_to_library, has_skill_manifest, revision_integrity, source_within_isolation,
         PreparedAddRequest, RevisionIntegrity,
@@ -62,7 +62,7 @@ struct DraftFile {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PromotedRecord {
+pub(crate) struct PromotedRecord {
     revision: String,
     skill: String,
     variant: String,
@@ -135,6 +135,32 @@ pub struct DraftListOutcome {
     pub(crate) drafts: Vec<DraftListItem>,
     pub(crate) notices: Vec<DraftNotice>,
     pub(crate) cleaned: Vec<CleanedDraft>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftShowVerification {
+    #[serde(flatten)]
+    pub(crate) record: VerificationRecord,
+    pub(crate) stale: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftShow {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) created_at: String,
+    pub(crate) expires_at: String,
+    pub(crate) expiring_soon: bool,
+    pub(crate) source: DraftSource,
+    pub(crate) fingerprint: String,
+    pub(crate) files: Vec<RevisionFile>,
+    pub(crate) verifications: Vec<DraftShowVerification>,
+    pub(crate) promotable: bool,
+    pub(crate) blockers: Vec<String>,
+    pub(crate) promoted: Vec<PromotedRecord>,
 }
 
 pub(crate) fn test_now_from(active: bool, value: Option<&str>) -> Option<DateTime<Utc>> {
@@ -339,6 +365,110 @@ pub fn list_drafts(
         drafts,
         notices: sweep.notices,
         cleaned: sweep.cleaned,
+    })
+}
+
+fn draft_promotable(records: &[VerificationRecord], fingerprint: &str) -> bool {
+    records
+        .iter()
+        .any(|record| record.revision == fingerprint && record.status == "passed")
+}
+
+fn promotion_blockers(records: &[VerificationRecord], fingerprint: &str) -> Vec<String> {
+    if draft_promotable(records, fingerprint) {
+        return Vec::new();
+    }
+    if records.is_empty() {
+        return vec!["尚未验证任何目标，请先运行 draft-verify".to_string()];
+    }
+    let mut sorted = records.to_vec();
+    sorted.sort_by(|left, right| left.target.cmp(&right.target));
+    sorted
+        .iter()
+        .map(|record| {
+            let prefix = format!("{}（{}）", record.target_name, record.target);
+            if record.revision != fingerprint {
+                return format!("{prefix}验证后内容已变化，需要重新验证");
+            }
+            match record.status.as_str() {
+                "failed" => {
+                    let mut reasons = Vec::new();
+                    if !record.structure.ok {
+                        reasons.extend(record.structure.reasons.iter().cloned());
+                    }
+                    if let Some(note) = &record.note {
+                        reasons.push(note.clone());
+                    }
+                    if reasons.is_empty() {
+                        if let Some(reason) = &record.load.reason {
+                            reasons.push(reason.clone());
+                        }
+                    }
+                    let detail = if reasons.is_empty() {
+                        "未识别技能".to_string()
+                    } else {
+                        reasons.join("、")
+                    };
+                    format!("{prefix}未通过：{detail}")
+                }
+                "unverified" => {
+                    let reason = record
+                        .load
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "无法确认加载结果".to_string());
+                    format!("{prefix}未验证：{reason}")
+                }
+                _ => format!("{prefix}验证后内容已变化，需要重新验证"),
+            }
+        })
+        .collect()
+}
+
+/// 查看草稿内容、文件清单、验证状态与当前能否入库。
+pub fn show_draft(loc: &LegacyLocations, id: &str, now: DateTime<Utc>) -> AppResult<DraftShow> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    let (dir, draft) = read_draft(loc, id)?;
+    let content_dir = dir.join("content");
+    if !content_dir.is_dir() {
+        return Err(AppError::Message(format!("草稿内容缺失：{id}")));
+    }
+    let fingerprint = revision_fingerprint(&content_dir)?;
+    let files = scan_content_files(&content_dir)?;
+    let mut records = draft.verifications.clone();
+    records.sort_by(|left, right| left.target.cmp(&right.target));
+    let verifications = records
+        .iter()
+        .cloned()
+        .map(|record| {
+            let stale = record.revision != fingerprint;
+            DraftShowVerification { record, stale }
+        })
+        .collect::<Vec<_>>();
+    let promotable = draft_promotable(&records, &fingerprint);
+    let blockers = promotion_blockers(&records, &fingerprint);
+    let expires_at = parse_time(&draft.expires_at)
+        .ok_or_else(|| AppError::Message(format!("草稿元数据无效：{id}")))?;
+    let warning_start = expires_at - Duration::hours(24);
+    Ok(DraftShow {
+        name: draft_display_name(&content_dir, &draft, id),
+        path: std::path::absolute(&content_dir)?
+            .to_string_lossy()
+            .to_string(),
+        created_at: draft.created_at,
+        expires_at: draft.expires_at.clone(),
+        expiring_soon: now >= warning_start && now < expires_at,
+        source: draft.source,
+        fingerprint,
+        files,
+        verifications,
+        promotable,
+        blockers,
+        promoted: draft.promoted,
+        id: id.to_string(),
     })
 }
 
@@ -693,9 +823,11 @@ pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResu
         .filter(|record| record.status == "passed")
         .collect();
     if passed.is_empty() {
-        return Err(AppError::Message(
-            "草稿尚未通过任何目标的当前内容验证，不能入库，未做任何改动".to_string(),
-        ));
+        let blockers = promotion_blockers(&draft.verifications, &fingerprint);
+        return Err(AppError::Message(format!(
+            "草稿未通过任何目标验证，不能入库：{}。未做任何改动",
+            blockers.join("；")
+        )));
     }
     if variant != "general"
         && !passed.iter().any(|record| {
