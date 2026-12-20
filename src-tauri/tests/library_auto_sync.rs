@@ -887,3 +887,72 @@ fn offline_change_is_queued_persistently_across_restart() {
         "enqueuedAt 应跨重启保留：{item}"
     );
 }
+
+#[test]
+fn queue_is_drained_after_connectivity_returns() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        configure_ok(iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    }
+
+    s3.stop();
+    let mut watcher = Watcher::spawn(&iso_a);
+    watcher.wait_event(
+        |event| event["event"] == "syncFailed",
+        Duration::from_secs(20),
+    );
+    let revision = add_skill(&iso_a, "drain-skill", "drain-skill", "1.2.0", "sm25-drain");
+    watcher.wait_event(
+        |event| event["event"] == "syncFailed" && event["pendingUploads"].as_u64() == Some(1),
+        Duration::from_secs(20),
+    );
+    let status = status_json(&iso_a, "补传前状态");
+    assert!(
+        status["pendingUploads"][0]["attempts"]
+            .as_u64()
+            .expect("attempts 应为数字")
+            >= 1,
+        "补传前 attempts 应至少 1：{status}"
+    );
+
+    s3.resume();
+    let finished = watcher.wait_event(
+        |event| event["event"] == "syncFinished" && event["pendingUploads"].as_u64() == Some(0),
+        Duration::from_secs(30),
+    );
+    assert_eq!(finished["status"], "ok", "恢复后同步应成功：{finished}");
+    drop(watcher);
+
+    let status = status_json(&iso_a, "补传后状态");
+    assert_eq!(
+        status["pendingUploadCount"].as_u64(),
+        Some(0),
+        "补传后待补传应为 0：{status}"
+    );
+    assert!(
+        status["pendingUploads"]
+            .as_array()
+            .expect("pendingUploads 应为数组")
+            .is_empty(),
+        "补传后队列应为空：{status}"
+    );
+
+    let output = run(&["library-sync", "--json"], &iso_b);
+    let report_b = json_stdout(&output, "B library-sync");
+    assert!(
+        report_b["downloaded"]
+            .as_array()
+            .expect("downloaded 应为数组")
+            .iter()
+            .any(|item| placement_matches(item, "drain-skill", "general", "1.2.0", &revision)),
+        "B downloaded 应包含修订 {revision}：{report_b}"
+    );
+}
