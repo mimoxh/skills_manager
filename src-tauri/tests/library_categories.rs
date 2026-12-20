@@ -615,3 +615,143 @@ fn s5_filters_and_error_cases() {
         );
     }
 }
+
+/// 以真实程序启动 stdio MCP，依次调用并返回响应；关闭 stdin 后进程必须正常退出。
+fn mcp_responses(iso: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut exchange = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("MCP 响应不是 JSON：{e}\n{line}"))
+    };
+    exchange(
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"library-categories-test","version":"0"}}}),
+    );
+    let tools_response = exchange(json!({"jsonrpc":"2.0","id":900,"method":"tools/list"}));
+    let mut responses = vec![tools_response];
+    for (index, (name, arguments)) in calls.iter().enumerate() {
+        responses.push(exchange(
+            json!({"jsonrpc":"2.0","id":index + 1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+        ));
+    }
+    drop(exchange);
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "MCP 进程退出状态失败：{status}");
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("stdin 关闭后 MCP 进程未退出");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    responses
+}
+
+fn tool_text_json(response: &Value) -> Value {
+    assert!(
+        response["error"].is_null(),
+        "MCP 不应返回 JSON-RPC 错误：{response}"
+    );
+    let result = &response["result"];
+    assert_ne!(result["isError"], json!(true), "工具返回错误：{result}");
+    serde_json::from_str(result["content"][0]["text"].as_str().expect("text"))
+        .expect("工具 text 应为 JSON")
+}
+
+fn cli_json_value(iso: &Path, args: &[&str]) -> Value {
+    json_stdout(&run(args, iso), "cli")
+}
+
+#[test]
+fn s6_mcp_read_only_category_access() {
+    let fix = fresh_fixture();
+    add_skill(&fix.iso, "alpha-skill");
+    add_skill(&fix.iso, "beta-skill");
+    let output = run(
+        &[
+            "library-category-set",
+            "alpha-skill",
+            "--category",
+            "开发",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "library-category-set");
+
+    let responses = mcp_responses(
+        &fix.iso,
+        &[
+            ("list_library_categories", json!({})),
+            ("list_library_skills", json!({"category": "开发"})),
+            ("list_library_skills", json!({"uncategorized": true})),
+            ("get_library_skill", json!({"name": "alpha-skill"})),
+            (
+                "list_library_skills",
+                json!({"category": "开发", "uncategorized": true}),
+            ),
+        ],
+    );
+
+    // tools/list 不含任何分类变更工具。
+    let tools = responses[0]["result"]["tools"].as_array().expect("tools");
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"list_library_categories"),
+        "应有只读分类工具"
+    );
+    for name in &names {
+        assert!(
+            !name.contains("category") || *name == "list_library_categories",
+            "不得有分类变更工具：{name}"
+        );
+    }
+
+    // list_library_categories 的 text 与 CLI --json 一致。
+    let mcp_categories = tool_text_json(&responses[1]);
+    let cli_categories = cli_json_value(&fix.iso, &["library-categories", "--json"]);
+    assert_eq!(mcp_categories, cli_categories);
+
+    // 筛选结果与 CLI 一致。
+    let mcp_filtered = tool_text_json(&responses[2]);
+    let cli_filtered = cli_json_value(&fix.iso, &["library-list", "--category", "开发", "--json"]);
+    assert_eq!(mcp_filtered, cli_filtered);
+    assert_eq!(skill_names(&mcp_filtered), ["alpha-skill"]);
+
+    let mcp_uncat = tool_text_json(&responses[3]);
+    let cli_uncat = cli_json_value(&fix.iso, &["library-list", "--uncategorized", "--json"]);
+    assert_eq!(mcp_uncat, cli_uncat);
+    assert_eq!(skill_names(&mcp_uncat), ["beta-skill"]);
+
+    // get_library_skill 展示 categoriesLocked。
+    let detail = tool_text_json(&responses[4]);
+    assert_eq!(detail["categoriesLocked"], true);
+    assert_eq!(detail["categories"][0]["name"], "开发");
+    assert_eq!(detail["categories"][0]["locked"], true);
+
+    // category 与 uncategorized 同传：-32602。
+    let conflict = &responses[5];
+    assert_eq!(
+        conflict["error"]["code"], -32602,
+        "同传应为参数错误：{conflict}"
+    );
+}
