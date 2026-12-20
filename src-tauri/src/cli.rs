@@ -876,7 +876,9 @@ pub fn print_help() {
     println!("    --revision <修订>              设为推荐的修订（可为唯一前缀）");
     println!("    --json                        以 JSON 输出结果");
     println!("  skills-manager library-scan <来源> 扫描可导入技能（只读，支持 --json）");
-    println!("  skills-manager library-import <来源> --select <路径>... 导入勾选技能（支持 --json）");
+    println!(
+        "  skills-manager library-import <来源> --select <路径>... 导入勾选技能（支持 --json）"
+    );
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -1320,7 +1322,10 @@ pub fn library_scan(args: &[String]) -> AppResult<()> {
             .as_ref()
             .map(|name| format!("（资源库已有同名 Skill「{name}」，不能直接导入）"))
             .unwrap_or_default();
-        println!("[ ] {}  {}  {}{}", skill.path, skill.name, description, existing);
+        println!(
+            "[ ] {}  {}  {}{}",
+            skill.path, skill.name, description, existing
+        );
         println!("  来源 {}", skill.location);
     }
     println!("提示：library-import <来源> --select <路径>");
