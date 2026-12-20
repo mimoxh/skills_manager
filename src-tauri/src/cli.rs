@@ -905,7 +905,7 @@ fn library_integrity_marker(
     }
 }
 
-/// 只读列出新版资源库；未初始化也成功退出。
+/// 只读列出新版资源库；资源库未初始化时报错（迁移前由守卫先行拒绝，全新安装会先初始化空资源库）。
 pub fn library_list(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-list"));
     let json = args.iter().any(|arg| arg == "--json");
@@ -918,10 +918,6 @@ pub fn library_list(args: &[String]) -> AppResult<()> {
     let listing = crate::library_revisions::list_library(&locations)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&listing)?);
-        return Ok(());
-    }
-    if !listing.initialized {
-        println!("新版资源库：未初始化");
         return Ok(());
     }
     println!(
@@ -950,7 +946,11 @@ pub fn library_list(args: &[String]) -> AppResult<()> {
         for variant in &skill.variants {
             println!("  变体 {}", variant.name);
             for version in &variant.versions {
-                let inferred = if version.version_inferred { "（推断）" } else { "" };
+                let inferred = if version.version_inferred {
+                    "（推断）"
+                } else {
+                    ""
+                };
                 println!("    版本 {}{}", version.version, inferred);
                 for revision in &version.revisions {
                     println!(
@@ -1015,7 +1015,11 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
     for variant in &detail.variants {
         println!("  变体 {}", variant.name);
         for version in &variant.versions {
-            let inferred = if version.version_inferred { "（推断）" } else { "" };
+            let inferred = if version.version_inferred {
+                "（推断）"
+            } else {
+                ""
+            };
             println!("    版本 {}{}", version.version, inferred);
             for revision in &version.revisions {
                 println!(
