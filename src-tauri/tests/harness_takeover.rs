@@ -666,3 +666,121 @@ fn takeover_is_not_registered_until_distribution_preview_confirms() {
         "副本内容变化后指纹不再匹配 pending 登记，扫描应按规则回到 unmanaged"
     );
 }
+
+fn revision_count(show: &Value) -> usize {
+    show["variants"]
+        .as_array()
+        .expect("variants 应为数组")
+        .iter()
+        .flat_map(|variant| variant["versions"].as_array().unwrap().iter())
+        .map(|version| version["revisions"].as_array().unwrap().len())
+        .sum()
+}
+
+#[test]
+fn same_name_takeover_goes_through_compare_and_decide() {
+    let (_temp, iso) = fixture();
+    let library_alpha = iso.join("inbox/alpha");
+    write_skill(&library_alpha, "alpha", "资源库甲", "甲正文。");
+    let library_alpha_text = library_alpha.to_string_lossy().to_string();
+    let output = run(
+        &["library-import", &library_alpha_text, "--select", ".", "--json"],
+        &iso,
+    );
+    json_stdout(&output, "预先入库 alpha 甲");
+
+    let codex_alpha = write_codex_skill(&iso, "alpha", "alpha", "Codex 乙", "乙正文。");
+    let claude_same = iso.join("home/.claude/skills/alpha-same");
+    write_skill(&claude_same, "alpha", "资源库甲", "甲正文。");
+
+    let scan = scan_json(&iso);
+    let different = scanned_skill_with_copy(&scan, &codex_alpha);
+    assert_eq!(different["existingSkill"], "alpha");
+    assert!(different["inLibrary"].is_null(), "内容乙不应匹配已有修订：{scan}");
+    let same = scanned_skill_with_copy(&scan, &claude_same);
+    assert_eq!(same["inLibrary"]["skill"], "alpha");
+    let different_id = different["id"].as_str().unwrap().to_string();
+    let same_id = same["id"].as_str().unwrap().to_string();
+    let library_before = full_snapshot(&iso.join("data/library"), &[]);
+
+    let output = run(
+        &["harness-takeover", "--select", &different_id, "--json"],
+        &iso,
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "同名未确认应退出 1：stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for text in ["同名", "不会自动合并", "library-compare", "--decide"] {
+        assert!(stderr.contains(text), "stderr 缺少 {text}：{stderr}");
+    }
+    let outcome: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .expect("失败路径也应先输出 JSON");
+    assert_eq!(outcome["imported"].as_array().unwrap().len(), 0);
+    assert_eq!(outcome["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        outcome["pending"][0]["compareSource"],
+        codex_alpha.to_string_lossy().to_string()
+    );
+    assert_eq!(
+        library_before,
+        full_snapshot(&iso.join("data/library"), &[]),
+        "同名未确认不得写资源库"
+    );
+
+    let compare_source = codex_alpha.to_string_lossy().to_string();
+    let output = run(&["library-compare", &compare_source, "--json"], &iso);
+    let compare = json_stdout(&output, "library-compare 同名项");
+    assert_eq!(compare["items"][0]["existingSkill"], "alpha");
+
+    let decision = format!("{different_id}=variant");
+    let output = run(
+        &[
+            "harness-takeover",
+            "--select",
+            &different_id,
+            "--decide",
+            &decision,
+            "--json",
+        ],
+        &iso,
+    );
+    let outcome = json_stdout(&output, "decide variant 接管");
+    assert_eq!(outcome["imported"][0]["decision"], "variant");
+    let output = run(&["library-show", "alpha", "--json"], &iso);
+    let show = json_stdout(&output, "variant 后 library-show alpha");
+    assert_eq!(
+        show["variants"].as_array().unwrap().len(),
+        2,
+        "variant 决定应产生新变体：{show}"
+    );
+    let revisions_before_duplicate = revision_count(&show);
+
+    let output = run(
+        &["harness-takeover", "--select", &same_id, "--json"],
+        &iso,
+    );
+    let outcome = json_stdout(&output, "接管相同内容副本");
+    assert_eq!(outcome["imported"].as_array().unwrap().len(), 1);
+    assert_eq!(outcome["imported"][0]["status"], "duplicate");
+    assert_eq!(
+        outcome["imported"][0]["copies"][0]["status"],
+        "pendingConfirmation"
+    );
+    let output = run(&["library-show", "alpha", "--json"], &iso);
+    let show = json_stdout(&output, "duplicate 后 library-show alpha");
+    assert_eq!(
+        revision_count(&show),
+        revisions_before_duplicate,
+        "duplicate 不得新增修订：{show}"
+    );
+    let scan = scan_json(&iso);
+    assert_eq!(
+        scanned_skill_with_copy(&scan, &claude_same)["copies"][0]["status"],
+        "pendingConfirmation"
+    );
+}
