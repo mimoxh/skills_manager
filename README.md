@@ -168,7 +168,7 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 
 ### 旧版数据备份与迁移预览
 
-- 桌面启动时若检测到旧版数据（数据目录的 `state.json` 或中枢技能）且新版资源库尚未初始化，会先把旧版数据完整备份到 `<数据目录>\migration\backups\<时间>-<id>\`（`data/`、`hub/` 与 `manifest.json`：逐文件 sha256 校验与 MCP 配置引用；MCP 配置只引用路径与摘要，不复制本体），然后展示迁移预览。
+- 桌面启动时若检测到旧版数据（数据目录的 `state.json` 或中枢技能）且新版资源库尚未初始化，会先把旧版数据完整备份到 `<数据目录>\migration\backups\<时间>-<id>\`（`data/`、`hub/` 与 `manifest.json`：逐文件 sha256 校验与 MCP 配置引用；MCP 配置只引用路径与摘要，不复制本体），然后展示迁移预览。技能内部的符号链接会按原目标以链接形式备份，并原样进入迁移后的修订（绝不跟随），因此指纹与 `library-add` 一致；清单文件本身是符号链接的技能会列为无法识别；在 Windows 上，包含符号链接技能的中枢预览目前会失败并给出原因，且不会留下部分备份。
 - 预览内容：旧技能到 Skill / 变体 / 版本 / 修订的映射（内容相同的旧副本按指纹合并为同一修订）、技能标签 → 锁定分类、Agent 标签保留为本机 Harness 标签（不关联分类），以及无法识别的项（原样保留在备份中，不静默丢弃）。
 - 同名但内容不同的技能不会自动合并，而是列为「同名待决定」组；每组按最小旧目录名排序的第一份是锚点，固定成为该 Skill 的通用变体，其余每一份分别选择：`history`（作为锚点通用变体下的历史版本）、`variant`（作为同一 Skill 的新变体）或 `separate`（作为独立 Skill）。桌面预览页可查看成员来源和行级差异并逐份选择；CLI 用 `--decide <旧目录名>=<history|variant|separate>`（可重复）。旧的按组写法会被拒绝并提示新写法。
 - 确认迁移是一次性初始化：桌面点击「确认迁移」，或运行 `migration-confirm --preview-id <id> [--decide <旧目录名>=<history|variant|separate>] [--json]`。成功后新版资源库位于 `<数据目录>\library\`，本机 Harness 标签位于 `<数据目录>\harness-tags.json`；迁移只执行一次，重复确认不会重复迁移。可用 `migration-status [--json]` 查看是否已初始化、是否需要预览及来源备份。
