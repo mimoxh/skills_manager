@@ -644,6 +644,7 @@ pub(crate) fn copy_revision(
     revision_dir: &Path,
     revision: &str,
 ) -> AppResult<usize> {
+    let source = &crate::hash::resolve_dir_source(source);
     let content = revision_dir.join("content");
     fs::create_dir_all(&content)?;
     let mut files = Vec::new();

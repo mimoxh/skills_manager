@@ -517,6 +517,7 @@ fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf>
 /// 修订指纹：遍历目录（跳过 .git），文件按 `/` 分隔相对路径排序，
 /// 依次 update(相对路径) update(\0) update(内容) update(\0)；符号链接记为 `link:` + 目标。
 pub(crate) fn revision_fingerprint(dir: &Path) -> AppResult<String> {
+    let dir = &crate::hash::resolve_dir_source(dir);
     let mut entries = Vec::new();
     let skip_git = |entry: &walkdir::DirEntry| {
         !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
