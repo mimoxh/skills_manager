@@ -1743,3 +1743,236 @@ fn version_operations_write_nothing_until_confirmed_and_refuse_stale_or_premigra
         "MCP 只读预览不得写入隔离根"
     );
 }
+
+fn install_skill_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Value {
+    let mut args = vec!["library-install".to_string(), skill.to_string()];
+    for target in targets {
+        args.push("--target".to_string());
+        args.push((*target).to_string());
+    }
+    args.push("--json".to_string());
+    let preview_output = run_owned(&args, iso);
+    let preview = json_stdout(&preview_output, "library-install skill preview");
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("library-install 预览应含 previewId");
+    let confirm_output = run_owned(&confirm_args(args, preview_id), iso);
+    json_stdout(&confirm_output, "library-install skill confirm")
+}
+
+fn recommend_revision(iso: &Path, skill: &str, revision: &str) {
+    let output = run(
+        &[
+            "library-recommend",
+            skill,
+            "--variant",
+            "general",
+            "--revision",
+            revision,
+            "--json",
+        ],
+        iso,
+    );
+    json_stdout(&output, "library-recommend revision");
+}
+
+fn make_next_revision(
+    iso: &Path,
+    skill: &str,
+    from_revision: &str,
+    from_version: &str,
+    to_version: &str,
+    verify_targets: &[&str],
+) -> String {
+    let create_output = run(&["draft-create", "--from", from_revision, "--json"], iso);
+    let created = json_stdout(&create_output, "draft-create next revision");
+    let draft_id = created["id"].as_str().expect("draft id").to_string();
+    let draft_path = PathBuf::from(created["path"].as_str().expect("draft path"));
+    let skill_md = draft_path.join("SKILL.md");
+    let text = fs::read_to_string(&skill_md).unwrap().replace(
+        &format!("version: \"{from_version}\""),
+        &format!("version: \"{to_version}\""),
+    ) + &format!("\n{skill} 下一修订\n");
+    fs::write(&skill_md, text).unwrap();
+    for target in verify_targets {
+        let output = run(
+            &[
+                "draft-verify",
+                &draft_id,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        );
+        assert_eq!(
+            json_stdout(&output, "draft-verify next revision")["status"],
+            "passed"
+        );
+    }
+    let promote_output = run(
+        &["draft-promote", &draft_id, "--variant", "general", "--json"],
+        iso,
+    );
+    let promoted = json_stdout(&promote_output, "draft-promote next revision");
+    promoted["revision"]
+        .as_str()
+        .expect("next revision")
+        .to_string()
+}
+
+fn install_record_for<'a>(listing: &'a Value, skill: &str, target: &str) -> &'a Value {
+    listing["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|record| record["skill"] == skill && record["target"] == target)
+        .unwrap_or_else(|| panic!("缺少 {skill}@{target} 安装记录：{listing}"))
+}
+
+fn item_ids(preview: &Value) -> Vec<String> {
+    preview["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["id"].as_str().expect("item id").to_string())
+        .collect()
+}
+
+#[test]
+fn batch_update_spans_skills_and_filters_by_skill_and_target() {
+    let fix = fixture();
+    write_hub_skill(
+        &fix.iso,
+        "md-tools",
+        "---\nname: md-tools\ndescription: Markdown 工具\nversion: \"1.0.0\"\n---\n\n正文。\n",
+        &[],
+    );
+    migrate(&fix.iso);
+    let pdf_r1 = general_revision(&fix.iso, "pdf-tools");
+    let md_r1 = general_revision(&fix.iso, "md-tools");
+    for revision in [&pdf_r1, &md_r1] {
+        for target in ["opencode", "trae"] {
+            verify_revision(&fix.iso, revision, target);
+        }
+    }
+    for skill in ["pdf-tools", "md-tools"] {
+        let installed = install_skill_confirmed(&fix.iso, skill, &["opencode", "trae"]);
+        assert_eq!(installed["executed"], true);
+    }
+
+    let pdf_r2 = make_next_revision(
+        &fix.iso,
+        "pdf-tools",
+        &pdf_r1,
+        "1.2.0",
+        "1.3.0",
+        &["opencode", "trae"],
+    );
+    let md_r2 = make_next_revision(
+        &fix.iso,
+        "md-tools",
+        &md_r1,
+        "1.0.0",
+        "1.1.0",
+        &["opencode", "trae"],
+    );
+    recommend_revision(&fix.iso, "pdf-tools", &pdf_r2);
+    recommend_revision(&fix.iso, "md-tools", &md_r2);
+
+    let update_output = run(&["library-update", "--json"], &fix.iso);
+    let update_preview = json_stdout(&update_output, "library-update all-skills preview");
+    let expected_ids = [
+        "md-tools@opencode",
+        "md-tools@trae",
+        "pdf-tools@opencode",
+        "pdf-tools@trae",
+    ];
+    for id in expected_ids {
+        let entry = item(&update_preview, id);
+        assert_eq!(entry["action"], "update", "{id}");
+        assert_eq!(entry["status"], "ready", "{id}");
+    }
+    assert_eq!(update_preview["items"].as_array().expect("items").len(), 4);
+    let groups = update_preview["groups"].as_array().expect("groups");
+    assert_eq!(groups.len(), 2, "应按两个 Harness 分组：{update_preview}");
+    assert_eq!(groups[0]["target"], "opencode");
+    assert_eq!(groups[1]["target"], "trae");
+    for group in groups {
+        assert_eq!(
+            group["items"].as_array().expect("group items").len(),
+            2,
+            "每组应有两个 Skill：{group}"
+        );
+    }
+
+    let skill_output = run(
+        &["library-update", "--skill", "md-tools", "--json"],
+        &fix.iso,
+    );
+    let skill_preview = json_stdout(&skill_output, "library-update skill filter preview");
+    let mut ids = item_ids(&skill_preview);
+    ids.sort();
+    assert_eq!(ids, vec!["md-tools@opencode", "md-tools@trae"]);
+
+    let target_output = run(&["library-update", "--target", "trae", "--json"], &fix.iso);
+    let target_preview = json_stdout(&target_output, "library-update target filter preview");
+    let mut ids = item_ids(&target_preview);
+    ids.sort();
+    assert_eq!(ids, vec!["md-tools@trae", "pdf-tools@trae"]);
+
+    let missing_output = run(&["library-update", "--skill", "nope", "--json"], &fix.iso);
+    assert!(
+        !missing_output.status.success(),
+        "不存在的 Skill 过滤应失败"
+    );
+    assert!(
+        String::from_utf8_lossy(&missing_output.stderr).contains("不存在"),
+        "缺失 Skill 错误：{}",
+        String::from_utf8_lossy(&missing_output.stderr)
+    );
+
+    let confirmed = confirm_json_command(
+        vec![
+            "library-update".to_string(),
+            "--skill".to_string(),
+            "md-tools".to_string(),
+            "--target".to_string(),
+            "trae".to_string(),
+            "--json".to_string(),
+        ],
+        &fix.iso,
+        "library-update filtered",
+    );
+    let updated = item(&confirmed, "md-tools@trae");
+    assert_eq!(updated["result"], "succeeded");
+    assert_eq!(updated["status"], "updated");
+
+    let listing = list_installs(&fix.iso);
+    assert_eq!(
+        install_record_for(&listing, "md-tools", "trae")["revision"],
+        json!(md_r2)
+    );
+    for (skill, target, revision) in [
+        ("pdf-tools", "opencode", &pdf_r1),
+        ("pdf-tools", "trae", &pdf_r1),
+        ("md-tools", "opencode", &md_r1),
+    ] {
+        assert_eq!(
+            install_record_for(&listing, skill, target)["revision"],
+            json!(revision),
+            "未选中的 {skill}@{target} 不应更新"
+        );
+    }
+    let md_trae_path = fix.iso.join("home/.trae/skills/md-tools");
+    assert_points_to_revision(&fix.iso, &md_trae_path, &md_r2);
+    for (leaf, revision) in [
+        ("home/.config/opencode/skills/pdf-tools", &pdf_r1),
+        ("home/.trae/skills/pdf-tools", &pdf_r1),
+        ("home/.config/opencode/skills/md-tools", &md_r1),
+    ] {
+        assert_points_to_revision(&fix.iso, &fix.iso.join(leaf), revision);
+    }
+}
