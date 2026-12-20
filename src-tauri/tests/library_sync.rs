@@ -6,7 +6,7 @@ mod local_s3;
 use local_s3::{LocalS3, Policy};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -99,7 +99,8 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SM23_AK")
-        .env_remove("SM23_SK");
+        .env_remove("SM23_SK")
+        .env_remove("SM23_PW");
     for (key, value) in envs {
         command.env(key, value);
     }
@@ -195,6 +196,88 @@ fn query_param<'a>(query: &'a str, wanted: &str) -> Option<String> {
         let (key, value) = part.split_once('=')?;
         (percent_decode(key) == wanted).then(|| percent_decode(value))
     })
+}
+
+fn configure(
+    iso: &Path,
+    endpoint: &str,
+    bucket: &str,
+    extra_args: &[&str],
+    extra_envs: &[(&str, &str)],
+) -> Output {
+    let mut args = vec![
+        "library-sync-config",
+        "--endpoint",
+        endpoint,
+        "--bucket",
+        bucket,
+        "--access-key-id-env",
+        "SM23_AK",
+        "--secret-access-key-env",
+        "SM23_SK",
+    ];
+    args.extend_from_slice(extra_args);
+    args.push("--json");
+    let mut envs = vec![("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)];
+    envs.extend_from_slice(extra_envs);
+    run_with_env(&args, iso, &envs)
+}
+
+fn configure_ok(
+    iso: &Path,
+    endpoint: &str,
+    bucket: &str,
+    extra_args: &[&str],
+    extra_envs: &[(&str, &str)],
+) {
+    let output = configure(iso, endpoint, bucket, extra_args, extra_envs);
+    json_stdout(&output, "library-sync-config");
+}
+
+fn add_skill(iso: &Path, directory: &str, skill: &str, version: &str, marker: &str) -> String {
+    let source = iso.join("inbox").join(directory);
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        format!(
+            "---\nname: {skill}\ndescription: {skill} description\nversion: \"{version}\"\n---\n\nBody {marker}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(source.join("reference.md"), format!("reference {marker}\n")).unwrap();
+    let source_arg = source.to_string_lossy().to_string();
+    let output = run(&["library-add", &source_arg, "--json"], iso);
+    let added = json_stdout(&output, "library-add");
+    added["revision"]
+        .as_str()
+        .expect("修订应为字符串")
+        .to_string()
+}
+
+fn sync_json(iso: &Path, label: &str) -> Value {
+    let output = run(&["library-sync", "--json"], iso);
+    json_stdout(&output, label)
+}
+
+fn placement_set(list: &Value) -> BTreeSet<(String, String, String, String)> {
+    let mut out = BTreeSet::new();
+    for skill in list["skills"].as_array().expect("skills 应为数组") {
+        for variant in skill["variants"].as_array().expect("variants 应为数组") {
+            for version in variant["versions"].as_array().expect("versions 应为数组") {
+                for revision in version["revisions"].as_array().expect("revisions 应为数组") {
+                    assert_eq!(revision["integrity"], "ok", "修订完整性应为 ok：{list}");
+                    assert_eq!(revision["distributable"], true, "修订应可分发：{list}");
+                    out.insert((
+                        skill["name"].as_str().unwrap().to_string(),
+                        variant["name"].as_str().unwrap().to_string(),
+                        version["version"].as_str().unwrap().to_string(),
+                        revision["revision"].as_str().unwrap().to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[test]
@@ -351,5 +434,79 @@ fn revision_added_on_one_instance_reaches_the_other_and_legacy_objects_stay_unto
                     .is_some_and(|key| key.starts_with("skills-manager-v2/devices/"))
         }),
         "应至少 PUT 一个新版设备清单：{requests:?}"
+    );
+}
+
+#[test]
+fn both_instances_converge_to_the_union_of_revisions() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        configure_ok(iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    }
+
+    let r1 = add_skill(&iso_a, "pdf-tools-a", "pdf-tools", "1.2.0", "s2-r1");
+    let r2 = add_skill(&iso_b, "pdf-tools-b", "pdf-tools", "1.3.0", "s2-r2");
+    let r3 = add_skill(&iso_b, "note-taker-b", "note-taker", "1.0.0", "s2-r3");
+    assert_ne!(r1, r2);
+
+    let report_a1 = sync_json(&iso_a, "A 第一次同步");
+    assert_eq!(report_a1["status"], "ok");
+    let report_b = sync_json(&iso_b, "B 同步");
+    assert_eq!(report_b["status"], "ok");
+    let report_a2 = sync_json(&iso_a, "A 第二次同步");
+    assert_eq!(report_a2["status"], "ok");
+
+    let output = run(&["library-list", "--json"], &iso_a);
+    let list_a = json_stdout(&output, "A library-list");
+    let output = run(&["library-list", "--json"], &iso_b);
+    let list_b = json_stdout(&output, "B library-list");
+    let expected = BTreeSet::from([
+        (
+            "pdf-tools".to_string(),
+            "general".to_string(),
+            "1.2.0".to_string(),
+            r1.clone(),
+        ),
+        (
+            "pdf-tools".to_string(),
+            "general".to_string(),
+            "1.3.0".to_string(),
+            r2.clone(),
+        ),
+        (
+            "note-taker".to_string(),
+            "general".to_string(),
+            "1.0.0".to_string(),
+            r3.clone(),
+        ),
+    ]);
+    assert_eq!(placement_set(&list_a), expected, "A 应为两边修订并集");
+    assert_eq!(
+        placement_set(&list_a),
+        placement_set(&list_b),
+        "A/B 的 (skill, variant, version, revision) 集合应一致"
+    );
+
+    let final_b = sync_json(&iso_b, "B 最终同步");
+    assert_eq!(final_b["status"], "ok", "最终同步报告：{final_b}");
+    assert_eq!(
+        final_b["uploaded"].as_array().expect("uploaded 应为数组"),
+        &Vec::<Value>::new(),
+        "最终同步不应再上传：{final_b}"
+    );
+    assert_eq!(
+        final_b["downloaded"]
+            .as_array()
+            .expect("downloaded 应为数组"),
+        &Vec::<Value>::new(),
+        "最终同步不应再下载：{final_b}"
     );
 }
