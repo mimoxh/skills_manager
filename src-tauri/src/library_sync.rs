@@ -10,7 +10,7 @@ use crate::{
         LibraryVersion,
     },
     library_revisions::{revision_integrity, RevisionIntegrity},
-    sync::{S3Transport, SyncTransport},
+    sync::{Crypto, S3Transport, SyncTransport},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,6 +26,7 @@ pub(crate) const PREFIX: &str = "skills-manager-v2/";
 const FORMAT_KEY: &str = "skills-manager-v2/format.json";
 const REVISIONS_PREFIX: &str = "skills-manager-v2/revisions/";
 const DEVICES_PREFIX: &str = "skills-manager-v2/devices/";
+const FORMAT_CHECK: &[u8] = b"skills-manager-library-v2-check";
 const ACCESS_KEY_ID_KEY: &str = "library-sync:access-key-id";
 const SECRET_ACCESS_KEY_KEY: &str = "library-sync:secret-access-key";
 const PASSWORD_KEY: &str = "library-sync:password";
@@ -383,6 +384,7 @@ struct ResolvedConfig {
     region: String,
     access_key_id: String,
     secret_access_key: String,
+    password: Option<String>,
 }
 
 fn resolve_config(state: &LibrarySyncState) -> AppResult<ResolvedConfig> {
@@ -420,6 +422,7 @@ fn resolve_config(state: &LibrarySyncState) -> AppResult<ResolvedConfig> {
         region: state.region.clone(),
         access_key_id: access_key_id.expect("访问密钥已校验"),
         secret_access_key: secret_access_key.expect("私有访问密钥已校验"),
+        password,
     })
 }
 
@@ -459,8 +462,18 @@ fn revision_hex(revision: &str) -> Option<&str> {
     (hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit())).then_some(hex)
 }
 
-fn revision_object_key(revision: &str) -> Option<String> {
-    revision_hex(revision).map(|hex| format!("{REVISIONS_PREFIX}{hex}.zip"))
+fn revision_object_key(revision: &str, crypto: Option<&Crypto>) -> AppResult<Option<String>> {
+    let Some(hex) = revision_hex(revision) else {
+        return Ok(None);
+    };
+    let Some(crypto) = crypto else {
+        return Ok(Some(format!("{REVISIONS_PREFIX}{hex}.zip")));
+    };
+    let encrypted_name = crypto.encrypt(revision.as_bytes(), &format!("name:{revision}"))?;
+    Ok(Some(format!(
+        "{REVISIONS_PREFIX}{}.bin",
+        crate::sync::sha256_hex(&encrypted_name)
+    )))
 }
 
 fn revision_from_object_key(key: &str) -> Option<String> {
@@ -468,6 +481,30 @@ fn revision_from_object_key(key: &str) -> Option<String> {
     let hex = name.strip_suffix(".zip")?;
     (hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit()))
         .then(|| format!("sha256:{hex}"))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn hex_decode(value: &str) -> Option<Vec<u8>> {
+    if value.len() % 2 != 0 {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut index = 0;
+    while index < bytes.len() {
+        let hi = (bytes[index] as char).to_digit(16)?;
+        let lo = (bytes[index + 1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+        index += 2;
+    }
+    Some(out)
 }
 
 fn revision_has_symlink(content: &Path) -> AppResult<bool> {
@@ -673,6 +710,7 @@ fn install_revision(
     loc: &LegacyLocations,
     transport: &S3Transport,
     revision: &str,
+    crypto: Option<&Crypto>,
 ) -> AppResult<()> {
     if revision_integrity(loc, revision) == RevisionIntegrity::Ok {
         return Ok(());
@@ -680,12 +718,16 @@ fn install_revision(
     let Some(hex) = revision_hex(revision) else {
         return Err(AppError::Message(format!("修订指纹格式无效：{revision}")));
     };
-    let Some(key) = revision_object_key(revision) else {
+    let Some(key) = revision_object_key(revision, crypto)? else {
         return Err(AppError::Message(format!("修订指纹格式无效：{revision}")));
     };
     let bytes = transport
         .get(&key)?
         .ok_or_else(|| AppError::Message(format!("远端缺少修订对象：{revision}")))?;
+    let bytes = match crypto {
+        Some(crypto) => crypto.decrypt(&bytes, revision)?,
+        None => bytes,
+    };
     let library = loc.data_dir.join("library");
     let id = uuid::Uuid::new_v4().simple().to_string();
     let staging_root = library.join(".staging").join(format!("sync-{}", &id[..8]));
@@ -720,32 +762,60 @@ fn pull_remote_entries(
     transport: &S3Transport,
     index: &mut LibraryIndex,
     report: &mut SyncReport,
+    crypto: Option<&Crypto>,
 ) -> AppResult<bool> {
     let mut changed = false;
     for key in transport.list(DEVICES_PREFIX)? {
-        if !key.ends_with(".json") {
+        let encrypted = crypto.is_some();
+        if encrypted != key.ends_with(".bin") {
+            continue;
+        }
+        if !encrypted && !key.ends_with(".json") {
             continue;
         }
         let Some(bytes) = transport.get(&key)? else {
             continue;
         };
-        let manifest: DeviceManifest = match serde_json::from_slice::<DeviceManifest>(&bytes) {
-            Ok(manifest) if manifest.format_version == 1 => manifest,
-            _ => {
-                report.skipped.push(SyncSkippedItem {
-                    revision: String::new(),
-                    skill: String::new(),
-                    reason: format!("设备清单无法解析：{key}"),
-                });
-                continue;
+        let manifest_bytes = match crypto {
+            Some(crypto) => {
+                let Some(device_id) = key
+                    .strip_prefix(DEVICES_PREFIX)
+                    .and_then(|name| name.strip_suffix(".bin"))
+                else {
+                    continue;
+                };
+                match crypto.decrypt(&bytes, &format!("device:{device_id}")) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        report.skipped.push(SyncSkippedItem {
+                            revision: String::new(),
+                            skill: String::new(),
+                            reason: format!("设备清单无法解密：{key}（{error}）"),
+                        });
+                        continue;
+                    }
+                }
             }
+            None => bytes,
         };
+        let manifest: DeviceManifest =
+            match serde_json::from_slice::<DeviceManifest>(&manifest_bytes) {
+                Ok(manifest) if manifest.format_version == 1 => manifest,
+                _ => {
+                    report.skipped.push(SyncSkippedItem {
+                        revision: String::new(),
+                        skill: String::new(),
+                        reason: format!("设备清单无法解析：{key}"),
+                    });
+                    continue;
+                }
+            };
         for mut entry in manifest.entries {
             entry.origins = entry.origins.iter().filter_map(sanitize_origin).collect();
             if placement_has_revision(index, &entry) {
                 continue;
             }
-            match install_revision(loc, transport, &entry.revision) {
+            match install_revision(loc, transport, &entry.revision, crypto) {
                 Ok(()) => {
                     upsert_remote_entry(index, &entry);
                     changed = true;
@@ -805,12 +875,20 @@ fn push_local_entries(
     state: &LibrarySyncState,
     index: &LibraryIndex,
     report: &mut SyncReport,
+    crypto: Option<&Crypto>,
 ) -> AppResult<BTreeSet<String>> {
-    let mut remote_revisions = transport
+    let mut remote_keys = transport
         .list(REVISIONS_PREFIX)?
-        .iter()
-        .filter_map(|key| revision_from_object_key(key))
+        .into_iter()
         .collect::<BTreeSet<_>>();
+    let mut remote_revisions = if crypto.is_none() {
+        remote_keys
+            .iter()
+            .filter_map(|key| revision_from_object_key(key))
+            .collect::<BTreeSet<_>>()
+    } else {
+        BTreeSet::new()
+    };
     let mut manifest_entries = Vec::new();
     let mut packed = BTreeMap::<String, Vec<u8>>::new();
 
@@ -847,7 +925,8 @@ fn push_local_entries(
             continue;
         }
 
-        if !remote_revisions.contains(&placement.revision) {
+        let key = revision_object_key(&placement.revision, crypto)?.expect("revision_hex 已校验");
+        if !remote_keys.contains(&key) {
             let bytes = match packed.get(&placement.revision) {
                 Some(bytes) => bytes.clone(),
                 None => {
@@ -856,9 +935,12 @@ fn push_local_entries(
                     bytes
                 }
             };
-            let key = revision_object_key(&placement.revision).expect("revision_hex 已校验");
+            let bytes = match crypto {
+                Some(crypto) => crypto.encrypt(&bytes, &placement.revision)?,
+                None => bytes,
+            };
             transport.put(&key, &bytes)?;
-            remote_revisions.insert(placement.revision.clone());
+            remote_keys.insert(key);
             report.uploaded.push(SyncPlacement {
                 skill: placement.skill.clone(),
                 variant: placement.variant.clone(),
@@ -866,6 +948,7 @@ fn push_local_entries(
                 revision: placement.revision.clone(),
             });
         }
+        remote_revisions.insert(placement.revision.clone());
 
         manifest_entries.push(DeviceManifestEntry {
             skill: placement.skill,
@@ -888,8 +971,18 @@ fn push_local_entries(
         updated_at: chrono::Utc::now().to_rfc3339(),
         entries: manifest_entries,
     };
-    let key = format!("{DEVICES_PREFIX}{}.json", state.device_id);
-    transport.put(&key, serde_json::to_string_pretty(&manifest)?.as_bytes())?;
+    let manifest_bytes = serde_json::to_string_pretty(&manifest)?.into_bytes();
+    let (key, bytes) = match crypto {
+        Some(crypto) => (
+            format!("{DEVICES_PREFIX}{}.bin", state.device_id),
+            crypto.encrypt_random_nonce(&manifest_bytes, &format!("device:{}", state.device_id))?,
+        ),
+        None => (
+            format!("{DEVICES_PREFIX}{}.json", state.device_id),
+            manifest_bytes,
+        ),
+    };
+    transport.put(&key, &bytes)?;
     Ok(remote_revisions)
 }
 
@@ -907,7 +1000,7 @@ fn sync_inner(
     )?;
 
     let remote_format = transport.get(FORMAT_KEY)?;
-    let encrypted = match remote_format {
+    let (encrypted, crypto) = match remote_format {
         None => {
             if !transport.list(PREFIX)?.is_empty() {
                 return Err(AppError::Message(
@@ -915,12 +1008,25 @@ fn sync_inner(
                 ));
             }
             if state.encrypt {
-                return Err(AppError::Message(
-                    "加密远端格式尚未实现，未做任何改动".to_string(),
-                ));
+                let password = resolved.password.as_deref().expect("加密口令已校验");
+                let salt = Crypto::generate_salt();
+                let crypto = Crypto::from_password(password, &salt)?;
+                let check = crypto.encrypt_random_nonce(FORMAT_CHECK, "format-check")?;
+                let format = serde_json::json!({
+                    "formatVersion": 1,
+                    "encryption": {
+                        "cipher": "chacha20poly1305",
+                        "kdf": "argon2id",
+                        "salt": hex_encode(&salt),
+                        "check": hex_encode(&check),
+                    }
+                });
+                transport.put(FORMAT_KEY, serde_json::to_string(&format)?.as_bytes())?;
+                (true, Some(crypto))
+            } else {
+                transport.put(FORMAT_KEY, br#"{"formatVersion":1,"encryption":null}"#)?;
+                (false, None)
             }
-            transport.put(FORMAT_KEY, br#"{"formatVersion":1,"encryption":null}"#)?;
-            false
         }
         Some(bytes) => {
             let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
@@ -931,26 +1037,62 @@ fn sync_inner(
                     "远端新版 format.json 格式版本不受支持".to_string(),
                 ));
             }
-            let remote_encrypted = !value
-                .get("encryption")
-                .is_none_or(|encryption| encryption.is_null());
+            let encryption = value.get("encryption");
+            let remote_encrypted = !encryption.is_none_or(|encryption| encryption.is_null());
             if remote_encrypted {
                 if !state.encrypt {
                     return Err(AppError::Message(
                         "远端新版目录已加密，请开启加密并填写与其他设备相同的口令".to_string(),
                     ));
                 }
-                return Err(AppError::Message(
-                    "加密同步尚未实现，未做任何改动".to_string(),
-                ));
+                let encryption = encryption.expect("已确认 encryption 存在");
+                if encryption.get("cipher").and_then(|item| item.as_str())
+                    != Some("chacha20poly1305")
+                    || encryption.get("kdf").and_then(|item| item.as_str()) != Some("argon2id")
+                {
+                    return Err(AppError::Message(
+                        "远端新版 format.json 加密方式不受支持".to_string(),
+                    ));
+                }
+                let salt_hex = encryption
+                    .get("salt")
+                    .and_then(|item| item.as_str())
+                    .ok_or_else(|| {
+                        AppError::Message("远端新版 format.json 缺少加密 salt".to_string())
+                    })?;
+                let check_hex = encryption
+                    .get("check")
+                    .and_then(|item| item.as_str())
+                    .ok_or_else(|| {
+                        AppError::Message("远端新版 format.json 缺少加密 check".to_string())
+                    })?;
+                let salt = hex_decode(salt_hex).ok_or_else(|| {
+                    AppError::Message("远端新版 format.json 加密 salt 无效".to_string())
+                })?;
+                let check = hex_decode(check_hex).ok_or_else(|| {
+                    AppError::Message("远端新版 format.json 加密 check 无效".to_string())
+                })?;
+                let password = resolved.password.as_deref().expect("加密口令已校验");
+                let crypto = Crypto::from_password(password, &salt)?;
+                let valid_check = crypto
+                    .decrypt(&check, "format-check")
+                    .is_ok_and(|decrypted| decrypted == FORMAT_CHECK);
+                if !valid_check {
+                    return Err(AppError::Message(
+                        "口令不一致：本机口令与远端新版目录的加密口令不同，未读写任何远端内容"
+                            .to_string(),
+                    ));
+                }
+                (true, Some(crypto))
+            } else {
+                if state.encrypt {
+                    return Err(AppError::Message(
+                        "远端新版目录未加密；本机开启了加密，未做任何改动（切换加密方式暂不支持）"
+                            .to_string(),
+                    ));
+                }
+                (false, None)
             }
-            if state.encrypt {
-                return Err(AppError::Message(
-                    "远端新版目录未加密；本机开启了加密，未做任何改动（切换加密方式暂不支持）"
-                        .to_string(),
-                ));
-            }
-            false
         }
     };
 
@@ -966,13 +1108,14 @@ fn sync_inner(
     };
     let library = loc.data_dir.join("library");
     let mut index = crate::library_revisions::read_index(loc)?;
-    let changed = pull_remote_entries(loc, &transport, &mut index, &mut report)?;
+    let changed = pull_remote_entries(loc, &transport, &mut index, &mut report, crypto.as_ref())?;
     if changed {
         crate::library_revisions::sort_index(&mut index);
         crate::library_recommend::fill_missing_recommendations(&mut index);
         crate::library_revisions::write_index_atomic(&library, &index)?;
     }
-    let remote_revisions = push_local_entries(loc, &transport, state, &index, &mut report)?;
+    let remote_revisions =
+        push_local_entries(loc, &transport, state, &index, &mut report, crypto.as_ref())?;
     if !report.blocked.is_empty() {
         report.status = "needsReview".to_string();
     }
