@@ -202,12 +202,19 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 
 ### Variant matching and per-machine install
 
-- `library-install <Skill> --target <target>...` without `--yes` prints a plan only and writes neither Harness files nor install records; add `--yes` to execute (optionally with `--json`).
-- Matching rules: a dedicated variant for the Harness wins first, otherwise the `general` variant is used. Multiple dedicated variants for the same Harness require an explicit `--variant <target>=<variant>` choice. A target with neither a matching dedicated nor a general variant is skipped with a reason. Another variant can be tried through `--variant`, but it must first pass verification for that target. If a better dedicated variant appears after installation, local records and later plans only show a hint; the existing installation is not changed.
-- New installs follow the recommended revision by default (`follow`); installation is allowed only when that revision is intact and has passed verification for the target.
-- Installation copies the revision into `<Harness skills directory>/<Skill name>`. An existing directory that was not installed from the library by this program is never overwritten and is preserved as skipped.
-- Install records live in `<data directory>\library-installs.json` with target, variant, version, revision fingerprint, method, path, and time. The file is machine-local: it is not synchronized and is excluded from legacy backups and fingerprints.
-- MCP is read-only: `list_library_installs` queries local install records and `match_library_variants` returns the same result as plan mode; installation itself remains a CLI or desktop operation.
+- Matching rules: a dedicated variant for the Harness wins first, otherwise the `general` variant is used. Multiple dedicated variants for the same Harness require an explicit `--variant <target>=<variant>` choice. A target with neither a matching dedicated nor a general variant is skipped with a reason. Another variant can be tried through `--variant`, but it must first pass verification for that target. If a better dedicated variant appears after installation, local records and later previews only show a hint; the existing installation is not changed.
+- New installs follow the recommended revision by default (`follow`); installation or update is allowed only when that revision is intact and has passed verification for the target.
+- Install records live in `<data directory>\library-installs.json` with target, variant, version, revision, verified content fingerprint, method, optional `linkTarget`, path, and time. The file is machine-local: it is not synchronized and is excluded from legacy backups and fingerprints.
+
+### Distribution preview and confirmation
+
+- `library-install <Skill> --target <target>...` now always creates a distribution preview first and no longer accepts `--yes`; `library-distribute <Skill> [--target <target>]... [--remove <target>]...` uses the same structure for new installs, follow-the-recommendation updates, and removals. A preview writes neither Harness files nor install records.
+- The JSON/desktop preview is grouped by Harness. Each item shows its action (install/update/remove/keep), cause, status and reason, source/target revisions, the added/removed/modified file diff computed from `revision.json`, the planned distribution method, the currently observed target state, and whether it is selectable and selected by default.
+- Executable removals are still unchecked by default; confirm them explicitly with `--select <Skill>@<target>`. Use `--deselect` to cancel a default-selected install or update.
+- When executable items from several Harnesses point at the same target directory they appear in `conflicts` and are all unchecked by default. Confirmation must choose exactly one source per directory; otherwise it exits with code 1 and writes nothing.
+- Confirmation must pass the preview's `--preview-id`. The id binds the request, library revisions, and observed target-directory state. If either changes after the preview, the program recomputes the preview, refuses execution, and reports the new preview id; a forged id is refused with zero writes as well.
+- Distribution prefers a symlink, tries a junction only on Windows, and falls back to a copy. Links, junctions, and copies are first created in temporary staging and verified against the revision fingerprint. The record's `method` is the actual `link`/`junction`/`copy`, `fingerprint` is the content fingerprint verified at install time, and `linkTarget` stores the exact target string used to create the link or junction.
+- MCP is read-only: `list_library_installs` queries local install records, `preview_distribution` returns exactly the same preview as CLI `library-distribute --json`, and `match_library_variants` remains a read-only install/update preview entry point. Execution still requires CLI or desktop confirmation.
 
 ### Recommended versions and history
 
@@ -282,7 +289,8 @@ Add to your agent's MCP configuration file:
 - `verify_library_revision`: verify a library revision using the required `revision` and `target` parameters; the result matches CLI `library-verify <revision> --target <target> --json`.
 - `list_drafts`: read-only list of current drafts; `drafts` entries match CLI `draft-list --json`, without cleaning expired drafts or writing notice markers.
 - `list_library_installs`: read-only list of local Harnesses and library install records; the result matches CLI `library-installs --json`.
-- `match_library_variants`: read-only variant-match install plan; the result matches CLI `library-install ... --json` without `--yes`, and installation is never executed.
+- `match_library_variants`: read-only variant-match install/update distribution preview; the result matches CLI `library-install ... --json`, and installation is never executed.
+- `preview_distribution`: read-only unified distribution preview (installs, updates, and `--remove` removals); the result matches CLI `library-distribute --json` and never writes.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
 
@@ -360,10 +368,14 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe draft-verify <draft id> --target cursor --manual passed --note "Confirmed in Cursor"
 .\SkillsManager.exe draft-promote <draft id> --variant desk --target cursor --target trae --json
 
-# Plan library Skill installation to local Harnesses (no writes without --yes), execute, and list local records
-.\SkillsManager.exe library-install pdf-tools --target codex --target claudeCode
-.\SkillsManager.exe library-install pdf-tools --target codex --target claudeCode --yes --json
-.\SkillsManager.exe library-install pdf-tools --target cursor --variant cursor=cursor-b --yes
+# Preview library Skill distribution to local Harnesses (no Harness writes), then confirm with the preview id
+.\SkillsManager.exe library-install pdf-tools --target codex --target claudeCode --json
+.\SkillsManager.exe library-install pdf-tools --target codex --target claudeCode --preview-id <preview id> --json
+.\SkillsManager.exe library-install pdf-tools --target cursor --variant cursor=cursor-b --preview-id <preview id>
+
+# Preview installs/updates and removals together; removals are unchecked by default and need explicit select
+.\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --json
+.\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --preview-id <preview id> --deselect pdf-tools@claudeCode --select pdf-tools@cursor --json
 .\SkillsManager.exe library-installs --json
 
 # Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
