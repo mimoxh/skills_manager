@@ -848,11 +848,13 @@ export interface ImportedSkill {
   versionInferred: boolean;
   revision: string;
   newSkill: boolean;
+  decision: string | null;
 }
 
 export interface ImportOutcome {
   source: ImportSource;
   imported: ImportedSkill[];
+  pending: PendingImport[];
 }
 
 export interface CategoryCount {
@@ -896,4 +898,144 @@ export interface CategoryRenameOutcome {
   from: string;
   to: string;
   skills: string[];
+}
+
+export interface CompareOutcome {
+  source: ImportSource;
+  items: CompareItem[];
+}
+
+export interface CompareItem {
+  path: string;
+  name: string;
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  location: string;
+  origin: LibraryOrigin;
+  existingSkill: string;
+  identical: IdenticalRevision | null;
+  options: string[];
+  suggested: {
+    variant: string;
+    separate: string;
+  };
+  comparisons: VariantComparison[];
+}
+
+export interface VariantComparison {
+  variant: string;
+  targets: string[];
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  importedAt: string;
+  origins: LibraryOrigin[];
+  integrity: "ok" | "mismatch" | "missing";
+  added: string[];
+  removed: string[];
+  modified: PreviewModifiedDiff[];
+}
+
+export interface IdenticalRevision {
+  variant: string;
+  version: string;
+  revision: string;
+}
+
+export interface ImportDecision {
+  path: string;
+  choice: "history" | "variant" | "separate";
+  name?: string | null;
+}
+
+export interface PendingImport {
+  path: string;
+  name: string;
+  existingSkill: string;
+  options: string[];
+}
+
+export interface HarnessScan {
+  harnesses: HarnessScanEntry[];
+  skills: HarnessSkill[];
+  warnings: string[];
+}
+
+export interface HarnessScanEntry {
+  id: string;
+  name: string;
+  type: string;
+  skillsPath: string;
+  status: string;
+  message?: string | null;
+  unmanaged: number;
+  managed: number;
+}
+
+export interface HarnessSkillRef {
+  id: string;
+  name: string;
+  type: string;
+}
+
+export interface HarnessCopy {
+  harness: string;
+  harnessName: string;
+  path: string;
+  link?: string | null;
+  status: string;
+}
+
+export interface HarnessSkill {
+  id: string;
+  revision: string;
+  name: string;
+  description?: string | null;
+  version?: string | null;
+  harnesses: HarnessSkillRef[];
+  copies: HarnessCopy[];
+  existingSkill?: string | null;
+  inLibrary?: LibraryRevisionLocation | null;
+  selected: boolean;
+}
+
+export interface LibraryRevisionLocation {
+  skill: string;
+  variant: string;
+  version: string;
+}
+
+export interface TakeoverOutcome {
+  imported: TakeoverImported[];
+  pending: TakeoverPending[];
+}
+
+export interface TakeoverImported {
+  id: string;
+  name: string;
+  status: string;
+  skill: string;
+  variant: string;
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  newSkill: boolean;
+  decision: string | null;
+  copies: TakeoverImportedCopy[];
+}
+
+export interface TakeoverImportedCopy {
+  harness: string;
+  harnessName: string;
+  path: string;
+  status: string;
+}
+
+export interface TakeoverPending {
+  id: string;
+  name: string;
+  existingSkill: string;
+  options: string[];
+  compareSource: string;
 }

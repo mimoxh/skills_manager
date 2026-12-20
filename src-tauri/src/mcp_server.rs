@@ -510,11 +510,38 @@ fn get_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "scan_harness_skills",
+            "description": "扫描各 Harness 中尚未管理的技能（只读，按修订指纹合并；接管请用 CLI harness-takeover 或桌面）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
             "name": "list_library_categories",
             "description": "列出新版资源库的分类、各分类的 Skill 计数与锁定计数（只读）",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
+            }
+        }),
+        json!({
+            "name": "compare_library_import",
+            "description": "比较文件夹、ZIP 或 Git URL 中同名技能与资源库各变体最新修订的文件级差异（只读；确认导入请用 CLI library-import --decide 或桌面）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "description": "文件夹、ZIP 或 Git URL"
+                    },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "只比较这些扫描路径；缺省比较全部同名项"
+                    }
+                },
+                "required": ["source"]
             }
         }),
     ]
@@ -986,6 +1013,41 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             match crate::library_import::scan_import(&locations, source) {
                 Ok(scan) => Ok(tool_success(
                     serde_json::to_string_pretty(&scan).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
+        }
+        "scan_harness_skills" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::harness_takeover::scan_harness(&locations) {
+                Ok(scan) => Ok(tool_success(
+                    serde_json::to_string_pretty(&scan).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
+        }
+        "compare_library_import" => {
+            let source = args
+                .get("source")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'source'"))?;
+            let paths = args
+                .get("paths")
+                .map(|value| Vec::<String>::deserialize(value))
+                .transpose()
+                .map_err(|_| invalid_params("参数 'paths' 必须是字符串数组"))?;
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::library_import::compare_import(&locations, source, paths.as_deref()) {
+                Ok(compare) => Ok(tool_success(
+                    serde_json::to_string_pretty(&compare).unwrap_or_default(),
                 )),
                 Err(error) => Ok(json!({
                     "content": [{"type": "text", "text": error.to_string()}],

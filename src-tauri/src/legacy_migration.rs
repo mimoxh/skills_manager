@@ -195,9 +195,9 @@ struct McpConfigRef {
 }
 
 /// 备份时排除的数据目录顶层项：迁移自身、桌面缓存、可重新拉取的远程仓库缓存，
-/// 新版自己产生的本机文件（可重建索引、Harness 验收记录、MCP 本机路径），
+/// 新版自己产生的本机文件（可重建索引、Harness 验收记录、MCP 本机路径、接管登记），
 /// 以及变体验证运行目录和不同步的草稿工作区。
-const EXCLUDED_DATA_DIRS: [&str; 12] = [
+const EXCLUDED_DATA_DIRS: [&str; 13] = [
     "migration",
     "webview",
     "catalog-repositories",
@@ -210,6 +210,7 @@ const EXCLUDED_DATA_DIRS: [&str; 12] = [
     "library-mcp-local.json",
     "verification",
     "drafts",
+    "harness-takeovers.json",
 ];
 
 pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
@@ -519,6 +520,7 @@ fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf>
 /// 修订指纹：遍历目录（跳过 .git），文件按 `/` 分隔相对路径排序，
 /// 依次 update(相对路径) update(\0) update(内容) update(\0)；符号链接记为 `link:` + 目标。
 pub(crate) fn revision_fingerprint(dir: &Path) -> AppResult<String> {
+    let dir = &crate::hash::resolve_dir_source(dir);
     let mut entries = Vec::new();
     let skip_git = |entry: &walkdir::DirEntry| {
         !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
@@ -833,16 +835,13 @@ fn modified_file_diff(path: &str, old_bytes: &[u8], new_bytes: &[u8]) -> Preview
     }
 }
 
-/// 比较两个修订的文件集合，路径均按字典序。
-fn conflict_diff(
-    backup_hub: &Path,
-    base_dir: &str,
-    other_dir: &str,
-    base_revision: &str,
-    other_revision: &str,
-) -> AppResult<PreviewConflictDiff> {
-    let base = revision_content_map(&backup_hub.join(base_dir))?;
-    let other = revision_content_map(&backup_hub.join(other_dir))?;
+/// 比较两个目录的文件集合，路径均按字典序；base 是已有内容，other 是候选内容。
+pub(crate) fn content_diff(
+    base: &Path,
+    other: &Path,
+) -> AppResult<(Vec<String>, Vec<String>, Vec<PreviewModifiedDiff>)> {
+    let base = revision_content_map(base)?;
+    let other = revision_content_map(other)?;
     let added: Vec<String> = other
         .keys()
         .filter(|path| !base.contains_key(*path))
@@ -862,6 +861,19 @@ fn conflict_diff(
             modified.push(modified_file_diff(path, base_bytes, other_bytes));
         }
     }
+    Ok((added, removed, modified))
+}
+
+/// 比较两个修订的文件集合，路径均按字典序。
+fn conflict_diff(
+    backup_hub: &Path,
+    base_dir: &str,
+    other_dir: &str,
+    base_revision: &str,
+    other_revision: &str,
+) -> AppResult<PreviewConflictDiff> {
+    let (added, removed, modified) =
+        content_diff(&backup_hub.join(base_dir), &backup_hub.join(other_dir))?;
     Ok(PreviewConflictDiff {
         base: base_revision.to_string(),
         other: other_revision.to_string(),

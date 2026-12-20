@@ -106,6 +106,14 @@ pub struct AddRequest {
     pub(crate) origin: Option<LibraryOrigin>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AddTarget {
+    Default,
+    ExistingVariant { skill: String, variant: String },
+    NewVariant { skill: String, variant: String },
+    NewSkill { name: String },
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevisionFileText {
@@ -528,6 +536,16 @@ pub(crate) fn add_prepared_to_library(
     loc: &LegacyLocations,
     request: &PreparedAddRequest,
 ) -> AppResult<PreparedAddOutcome> {
+    add_prepared_to_library_at(loc, request, &AddTarget::Default)
+}
+
+/// 按指定归并目标入库；Default 保持 library-add 与专用变体入库的原有行为，
+/// 其余目标供同名比较的 --decide 使用（变体名取自目标）。
+pub(crate) fn add_prepared_to_library_at(
+    loc: &LegacyLocations,
+    request: &PreparedAddRequest,
+    target: &AddTarget,
+) -> AppResult<PreparedAddOutcome> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {
         return Err(uninitialized_error());
@@ -557,7 +575,7 @@ pub(crate) fn add_prepared_to_library(
     let version = request.version.clone();
     let revision = request.revision.clone();
     let origin = request.origin.clone();
-    let variant_name = request.variant.clone();
+    let mut variant_name = request.variant.clone();
     let targets = request.targets.clone();
 
     if variant_name == "general" && !targets.is_empty() {
@@ -568,37 +586,111 @@ pub(crate) fn add_prepared_to_library(
 
     let normalized = crate::util::normalize_title(&title);
     let mut new_skill = false;
-    let skill_position = if let Some(name) = &request.skill {
-        let wanted = crate::util::normalize_title(name);
-        index
-            .skills
-            .iter()
-            .position(|skill| crate::util::normalize_title(&skill.name) == wanted)
-            .ok_or_else(|| AppError::Message(format!("资源库中没有名为「{name}」的 Skill")))?
-    } else if let Some(position) = index
-        .skills
-        .iter()
-        .position(|skill| crate::util::normalize_title(&skill.name) == normalized)
-    {
-        let existing = &index.skills[position].name;
-        return Err(AppError::Message(format!(
-            "资源库已有同名 Skill「{existing}」；如确认是同一技能请加 --skill {existing}（不会自动合并同名技能），未做任何改动"
-        )));
-    } else {
-        new_skill = true;
-        index.skills.push(LibrarySkill {
-            name: title.clone(),
-            categories: Vec::new(),
-            variants: Vec::new(),
-        });
-        index.skills.len() - 1
+    let skill_position = match target {
+        AddTarget::Default => {
+            if let Some(name) = &request.skill {
+                let wanted = crate::util::normalize_title(name);
+                index
+                    .skills
+                    .iter()
+                    .position(|skill| crate::util::normalize_title(&skill.name) == wanted)
+                    .ok_or_else(|| {
+                        AppError::Message(format!("资源库中没有名为「{name}」的 Skill"))
+                    })?
+            } else if let Some(position) = index
+                .skills
+                .iter()
+                .position(|skill| crate::util::normalize_title(&skill.name) == normalized)
+            {
+                let existing = &index.skills[position].name;
+                return Err(AppError::Message(format!(
+                    "资源库已有同名 Skill「{existing}」；如确认是同一技能请加 --skill {existing}（不会自动合并同名技能），未做任何改动"
+                )));
+            } else {
+                new_skill = true;
+                index.skills.push(LibrarySkill {
+                    name: title.clone(),
+                    categories: Vec::new(),
+                    variants: Vec::new(),
+                });
+                index.skills.len() - 1
+            }
+        }
+        AddTarget::ExistingVariant { skill, variant } => {
+            let wanted = crate::util::normalize_title(skill);
+            let position = index
+                .skills
+                .iter()
+                .position(|entry| crate::util::normalize_title(&entry.name) == wanted)
+                .ok_or_else(|| AppError::Message(format!("资源库中没有名为「{skill}」的 Skill")))?;
+            let wanted_variant = crate::util::normalize_title(variant);
+            variant_name = index.skills[position]
+                .variants
+                .iter()
+                .find(|entry| crate::util::normalize_title(&entry.name) == wanted_variant)
+                .ok_or_else(|| {
+                    AppError::Message(format!(
+                        "Skill「{}」中没有变体「{variant}」",
+                        index.skills[position].name
+                    ))
+                })?
+                .name
+                .clone();
+            position
+        }
+        AddTarget::NewVariant { skill, variant } => {
+            let wanted = crate::util::normalize_title(skill);
+            let position = index
+                .skills
+                .iter()
+                .position(|entry| crate::util::normalize_title(&entry.name) == wanted)
+                .ok_or_else(|| AppError::Message(format!("资源库中没有名为「{skill}」的 Skill")))?;
+            let wanted_variant = crate::util::normalize_title(variant);
+            if index.skills[position]
+                .variants
+                .iter()
+                .any(|entry| crate::util::normalize_title(&entry.name) == wanted_variant)
+            {
+                return Err(AppError::Message(format!(
+                    "Skill「{}」中已有变体「{variant}」",
+                    index.skills[position].name
+                )));
+            }
+            index.skills[position].variants.push(LibraryVariant {
+                name: variant.clone(),
+                targets: Vec::new(),
+                recommended: None,
+                versions: Vec::new(),
+            });
+            variant_name = variant.clone();
+            position
+        }
+        AddTarget::NewSkill { name } => {
+            let wanted = crate::util::normalize_title(name);
+            if index
+                .skills
+                .iter()
+                .any(|entry| crate::util::normalize_title(&entry.name) == wanted)
+            {
+                return Err(AppError::Message(format!(
+                    "资源库已有同名 Skill「{name}」，未做任何改动"
+                )));
+            }
+            new_skill = true;
+            index.skills.push(LibrarySkill {
+                name: name.clone(),
+                categories: Vec::new(),
+                variants: Vec::new(),
+            });
+            index.skills.len() - 1
+        }
     };
+    let new_variant_target = matches!(target, AddTarget::NewVariant { .. });
 
     let skill_name;
     let outcome_targets;
-    let mut new_variant = false;
-    let mut duplicate = false;
-    {
+    let mut new_variant = new_variant_target;
+    let duplicate: Option<(usize, usize)> = {
         let skill = &mut index.skills[skill_position];
         skill_name = skill.name.clone();
         if let Some(existing_variant) = skill
@@ -634,6 +726,64 @@ pub(crate) fn add_prepared_to_library(
             .find(|variant| variant.name == variant_name)
             .expect("入库变体");
         outcome_targets = variant.targets.clone();
+        variant
+            .versions
+            .iter()
+            .enumerate()
+            .find_map(|(version_index, version_entry)| {
+                version_entry
+                    .revisions
+                    .iter()
+                    .position(|entry| entry.revision == revision)
+                    .map(|revision_index| (version_index, revision_index))
+            })
+    };
+
+    if let Some((version_index, revision_index)) = duplicate {
+        if revision_integrity(loc, &revision) != RevisionIntegrity::Ok {
+            return Err(AppError::Message(format!(
+                "修订 {revision} 的磁盘内容与指纹不符（或缺失），拒绝覆盖已入库修订，未做任何改动"
+            )));
+        }
+        let skill = &mut index.skills[skill_position];
+        let variant = skill
+            .variants
+            .iter_mut()
+            .find(|variant| variant.name == variant_name)
+            .expect("入库变体");
+        let version_entry = &mut variant.versions[version_index];
+        let existing = &mut version_entry.revisions[revision_index];
+        let mut changed = false;
+        if !existing.origins.iter().any(|item| item == &origin) {
+            existing.origins.push(origin.clone());
+            sort_origins(&mut existing.origins);
+            changed = true;
+        }
+        let outcome = PreparedAddOutcome {
+            status: "duplicate".to_string(),
+            skill: skill_name,
+            variant: variant_name,
+            targets: outcome_targets,
+            version: version_entry.version.clone(),
+            version_inferred: version_entry.version_inferred,
+            revision,
+            new_skill,
+            new_variant,
+        };
+        if changed {
+            sort_index(&mut index);
+            write_index_atomic(&library, &index)?;
+        }
+        return Ok(outcome);
+    }
+
+    {
+        let skill = &mut index.skills[skill_position];
+        let variant = skill
+            .variants
+            .iter_mut()
+            .find(|variant| variant.name == variant_name)
+            .expect("入库变体");
         if !variant
             .versions
             .iter()
@@ -645,44 +795,6 @@ pub(crate) fn add_prepared_to_library(
                 revisions: Vec::new(),
             });
         }
-        let version_entry = variant
-            .versions
-            .iter_mut()
-            .find(|entry| entry.version == version)
-            .expect("版本条目");
-
-        if let Some(existing) = version_entry
-            .revisions
-            .iter_mut()
-            .find(|entry| entry.revision == revision)
-        {
-            if revision_integrity(loc, &revision) != RevisionIntegrity::Ok {
-                return Err(AppError::Message(format!(
-                    "修订 {revision} 的磁盘内容与指纹不符（或缺失），拒绝覆盖已入库修订，未做任何改动"
-                )));
-            }
-            duplicate = true;
-            if !existing.origins.iter().any(|item| item == &origin) {
-                existing.origins.push(origin.clone());
-                sort_origins(&mut existing.origins);
-                sort_index(&mut index);
-                write_index_atomic(&library, &index)?;
-            }
-        }
-    }
-
-    if duplicate {
-        return Ok(PreparedAddOutcome {
-            status: "duplicate".to_string(),
-            skill: skill_name,
-            variant: variant_name,
-            targets: outcome_targets,
-            version,
-            version_inferred,
-            revision,
-            new_skill,
-            new_variant,
-        });
     }
 
     let revision_hex = revision_hex(&revision).expect("指纹格式").to_string();
@@ -807,6 +919,15 @@ pub(crate) fn add_prepared_to_library(
 
 /// 文件夹入库：内容寻址、先 staging 校验再原子提交修订与索引。
 pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<AddOutcome> {
+    add_to_library_at(loc, request, &AddTarget::Default)
+}
+
+/// 按指定归并目标入库；Default 保持 library-add 的原有行为。
+pub(crate) fn add_to_library_at(
+    loc: &LegacyLocations,
+    request: &AddRequest,
+    target: &AddTarget,
+) -> AppResult<AddOutcome> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {
         return Err(uninitialized_error());
@@ -833,7 +954,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
         archive: None,
         derived_from: None,
     });
-    let outcome = add_prepared_to_library(
+    let outcome = add_prepared_to_library_at(
         loc,
         &PreparedAddRequest {
             source: request.source.clone(),
@@ -847,6 +968,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
             origin,
             verifications: Vec::new(),
         },
+        target,
     )?;
     Ok(AddOutcome {
         status: outcome.status,

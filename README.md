@@ -215,10 +215,25 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 桌面资源库列表的「导入技能」和 CLI `library-scan` / `library-import` 是同一入口，支持文件夹、ZIP 文件与 Git URL（`file://`、`https://`、`http://`、`ssh://`、`git://` 以及 `user@host:path` 的 scp 写法）；Git 子目录链接支持 `/tree/<ref>/<subdir>`、`/blob/<ref>/<subdir>/SKILL.md`、GitLab 的 `/-/tree/…` 与 Gitea/Forgejo 的 `/src/branch/…`。
 - 导入必须先扫描再勾选，扫描结果默认全部不勾选；识别规则是目录含 `SKILL.md`、`skill.json`、`skill.yaml` 或 `skill.yml` 之一，最多向下 4 层，跳过点开头的目录、`node_modules`、`target`、`dist`，不跟随符号链接，命中技能的目录不再向下。
 - 原始文件夹、ZIP 与仓库逐字节不变。每个勾选项成为一个新 Skill（一个通用变体、一个版本、一个修订，首个版本自动推荐）并记录来源：文件夹路径、ZIP 与条目路径，或 Git URL、仓库内路径、ref 与 commit。
-- 与资源库已有 Skill 同名时拒绝导入，不会自动合并；勾选路径未知或勾选项之间规范化同名也整体拒绝、零写入。
+- 与资源库已有 Skill 同名时不自动合并：未确认的项目保持等待且不入库；先用 `library-compare` 查看差异，再用 `--decide` 确认归并方式。勾选路径未知或勾选的非同名项之间规范化同名仍整体拒绝、零写入。
 - ZIP 在写出任何文件前先检查全部条目；含路径穿越或绝对路径条目时整个 ZIP 拒绝且不写出文件。Git 拉取失败、仓库子目录不存在或扫描不到技能时资源库不变并说明原因。
 - 导入只写新版资源库，不改动任何 Harness、`state.json` 或旧中枢。隔离模式下，文件夹、ZIP 与 `file://` Git 的本地来源都必须位于隔离根目录内。
-- MCP 只提供 `scan_library_import`（结果与 `library-scan --json` 相同），不提供导入工具；导入请用 CLI 或桌面。`library-add` 保留为把单个文件夹加入资源库（可用 `--skill` 归入已有 Skill）的底层命令。
+- MCP 只提供 `scan_library_import` 与只读的 `compare_library_import`，不提供导入工具；导入请用 CLI 或桌面。`library-add` 保留为把单个文件夹加入资源库（可用 `--skill` 归入已有 Skill）的底层命令。
+
+### 同名技能比较与归并
+
+- `library-compare <来源> [--select <路径>]... [--json]` 只读比较同名候选项：对每个已有变体取入库时间最新的修订，列出文件级新增、删除、修改与行级差异，同时显示候选项位置与既有修订来源。
+- `library-import … --decide <路径>=<history|variant|separate>[:<名称>]` 逐项确认：`history` 加入既有变体（可选名称是变体名，默认 `general`）；`variant` 创建新变体；`separate` 创建独立 Skill。未给名称时按候选目录名命名，规范化重名则依次使用 `-2`、`-3`。
+- 候选指纹与既有修订完全相同 → 导入结果为 duplicate，只追加来源，不产生新修订，也不需要 `--decide`。
+- 批量导入时未确认的同名项进入 pending、退出码为 1 且自身不入库，但其他已确认或非同名项照常导入；无效的 `--decide` 在写入前整体拒绝。
+- 推荐版本不会因 `history` 推进；只有新变体或新独立 Skill 的首个版本自动成为推荐。MCP 只提供只读工具 `compare_library_import`（结果与 CLI JSON 相同），不提供导入或确认工具。
+
+### 发现并接管已有技能
+
+- 桌面资源库列表的「发现已有技能」和 CLI `harness-scan` / `harness-takeover` 扫描各 Harness 中尚未管理的技能：范围是预设识别到的以及已保存/自建的 Harness 技能目录，程序旁的 Skills 中枢（`skills/`）和旧版中枢位置 `~/.agents/skills` 不参与扫描。
+- 以下副本算作已管理、不再列出：链接进 hub 或资源库的副本；旧版分发记录中内容未变化的副本；接管后经分发预览确认登记的副本。同一内容按修订指纹合并为一行，显示它出现的全部 Harness 与各副本位置（含链接标记）。
+- 接管走统一导入流程，同名技能同样经过 `library-compare` 查看差异并用 `--decide` 确认归并方式，不会自动合并。Harness 原件绝不删除、移动或改写；指向资源库外的符号链接只读取，不跟随写入。接管的副本在分发预览确认前保持「待确认」，确认后才登记为本程序管理（分发预览功能尚未提供，在此之前这些副本一直保持「待确认」）。
+- MCP 只提供只读工具 `scan_harness_skills`（结果与 CLI `harness-scan --json` 相同），不提供接管工具。
 
 ### 分类与锁定
 
@@ -277,6 +292,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_drafts`: 只读列出当前草稿；`drafts` 条目与 CLI `draft-list --json` 一致，不清理过期草稿也不写入提醒标记。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
+- `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
+- `scan_harness_skills`: 只读扫描各 Harness 中尚未管理的技能（按修订指纹合并）；结果与 CLI `harness-scan --json` 一致，不提供接管工具。
 
 ### 2. 命令行 CLI 用法
 
@@ -322,6 +339,10 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-add <文件夹> [--skill <已有 Skill 名>] [--json]
 .\SkillsManager.exe library-scan <来源> [--json]
 .\SkillsManager.exe library-import <来源> --select <路径> [--select <路径>] [--json]
+.\SkillsManager.exe library-compare <来源> [--select <路径>] [--json]
+.\SkillsManager.exe library-import <来源> --select <路径> --decide <路径>=<history|variant|separate>[:<名称>]
+.\SkillsManager.exe harness-scan --json
+.\SkillsManager.exe harness-takeover --select <id> [--decide <id>=variant]
 .\SkillsManager.exe library-history pdf-tools --json
 .\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
 

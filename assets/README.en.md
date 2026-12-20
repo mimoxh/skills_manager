@@ -212,10 +212,25 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - The desktop library view's "Import skills" area and the CLI `library-scan` / `library-import` commands share one entry point for folders, ZIP files, and Git URLs (`file://`, `https://`, `http://`, `ssh://`, `git://`, and scp-style `user@host:path`). Git subdirectory links support `/tree/<ref>/<subdir>`, `/blob/<ref>/<subdir>/SKILL.md`, GitLab `/-/tree/…`, and Gitea/Forgejo `/src/branch/…`.
 - Import always scans first and then imports only the selected entries; scan results are all unselected by default. A directory is recognized as a skill when it contains `SKILL.md`, `skill.json`, `skill.yaml`, or `skill.yml`; scanning descends at most 4 levels, skips dot-directories, `node_modules`, `target`, and `dist`, never follows symlinks, and does not descend below a recognized skill.
 - The original folder, ZIP, and repository remain byte-identical. Each selected entry becomes a new Skill (one general variant, one version, one revision, with the first version recommended automatically) and records its origin: the folder path, the ZIP and entry path, or the Git URL, repository-relative path, ref, and commit.
-- A scanned skill whose name already exists in the library is refused instead of merged automatically; unknown selected paths or normalized name collisions within the selection also reject the whole import with zero writes.
+- A scanned skill whose name already exists in the library is never merged automatically: without confirmation it stays pending and is not imported; use `library-compare` to inspect the difference, then confirm the merge mode with `--decide`. Unknown selected paths or normalized name collisions among selected non-same-name entries still reject the whole import with zero writes.
 - A ZIP is checked completely before any file is written; if it contains path traversal or absolute-path entries, the whole ZIP is refused without writing files. Git clone failures, missing repository subdirectories, or sources with no skills leave the library unchanged and explain why.
 - Import writes only the new library and never modifies any Harness, `state.json`, or the legacy hub. In isolated mode, local folder, ZIP, and `file://` Git sources must be inside the isolation root.
-- MCP only exposes `scan_library_import` (the result matches `library-scan --json`) and no import tool; use the CLI or desktop app to import. `library-add` remains the low-level command for adding one folder to the library (optionally with `--skill` to place it under an existing Skill).
+- MCP only exposes `scan_library_import` and the read-only `compare_library_import`; no import tool is exposed. Use the CLI or desktop app to import. `library-add` remains the low-level command for adding one folder to the library (optionally with `--skill` to place it under an existing Skill).
+
+### Same-name skill comparison and merge
+
+- `library-compare <source> [--select <path>]... [--json]` is read-only: for every existing variant it compares the candidate with the latest revision by import time, showing file-level additions, removals, modifications, line diffs, the candidate location, and the existing revision origins.
+- `library-import … --decide <path>=<history|variant|separate>[:<name>]` confirms each same-name item: `history` adds it to an existing variant (the optional name is the variant name, default `general`), `variant` creates a new variant, and `separate` creates an independent Skill. Without an explicit name the candidate directory name is used, with `-2`, `-3`, and so on appended after normalized-name collisions.
+- If the candidate fingerprint matches an existing revision exactly, the import result is duplicate: only the origin is appended, no new revision is created, and no `--decide` is needed.
+- In a batch import, undecided same-name items enter pending, are not imported, and make the CLI exit 1, while confirmed or non-same-name items still import; invalid `--decide` arguments reject the whole batch before anything is written.
+- `history` never advances the recommendation; only the first version of a new variant or new independent Skill becomes recommended automatically. MCP exposes only the read-only `compare_library_import` tool (same JSON as the CLI), never an import or confirmation tool.
+
+### Discover and take over existing skills
+
+- The desktop library view's "Discover existing skills" area and the CLI `harness-scan` / `harness-takeover` commands scan harnesses for skills that are not managed yet: the scan covers the skill directories of detected presets and saved/custom harnesses; the Skills hub next to the program (`skills/`) and the legacy hub location `~/.agents/skills` are never scanned.
+- A copy counts as managed and is no longer listed when it links into the hub or the library, when a legacy distribution record still matches its content unchanged, or when it was registered after distribution-preview confirmation. Identical content is merged into one row by revision fingerprint, showing every harness it appears in and each copy location (including link markers).
+- Takeover goes through the unified import pipeline, and same-name skills still require `library-compare` plus a `--decide` confirmation — nothing is merged automatically. Harness originals are never deleted, moved, or rewritten; symlinks pointing outside the library are only read, never written through. Taken-over copies stay "pending confirmation" until the distribution preview confirms them; only then are they registered as managed by this program (the distribution preview is not available yet, so until then such copies stay pending).
+- MCP exposes only the read-only `scan_harness_skills` tool (same JSON as CLI `harness-scan --json`); no takeover tool is exposed.
 
 ### Categories and locking
 
@@ -274,6 +289,8 @@ Add to your agent's MCP configuration file:
 - `list_drafts`: read-only list of current drafts; `drafts` entries match CLI `draft-list --json`, without cleaning expired drafts or writing notice markers.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
+- `compare_library_import`: read-only comparison of same-name candidates with the latest revision of each variant, including file-level differences and both sources; the result matches CLI `library-compare <source> --json`.
+- `scan_harness_skills`: read-only scan of harnesses for unmanaged skills (merged by revision fingerprint); the result matches CLI `harness-scan --json`, and no takeover tool is exposed.
 
 ### 2. CLI Usage
 
@@ -319,6 +336,10 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-add <folder> [--skill <existing Skill name>] [--json]
 .\SkillsManager.exe library-scan <source> [--json]
 .\SkillsManager.exe library-import <source> --select <path> [--select <path>] [--json]
+.\SkillsManager.exe library-compare <source> [--select <path>] [--json]
+.\SkillsManager.exe library-import <source> --select <path> --decide <path>=<history|variant|separate>[:<name>]
+.\SkillsManager.exe harness-scan --json
+.\SkillsManager.exe harness-takeover --select <id> [--decide <id>=variant]
 .\SkillsManager.exe library-history pdf-tools --json
 .\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
 

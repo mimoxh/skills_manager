@@ -11,6 +11,7 @@ pub mod custom_harness;
 pub mod error;
 pub mod hash;
 pub mod harness;
+pub mod harness_takeover;
 pub mod isolation;
 pub mod legacy_migration;
 pub mod library;
@@ -219,7 +220,10 @@ pub fn run() {
             get_library_skill_history,
             set_library_recommended,
             scan_library_import,
+            scan_harness_skills,
+            take_over_harness_skills,
             import_library_skills,
+            compare_library_import,
             list_library_categories,
             add_library_category,
             rename_library_category,

@@ -708,6 +708,7 @@ pub(crate) fn copy_revision(
     revision_dir: &Path,
     revision: &str,
 ) -> AppResult<usize> {
+    let source = &crate::hash::resolve_dir_source(source);
     let files = copy_content_tree(source, &revision_dir.join("content"))?;
     let index = RevisionIndex {
         format_version: 1,
