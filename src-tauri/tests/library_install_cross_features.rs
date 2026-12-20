@@ -611,3 +611,173 @@ fn synced_variants_without_targets_count_as_general_on_peer() {
     assert_eq!(item["status"], "needsChoice");
     assert_eq!(item["candidates"], json!(["cursor-only", "general"]));
 }
+
+fn harness_scan(iso: &Path) -> Value {
+    let output = run(&["harness-scan", "--json"], iso);
+    json_stdout(&output, "harness-scan")
+}
+
+fn scan_copy<'a>(scan: &'a Value, path: &Path) -> Option<&'a Value> {
+    let wanted = path.to_string_lossy();
+    scan["skills"]
+        .as_array()
+        .expect("scan skills 应为数组")
+        .iter()
+        .flat_map(|skill| skill["copies"].as_array().expect("copies 应为数组").iter())
+        .find(|copy| copy["path"].as_str() == Some(wanted.as_ref()))
+}
+
+fn harness_entry<'a>(scan: &'a Value, harness_type: &str) -> &'a Value {
+    scan["harnesses"]
+        .as_array()
+        .expect("scan harnesses 应为数组")
+        .iter()
+        .find(|harness| harness["type"] == harness_type)
+        .unwrap_or_else(|| panic!("扫描缺少 Harness {harness_type}：{scan}"))
+}
+
+#[test]
+fn registered_install_is_not_listed_as_unmanaged() {
+    let (fix, general) = cursor_trae_pdf_fixture();
+    verify_library_manual(&fix.iso, &general, "cursor");
+    let output = run(
+        &[
+            "library-install",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--yes",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let installed = json_stdout(&output, "library-install registered-scan seed");
+    assert_eq!(install_item(&installed, "cursor")["status"], "installed");
+    let install_path = fix.iso.join("home/.cursor/skills/pdf-tools");
+
+    let scan = harness_scan(&fix.iso);
+    assert!(
+        scan_copy(&scan, &install_path).is_none(),
+        "已登记安装不应出现在未管理副本中：{scan}"
+    );
+    assert_eq!(
+        harness_entry(&scan, "cursor")["managed"],
+        json!(1),
+        "Cursor managed 计数应包含已登记安装：{scan}"
+    );
+
+    let changed = install_path.join("scripts/run.txt");
+    let mut text = fs::read_to_string(&changed).unwrap();
+    text.push_str("local edit\n");
+    fs::write(&changed, text).unwrap();
+    let scan = harness_scan(&fix.iso);
+    let copy = scan_copy(&scan, &install_path)
+        .unwrap_or_else(|| panic!("内容变化后的安装目录应作为未管理副本出现：{scan}"));
+    assert_eq!(copy["status"], "unmanaged");
+}
+
+#[test]
+fn pending_takeover_directory_is_not_overwritten_by_install() {
+    let (fix, general) = cursor_trae_pdf_fixture();
+    verify_library_manual(&fix.iso, &general, "cursor");
+    let pending_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    write_skill(
+        &pending_dir,
+        "pdf-tools",
+        "1.2.0",
+        "接管待确认的不同正文。",
+        &[("scripts/run.txt", "pending-copy\n")],
+    );
+    let directory_before = full_snapshot(&pending_dir, &[]);
+
+    let scan = harness_scan(&fix.iso);
+    let copy = scan_copy(&scan, &pending_dir).expect("手放副本应被扫描到");
+    assert_eq!(copy["status"], "unmanaged");
+    let skill_id = scan["skills"]
+        .as_array()
+        .expect("scan skills")
+        .iter()
+        .find(|skill| {
+            skill["copies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["path"] == copy["path"])
+        })
+        .expect("副本所属扫描技能")["id"]
+        .as_str()
+        .expect("扫描 id")
+        .to_string();
+    let decision = format!("{skill_id}=history");
+    let output = run(
+        &[
+            "harness-takeover",
+            "--select",
+            &skill_id,
+            "--decide",
+            &decision,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let takeover = json_stdout(&output, "harness-takeover pending seed");
+    assert_eq!(takeover["imported"][0]["status"], "added");
+    assert_eq!(
+        takeover["imported"][0]["copies"][0]["status"],
+        "pendingConfirmation"
+    );
+    let registry_path = fix.iso.join("data/harness-takeovers.json");
+    let registry_before = fs::read(&registry_path).expect("接管登记表");
+
+    let show = show(&fix.iso, "pdf-tools");
+    let recommended = recommended_revision(&show, "general");
+    verify_library_manual(&fix.iso, &recommended, "cursor");
+    let output = run(
+        &[
+            "library-install",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--yes",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let install = json_stdout(&output, "接管待确认目录上的安装");
+    let item = install_item(&install, "cursor");
+    assert_eq!(item["status"], "skipped");
+    assert!(
+        item["reason"]
+            .as_str()
+            .expect("skipped reason")
+            .contains("已存在"),
+        "skipped reason 应说明目录已存在：{item}"
+    );
+    assert_eq!(
+        full_snapshot(&pending_dir, &[]),
+        directory_before,
+        "安装不得覆盖接管待确认目录"
+    );
+    assert_eq!(
+        fs::read(&registry_path).expect("接管登记表"),
+        registry_before,
+        "安装不得改接管登记表"
+    );
+    let installs_path = fix.iso.join("data/library-installs.json");
+    if installs_path.exists() {
+        let store: Value = serde_json::from_slice(&fs::read(&installs_path).unwrap()).unwrap();
+        assert!(
+            !store["installs"]
+                .as_array()
+                .expect("installs 应为数组")
+                .iter()
+                .any(|record| record["skill"] == "pdf-tools"),
+            "跳过的安装不得写入记录：{store}"
+        );
+    }
+    let scan = harness_scan(&fix.iso);
+    assert_eq!(
+        scan_copy(&scan, &pending_dir).expect("接管副本仍应被扫描到")["status"],
+        "pendingConfirmation"
+    );
+}
