@@ -1598,13 +1598,14 @@ pub fn harness_takeover(args: &[String]) -> AppResult<()> {
         }
     }
     if !outcome.pending.is_empty() {
-        let first = outcome
+        let items = outcome
             .pending
-            .first()
-            .map(|item| item.compare_source.as_str())
-            .unwrap_or_default();
+            .iter()
+            .map(|item| format!("{}（library-compare {}）", item.id, item.compare_source))
+            .collect::<Vec<_>>()
+            .join("、");
         return Err(AppError::Message(format!(
-            "同名 Skill 待确认；不会自动合并同名技能。请用 library-compare {first} 查看差异，并用 harness-takeover --decide <id>=<history|variant|separate> 确认"
+            "同名 Skill 待确认：{items}；不会自动合并同名技能。请用 harness-takeover --decide <id>=<history|variant|separate> 确认"
         )));
     }
     Ok(())
