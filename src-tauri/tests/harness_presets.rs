@@ -241,3 +241,209 @@ fn only_detected_presets_are_in_main_list_and_the_rest_are_in_add_menu() {
         "list_agents 的主列表只应包含检测到的预设：{agents:#?}"
     );
 }
+// ===== S2：追加到 src-tauri/tests/harness_presets.rs 末尾 =====
+
+/// 本机平台惯用的漫游应用数据目录（Windows %APPDATA%，macOS ~/Library/Application Support），位于隔离用户目录中。
+fn app_data(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        home.join("AppData").join("Roaming")
+    } else {
+        home.join("Library").join("Application Support")
+    }
+}
+
+/// 本机平台惯用的本地应用数据目录（Windows %LOCALAPPDATA%；macOS 与漫游目录相同）。
+fn local_data(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        home.join("AppData").join("Local")
+    } else {
+        app_data(home)
+    }
+}
+
+/// 在隔离用户目录中合成一个预设的安装痕迹（不含技能目录，Cowork 除外），
+/// 返回本机平台上期望的（技能目录，MCP 配置位置）。
+fn synthesize(home: &Path, kind: &str) -> (PathBuf, Option<PathBuf>) {
+    match kind {
+        "codex" => {
+            let dir = home.join(".codex");
+            write_file(&dir.join("config.toml"), "model = \"synthetic\"\n");
+            (dir.join("skills"), Some(dir.join("config.toml")))
+        }
+        "claude" => {
+            let dir = app_data(home).join("Claude");
+            write_file(&dir.join("claude_desktop_config.json"), "{}\n");
+            (
+                dir.join("skills"),
+                Some(dir.join("claude_desktop_config.json")),
+            )
+        }
+        "claudeCode" => {
+            write_file(&home.join(".claude.json"), "{}\n");
+            (
+                home.join(".claude").join("skills"),
+                Some(home.join(".claude.json")),
+            )
+        }
+        "claudeCowork" => {
+            let plugin = local_data(home)
+                .join("Claude-3p")
+                .join("local-agent-mode-sessions")
+                .join("skills-plugin")
+                .join("workspace-1")
+                .join("plugin-1");
+            fs::create_dir_all(plugin.join("skills")).unwrap();
+            write_file(&plugin.join("manifest.json"), "{\"skills\":[]}\n");
+            write_file(&plugin.join(".claude-plugin").join("plugin.json"), "{}\n");
+            (plugin.join("skills"), None)
+        }
+        "cursor" => {
+            let dir = home.join(".cursor");
+            fs::create_dir_all(dir.join("extensions")).unwrap();
+            (dir.join("skills"), Some(dir.join("mcp.json")))
+        }
+        "trae" => {
+            fs::create_dir_all(home.join(".trae").join("extensions")).unwrap();
+            (
+                home.join(".trae").join("skills"),
+                Some(app_data(home).join("Trae").join("User").join("mcp.json")),
+            )
+        }
+        "opencode" => {
+            let dir = home.join(".config").join("opencode");
+            write_file(&dir.join("opencode.json"), "{}\n");
+            (dir.join("skills"), Some(dir.join("opencode.json")))
+        }
+        "cherryStudio" => {
+            let data = app_data(home).join("CherryStudio").join("Data");
+            fs::create_dir_all(&data).unwrap();
+            (data.join("Skills"), None)
+        }
+        other => panic!("未知预设 {other}"),
+    }
+}
+
+fn path_json(path: &Option<PathBuf>) -> Value {
+    path.as_ref().map_or(Value::Null, |p| json!(text(p)))
+}
+
+/// 只合成一个预设的痕迹：主列表只有它，显示本机平台的技能目录与 MCP 配置位置，CLI 与 MCP 一致。
+fn assert_only_this_preset_detected(kind: &str) {
+    let sb = sandbox();
+    let (skills, mcp) = synthesize(&sb.home, kind);
+
+    let presets = cli_presets(&sb.root);
+    assert_eq!(
+        types_where(&presets, true),
+        set(&[kind]),
+        "主列表只应包含 {kind}：{presets:#?}"
+    );
+    let found = preset(&presets, kind);
+    assert_eq!(found["status"], "detected", "{presets:#?}");
+    assert_eq!(found["skillsPath"], json!(text(&skills)), "{kind} 技能目录");
+    assert_eq!(
+        found["mcpConfigPath"],
+        path_json(&mcp),
+        "{kind} MCP 配置位置"
+    );
+
+    let (mcp_presets, agents) = mcp_presets_and_agents(&sb.root);
+    assert_eq!(mcp_presets, presets, "MCP 与 CLI 列出的预设不一致");
+    assert!(
+        agents
+            .iter()
+            .any(|a| a["type"] == kind && a["skillsPath"] == json!(text(&skills))),
+        "list_agents 应包含识别到的 {kind}：{agents:#?}"
+    );
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn detects_codex_alone() {
+    assert_only_this_preset_detected("codex");
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn detects_claude_desktop_alone() {
+    assert_only_this_preset_detected("claude");
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn detects_claude_code_alone() {
+    assert_only_this_preset_detected("claudeCode");
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn detects_claude_desktop_cowork_alone() {
+    assert_only_this_preset_detected("claudeCowork");
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn detects_cursor_alone() {
+    assert_only_this_preset_detected("cursor");
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn detects_trae_alone() {
+    assert_only_this_preset_detected("trae");
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn detects_opencode_alone() {
+    assert_only_this_preset_detected("opencode");
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn detects_cherry_studio_alone() {
+    assert_only_this_preset_detected("cherryStudio");
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn all_eight_presets_are_detected_with_real_skills_dir_and_mcp_config_location() {
+    let sb = sandbox();
+    let expected: Vec<(&str, PathBuf, Option<PathBuf>)> = PRESETS
+        .iter()
+        .map(|kind| {
+            let (skills, mcp) = synthesize(&sb.home, kind);
+            (*kind, skills, mcp)
+        })
+        .collect();
+
+    let presets = cli_presets(&sb.root);
+    assert_eq!(types_where(&presets, true), set(&PRESETS), "{presets:#?}");
+    let (ok, human, stderr) = cli(&sb.root, &["harness-presets"]);
+    assert!(ok, "CLI harness-presets 失败：\n{human}{stderr}");
+    for (kind, skills, mcp) in &expected {
+        let found = preset(&presets, kind);
+        assert_eq!(found["status"], "detected", "{kind}：{presets:#?}");
+        assert_eq!(found["skillsPath"], json!(text(skills)), "{kind} 技能目录");
+        assert_eq!(
+            found["mcpConfigPath"],
+            path_json(mcp),
+            "{kind} MCP 配置位置"
+        );
+        assert!(
+            human.contains(&text(skills)),
+            "CLI 应显示 {kind} 的技能目录 {}：\n{human}",
+            skills.display()
+        );
+        if let Some(mcp) = mcp {
+            assert!(
+                human.contains(&text(mcp)),
+                "CLI 应显示 {kind} 的 MCP 配置位置 {}：\n{human}",
+                mcp.display()
+            );
+        }
+    }
+
+    let (mcp_presets, _) = mcp_presets_and_agents(&sb.root);
+    assert_eq!(mcp_presets, presets, "MCP 与 CLI 列出的预设不一致");
+}
