@@ -2096,13 +2096,19 @@ fn revision_with_escaping_symlinks_is_blocked_but_internal_links_distribute() {
         assert_eq!(entry["status"], "blocked", "{target} 应阻断：{entry}");
         assert_eq!(entry["selectable"], false, "{target} 不可选择");
         assert_eq!(entry["defaultSelected"], false, "{target} 默认不选");
-        assert_eq!(entry["escapingLinks"], expected_links, "{target} 越界链接清单");
+        assert_eq!(
+            entry["escapingLinks"], expected_links,
+            "{target} 越界链接清单"
+        );
         let reason = entry["reason"].as_str().expect("blocked reason");
         assert!(
             reason.contains("指向修订内容之外的符号链接"),
             "reason 应说明越界链接：{reason}"
         );
-        assert!(reason.contains("leak-abs"), "reason 应含 leak-abs：{reason}");
+        assert!(
+            reason.contains("leak-abs"),
+            "reason 应含 leak-abs：{reason}"
+        );
         assert!(
             reason.contains("scripts/leak-rel"),
             "reason 应含 scripts/leak-rel：{reason}"
@@ -2183,8 +2189,14 @@ fn revision_with_escaping_symlinks_is_blocked_but_internal_links_distribute() {
     let ok_confirm_output = run_owned(&ok_confirm_args, &fix.iso);
     let ok_confirm = json_stdout(&ok_confirm_output, "link-ok confirm");
     let installed = item(&ok_confirm, "link-ok@trae");
-    assert_eq!(installed["result"], "succeeded", "link-ok 应安装：{ok_confirm}");
-    assert_eq!(installed["method"], "link", "link-ok 应链接安装：{ok_confirm}");
+    assert_eq!(
+        installed["result"], "succeeded",
+        "link-ok 应安装：{ok_confirm}"
+    );
+    assert_eq!(
+        installed["method"], "link",
+        "link-ok 应链接安装：{ok_confirm}"
+    );
     let installed_path = fix.iso.join("home/.trae/skills/link-ok");
     assert_eq!(
         fs::read_to_string(installed_path.join("docs/alias.md")).expect("读取 docs alias"),
