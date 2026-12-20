@@ -383,11 +383,12 @@ pub(crate) fn library_history(
         });
     }
     if variants.is_empty() {
-        let wanted = variant.expect("variants 为空只可能因 --variant 过滤");
-        return Err(AppError::Message(format!(
-            "Skill「{}」中没有变体「{wanted}」",
-            skill.name
-        )));
+        if let Some(wanted) = variant {
+            return Err(AppError::Message(format!(
+                "Skill「{}」中没有变体「{wanted}」",
+                skill.name
+            )));
+        }
     }
     Ok(LibraryHistory {
         skill: skill.name.clone(),
