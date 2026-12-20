@@ -150,3 +150,84 @@ fn backup_created_after_new_version_files_exist_still_excludes_them() {
     assert_eq!(preview["backup"]["reused"], json!(false));
     assert_backup_excludes_new_version_files(&preview);
 }
+
+fn write_verification_run_tree(root: &Path) {
+    let leftover =
+        root.join("data/verification/runs/0123456789ab-codex-deadbeef/home/.codex/skills/leftover");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(
+        leftover.join("SKILL.md"),
+        "---\nname: leftover\ndescription: interrupted run\n---\n",
+    )
+    .unwrap();
+}
+
+fn assert_backup_excludes_verification_runs(preview: &Value) {
+    let backup = PathBuf::from(preview["backup"]["path"].as_str().unwrap());
+    assert!(
+        !backup.join("data/verification").exists(),
+        "备份不得包含 data/verification"
+    );
+    let manifest_text = fs::read_to_string(&backup.join("manifest.json")).unwrap();
+    let manifest: Value = serde_json::from_str(&manifest_text).unwrap();
+    let files = manifest["files"].as_array().unwrap();
+    assert!(
+        !files.iter().any(|f| f["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("data/verification/")),
+        "manifest 文件清单不得包含 data/verification/ 下的路径"
+    );
+    let links = manifest["links"].as_array().unwrap();
+    assert!(
+        !links.iter().any(|l| l["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("data/verification/")),
+        "manifest 链接清单不得包含 data/verification/ 下的路径"
+    );
+    assert!(
+        manifest["excluded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.as_str() == Some("verification")),
+        "manifest excluded 应列出 verification"
+    );
+}
+
+#[test]
+fn backup_reused_when_only_verification_run_directory_appears() {
+    let sandbox = legacy_sandbox();
+    let root = &sandbox.root;
+
+    let first = preview_json(root);
+    let preview_id = first["previewId"].as_str().unwrap().to_string();
+    assert_eq!(first["backup"]["reused"], json!(false));
+
+    write_verification_run_tree(root);
+
+    let second = preview_json(root);
+    assert_eq!(
+        second["previewId"].as_str().unwrap(),
+        preview_id,
+        "变体验证运行目录不得改变 legacyFingerprint"
+    );
+    assert_eq!(
+        second["backup"]["reused"],
+        json!(true),
+        "指纹未变应沿用首次备份"
+    );
+    assert_backup_excludes_verification_runs(&second);
+}
+
+#[test]
+fn backup_created_after_verification_run_directory_exists_still_excludes_it() {
+    let sandbox = legacy_sandbox();
+    let root = &sandbox.root;
+
+    write_verification_run_tree(root);
+    let preview = preview_json(root);
+    assert_eq!(preview["backup"]["reused"], json!(false));
+    assert_backup_excludes_verification_runs(&preview);
+}
