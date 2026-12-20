@@ -32,6 +32,7 @@ pub mod skill_update;
 pub mod store;
 pub mod sync;
 pub mod util;
+pub mod variant_verification;
 
 // Library tests do not need the desktop bundle or its platform icons.
 /// 主窗口创建：两种模式共用；隔离运行时把 WebView 数据目录放进隔离根目录。

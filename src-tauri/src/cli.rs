@@ -690,6 +690,10 @@ fn print_help() {
     println!("  skills-manager library-add <文件夹> 将文件夹作为新修订入库");
     println!("    --skill <已有 Skill 名>        归入指定 Skill");
     println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager library-verify <修订> --target <目标> 验证修订能否被目标隔离加载");
+    println!("    --manual passed|failed        记录自定义 Harness 的人工验收结果");
+    println!("    --note <说明>                 人工验收备注");
+    println!("    --json                        以 JSON 输出结果");
 }
 
 fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {
@@ -847,6 +851,33 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
                         println!("        文件 {}（{} 字节）", file.path, file.size);
                     }
                 }
+                if let Some(verifications) = &revision.verifications {
+                    for verification in verifications {
+                        let record = &verification.record;
+                        let status = match record.status.as_str() {
+                            "passed" => "通过",
+                            "failed" => "未通过",
+                            "unverified" => "未验证",
+                            "pending" => "待人工验收",
+                            other => other,
+                        };
+                        let method = if record.method == "manual" { "人工" } else { "自动" };
+                        let unconfigured = if verification.target_configured {
+                            ""
+                        } else {
+                            "（本机未配置）"
+                        };
+                        println!(
+                            "        验证 {}（{}）：{}（{}，{}）{}",
+                            record.target,
+                            record.target_name,
+                            status,
+                            method,
+                            record.recorded_at,
+                            unconfigured
+                        );
+                    }
+                }
             }
         }
     }
@@ -901,6 +932,151 @@ pub fn library_add(args: &[String]) -> AppResult<()> {
         println!("内容相同，已有修订 {}，未新增", outcome.revision);
     } else {
         println!("已入库新修订 {}", outcome.revision);
+    }
+    Ok(())
+}
+
+fn verification_status_text(status: &str) -> &str {
+    match status {
+        "passed" => "通过",
+        "failed" => "未通过",
+        "unverified" => "未验证",
+        "pending" => "待人工验收",
+        other => other,
+    }
+}
+
+/// 验证一个资源库修订在指定目标中的隔离加载结果。
+pub fn library_verify(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-verify"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut revision: Option<String> = None;
+    let mut target: Option<String> = None;
+    let mut manual: Option<String> = None;
+    let mut note: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--target" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --target 的值".into()));
+                };
+                target = Some(value.clone());
+            }
+            "--manual" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --manual 的值".into()));
+                };
+                manual = Some(value.clone());
+            }
+            "--note" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --note 的值".into()));
+                };
+                note = Some(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if revision.is_some() {
+                    return Err(AppError::Message(format!("多余的修订参数：{value}")));
+                }
+                revision = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let (Some(revision), Some(target)) = (revision, target) else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-verify <修订> --target <目标> [--manual passed|failed] [--note <说明>] [--json]".into(),
+        ));
+    };
+    if note.is_some() && manual.is_none() {
+        return Err(AppError::Message("--note 只能配合 --manual 使用".into()));
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::variant_verification::verify_revision(
+        &locations,
+        &crate::variant_verification::VerifyRequest {
+            revision,
+            target,
+            manual: manual.map(|result| crate::variant_verification::ManualVerdict {
+                result,
+                note,
+            }),
+        },
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+
+    let record = &outcome.record;
+    println!(
+        "验证 {} × {}（{}）：{}",
+        record.revision,
+        record.target_name,
+        record.target,
+        verification_status_text(&record.status)
+    );
+    if record.structure.ok {
+        println!("结构检查：通过");
+    } else {
+        println!("结构检查：未通过");
+        for reason in &record.structure.reasons {
+            println!("  - {reason}");
+        }
+    }
+    let previous = record.content.previous_revision.as_deref().unwrap_or("无");
+    if record.content.flags.is_empty() {
+        println!("内容检查（上一修订 {previous}）：无敏感或可执行文件变化");
+    } else {
+        println!("内容检查（上一修订 {previous}）：");
+        for flag in &record.content.flags {
+            let change = if flag.change == "added" { "新增" } else { "变化" };
+            let kinds = flag
+                .kinds
+                .iter()
+                .map(|kind| {
+                    if kind == "sensitive" {
+                        "敏感文件"
+                    } else {
+                        "可执行文件"
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("、");
+            println!("  - [{change}] {}  {kinds}", flag.path);
+        }
+    }
+    match record.load.status.as_str() {
+        "recognized" => println!(
+            "加载：{} 已识别技能 {}（{}）",
+            record.target_name,
+            record.load.skills.join("、"),
+            record.load.harness_version.as_deref().unwrap_or("版本未知")
+        ),
+        "notRecognized" => println!("加载：未识别"),
+        "unverified" => println!(
+            "加载：未验证：{}",
+            record.load.reason.as_deref().unwrap_or("原因未知")
+        ),
+        "skipped" => println!("加载：跳过（结构检查未通过）"),
+        "manual" => println!("加载：人工验收"),
+        other => println!("加载：{other}"),
+    }
+    if let Some(steps) = &outcome.steps {
+        println!("人工验收步骤：");
+        for (index, step) in steps.iter().enumerate() {
+            println!("  {}. {step}", index + 1);
+        }
+    } else if !outcome.recorded {
+        println!("已有确定结果，未覆盖");
     }
     Ok(())
 }
