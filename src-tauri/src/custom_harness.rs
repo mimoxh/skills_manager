@@ -143,6 +143,128 @@ pub fn validate_and_normalize(
     Ok(())
 }
 
+fn mismatched_mcp_file(path: &Path, format: &str, reason: &str) -> AppError {
+    AppError::Message(format!(
+        "MCP 配置文件 {} {}，与格式 {} 不符，未写入",
+        path.display(),
+        reason,
+        format
+    ))
+}
+
+fn foreign_mcp_format_error(
+    path: &Path,
+    format: &str,
+    key: &str,
+    foreign: &str,
+) -> AppError {
+    AppError::Message(format!(
+        "MCP 配置文件 {} 内容看起来是 {} 格式（含 {}），与所选格式 {} 不符，未写入",
+        path.display(),
+        foreign,
+        key,
+        format
+    ))
+}
+
+/// 写入前检查自定义 Harness 的 MCP 文件内容是否与所选格式相符；空文件或不存在可写入。
+pub fn check_mcp_file_matches_format(agent: &AgentProfile) -> AppResult<()> {
+    if agent.agent_type != AgentType::Custom {
+        return Ok(());
+    }
+    let Some(config) = agent.adapter_config.as_ref() else {
+        return Ok(());
+    };
+    let format = config
+        .get("mcpFormat")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    let configured_path = config
+        .get("mcpConfigPath")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    if format.is_empty() || configured_path.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(path) = crate::mcp_adapter::resolve_custom_config_path(
+        configured_path,
+        mcp_format_extensions(format),
+    )?
+    else {
+        return Ok(());
+    };
+    if !path.exists() || fs::read_to_string(&path)?.trim().is_empty() {
+        return Ok(());
+    }
+
+    let (own_key, foreign_keys, syntax) = match format {
+        "codex" => (
+            "mcp_servers",
+            [("mcpServers", "generic/claude/trae"), ("mcp", "opencode")].as_slice(),
+            "TOML",
+        ),
+        "opencode" => (
+            "mcp",
+            [("mcpServers", "generic/claude/trae"), ("mcp_servers", "codex")].as_slice(),
+            "JSON",
+        ),
+        _ => (
+            "mcpServers",
+            [("mcp", "opencode"), ("mcp_servers", "codex")].as_slice(),
+            "JSON",
+        ),
+    };
+
+    if format == "codex" {
+        let text = fs::read_to_string(&path)?;
+        let root: toml::Value = toml::from_str(&text).map_err(|_| {
+            mismatched_mcp_file(&path, format, &format!("不是有效的 {syntax}"))
+        })?;
+        let Some(table) = root.as_table() else {
+            return Err(mismatched_mcp_file(&path, format, "根节点不是表"));
+        };
+        if let Some(section) = table.get(own_key) {
+            if !section.is_table() {
+                return Err(mismatched_mcp_file(
+                    &path,
+                    format,
+                    &format!("服务段 {own_key} 不是表"),
+                ));
+            }
+        } else {
+            for (key, foreign) in foreign_keys {
+                if table.contains_key(*key) {
+                    return Err(foreign_mcp_format_error(&path, format, key, foreign));
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    let root = crate::mcp_adapter::read_json_file(&path).map_err(|_| {
+        mismatched_mcp_file(&path, format, &format!("不是有效的 {syntax}"))
+    })?;
+    let Some(object) = root.as_object() else {
+        return Err(mismatched_mcp_file(&path, format, "根节点不是对象"));
+    };
+    if let Some(section) = object.get(own_key) {
+        if !section.is_object() {
+            return Err(mismatched_mcp_file(
+                &path,
+                format,
+                &format!("服务段 {own_key} 不是对象"),
+            ));
+        }
+    } else {
+        for (key, foreign) in foreign_keys {
+            if object.contains_key(*key) {
+                return Err(foreign_mcp_format_error(&path, format, key, foreign));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn records_path(data_dir: &Path) -> PathBuf {
     data_dir.join("harness-verifications.json")
 }

@@ -70,6 +70,18 @@ impl McpService {
         adapter_for_agent(&self.adapters, agent)
     }
 
+    /// 写入路径使用的适配器；自定义 Harness 先检查目标文件内容与格式是否相符。
+    fn get_write_adapter_for_agent(
+        &self,
+        agent: &AgentProfile,
+    ) -> AppResult<Option<&(dyn McpAdapter + Send + Sync)>> {
+        let adapter = self.get_adapter_for_agent(agent);
+        if adapter.is_some() {
+            crate::custom_harness::check_mcp_file_matches_format(agent)?;
+        }
+        Ok(adapter)
+    }
+
     /// 扫描所有 Agent 的 MCP server，按名称分组。
     /// 返回 (servers, warnings)：某个 agent 配置损坏时记入 warnings，不再静默吞错。
     pub fn scan_mcp_servers(
@@ -150,14 +162,23 @@ impl McpService {
                 }
             };
 
-            let adapter = match self.get_adapter_for_agent(agent) {
-                Some(a) => a,
-                None => {
+            let adapter = match self.get_write_adapter_for_agent(agent) {
+                Ok(Some(a)) => a,
+                Ok(None) => {
                     results.push(McpOperationResult {
                         agent_id: agent_id.clone(),
                         server_name: config.name.clone(),
                         action: "skipped".to_string(),
                         message: format!("{} 不支持 MCP 管理，已跳过", agent.name),
+                    });
+                    continue;
+                }
+                Err(error) => {
+                    results.push(McpOperationResult {
+                        agent_id: agent_id.clone(),
+                        server_name: config.name.clone(),
+                        action: "error".to_string(),
+                        message: error.to_string(),
                     });
                     continue;
                 }
@@ -340,9 +361,23 @@ impl McpService {
             AppError::Message(format!("找不到 Agent: {}", agent_id))
         })?;
 
-        let adapter = self.get_adapter_for_agent(agent).ok_or_else(|| {
-            AppError::Message(format!("Agent '{}' 不支持 MCP 管理", agent.name))
-        })?;
+        let adapter = match self.get_write_adapter_for_agent(agent) {
+            Ok(Some(adapter)) => adapter,
+            Ok(None) => {
+                return Err(AppError::Message(format!(
+                    "Agent '{}' 不支持 MCP 管理",
+                    agent.name
+                )))
+            }
+            Err(error) => {
+                return Ok(McpOperationResult {
+                    agent_id: agent_id.to_string(),
+                    server_name: config.name.clone(),
+                    action: "error".to_string(),
+                    message: error.to_string(),
+                })
+            }
+        };
 
         adapter.backup(agent, &self.backup_root)?;
         adapter.update(agent, original_name, config)?;
@@ -366,9 +401,23 @@ impl McpService {
             AppError::Message(format!("找不到 Agent: {}", agent_id))
         })?;
 
-        let adapter = self.get_adapter_for_agent(agent).ok_or_else(|| {
-            AppError::Message(format!("Agent '{}' 不支持 MCP 管理", agent.name))
-        })?;
+        let adapter = match self.get_write_adapter_for_agent(agent) {
+            Ok(Some(adapter)) => adapter,
+            Ok(None) => {
+                return Err(AppError::Message(format!(
+                    "Agent '{}' 不支持 MCP 管理",
+                    agent.name
+                )))
+            }
+            Err(error) => {
+                return Ok(McpOperationResult {
+                    agent_id: agent_id.to_string(),
+                    server_name: name.to_string(),
+                    action: "error".to_string(),
+                    message: error.to_string(),
+                })
+            }
+        };
 
         adapter.backup(agent, &self.backup_root)?;
         adapter.remove(agent, name)?;
@@ -393,9 +442,23 @@ impl McpService {
             AppError::Message(format!("找不到 Agent: {}", agent_id))
         })?;
 
-        let adapter = self.get_adapter_for_agent(agent).ok_or_else(|| {
-            AppError::Message(format!("Agent '{}' 不支持 MCP 管理", agent.name))
-        })?;
+        let adapter = match self.get_write_adapter_for_agent(agent) {
+            Ok(Some(adapter)) => adapter,
+            Ok(None) => {
+                return Err(AppError::Message(format!(
+                    "Agent '{}' 不支持 MCP 管理",
+                    agent.name
+                )))
+            }
+            Err(error) => {
+                return Ok(McpOperationResult {
+                    agent_id: agent_id.to_string(),
+                    server_name: name.to_string(),
+                    action: "error".to_string(),
+                    message: error.to_string(),
+                })
+            }
+        };
 
         adapter.toggle(agent, name, disabled)?;
 
@@ -447,14 +510,23 @@ impl McpService {
                     continue;
                 }
             };
-            let adapter = match self.get_adapter_for_agent(agent) {
-                Some(a) => a,
-                None => {
+            let adapter = match self.get_write_adapter_for_agent(agent) {
+                Ok(Some(a)) => a,
+                Ok(None) => {
                     results.push(McpOperationResult {
                         agent_id: agent_id.clone(),
                         server_name: server_name.to_string(),
                         action: "skipped".to_string(),
                         message: format!("{} 不支持 MCP 管理，已跳过", agent.name),
+                    });
+                    continue;
+                }
+                Err(error) => {
+                    results.push(McpOperationResult {
+                        agent_id: agent_id.clone(),
+                        server_name: server_name.to_string(),
+                        action: "error".to_string(),
+                        message: error.to_string(),
                     });
                     continue;
                 }
@@ -644,14 +716,23 @@ impl McpService {
                 });
                 continue;
             };
-            let adapter = match self.get_adapter_for_agent(agent) {
-                Some(a) => a,
-                None => {
+            let adapter = match self.get_write_adapter_for_agent(agent) {
+                Ok(Some(a)) => a,
+                Ok(None) => {
                     results.push(McpOperationResult {
                         agent_id: agent_id.clone(),
                         server_name: server_name.to_string(),
                         action: "skipped".to_string(),
                         message: format!("{} 不支持 MCP 管理，已跳过", agent.name),
+                    });
+                    continue;
+                }
+                Err(error) => {
+                    results.push(McpOperationResult {
+                        agent_id: agent_id.clone(),
+                        server_name: server_name.to_string(),
+                        action: "error".to_string(),
+                        message: error.to_string(),
                     });
                     continue;
                 }
