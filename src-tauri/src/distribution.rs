@@ -44,6 +44,13 @@ pub struct DistributionGroup {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EscapingLink {
+    pub path: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DistributionItem {
     pub id: String,
     pub action: String,
@@ -56,6 +63,8 @@ pub struct DistributionItem {
     pub diff: Option<RevisionDiff>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub escaping_links: Vec<EscapingLink>,
     pub observed: String,
     pub selectable: bool,
     pub default_selected: bool,
@@ -288,6 +297,92 @@ fn revision_diff(
     Ok(Some(diff))
 }
 
+fn link_escapes_revision(relative: &str, target: &Path) -> bool {
+    if target.is_absolute() {
+        return true;
+    }
+    let mut normalized: Vec<String> = relative
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect();
+    normalized.pop();
+    for component in target.components() {
+        match component {
+            std::path::Component::Prefix(_) | std::path::Component::RootDir => return true,
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if normalized.pop().is_none() {
+                    return true;
+                }
+            }
+            std::path::Component::Normal(part) => {
+                normalized.push(part.to_string_lossy().into_owned());
+            }
+        }
+    }
+    false
+}
+
+fn escaping_symlinks(content_dir: &Path) -> AppResult<Vec<EscapingLink>> {
+    let skip_git = |entry: &walkdir::DirEntry| {
+        !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
+    };
+    let mut links = Vec::new();
+    for entry in walkdir::WalkDir::new(content_dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(skip_git)
+    {
+        let entry = entry.map_err(|error| AppError::Message(error.to_string()))?;
+        if !entry.file_type().is_symlink() {
+            continue;
+        }
+        let relative = entry
+            .path()
+            .strip_prefix(content_dir)
+            .map_err(|error| AppError::Message(error.to_string()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let target = fs::read_link(entry.path())?;
+        if !link_escapes_revision(&relative, &target) {
+            continue;
+        }
+        links.push(EscapingLink {
+            path: relative,
+            target: target.to_string_lossy().to_string(),
+        });
+    }
+    links.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(links)
+}
+
+fn block_escaping_links(loc: &LegacyLocations, item: &mut DistributionItem) -> AppResult<()> {
+    if !matches!(item.action.as_str(), "install" | "update") || item.install.status != "ready" {
+        return Ok(());
+    }
+    let Some(revision) = item.install.revision.clone() else {
+        return Ok(());
+    };
+    let links = escaping_symlinks(&revision_content_dir(loc, &revision))?;
+    if links.is_empty() {
+        return Ok(());
+    }
+    let detail = links
+        .iter()
+        .map(|link| format!("{} → {}", link.path, link.target))
+        .collect::<Vec<_>>()
+        .join("、");
+    item.install.status = "blocked".to_string();
+    item.selectable = false;
+    item.default_selected = false;
+    item.install.reason = Some(format!(
+        "修订 {revision} 含指向修订内容之外的符号链接，不能分发到 Harness：{detail}"
+    ));
+    item.escaping_links = links;
+    Ok(())
+}
+
 fn wrap_item(
     loc: &LegacyLocations,
     skill_name: &str,
@@ -319,6 +414,7 @@ fn wrap_item(
         } else {
             None
         },
+        escaping_links: Vec::new(),
         from_revision,
         diff,
         install,
@@ -558,14 +654,9 @@ pub fn preview_distribution(
                 None,
             )
         };
-        items.push(wrap_item(
-            loc,
-            &req.skill,
-            install,
-            action,
-            cause,
-            from_revision,
-        )?);
+        let mut wrapped = wrap_item(loc, &req.skill, install, action, cause, from_revision)?;
+        block_escaping_links(loc, &mut wrapped)?;
+        items.push(wrapped);
     }
     for target in &normalized.removes {
         let install = remove_item(&req.skill, &harnesses, &store, target);

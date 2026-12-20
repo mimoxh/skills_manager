@@ -365,6 +365,15 @@ export function DistributionPreviewPanel({
         {diffBlock(item)}
         {itemChoiceControl(item)}
         {item.reason && <div className="library-muted">{item.reason}</div>}
+        {(item.escapingLinks ?? []).length > 0 && (
+          <div className="distribution-preview-escaping">
+            {item.escapingLinks?.map((link) => (
+              <div key={`${item.id}-${link.path}`}>
+                越界链接 <code>{link.path}</code> → <code>{link.target}</code>
+              </div>
+            ))}
+          </div>
+        )}
         {(item.hints ?? []).map((hint, index) => (
           <div className="library-install-hint" key={`${item.id}-hint-${index}`}>{hint.message}</div>
         ))}

@@ -2636,3 +2636,12 @@ select.input:focus {
 .distribution-preview-repreview {
   margin-left: 8px;
 }
+.distribution-preview-escaping {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.distribution-preview-escaping code {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
