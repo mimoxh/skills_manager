@@ -906,3 +906,118 @@ fn harness_without_matching_variant_is_skipped_with_reason() {
     assert_eq!(installs[0]["target"], "trae");
     assert_eq!(installs[0]["variant"], "trae-only");
 }
+
+fn import_trae_only_skill(iso: &Path) -> (String, String) {
+    let external = iso.join("inbox/ext-tool");
+    write_skill(
+        &external,
+        "---\nname: ext-tool\ndescription: 外部工具\nversion: \"0.1.0\"\n---\n\n外部正文。\n",
+    );
+    let source = external.to_string_lossy().to_string();
+    let import_output = run(&["draft-import", &source, "--json"], iso);
+    let imported = json_stdout(&import_output, "draft-import ext-tool");
+    let draft_id = imported["id"].as_str().expect("draft id").to_string();
+    let verify_args = vec![
+        "draft-verify".to_string(),
+        draft_id.clone(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, iso);
+    assert_eq!(
+        json_stdout(&verify_output, "draft-verify trae")["status"],
+        "passed"
+    );
+    let promote_args = vec![
+        "draft-promote".to_string(),
+        draft_id,
+        "--variant".to_string(),
+        "trae-only".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--json".to_string(),
+    ];
+    let promote_output = run_owned(&promote_args, iso);
+    let promoted = json_stdout(&promote_output, "draft-promote trae-only");
+    assert_eq!(promoted["status"], "added");
+    (
+        promoted["skill"].as_str().expect("skill").to_string(),
+        promoted["revision"].as_str().expect("revision").to_string(),
+    )
+}
+
+#[test]
+fn trial_variant_for_unmatched_harness_requires_verification_first() {
+    let fix = cursor_trae_fixture();
+    migrate(&fix.iso);
+    let (skill, revision) = import_trae_only_skill(&fix.iso);
+
+    let mut args = install_args(&skill, &["cursor"], true);
+    args.insert(args.len() - 1, "--variant".to_string());
+    args.insert(args.len() - 1, "cursor=trae-only".to_string());
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let output = run_owned(&args, &fix.iso);
+    let blocked = json_stdout(&output, "library-install trial blocked");
+    let item = &blocked["items"][0];
+    assert_eq!(item["status"], "blocked");
+    assert_eq!(item["selection"], "trial");
+    let reason = item["reason"].as_str().expect("trial blocked reason");
+    assert!(
+        reason.contains("试用前必须先对 Cursor 验证通过"),
+        "trial reason 不符合：{reason}"
+    );
+    assert!(
+        reason.contains("library-verify"),
+        "reason 应含命令：{reason}"
+    );
+    assert!(
+        !fix.iso.join("data/library-installs.json").exists(),
+        "blocked 不得写安装记录"
+    );
+    assert!(
+        !fix.iso.join("home/.cursor/skills/ext-tool").exists(),
+        "blocked 不得写 Cursor 技能目录"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before,
+        "blocked 不得改资源库"
+    );
+
+    let verify_output = run(
+        &[
+            "library-verify",
+            &revision,
+            "--target",
+            "cursor",
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let verified = json_stdout(&verify_output, "library-verify cursor manual passed");
+    assert_eq!(verified["status"], "passed");
+
+    let output = run_owned(&args, &fix.iso);
+    let installed = json_stdout(&output, "library-install trial installed");
+    let item = &installed["items"][0];
+    assert_eq!(item["status"], "installed");
+    assert_eq!(item["selection"], "trial");
+    assert_eq!(item["mode"], "follow");
+    assert_eq!(
+        full_snapshot(&fix.iso.join("home/.cursor/skills/ext-tool"), &[]),
+        revision_content_snapshot(&fix.iso, &revision),
+        "试用安装内容应等于已验证修订"
+    );
+
+    let list_output = run(&["library-installs", "--json"], &fix.iso);
+    let listing = json_stdout(&list_output, "library-installs trial");
+    let installs = listing["installs"].as_array().expect("installs");
+    assert_eq!(installs.len(), 1);
+    assert_eq!(installs[0]["selection"], "trial");
+    assert_eq!(installs[0]["variant"], "trae-only");
+}
