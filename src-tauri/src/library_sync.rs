@@ -175,6 +175,35 @@ pub struct SyncReport {
     pub skipped: Vec<SyncSkippedItem>,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDecisionView {
+    pub revision: String,
+    pub decision: String,
+    pub decided_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatusView {
+    pub configured: bool,
+    pub endpoint: Option<String>,
+    pub bucket: Option<String>,
+    pub region: String,
+    pub encrypt: bool,
+    pub prefix: String,
+    pub has_access_key_id: bool,
+    pub has_secret_access_key: bool,
+    pub has_password: bool,
+    pub device_id: String,
+    pub last_run_at: Option<String>,
+    pub last_error: Option<String>,
+    pub last_result: Option<serde_json::Value>,
+    pub pending_review: Vec<SyncBlockedItem>,
+    pub excluded_revisions: Vec<SyncExcludedItem>,
+    pub decisions: Vec<SyncDecisionView>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceManifest {
@@ -837,6 +866,16 @@ fn pull_remote_entries(
     Ok(changed)
 }
 
+fn sync_finding(finding: &crate::library_sync_scan::ScanFinding) -> SyncFinding {
+    SyncFinding {
+        rule: finding.rule.clone(),
+        path: finding.path.clone(),
+        line: finding.line,
+        reason: finding.reason.clone(),
+        excerpt: finding.excerpt.clone(),
+    }
+}
+
 struct LocalPlacement {
     skill: String,
     variant: String,
@@ -940,6 +979,30 @@ fn push_local_entries(
                     variant: placement.variant.clone(),
                     version: placement.version.clone(),
                     reason: hit.rule.clone(),
+                });
+                continue;
+            }
+            let decision = state
+                .decisions
+                .get(&placement.revision)
+                .map(|decision| decision.decision.as_str());
+            if decision == Some("exclude") {
+                report.excluded.push(SyncExcludedItem {
+                    revision: placement.revision.clone(),
+                    skill: placement.skill.clone(),
+                    variant: placement.variant.clone(),
+                    version: placement.version.clone(),
+                    reason: "userExcluded".to_string(),
+                });
+                continue;
+            }
+            if !scan.soft.is_empty() && decision != Some("notSensitive") {
+                report.blocked.push(SyncBlockedItem {
+                    revision: placement.revision.clone(),
+                    skill: placement.skill.clone(),
+                    variant: placement.variant.clone(),
+                    version: placement.version.clone(),
+                    findings: scan.soft.iter().map(sync_finding).collect(),
                 });
                 continue;
             }
@@ -1139,6 +1202,224 @@ fn sync_inner(
         report.status = "needsReview".to_string();
     }
     Ok((report, remote_revisions))
+}
+
+fn revision_content_path(loc: &LegacyLocations, revision: &str) -> Option<PathBuf> {
+    revision_hex(revision).map(|hex| {
+        loc.data_dir
+            .join("library/revisions")
+            .join(hex)
+            .join("content")
+    })
+}
+
+fn offline_review_items(
+    loc: &LegacyLocations,
+    state: &LibrarySyncState,
+    index: &LibraryIndex,
+) -> AppResult<(Vec<SyncBlockedItem>, Vec<SyncExcludedItem>)> {
+    let remote = state.remote_revisions.iter().collect::<BTreeSet<_>>();
+    let mut scans = BTreeMap::new();
+    let mut pending = BTreeMap::<String, SyncBlockedItem>::new();
+    let mut excluded = BTreeMap::<String, SyncExcludedItem>::new();
+    for placement in local_placements(index) {
+        if revision_integrity(loc, &placement.revision) != RevisionIntegrity::Ok {
+            continue;
+        }
+        let Some(content) = revision_content_path(loc, &placement.revision) else {
+            continue;
+        };
+        if !scans.contains_key(&placement.revision) {
+            scans.insert(
+                placement.revision.clone(),
+                crate::library_sync_scan::scan_revision_content(&content)?,
+            );
+        }
+        let scan = scans.get(&placement.revision).expect("扫描结果刚写入");
+        let decision = state
+            .decisions
+            .get(&placement.revision)
+            .map(|decision| decision.decision.as_str());
+        if let Some(hit) = scan.hard.first() {
+            excluded
+                .entry(placement.revision.clone())
+                .or_insert_with(|| SyncExcludedItem {
+                    revision: placement.revision.clone(),
+                    skill: placement.skill.clone(),
+                    variant: placement.variant.clone(),
+                    version: placement.version.clone(),
+                    reason: hit.rule.clone(),
+                });
+            continue;
+        }
+        if decision == Some("exclude") {
+            excluded
+                .entry(placement.revision.clone())
+                .or_insert_with(|| SyncExcludedItem {
+                    revision: placement.revision.clone(),
+                    skill: placement.skill.clone(),
+                    variant: placement.variant.clone(),
+                    version: placement.version.clone(),
+                    reason: "userExcluded".to_string(),
+                });
+            continue;
+        }
+        if remote.contains(&placement.revision) {
+            continue;
+        }
+        if !scan.soft.is_empty() && decision != Some("notSensitive") {
+            pending
+                .entry(placement.revision.clone())
+                .or_insert_with(|| SyncBlockedItem {
+                    revision: placement.revision.clone(),
+                    skill: placement.skill.clone(),
+                    variant: placement.variant.clone(),
+                    version: placement.version.clone(),
+                    findings: scan.soft.iter().map(sync_finding).collect(),
+                });
+        }
+    }
+    Ok((
+        pending.into_values().collect(),
+        excluded.into_values().collect(),
+    ))
+}
+
+pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatusView> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let state = load_state(loc)?.unwrap_or_default();
+    let store = crate::sync::secrets::default_secret_store();
+    let has_access_key_id = secret_present(store.as_ref(), ACCESS_KEY_ID_KEY)?;
+    let has_secret_access_key = secret_present(store.as_ref(), SECRET_ACCESS_KEY_KEY)?;
+    let has_password = secret_present(store.as_ref(), PASSWORD_KEY)?;
+    let configured = state
+        .endpoint
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+        && state
+            .bucket
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+        && has_access_key_id
+        && has_secret_access_key
+        && (!state.encrypt || has_password);
+    let index = crate::library_revisions::read_index(loc)?;
+    let (pending_review, excluded_revisions) = offline_review_items(loc, &state, &index)?;
+    Ok(SyncStatusView {
+        configured,
+        endpoint: state.endpoint.clone(),
+        bucket: state.bucket.clone(),
+        region: state.region.clone(),
+        encrypt: state.encrypt,
+        prefix: PREFIX.to_string(),
+        has_access_key_id,
+        has_secret_access_key,
+        has_password,
+        device_id: state.device_id.clone(),
+        last_run_at: state.last_run_at.clone(),
+        last_error: state.last_error.clone(),
+        last_result: state.last_result.clone(),
+        pending_review,
+        excluded_revisions,
+        decisions: state
+            .decisions
+            .iter()
+            .map(|(revision, decision)| SyncDecisionView {
+                revision: revision.clone(),
+                decision: decision.decision.clone(),
+                decided_at: decision.decided_at.clone(),
+            })
+            .collect(),
+    })
+}
+
+fn resolve_decision_revision(index: &LibraryIndex, input: &str) -> AppResult<String> {
+    let mut revisions = BTreeSet::new();
+    for skill in &index.skills {
+        for variant in &skill.variants {
+            for version in &variant.versions {
+                for revision in &version.revisions {
+                    revisions.insert(revision.revision.clone());
+                }
+            }
+        }
+    }
+    let matches = revisions
+        .iter()
+        .filter(|revision| {
+            if input.starts_with("sha256:") {
+                *revision == input
+            } else if input.len() == 64 && input.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                revision.strip_prefix("sha256:") == Some(input)
+            } else {
+                input.len() >= 8
+                    && input.chars().all(|ch| ch.is_ascii_hexdigit())
+                    && revision
+                        .strip_prefix("sha256:")
+                        .is_some_and(|hex| hex.starts_with(input))
+            }
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    match matches.len() {
+        1 => Ok(matches[0].clone()),
+        0 => Err(AppError::Message(format!("本机资源库中找不到修订 {input}"))),
+        _ => Err(AppError::Message(format!(
+            "修订前缀 {input} 不唯一，请输入更长前缀"
+        ))),
+    }
+}
+
+pub(crate) fn decide_library_sync(
+    loc: &LegacyLocations,
+    input: &str,
+    exclude: bool,
+    not_sensitive: bool,
+) -> AppResult<SyncDecisionView> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    if exclude == not_sensitive {
+        return Err(AppError::Message(
+            "必须且只能指定 --exclude 或 --not-sensitive".to_string(),
+        ));
+    }
+    let index = crate::library_revisions::read_index(loc)?;
+    let revision = resolve_decision_revision(&index, input)?;
+    let decision = if exclude { "exclude" } else { "notSensitive" };
+    if not_sensitive {
+        let content = revision_content_path(loc, &revision)
+            .ok_or_else(|| AppError::Message(format!("修订指纹格式无效：{revision}")))?;
+        let scan = crate::library_sync_scan::scan_revision_content(&content)?;
+        if !scan.hard.is_empty() {
+            return Err(AppError::Message(
+                "该修订含环境变量文件/私钥，不能确认为非敏感；请从技能中移除后重新入库".to_string(),
+            ));
+        }
+    }
+    let mut state = load_state(loc)?.unwrap_or_default();
+    let decided_at = chrono::Utc::now().to_rfc3339();
+    state.decisions.insert(
+        revision.clone(),
+        SyncDecision {
+            decision: decision.to_string(),
+            decided_at: decided_at.clone(),
+        },
+    );
+    save_state(loc, &state)?;
+    Ok(SyncDecisionView {
+        revision,
+        decision: decision.to_string(),
+        decided_at,
+    })
 }
 
 fn saved_secret_values() -> Vec<String> {

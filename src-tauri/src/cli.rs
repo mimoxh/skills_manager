@@ -881,6 +881,8 @@ pub fn print_help() {
     );
     println!("  skills-manager library-sync-config  显示或保存新版 S3 同步配置（凭据只从环境变量读取，支持 --json）");
     println!("  skills-manager library-sync         手动执行一次新版资源库同步（先拉后推，支持 --json）");
+    println!("  skills-manager library-sync-status  查看新版同步状态与待确认敏感内容（支持 --json）");
+    println!("  skills-manager library-sync-decide <修订> (--exclude | --not-sensitive) 记录敏感内容决定（支持 --json）");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -1473,6 +1475,69 @@ pub fn library_sync(args: &[String]) -> AppResult<()> {
             report.blocked.len(),
             report.excluded.len(),
             report.skipped.len()
+        );
+    }
+    Ok(())
+}
+
+/// 查看新版同步状态与待确认敏感内容；离线计算，不连接远端。
+pub fn library_sync_status(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-status"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let view = crate::library_sync::library_sync_status(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+    } else {
+        println!(
+            "新版同步状态：配置{} / 待确认 {} 项 / 已排除 {} 项 / 决定 {} 项",
+            if view.configured { "已完成" } else { "未完成" },
+            view.pending_review.len(),
+            view.excluded_revisions.len(),
+            view.decisions.len()
+        );
+    }
+    Ok(())
+}
+
+/// 记录一个疑似敏感修订的用户决定。
+pub fn library_sync_decide(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-decide"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut revision: Option<String> = None;
+    let mut exclude = false;
+    let mut not_sensitive = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            "--exclude" => exclude = true,
+            "--not-sensitive" => not_sensitive = true,
+            value if revision.is_none() && !value.starts_with('-') => {
+                revision = Some(value.to_string())
+            }
+            other => return Err(AppError::Message(format!("未知参数：{other}"))),
+        }
+    }
+    let Some(revision) = revision else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-sync-decide <修订> (--exclude | --not-sensitive) [--json]"
+                .into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let decision =
+        crate::library_sync::decide_library_sync(&locations, &revision, exclude, not_sensitive)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&decision)?);
+    } else {
+        println!(
+            "已记录新版同步决定：{} → {}",
+            decision.revision, decision.decision
         );
     }
     Ok(())

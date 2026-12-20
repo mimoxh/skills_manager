@@ -66,6 +66,181 @@ fn scannable_text_bytes(bytes: &[u8]) -> Option<&[u8]> {
     Some(bytes)
 }
 
+struct SoftRules {
+    aws_access_key: regex::Regex,
+    github_token: regex::Regex,
+    api_key_token: regex::Regex,
+    bearer_token: regex::Regex,
+    secret_assignment: regex::Regex,
+    credential_url: regex::Regex,
+    local_user_path: regex::Regex,
+}
+
+impl SoftRules {
+    fn new() -> Self {
+        Self {
+            aws_access_key: regex::Regex::new(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
+                .expect("AWS 正则应编译"),
+            github_token: regex::Regex::new(
+                r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{50,}\b",
+            )
+            .expect("GitHub 正则应编译"),
+            api_key_token: regex::Regex::new(
+                r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}\b",
+            )
+            .expect("API key 正则应编译"),
+            bearer_token: regex::Regex::new(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}")
+                .expect("Bearer 正则应编译"),
+            secret_assignment: regex::Regex::new(
+                r#"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)\b["']?\s*[:=]\s*["']?([^\s"'<>{}$]{8,})"#,
+            )
+            .expect("机密赋值正则应编译"),
+            credential_url: regex::Regex::new(r"\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@")
+                .expect("凭据 URL 正则应编译"),
+            local_user_path: regex::Regex::new(
+                r"(?i)(?:/Users/|/home/|[A-Za-z]:\\Users\\)([^/\\\s]+)",
+            )
+            .expect("本机路径正则应编译"),
+        }
+    }
+}
+
+fn mask_excerpt(value: &str) -> String {
+    let count = value.chars().count();
+    let prefix = value.chars().take(4).collect::<String>();
+    format!("{prefix}…(共 {count} 字符)")
+}
+
+fn soft_finding(
+    rule: &str,
+    path: &str,
+    line: Option<u64>,
+    reason: &str,
+    matched: &str,
+) -> ScanFinding {
+    ScanFinding {
+        rule: rule.to_string(),
+        path: path.to_string(),
+        line,
+        reason: reason.to_string(),
+        excerpt: mask_excerpt(matched),
+    }
+}
+
+fn is_placeholder_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    (trimmed.starts_with('<') && trimmed.ends_with('>'))
+        || trimmed.starts_with('$')
+        || (trimmed.starts_with('%') && trimmed.ends_with('%') && trimmed.len() > 2)
+        || ["xxx", "your", "example", "changeme", "placeholder", "***"]
+            .iter()
+            .any(|marker| lower.contains(marker))
+}
+
+fn is_placeholder_user(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    (name.starts_with('<') && name.ends_with('>'))
+        || name.starts_with('$')
+        || (name.starts_with('%') && name.ends_with('%'))
+        || matches!(
+            lower.as_str(),
+            "shared" | "public" | "user" | "username" | "you" | "me" | "name" | "xxx"
+        )
+}
+
+fn scan_soft_line(rules: &SoftRules, line_text: &str, path: &str, line: u64) -> Vec<ScanFinding> {
+    let mut findings = Vec::new();
+    for (rule, reason, matches) in [
+        (
+            "awsAccessKey",
+            "疑似 AWS 访问密钥",
+            rules
+                .aws_access_key
+                .find_iter(line_text)
+                .map(|item| item.as_str().to_string())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "githubToken",
+            "疑似 GitHub 访问令牌",
+            rules
+                .github_token
+                .find_iter(line_text)
+                .map(|item| item.as_str().to_string())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "apiKeyToken",
+            "疑似 API 密钥或令牌",
+            rules
+                .api_key_token
+                .find_iter(line_text)
+                .map(|item| item.as_str().to_string())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "bearerToken",
+            "疑似 Bearer 令牌",
+            rules
+                .bearer_token
+                .find_iter(line_text)
+                .map(|item| item.as_str().to_string())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "credentialUrl",
+            "疑似带凭据的 URL",
+            rules
+                .credential_url
+                .find_iter(line_text)
+                .map(|item| item.as_str().to_string())
+                .collect::<Vec<_>>(),
+        ),
+    ] {
+        for matched in matches {
+            findings.push(soft_finding(rule, path, Some(line), reason, &matched));
+        }
+    }
+    for captures in rules.secret_assignment.captures_iter(line_text) {
+        if let Some(value) = captures.get(2) {
+            if !is_placeholder_value(value.as_str()) {
+                findings.push(soft_finding(
+                    "secretAssignment",
+                    path,
+                    Some(line),
+                    "疑似机密赋值",
+                    value.as_str(),
+                ));
+            }
+        }
+    }
+    for captures in rules.local_user_path.captures_iter(line_text) {
+        let Some(name) = captures.get(1) else {
+            continue;
+        };
+        if !is_placeholder_user(name.as_str()) {
+            let matched = captures.get(0).expect("正则整体匹配").as_str();
+            findings.push(soft_finding(
+                "localUserPath",
+                path,
+                Some(line),
+                "疑似本机用户路径",
+                matched,
+            ));
+        }
+    }
+    findings
+}
+
+fn scan_soft_text(text: &str, path: &str, rules: &SoftRules) -> Vec<ScanFinding> {
+    let mut findings = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        findings.extend(scan_soft_line(rules, line, path, index as u64 + 1));
+    }
+    findings
+}
+
 /// 扫描修订 content 下的普通文件。文件名规则不受二进制探测影响；
 /// 内容规则只扫描不超过 1 MiB 且前 8 KiB 无 NUL 的文件。
 pub(crate) fn scan_revision_content(content: &Path) -> AppResult<RevisionScan> {
@@ -79,6 +254,7 @@ pub(crate) fn scan_revision_content(content: &Path) -> AppResult<RevisionScan> {
     files.sort();
 
     let mut scan = RevisionScan::default();
+    let rules = SoftRules::new();
     for path in files {
         let relative = path
             .strip_prefix(content)
@@ -114,13 +290,129 @@ pub(crate) fn scan_revision_content(content: &Path) -> AppResult<RevisionScan> {
             scan.hard
                 .push(finding("privateKey", &relative, "文件内容包含私钥块"));
         }
+        let text = String::from_utf8_lossy(text_bytes);
+        scan.soft.extend(scan_soft_text(&text, &relative, &rules));
     }
     Ok(scan)
+}
+
+#[allow(dead_code)]
+fn secret_option_name(option: &str) -> bool {
+    let name = option
+        .trim_start_matches('-')
+        .split('=')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    ["token", "secret", "password", "key", "auth"]
+        .iter()
+        .any(|marker| name.contains(marker))
+}
+
+#[allow(dead_code)]
+fn mcp_secret_finding(path: &str, value: &str) -> ScanFinding {
+    soft_finding(
+        "mcpArgSecret",
+        path,
+        None,
+        "MCP 参数疑似包含明文机密",
+        value,
+    )
+}
+
+#[allow(dead_code)]
+fn scan_mcp_url(url: &str) -> bool {
+    let Some(scheme_end) = url.find("://") else {
+        return false;
+    };
+    let rest = &url[scheme_end + 3..];
+    let authority_end = rest
+        .find(|ch| matches!(ch, '/' | '?' | '#'))
+        .unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority
+        .rsplit_once('@')
+        .is_some_and(|(userinfo, _)| userinfo.contains(':'))
+    {
+        return true;
+    }
+    let Some(query_start) = url.find('?') else {
+        return false;
+    };
+    let query_end = url[query_start + 1..]
+        .find('#')
+        .map(|index| query_start + 1 + index)
+        .unwrap_or(url.len());
+    url[query_start + 1..query_end].split('&').any(|part| {
+        let key = part
+            .split('=')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        ["token", "key", "secret", "sig", "signature", "password"]
+            .iter()
+            .any(|marker| key.contains(marker))
+    })
+}
+
+/// 扫描单个 MCP 服务配置。本工单只提供纯函数与单测，接入分发扫描属于 #27。
+#[allow(dead_code)]
+pub(crate) fn scan_mcp_server(server: &serde_json::Value) -> Vec<ScanFinding> {
+    let rules = SoftRules::new();
+    let mut findings = Vec::new();
+    if let Some(args) = server.get("args").and_then(|value| value.as_array()) {
+        let args = args
+            .iter()
+            .filter_map(|value| value.as_str())
+            .collect::<Vec<_>>();
+        for (index, arg) in args.iter().enumerate() {
+            let path = format!("args[{index}]");
+            findings.extend(scan_soft_line(&rules, arg, &path, 1));
+            if !secret_option_name(arg) {
+                continue;
+            }
+            if let Some((_, value)) = arg.split_once('=') {
+                if !value.is_empty() && !is_placeholder_value(value) {
+                    findings.push(mcp_secret_finding(&path, value));
+                }
+            } else if let Some(value) = args.get(index + 1) {
+                if !is_placeholder_value(value) {
+                    findings.push(mcp_secret_finding(&format!("args[{}]", index + 1), value));
+                }
+            }
+        }
+    }
+    for field in ["env", "headers"] {
+        if let Some(values) = server.get(field).and_then(|value| value.as_object()) {
+            for (name, value) in values {
+                let Some(value) = value.as_str() else {
+                    continue;
+                };
+                if is_placeholder_value(value) {
+                    continue;
+                }
+                findings.extend(scan_soft_line(&rules, value, &format!("{field}.{name}"), 1));
+            }
+        }
+    }
+    if let Some(url) = server.get("url").and_then(|value| value.as_str()) {
+        if scan_mcp_url(url) {
+            findings.push(soft_finding(
+                "mcpUrlSecret",
+                "url",
+                None,
+                "MCP URL 疑似包含凭据或机密查询参数",
+                url,
+            ));
+        }
+    }
+    findings
 }
 
 #[cfg(test)]
 mod tests {
     use super::scan_revision_content;
+    use std::fs;
 
     fn write_scan(files: &[(&str, &str)]) -> super::RevisionScan {
         let temp = tempfile::tempdir().unwrap();
@@ -131,8 +423,6 @@ mod tests {
         }
         scan_revision_content(temp.path()).unwrap()
     }
-
-    use std::fs;
 
     #[test]
     fn env_file_hard_rule_matches_real_env_files() {
@@ -163,7 +453,6 @@ mod tests {
             "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----",
         )]);
         assert!(scan.hard.iter().any(|hit| hit.rule == "privateKey"));
-
         for name in [
             "id_rsa",
             "id_dsa",
@@ -198,5 +487,105 @@ mod tests {
             1,
             "只有 id_rsa 文件名应命中：{scan:?}"
         );
+    }
+
+    #[test]
+    fn soft_rules_match_each_positive_pattern() {
+        let aws = format!("AKIA{}", "A".repeat(16));
+        let github = format!("ghp_{}", "a".repeat(36));
+        let github_pat = format!("github_pat_{}", "a".repeat(50));
+        let cases = [
+            (aws.as_str(), "awsAccessKey"),
+            (github.as_str(), "githubToken"),
+            (github_pat.as_str(), "githubToken"),
+            ("sk-ant-abcdefghijklmnopqrst", "apiKeyToken"),
+            ("xoxb-abcdef123456", "apiKeyToken"),
+            ("AIzaabcdefghijklmnopqrstuvwxyz123456789", "apiKeyToken"),
+            (
+                "Authorization: Bearer abcdef1234567890abcdef",
+                "bearerToken",
+            ),
+            ("password: abcdef123456", "secretAssignment"),
+            ("https://user:pass@example.invalid/x", "credentialUrl"),
+            ("/Users/sm23fakeuser/projects/demo", "localUserPath"),
+        ];
+        for (content, rule) in cases {
+            let scan = write_scan(&[("notes.md", content)]);
+            assert!(
+                scan.soft.iter().any(|hit| hit.rule == rule),
+                "{content:?} 应命中 {rule}：{scan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn soft_rule_placeholders_do_not_match() {
+        for content in [
+            "password: <your-password>",
+            "token=${TOKEN}",
+            "api_key: xxx",
+            "/Users/<name>/",
+            "/Users/Shared/",
+        ] {
+            let scan = write_scan(&[("notes.md", content)]);
+            assert!(scan.soft.is_empty(), "{content:?} 不应命中软规则：{scan:?}");
+        }
+    }
+
+    #[test]
+    fn excerpt_masks_all_but_first_four_characters() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let scan = write_scan(&[("notes.md", &format!("token: {token}"))]);
+        let hit = scan
+            .soft
+            .iter()
+            .find(|hit| hit.rule == "githubToken")
+            .expect("githubToken finding");
+        assert!(!hit.excerpt.contains(&token));
+        assert!(hit.excerpt.starts_with("ghp_…(共 "));
+    }
+
+    #[test]
+    fn mcp_args_flag_literal_secret_values_but_not_placeholders() {
+        let flagged = serde_json::json!({"args":["--api-key","abcdef123456"]});
+        assert!(super::scan_mcp_server(&flagged)
+            .iter()
+            .any(|hit| hit.rule == "mcpArgSecret"));
+        let placeholder = serde_json::json!({"args":["--api-key","<secret:args[1]>"]});
+        assert!(!super::scan_mcp_server(&placeholder)
+            .iter()
+            .any(|hit| hit.rule == "mcpArgSecret"));
+        let equals = serde_json::json!({"args":["--token=abcdef123456"]});
+        assert!(super::scan_mcp_server(&equals)
+            .iter()
+            .any(|hit| hit.rule == "mcpArgSecret"));
+    }
+
+    #[test]
+    fn mcp_env_headers_and_url_rules() {
+        let server = serde_json::json!({
+            "env": {
+                "SAFE": "<secret:env>",
+                "GH": format!("ghp_{}", "a".repeat(36)),
+            },
+            "headers": {"AUTH": "Bearer abcdef1234567890abcdef"},
+        });
+        let findings = super::scan_mcp_server(&server);
+        assert!(findings
+            .iter()
+            .any(|hit| hit.path == "env.GH" && hit.rule == "githubToken"));
+        assert!(findings
+            .iter()
+            .any(|hit| hit.path == "headers.AUTH" && hit.rule == "bearerToken"));
+        assert!(!findings.iter().any(|hit| hit.path == "env.SAFE"));
+
+        let query = serde_json::json!({"url":"https://example.invalid/mcp?token=abc"});
+        assert!(super::scan_mcp_server(&query)
+            .iter()
+            .any(|hit| hit.rule == "mcpUrlSecret"));
+        let userinfo = serde_json::json!({"url":"https://user:pass@example.invalid/mcp"});
+        assert!(super::scan_mcp_server(&userinfo)
+            .iter()
+            .any(|hit| hit.rule == "mcpUrlSecret"));
     }
 }
