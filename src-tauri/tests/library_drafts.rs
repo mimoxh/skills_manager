@@ -6,8 +6,9 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     env, fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -740,6 +741,76 @@ fn distributable_targets(entry: &Value) -> Vec<String> {
         .collect()
 }
 
+struct McpSession {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start_at(iso: &Path, now: &str) -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+            .env("SKILLS_MANAGER_TEST_NOW", now)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        let stdin = child.stdin.take().expect("MCP stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+        let mut session = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        session.call(json!({
+            "jsonrpc":"2.0",
+            "method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"library-drafts-test","version":"0"}}
+        }));
+        session
+    }
+
+    fn call(&mut self, mut request: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        request["jsonrpc"] = json!("2.0");
+        request["id"] = json!(id);
+        writeln!(self.stdin, "{request}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call(json!({
+            "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        }))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn mcp_result_json(response: &Value) -> Value {
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP 文本结果");
+    serde_json::from_str(text).expect("MCP 文本应为 JSON")
+}
+
 fn verify_manual_passed(iso: &Path, draft_id: &str, target: &str) -> Value {
     let args = vec![
         "draft-verify".to_string(),
@@ -1189,6 +1260,104 @@ fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
         .find(|variant| variant["name"] == "general")
         .expect("general variant");
     assert_eq!(general["targets"], json!([]));
+}
+
+#[test]
+fn mcp_list_drafts_matches_cli_and_never_cleans_or_writes() {
+    let fix = copy_fixture();
+    migrate(&fix.iso);
+    let t0 = "2026-01-01T00:00:00Z";
+    let revision = general_revision(&fix.iso, "pdf-tools");
+
+    let create_args = vec![
+        "draft-create".to_string(),
+        "--from".to_string(),
+        revision,
+        "--json".to_string(),
+    ];
+    let create_output = run_owned_at(&create_args, &fix.iso, t0);
+    json_stdout(&create_output, "draft-create T0");
+    let folder = fix.iso.join("inbox/mcp-draft");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: mcp-draft\ndescription: MCP 草稿\n---\n\n内容。\n",
+    )
+    .unwrap();
+    let import_args = vec![
+        "draft-import".to_string(),
+        folder.to_string_lossy().to_string(),
+        "--json".to_string(),
+    ];
+    let import_output = run_owned_at(&import_args, &fix.iso, t0);
+    json_stdout(&import_output, "draft-import T0");
+
+    let t1 = "2026-01-02T00:00:00Z";
+    let mut mcp = McpSession::start_at(&fix.iso, t1);
+    let tools = mcp.call(json!({"method":"tools/list"}));
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    let draft_tools: Vec<&str> = tool_names
+        .iter()
+        .copied()
+        .filter(|name| name.contains("draft"))
+        .collect();
+    assert_eq!(
+        draft_tools,
+        vec!["list_drafts"],
+        "MCP 只能有一个草稿工具：{tool_names:?}"
+    );
+    let response = mcp.call_tool("list_drafts", json!({}));
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    let mcp_list = mcp_result_json(&response);
+    drop(mcp);
+    let cli_output = run_at(&["draft-list", "--json"], &fix.iso, t1);
+    let cli_list = json_stdout(&cli_output, "draft-list T+1d");
+    assert_eq!(
+        mcp_list["drafts"], cli_list["drafts"],
+        "MCP 草稿条目应与 CLI 完全一致"
+    );
+
+    let warning_time = "2026-01-07T12:00:00Z";
+    let before_warning_snapshot = full_snapshot(&fix.iso.join("data/drafts"), &[]);
+    let mut mcp = McpSession::start_at(&fix.iso, warning_time);
+    let response = mcp.call_tool("list_drafts", json!({}));
+    let warning_list = mcp_result_json(&response);
+    drop(mcp);
+    let warning_items = warning_list["drafts"].as_array().expect("drafts");
+    assert_eq!(warning_items.len(), 2);
+    assert!(
+        warning_items
+            .iter()
+            .all(|item| item["expiringSoon"] == json!(true)),
+        "警告窗口内两项都应 expiringSoon：{warning_items:?}"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/drafts"), &[]),
+        before_warning_snapshot,
+        "MCP 列表不得写 warnedAt 或其他内容"
+    );
+
+    let expired_time = "2026-01-09T00:00:00Z";
+    let before_expired_snapshot = full_snapshot(&fix.iso.join("data/drafts"), &[]);
+    let mut mcp = McpSession::start_at(&fix.iso, expired_time);
+    let response = mcp.call_tool("list_drafts", json!({}));
+    let expired_list = mcp_result_json(&response);
+    drop(mcp);
+    assert_eq!(
+        expired_list["drafts"].as_array().expect("drafts").len(),
+        2,
+        "MCP 不得清理过期草稿"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/drafts"), &[]),
+        before_expired_snapshot,
+        "MCP 列表不得删除任何草稿"
+    );
 }
 
 #[test]
