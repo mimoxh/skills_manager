@@ -466,3 +466,141 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
         "cursor 安装记录应删除"
     );
 }
+
+fn prepare_r1_to_r2_scenario() -> (Fixture, String, String) {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae", "cursor"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    let installed = install_confirmed(&fix.iso, &["trae", "cursor"]);
+    assert_eq!(installed["executed"], true);
+    let r2 = make_r2(&fix.iso, &r1);
+    assert_ne!(r1, r2);
+    let recommend_output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--revision",
+            &r2,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&recommend_output, "library-recommend R2");
+    for target in ["opencode", "trae", "cursor"] {
+        verify_revision(&fix.iso, &r2, target);
+    }
+    (fix, r1, r2)
+}
+
+#[test]
+fn distribution_preview_includes_cause_diff_and_grouped_human_output() {
+    let (fix, r1, r2) = prepare_r1_to_r2_scenario();
+    let preview_output = run_owned(&distribute_args(true), &fix.iso);
+    let preview = json_stdout(&preview_output, "library-distribute S2 preview");
+
+    let install = item(&preview, "pdf-tools@opencode");
+    assert!(
+        install["cause"]
+            .as_str()
+            .expect("install cause")
+            .starts_with('新'),
+        "install cause 应以「新安装」开头：{}",
+        install["cause"]
+    );
+    assert!(
+        install.get("fromRevision").is_none(),
+        "install 不应有 fromRevision"
+    );
+    assert_eq!(
+        install["diff"]["added"],
+        json!(["SKILL.md", "notes.txt"]),
+        "install diff.added 应为 R2 全部文件"
+    );
+    assert_eq!(install["diff"]["removed"], json!([]));
+    assert_eq!(install["diff"]["modified"], json!([]));
+
+    let update = item(&preview, "pdf-tools@trae");
+    assert!(
+        update["cause"]
+            .as_str()
+            .expect("update cause")
+            .starts_with("更新"),
+        "update cause 应以「更新」开头：{}",
+        update["cause"]
+    );
+    assert_eq!(update["fromRevision"], json!(r1));
+    assert_eq!(update["revision"], json!(r2));
+    assert_eq!(update["diff"]["added"], json!(["notes.txt"]));
+    assert_eq!(update["diff"]["removed"], json!(["scripts/run.txt"]));
+    assert_eq!(update["diff"]["modified"], json!(["SKILL.md"]));
+
+    let remove = item(&preview, "pdf-tools@cursor");
+    assert!(
+        remove["cause"]
+            .as_str()
+            .expect("remove cause")
+            .starts_with("移除"),
+        "remove cause 应以「移除」开头：{}",
+        remove["cause"]
+    );
+    assert_eq!(remove["fromRevision"], json!(r1));
+    assert_eq!(remove["diff"]["added"], json!([]));
+    assert_eq!(
+        remove["diff"]["removed"],
+        json!(["SKILL.md", "scripts/run.txt"]),
+        "remove diff.removed 应为 R1 全部文件"
+    );
+    assert_eq!(remove["diff"]["modified"], json!([]));
+
+    let mut human_args = distribute_args(true);
+    assert_eq!(human_args.pop().as_deref(), Some("--json"));
+    let human_output = run_owned(&human_args, &fix.iso);
+    assert!(
+        human_output.status.success(),
+        "人类输出预览应成功：{}",
+        String::from_utf8_lossy(&human_output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&human_output.stdout);
+    for expected in [
+        "OpenCode（opencode）",
+        "Trae（trae）",
+        "Cursor（cursor）",
+        "[x] pdf-tools@opencode",
+        "[x] pdf-tools@trae",
+        "[ ] pdf-tools@cursor",
+        "新安装",
+        "更新",
+        "移除",
+        "原因：新安装",
+        "原因：更新",
+        "原因：移除",
+        "状态：",
+        "修订：",
+        "差异：新增 2，删除 0，修改 0",
+        "差异：新增 1，删除 1，修改 1",
+        "差异：新增 0，删除 2，修改 0",
+        "+ notes.txt",
+        "- scripts/run.txt",
+        "~ SKILL.md",
+        "方式：link",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "人类输出缺少 {expected}：\n{stdout}"
+        );
+    }
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    assert!(
+        stdout.contains(&format!("--preview-id {preview_id}")),
+        "人类输出应含实际确认编号：\n{stdout}"
+    );
+    assert!(
+        stdout.contains("--select") && stdout.contains("--deselect"),
+        "人类输出应说明 select/deselect：\n{stdout}"
+    );
+}
