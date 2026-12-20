@@ -103,6 +103,23 @@ fn run_owned(args: &[String], iso: &Path) -> Output {
     run(&refs, iso)
 }
 
+fn run_with_fail_point(args: &[&str], iso: &Path, fail_point: &str) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env("SKILLS_MANAGER_TEST_FAIL_POINT", fail_point)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_NOW");
+    command.output().expect("启动程序失败")
+}
+
+fn home_and_installs_snapshot(iso: &Path) -> (BTreeMap<String, SnapEntry>, Vec<u8>) {
+    let home = full_snapshot(&iso.join("home"), &[]);
+    let installs = fs::read(iso.join("data/library-installs.json")).unwrap_or_default();
+    (home, installs)
+}
+
 fn json_stdout(output: &Output, label: &str) -> Value {
     assert!(
         output.status.success(),
@@ -805,4 +822,250 @@ fn link_distribution_suggests_once_for_multiple_matching_categories() {
     assert_eq!(items[0]["skill"], "multi-skill");
     assert_eq!(items[0]["target"], "codex");
     assert_eq!(items[0]["linkedBy"], json!(["开发", "文档"]));
+}
+
+fn setup_verified_linked_skill(fix: &Fixture, skill: &str) {
+    let output = run(
+        &["harness-category-link", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-link");
+    let revision = add_skill(fix, skill);
+    set_categories(&fix.iso, skill, &["开发"]);
+    verify_revision(&fix.iso, &revision, "opencode");
+}
+
+#[test]
+fn link_keep_unkeep_and_category_set_never_touch_harness_or_install_records() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    setup_verified_linked_skill(&fix, "zerowrite-skill");
+    let linked = link_install(&fix.iso);
+    assert_eq!(linked["items"][0]["result"], "succeeded");
+
+    let before = home_and_installs_snapshot(&fix.iso);
+    for args in [
+        vec!["harness-category-link", "opencode", "文档", "--json"],
+        vec!["harness-category-unlink", "opencode", "文档", "--json"],
+        vec![
+            "library-install-keep",
+            "zerowrite-skill",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+        vec![
+            "library-install-unkeep",
+            "zerowrite-skill",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+    ] {
+        let output = run(&args, &fix.iso);
+        assert!(
+            output.status.success(),
+            "{args:?} 应成功：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    set_categories(&fix.iso, "zerowrite-skill", &["数据"]);
+    assert_eq!(
+        home_and_installs_snapshot(&fix.iso),
+        before,
+        "关联、保留与分类变更不得触碰 Harness 目录或安装记录"
+    );
+}
+
+#[test]
+fn preview_and_invalid_confirmations_write_nothing() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    setup_verified_linked_skill(&fix, "readonly-skill");
+
+    let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    json_stdout(&output, "preview");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "预览不得写入任何内容"
+    );
+
+    let output = run(
+        &[
+            "library-link-distribute",
+            "--preview-id",
+            "lp-00000000000000000000000000000000",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "伪造预览编号应失败");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "伪造编号确认不得写入任何内容"
+    );
+
+    let output = run(
+        &[
+            "library-link-distribute",
+            "--select",
+            "readonly-skill@opencode",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "缺少 --preview-id 的 --select 应失败");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "参数错误不得写入任何内容"
+    );
+}
+
+#[test]
+fn stale_preview_id_is_rejected_with_new_id() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    setup_verified_linked_skill(&fix, "stale-skill");
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "first preview");
+    let stale_id = preview["previewId"].as_str().expect("previewId").to_string();
+
+    let output = run(
+        &["harness-category-link", "opencode", "设计", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "state change");
+
+    let before = home_and_installs_snapshot(&fix.iso);
+    let output = run(
+        &[
+            "library-link-distribute",
+            "--preview-id",
+            &stale_id,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "过期预览编号应失败");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("预览编号已失效"), "stderr：{stderr}");
+    assert!(stderr.contains("lp-"), "stderr 应含新的预览编号：{stderr}");
+    assert_eq!(
+        home_and_installs_snapshot(&fix.iso),
+        before,
+        "过期确认不得写入 Harness 目录或安装记录"
+    );
+}
+
+#[test]
+fn migration_guard_blocks_all_new_commands_without_writes() {
+    let fix = fixture();
+    let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    for args in [
+        vec!["harness-category-link", "opencode", "开发", "--json"],
+        vec!["harness-category-unlink", "opencode", "开发", "--json"],
+        vec!["harness-category-links", "--json"],
+        vec!["library-link-distribute", "--json"],
+        vec![
+            "library-install-keep",
+            "some-skill",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+        vec![
+            "library-install-unkeep",
+            "some-skill",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+    ] {
+        let output = run(&args, &fix.iso);
+        assert!(!output.status.success(), "{args:?} 迁移前应失败");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("请先完成迁移"),
+            "{args:?} stderr 应含迁移提示：{stderr}"
+        );
+        assert!(
+            stderr.contains("migration-preview"),
+            "{args:?} stderr 应含 migration-preview：{stderr}"
+        );
+    }
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "迁移前命令不得写入任何内容"
+    );
+}
+
+#[test]
+fn per_skill_confirm_failure_does_not_abort_whole_confirmation() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let output = run(
+        &["harness-category-link", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-link");
+    for skill in ["skill-a", "skill-b"] {
+        let revision = add_skill(&fix, skill);
+        set_categories(&fix.iso, skill, &["开发"]);
+        verify_revision(&fix.iso, &revision, "opencode");
+    }
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "two-skill preview");
+    assert_eq!(preview["items"].as_array().expect("items").len(), 2);
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+
+    let output = run_with_fail_point(
+        &[
+            "library-link-distribute",
+            "--preview-id",
+            preview_id,
+            "--json",
+        ],
+        &fix.iso,
+        "link-distribute:confirm:skill-a",
+    );
+    assert!(
+        output.status.success(),
+        "单个 Skill 失败不应使整个确认失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let confirmed: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .expect("确认输出应为 JSON");
+    let items = confirmed["items"].as_array().expect("items");
+    let item_a = items
+        .iter()
+        .find(|item| item["id"] == "skill-a@opencode")
+        .expect("skill-a item");
+    assert_eq!(item_a["result"], "failed", "skill-a 应失败：{confirmed}");
+    assert!(
+        item_a["reason"].as_str().unwrap_or_default().len() > 0,
+        "失败项应带原因：{confirmed}"
+    );
+    let item_b = items
+        .iter()
+        .find(|item| item["id"] == "skill-b@opencode")
+        .expect("skill-b item");
+    assert_eq!(item_b["result"], "succeeded", "skill-b 应成功：{confirmed}");
+    assert_eq!(confirmed["summary"]["failed"], 1);
+    assert_eq!(confirmed["summary"]["succeeded"], 1);
+    assert!(
+        opencode_skill_dir(&fix.iso, "skill-b").exists(),
+        "skill-b 应已安装"
+    );
+    assert_eq!(
+        linked_installs(&fix.iso, "opencode"),
+        json!(["skill-b"]),
+        "只有成功的 Skill 应记录来源"
+    );
 }
