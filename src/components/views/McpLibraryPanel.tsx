@@ -30,6 +30,7 @@ export function McpLibraryPanel() {
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [fillOpen, setFillOpen] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -144,21 +145,41 @@ export function McpLibraryPanel() {
             资源库中暂无 MCP 服务：扫描本机配置勾选导入，或在下方手填 JSON 添加。
           </div>
         ) : (
-          servers.map((server) => (
-            <div key={server.name} className="skill-item" style={{ cursor: "default" }}>
-              <div className="skill-info">
-                <div className="skill-name">
-                  {server.name} <span className="badge">{transportLabel(server.transport)}</span>
+          servers.map((server) => {
+            const missingFields = [...server.missingSecrets, ...server.missingLocalPaths];
+            return (
+              <div key={server.name}>
+                <div className="skill-item" style={{ cursor: "default" }}>
+                  <div className="skill-info">
+                    <div className="skill-name">
+                      {server.name} <span className="badge">{transportLabel(server.transport)}</span>
+                    </div>
+                    <div className="skill-meta">
+                      {server.command ? `命令: ${server.command}` : ""}
+                      {server.url ? `URL: ${server.url}` : ""}
+                    </div>
+                    <div className="skill-meta">
+                      {server.writable ? "可写入" : `待填写：${missingFields.join("、")}`}
+                    </div>
+                  </div>
+                  <span className="badge">{`密钥 ${server.secrets.length} 项`}</span>
+                  <span className="badge">{`本机路径 ${server.localPaths.length} 项`}</span>
+                  {!server.writable && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      type="button"
+                      onClick={() => setFillOpen((current) => (current === server.name ? null : server.name))}
+                    >
+                      填写本机配置
+                    </button>
+                  )}
                 </div>
-                <div className="skill-meta">
-                  {server.command ? `命令: ${server.command}` : ""}
-                  {server.url ? `URL: ${server.url}` : ""}
-                </div>
+                {!server.writable && fillOpen === server.name && (
+                  <FillServerForm server={server} onFilled={refresh} />
+                )}
               </div>
-              <span className="badge">{`密钥 ${server.secrets.length} 项`}</span>
-              <span className="badge">{`本机路径 ${server.localPaths.length} 项`}</span>
-            </div>
-          ))
+            );
+          })
         )}
 
         <div style={{ marginTop: 16 }}>
@@ -251,6 +272,84 @@ export function McpLibraryPanel() {
           密钥只保存在本机机密存储，资源库中只有占位符；本机路径单独保存在本机，不作为可分享内容。扫描和导入不会修改任何 Harness 配置。
         </div>
       </div>
+    </div>
+  );
+}
+
+function FillServerForm({
+  server,
+  onFilled,
+}: {
+  server: LibraryMcpServer;
+  onFilled: () => Promise<void>;
+}) {
+  const [secretValues, setSecretValues] = useState<Record<string, string>>({});
+  const [localValues, setLocalValues] = useState<Record<string, string>>({});
+  const [filling, setFilling] = useState(false);
+  const [fillError, setFillError] = useState<string | null>(null);
+  const [fillMessage, setFillMessage] = useState<string | null>(null);
+
+  const complete =
+    server.missingSecrets.every((field) => secretValues[field]?.length > 0) &&
+    server.missingLocalPaths.every((field) => localValues[field]?.length > 0);
+
+  async function handleFill() {
+    setFilling(true);
+    setFillError(null);
+    setFillMessage(null);
+    try {
+      const secrets = Object.fromEntries(server.missingSecrets.map((field) => [field, secretValues[field] ?? ""]));
+      const localPaths = Object.fromEntries(server.missingLocalPaths.map((field) => [field, localValues[field] ?? ""]));
+      const request = api.fillLibraryMcpServer(server.name, secrets, localPaths);
+      setSecretValues({});
+      setLocalValues({});
+      const outcome = await request;
+      setFillMessage(`已填写 ${outcome.filled.length} 项${outcome.writable ? "，服务现在可写入" : ""}`);
+      await onFilled();
+    } catch (error) {
+      setFillError(errorText(error));
+    } finally {
+      setFilling(false);
+    }
+  }
+
+  return (
+    <div className="library-sync-review-item" style={{ margin: "4px 0 12px" }}>
+      <div className="settings-help">
+        同步来的服务只有占位符，填写的密钥存入本机机密存储，本机路径只保存在本机，均不会同步。
+      </div>
+      {server.missingSecrets.map((field) => (
+        <div className="input-group" key={`secret-${field}`}>
+          <label className="input-label" htmlFor={`mcp-fill-secret-${server.name}-${field}`}>密钥 {field}</label>
+          <input
+            id={`mcp-fill-secret-${server.name}-${field}`}
+            className="input"
+            type="password"
+            autoComplete="off"
+            value={secretValues[field] ?? ""}
+            onChange={(event) => setSecretValues((current) => ({ ...current, [field]: event.target.value }))}
+          />
+        </div>
+      ))}
+      {server.missingLocalPaths.map((field) => (
+        <div className="input-group" key={`local-${field}`}>
+          <label className="input-label" htmlFor={`mcp-fill-local-${server.name}-${field}`}>本机路径 {field}</label>
+          <input
+            id={`mcp-fill-local-${server.name}-${field}`}
+            className="input"
+            type="text"
+            value={localValues[field] ?? ""}
+            onChange={(event) => setLocalValues((current) => ({ ...current, [field]: event.target.value }))}
+          />
+        </div>
+      ))}
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <button className="btn btn-primary btn-sm" type="button" disabled={filling || !complete} onClick={() => void handleFill()}>
+          {filling ? "填写中…" : "保存本机填写"}
+        </button>
+        {fillMessage && <span style={{ fontSize: 12, color: "var(--success)" }}>{fillMessage}</span>}
+      </div>
+      {fillError && <div style={{ fontSize: 12, color: "var(--danger, #c00)" }}>{fillError}</div>}
     </div>
   );
 }

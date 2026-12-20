@@ -2596,3 +2596,23 @@ select.input:focus {
   gap: 8px;
   justify-content: flex-end;
 }
+
+.library-sync-metadata-list {
+  display: grid;
+  gap: 6px;
+}
+.library-sync-metadata-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 9px;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.library-sync-metadata-item code {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}

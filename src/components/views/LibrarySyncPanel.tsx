@@ -34,6 +34,12 @@ function shortRevision(revision: string): string {
   return hex.length > 12 ? `${hex.slice(0, 12)}…` : hex;
 }
 
+function metadataReasonLabel(reason?: string): string {
+  if (reason === "missingRevision") return "所指修订本机尚未就绪，待补齐后自动应用";
+  if (reason === "missingSkill" || reason === "missingVariant") return "本机尚无该 Skill/变体";
+  return reason ?? "";
+}
+
 /** 新版 S3 同步设置卡片（#26）：配置、连接测试、手动同步与敏感内容确认。 */
 export function LibrarySyncPanel() {
   const [status, setStatus] = useState<LibrarySyncStatusView | null>(null);
@@ -158,6 +164,7 @@ export function LibrarySyncPanel() {
 
   const savedPlaceholder = "已保存（留空保持不变）";
   const pendingReview = status?.pendingReview ?? [];
+  const metadataConflicts = status?.metadataConflicts ?? [];
 
   return (
     <div className="card settings-card library-sync-panel">
@@ -317,6 +324,49 @@ export function LibrarySyncPanel() {
             <div>
               上传 {syncReport.uploaded.length}、下载 {syncReport.downloaded.length}、待确认 {syncReport.blocked.length}、已排除 {syncReport.excluded.length}、跳过 {syncReport.skipped.length}
             </div>
+            <div>
+              元数据：已应用 {(syncReport.metadataApplied ?? []).length} 项、推迟 {(syncReport.metadataDeferred ?? []).length} 项
+            </div>
+            {(syncReport.metadataDeferred ?? []).length > 0 && (
+              <div className="library-sync-metadata-list">
+                {(syncReport.metadataDeferred ?? []).map((item) => (
+                  <div className="library-sync-metadata-item" key={`${item.kind}-${item.key}`}>
+                    <span className="badge">{item.kind}</span>
+                    <code>{item.key}</code>
+                    <span>{metadataReasonLabel(item.reason)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {(syncReport.mcpBlocked ?? []).length > 0 && (
+              <div className="library-sync-metadata-list">
+                {(syncReport.mcpBlocked ?? []).map((item) => (
+                  <div className="library-sync-metadata-item" key={item.server}>
+                    <strong>MCP 服务待处理：{item.server}</strong>
+                    {item.findings.map((finding, index) => (
+                      <div className="library-sync-finding" key={`${finding.rule}-${finding.path}-${index}`}>
+                        <span>原因：{finding.reason}</span>
+                        <code>{finding.path}{finding.line ? `:${finding.line}` : ""}</code>
+                        <span className="library-sync-excerpt">{finding.excerpt}</span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {metadataConflicts.length > 0 && (
+          <div className="library-sync-review">
+            <div className="settings-field-title">
+              元数据冲突待处理 {metadataConflicts.length} 项（处理方式见后续双端冲突处理）
+            </div>
+            {metadataConflicts.map((conflict) => (
+              <div className="library-sync-metadata-item" key={`${conflict.kind}-${conflict.key}-${conflict.remoteDevice}-${conflict.remoteStampAt}`}>
+                <span className="badge">{conflict.kind}</span>
+                <code>{conflict.key}</code>
+              </div>
+            ))}
           </div>
         )}
         {(status?.pendingUploadCount ?? 0) > 0 && (

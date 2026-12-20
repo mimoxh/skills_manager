@@ -200,6 +200,7 @@ pub fn run() {
             sync_mcp_server,
             remove_mcp_server_from_agents,
             list_library_mcp_servers,
+            fill_library_mcp_server,
             scan_mcp_import_candidates,
             import_mcp_servers,
             add_library_mcp_servers,

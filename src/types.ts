@@ -252,6 +252,17 @@ export interface LibraryMcpServer {
   localPaths: string[];
   origin: string;
   addedAt: string;
+  missingSecrets: string[];
+  missingLocalPaths: string[];
+  writable: boolean;
+}
+
+export interface FillOutcome {
+  name: string;
+  filled: string[];
+  missingSecrets: string[];
+  missingLocalPaths: string[];
+  writable: boolean;
 }
 
 export interface McpImportCandidateSource {
@@ -1101,6 +1112,17 @@ export interface LibrarySyncSkippedItem {
   reason: string;
 }
 
+export interface LibrarySyncMetadataReportItem {
+  kind: string;
+  key: string;
+  reason?: string;
+}
+
+export interface LibrarySyncMcpBlockedItem {
+  server: string;
+  findings: LibrarySyncFinding[];
+}
+
 export interface LibrarySyncMetadataConflict {
   kind: string;
   key: string;
@@ -1120,6 +1142,9 @@ export interface LibrarySyncReport {
   blocked: LibrarySyncBlockedItem[];
   excluded: LibrarySyncExcludedItem[];
   skipped: LibrarySyncSkippedItem[];
+  metadataApplied?: LibrarySyncMetadataReportItem[];
+  metadataDeferred?: LibrarySyncMetadataReportItem[];
+  mcpBlocked?: LibrarySyncMcpBlockedItem[];
   metadataConflicts?: LibrarySyncMetadataConflict[];
 }
 

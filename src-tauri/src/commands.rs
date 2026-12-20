@@ -467,6 +467,16 @@ pub fn list_library_mcp_servers(
 }
 
 #[tauri::command]
+pub fn fill_library_mcp_server(
+    name: String,
+    secrets: std::collections::BTreeMap<String, String>,
+    local_paths: std::collections::BTreeMap<String, String>,
+    service: State<AppService>,
+) -> AppResult<crate::mcp_library::FillOutcome> {
+    service.fill_library_mcp_server(&name, secrets, local_paths)
+}
+
+#[tauri::command]
 pub fn scan_mcp_import_candidates(
     service: State<AppService>,
 ) -> AppResult<crate::mcp_library::McpScanResult> {

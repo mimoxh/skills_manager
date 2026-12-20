@@ -20,6 +20,7 @@ import type {
   InstallResult,
   PendingHubSkill,
   LibraryMcpServer,
+  FillOutcome,
   McpImportOutcome,
   McpImportSelection,
   McpOperationResult,
@@ -555,6 +556,15 @@ export const api = {
   // ── MCP 资源库 API（#24）──
   listLibraryMcpServers() {
     return command<LibraryMcpServer[]>("list_library_mcp_servers", {}, () => []);
+  },
+  fillLibraryMcpServer(name: string, secrets: Record<string, string>, localPaths: Record<string, string>) {
+    return command<FillOutcome>("fill_library_mcp_server", { name, secrets, localPaths }, () => ({
+      name,
+      filled: [],
+      missingSecrets: [],
+      missingLocalPaths: [],
+      writable: false,
+    }));
   },
   scanMcpImportCandidates() {
     return command<McpScanResult>("scan_mcp_import_candidates", {}, () => ({ candidates: [], warnings: [] }));
