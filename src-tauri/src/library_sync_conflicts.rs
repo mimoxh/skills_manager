@@ -204,15 +204,6 @@ pub(crate) fn resolve_conflict(
         };
         return Err(AppError::Message(message.to_string()));
     }
-    if matches!(
-        resolution,
-        ConflictResolution::Keep | ConflictResolution::Delete
-    ) {
-        return Err(AppError::Message(
-            "删改冲突的解决将在后续切片提供".to_string(),
-        ));
-    }
-
     let resolution_name;
     let value = match &resolution {
         ConflictResolution::Local => {
@@ -263,13 +254,40 @@ pub(crate) fn resolve_conflict(
                 }
             }
         }
-        ConflictResolution::Keep | ConflictResolution::Delete | ConflictResolution::Decide(_) => {
-            unreachable!()
+        ConflictResolution::Keep => {
+            resolution_name = "keep";
+            // 保留非空一侧：本机非空用本机；否则用唯一的非空远端候选。
+            if !conflict.local_value.is_null() {
+                conflict.local_value.clone()
+            } else {
+                let sides = remote_sides(&conflict);
+                let mut distinct: Vec<Value> = Vec::new();
+                for side in &sides {
+                    if !side.value.is_null() && !distinct.contains(&side.value) {
+                        distinct.push(side.value.clone());
+                    }
+                }
+                if distinct.len() > 1 {
+                    return Err(AppError::Message(
+                        "多个远端候选值不同，请用 --remote <设备> 指定设备 id".to_string(),
+                    ));
+                }
+                distinct
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| AppError::Message(format!("冲突 {id} 没有非空的候选值")))?
+            }
         }
+        ConflictResolution::Delete => {
+            resolution_name = "delete";
+            Value::Null
+        }
+        ConflictResolution::Decide(_) => unreachable!(),
     };
 
     let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    if resolution_name == "remote" {
+    // 选定值与本机值不同才应用；拒绝应用时零写入。
+    if value != conflict.local_value {
         let mut index = crate::library_revisions::read_index(loc)?;
         match apply_remote_item(loc, &mut index, &conflict.key, &value) {
             Ok(changed) => {
