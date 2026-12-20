@@ -366,3 +366,126 @@ fn s3_presets_are_editable_and_rejections_write_nothing() {
         .collect();
     assert_eq!(names, ["生产力"]);
 }
+
+/// 迁移夹具：旧版 state.json 的 skillTags 把 pdf-tools 归入「文档」。
+fn migration_fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(&iso, "pdf-tools");
+    write_skill(&iso.join("home/.codex/skills/pdf-tools"), "pdf-tools");
+    let codex_skills = iso.join("home/.codex/skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let state = json!({
+        "agents": [{
+            "id": codex_id,
+            "name": "Codex",
+            "type": "codex",
+            "skillsPath": codex_skills.to_string_lossy(),
+        }],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "agentTags": { codex_id.clone(): ["工作"] },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    Fixture { iso, _temp: temp }
+}
+
+fn migrate(iso: &Path) {
+    let output = run(&["migration-preview", "--json"], iso);
+    let preview = json_stdout(&output, "migration-preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let output = run(
+        &["migration-confirm", "--preview-id", preview_id, "--json"],
+        iso,
+    );
+    let confirm = json_stdout(&output, "migration-confirm");
+    assert_eq!(confirm["status"], "migrated");
+}
+
+#[test]
+fn s4_unlock_relock_and_none_cycle_plus_migrated_categories_locked() {
+    let fix = fresh_fixture();
+    add_skill(&fix.iso, "alpha-skill");
+    let output = run(
+        &[
+            "library-category-set",
+            "alpha-skill",
+            "--category",
+            "开发",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "library-category-set");
+
+    // 解锁：分类保留，条目全部 locked:false。
+    let output = run(
+        &["library-category-unlock", "alpha-skill", "--json"],
+        &fix.iso,
+    );
+    let unlocked = json_stdout(&output, "library-category-unlock");
+    assert_eq!(unlocked["status"], "unlocked");
+    assert_eq!(unlocked["categories"], json!(["开发"]));
+    assert_eq!(unlocked["locked"], false);
+    let output = run(&["library-show", "alpha-skill", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show 解锁后");
+    assert_eq!(show["categoriesLocked"], false);
+    assert_eq!(show["categories"][0]["name"], "开发");
+    assert_eq!(show["categories"][0]["locked"], false);
+
+    // 再次解锁：unchanged 且零写入。
+    let before = library_bytes(&fix.iso);
+    let output = run(
+        &["library-category-unlock", "alpha-skill", "--json"],
+        &fix.iso,
+    );
+    let again = json_stdout(&output, "library-category-unlock 二次");
+    assert_eq!(again["status"], "unchanged");
+    assert_eq!(library_bytes(&fix.iso), before, "unchanged 不得写入");
+
+    // 重新设置：再次锁定。
+    let output = run(
+        &[
+            "library-category-set",
+            "alpha-skill",
+            "--category",
+            "开发",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let set = json_stdout(&output, "library-category-set 重设");
+    assert_eq!(set["status"], "updated");
+    assert_eq!(set["locked"], true);
+    let output = run(&["library-show", "alpha-skill", "--json"], &fix.iso);
+    assert_eq!(json_stdout(&output, "show")["categoriesLocked"], true);
+
+    // --none：清空为待分类且不锁定。
+    let output = run(
+        &["library-category-set", "alpha-skill", "--none", "--json"],
+        &fix.iso,
+    );
+    let cleared = json_stdout(&output, "library-category-set --none");
+    assert_eq!(cleared["status"], "updated");
+    assert_eq!(cleared["categories"], json!([]));
+    assert_eq!(cleared["locked"], false);
+    let output = run(&["library-show", "alpha-skill", "--json"], &fix.iso);
+    let show = json_stdout(&output, "show --none 后");
+    assert_eq!(show["categories"], json!([]));
+    assert_eq!(show["categoriesLocked"], false);
+
+    // 迁移产物：旧版 skillTags 分类带锁定。
+    let mig = migration_fixture();
+    migrate(&mig.iso);
+    let output = run(&["library-show", "pdf-tools", "--json"], &mig.iso);
+    let show = json_stdout(&output, "library-show pdf-tools");
+    assert_eq!(show["categories"][0]["name"], "文档");
+    assert_eq!(show["categories"][0]["locked"], true);
+    assert_eq!(show["categoriesLocked"], true);
+}
