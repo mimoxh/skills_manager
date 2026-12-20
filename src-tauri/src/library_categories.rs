@@ -250,7 +250,7 @@ pub fn rename_category(
     }
     if to == stored {
         return Ok(serde_json::json!({
-            "status": "renamed",
+            "status": "unchanged",
             "from": stored,
             "to": to,
             "skills": Vec::<String>::new(),
@@ -546,6 +546,13 @@ pub fn apply_category_suggestions(
             });
             continue;
         };
+        if suggestion.categories.is_empty() {
+            outcome.rejected.push(SuggestionRejection {
+                skill: index.skills[position].name.clone(),
+                reason: "建议的分类为空，拒绝清空分类".to_string(),
+            });
+            continue;
+        }
         if categories_locked(&index.skills[position].categories) {
             outcome
                 .skipped_locked
