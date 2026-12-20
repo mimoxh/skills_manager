@@ -383,6 +383,17 @@ fn git_repo_name(clone_url: &str) -> String {
     }
 }
 
+fn nearest_existing_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut current = Some(path);
+    while let Some(candidate) = current {
+        if candidate.exists() {
+            return Some(candidate.to_path_buf());
+        }
+        current = candidate.parent();
+    }
+    None
+}
+
 fn git_failure(stderr: &[u8], stdout: &[u8]) -> AppError {
     let detail = String::from_utf8_lossy(stderr).trim().to_string();
     let detail = if detail.is_empty() {
@@ -396,8 +407,14 @@ fn git_failure(stderr: &[u8], stdout: &[u8]) -> AppError {
 fn prepare_git(input: &str) -> AppResult<PreparedSource> {
     let parsed = parse_git_input(input)?;
     if let Some(local) = file_url_path(&parsed.clone_url) {
-        if local.exists() {
-            source_within_isolation(&local)?;
+        if crate::isolation::is_active() {
+            let Some(existing) = nearest_existing_ancestor(&local) else {
+                return Err(AppError::Message(format!(
+                    "隔离模式下只能从隔离根目录内入库：{}（没有已存在的祖先目录）",
+                    local.display()
+                )));
+            };
+            source_within_isolation(&existing)?;
         }
     }
 
