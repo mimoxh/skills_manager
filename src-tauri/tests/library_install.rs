@@ -1705,7 +1705,12 @@ fn mcp_reports_install_status_and_match_results_read_only() {
     let installed = json_stdout(&output, "library-install before MCP");
     assert_eq!(installed["items"][0]["status"], "installed");
 
-    let before = full_snapshot(&fix.iso, &[]);
+    let cache_excludes = [
+        "data/catalog-index.sqlite",
+        "data/catalog-index.sqlite-wal",
+        "data/catalog-index.sqlite-shm",
+    ];
+    let before = full_snapshot(&fix.iso, &cache_excludes);
     let mut mcp = McpSession::start(&fix.iso);
     let tools = mcp.call(json!({"method":"tools/list"}));
     let tool_names: Vec<&str> = tools["result"]["tools"]
@@ -1766,8 +1771,8 @@ fn mcp_reports_install_status_and_match_results_read_only() {
     assert_eq!(mcp_plan["executed"], json!(false));
 
     assert_eq!(
-        full_snapshot(&fix.iso, &[]),
+        full_snapshot(&fix.iso, &cache_excludes),
         before,
-        "MCP 只读查询与 CLI dry-run 不得写入任何内容"
+        "MCP 只读查询与 CLI dry-run 不得写入除可重建索引缓存外的任何内容"
     );
 }
