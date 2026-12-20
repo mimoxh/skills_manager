@@ -204,6 +204,31 @@ pub(crate) fn resolve_conflict(
         };
         return Err(AppError::Message(message.to_string()));
     }
+
+    // Skill 删改冲突走删除记录的专用解决路径（DESIGN §3）。
+    if conflict.kind == "skillTombstone" {
+        if !matches!(
+            resolution,
+            ConflictResolution::Keep | ConflictResolution::Delete
+        ) {
+            return Err(AppError::Message(
+                "该冲突只能用 --keep 或 --delete".to_string(),
+            ));
+        }
+        let keep = matches!(resolution, ConflictResolution::Keep);
+        let value =
+            crate::library_deletions::resolve_tombstone_conflict(loc, &mut state, &conflict, keep)?;
+        state.metadata_conflicts.remove(position);
+        crate::library_sync::save_state(loc, &state)?;
+        let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        return Ok(SyncConflictResolved {
+            id: id.to_string(),
+            resolution: if keep { "keep" } else { "delete" }.to_string(),
+            value,
+            applied_at: now,
+        });
+    }
+
     let resolution_name;
     let value = match &resolution {
         ConflictResolution::Local => {

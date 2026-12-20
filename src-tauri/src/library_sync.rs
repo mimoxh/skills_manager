@@ -1289,6 +1289,9 @@ fn pull_remote_entries(
     index: &mut LibraryIndex,
     report: &mut SyncReport,
     crypto: Option<&Crypto>,
+    meta_base: &BTreeMap<String, crate::library_sync_meta::MetaItem>,
+    remote_documents: &[crate::library_sync_meta::MetaDocument],
+    scratch: &mut crate::library_deletions::TombstoneScratch,
 ) -> AppResult<(bool, Vec<SameNameConflict>)> {
     let mut changed = false;
     let mut same_name_conflicts: Vec<SameNameConflict> = Vec::new();
@@ -1338,16 +1341,52 @@ fn pull_remote_entries(
                 }
             };
         let blocked_names = blocked_same_name_skills(index, &manifest.entries);
-        let tombstoned = crate::library_deletions::tombstone_revision_filter(loc);
+        let actives = crate::library_deletions::active_tombstones(loc, meta_base, index);
+        // 同源判断：该设备的 X 条目里有修订与墓碑条目重合。
+        let doc = remote_documents
+            .iter()
+            .find(|doc| doc.device_id == manifest.device_id);
+        for tombstone in &actives {
+            let normalized = &tombstone.normalized;
+            let shares = manifest.entries.iter().any(|entry| {
+                crate::util::normalize_title(&entry.skill) == *normalized
+                    && tombstone.revisions.contains(&entry.revision)
+            });
+            if shares {
+                scratch.note_lineage(normalized, &manifest.device_id, &manifest.updated_at);
+            }
+        }
         for mut entry in manifest.entries {
             entry.origins = entry.origins.iter().filter_map(sanitize_origin).collect();
             let normalized = crate::util::normalize_title(&entry.skill);
-            // 墓碑生效期间：已删除的修订静默跳过，不回灌。
-            if tombstoned
-                .get(&normalized)
-                .is_some_and(|revisions| revisions.contains(&entry.revision))
+            // 墓碑生效期间：已删除的修订静默跳过，不回灌；同源未确认设备的新增修订记入 addedEntries。
+            if let Some(tombstone) = actives
+                .iter()
+                .find(|tombstone| tombstone.normalized == normalized)
             {
-                continue;
+                if tombstone.revisions.contains(&entry.revision) {
+                    continue;
+                }
+                let tkey = crate::library_deletions::tombstone_key(&normalized);
+                let acknowledged = doc
+                    .and_then(|doc| doc.items.get(&tkey))
+                    .is_some_and(|item| {
+                        crate::library_sync_meta::clock_covers(
+                            &crate::library_sync_meta::normalized_clock(item),
+                            &tombstone.base_clock,
+                        )
+                    });
+                if !acknowledged && scratch.lineage(&normalized, &manifest.device_id) {
+                    scratch.note_added(
+                        &normalized,
+                        &manifest.device_id,
+                        &entry.variant,
+                        &entry.version,
+                        &entry.revision,
+                        &manifest.updated_at,
+                    );
+                    continue;
+                }
             }
             if let Some(local_name) = blocked_names.get(&normalized) {
                 report.skipped.push(SyncSkippedItem {
@@ -1761,8 +1800,17 @@ fn sync_inner(
         crate::library_revisions::sort_index(&mut index);
         crate::library_revisions::write_index_atomic(&library, &index)?;
     }
-    let (changed, same_name_conflicts) =
-        pull_remote_entries(loc, &transport, &mut index, &mut report, crypto.as_ref())?;
+    let mut tombstone_scratch = crate::library_deletions::TombstoneScratch::default();
+    let (changed, same_name_conflicts) = pull_remote_entries(
+        loc,
+        &transport,
+        &mut index,
+        &mut report,
+        crypto.as_ref(),
+        &state.meta_base,
+        &remote_documents,
+        &mut tombstone_scratch,
+    )?;
     if changed {
         crate::library_revisions::sort_index(&mut index);
         crate::library_recommend::fill_missing_recommendations(&mut index);
@@ -1781,6 +1829,13 @@ fn sync_inner(
         &remote_documents,
         &mut next_base,
         &mut publish,
+        Some(&mut tombstone_scratch),
+    )?;
+    crate::library_deletions::synthesize_deleter_conflicts(
+        loc,
+        &next_base,
+        &tombstone_scratch,
+        &mut report,
     )?;
     write_device_manifest(&transport, state, manifest_entries, crypto.as_ref())?;
     state.meta_base = next_base
