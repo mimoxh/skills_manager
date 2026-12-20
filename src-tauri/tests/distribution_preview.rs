@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::mpsc,
@@ -1596,5 +1596,211 @@ fn distribution_item_failure_preserves_that_item_and_does_not_stop_others() {
     assert!(
         leftovers.is_empty(),
         "失败项目录不得残留临时项：{leftovers:?}"
+    );
+}
+
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(iso: &Path) -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        let stdin = child.stdin.take().expect("MCP stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+        let mut session = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        session.call(json!({
+            "method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"distribution-test","version":"0"}}
+        }));
+        session
+    }
+
+    fn call(&mut self, mut request: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        request["jsonrpc"] = json!("2.0");
+        request["id"] = json!(id);
+        writeln!(self.stdin, "{request}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call(json!({
+            "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        }))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn mcp_result_json(response: &Value) -> Value {
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP 文本结果");
+    serde_json::from_str(text).expect("MCP 文本应为 JSON")
+}
+
+#[test]
+fn unconfirmed_previews_and_invalid_confirmation_write_nothing() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let revision = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae", "cursor"] {
+        verify_revision(&fix.iso, &revision, target);
+    }
+    let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+
+    let install_preview_output = run_owned(&install_args(&["opencode"]), &fix.iso);
+    let install_preview = json_stdout(&install_preview_output, "S8 library-install preview");
+    assert_eq!(install_preview["executed"], false);
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "library-install 预览不得写入"
+    );
+
+    let distribute_preview_output = run_owned(&distribute_args(true), &fix.iso);
+    let cli_preview = json_stdout(&distribute_preview_output, "S8 library-distribute preview");
+    assert_eq!(cli_preview["executed"], false);
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "library-distribute 预览不得写入"
+    );
+
+    let mut mcp = McpSession::start(&fix.iso);
+    let tools = mcp.call(json!({"method":"tools/list"}));
+    assert!(
+        tools["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .any(|tool| tool["name"] == "preview_distribution"),
+        "tools/list 应包含 preview_distribution：{tools}"
+    );
+    let response = mcp.call_tool(
+        "preview_distribution",
+        json!({
+            "name":"pdf-tools",
+            "targets":["opencode","trae"],
+            "removes":["cursor"]
+        }),
+    );
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    let mcp_preview = mcp_result_json(&response);
+    drop(mcp);
+    assert_eq!(
+        mcp_preview, cli_preview,
+        "MCP preview_distribution 应与 CLI library-distribute --json 完全相同"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "MCP 预览不得写入"
+    );
+
+    let mut yes_args = install_args(&["opencode"]);
+    let json_position = yes_args
+        .iter()
+        .position(|arg| arg == "--json")
+        .expect("--json");
+    yes_args.insert(json_position, "--yes".to_string());
+    let output = run_owned(&yes_args, &fix.iso);
+    assert_eq!(output.status.code(), Some(1), "--yes 应退出 1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--preview-id"),
+        "--yes 错误应提示 --preview-id：{stderr}"
+    );
+    assert!(output.stdout.is_empty(), "--yes 错误 stdout 应为空");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "--yes 拒绝不得写入"
+    );
+
+    let bogus_id = format!("dp-{}", "0".repeat(32));
+    let bogus_args = confirm_install_args(install_args(&["opencode"]), &bogus_id);
+    let output = run_owned(&bogus_args, &fix.iso);
+    assert_eq!(output.status.code(), Some(1), "伪造预览编号应退出 1");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("预览编号已失效"),
+        "伪造编号错误：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "伪造编号错误 stdout 应为空");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "伪造预览编号拒绝不得写入"
+    );
+}
+
+#[test]
+fn distribution_preview_and_mcp_preview_are_refused_before_migration() {
+    let fix = fixture();
+    let before = full_snapshot(&fix.iso, &[]);
+    let args = distribute_args(false);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = run(&refs, &fix.iso);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "迁移前 library-distribute 应退出 1"
+    );
+    assert!(output.stdout.is_empty(), "迁移前 stdout 应为空");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("请先完成迁移"),
+        "迁移前 CLI 错误：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut mcp = McpSession::start(&fix.iso);
+    let response = mcp.call_tool(
+        "preview_distribution",
+        json!({"name":"pdf-tools","targets":["opencode"]}),
+    );
+    assert_eq!(
+        response["result"]["isError"],
+        json!(true),
+        "迁移前 MCP preview_distribution 应拒绝：{response}"
+    );
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP 错误文本");
+    assert!(text.contains("请先完成迁移"), "迁移前 MCP 错误文本：{text}");
+    drop(mcp);
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before,
+        "迁移前 CLI/MCP 分发预览不得写入任何内容"
     );
 }
