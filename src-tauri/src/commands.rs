@@ -2,6 +2,7 @@ use crate::{
     error::{AppError, AppResult},
     custom_harness::HarnessVerification,
     harness::HarnessPreset,
+    harness_takeover::{HarnessScan, TakeoverOutcome},
     library_import::{CompareOutcome, ImportDecision, ImportOutcome, ImportScan},
     library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     models::{
@@ -803,6 +804,37 @@ pub async fn scan_library_import(
         MigrationStartupMode::Normal { locations, .. } => locations.clone(),
     };
     run_blocking(move || crate::library_import::scan_import(&locations, &source)).await
+}
+
+/// 正常模式下扫描各 Harness 中尚未管理的技能。
+#[tauri::command]
+pub async fn scan_harness_skills(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<HarnessScan> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || crate::harness_takeover::scan_harness(&locations)).await
+}
+
+/// 正常模式下接管勾选的 Harness 技能。
+#[tauri::command]
+pub async fn take_over_harness_skills(
+    ids: Vec<String>,
+    decisions: Option<Vec<ImportDecision>>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<TakeoverOutcome> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    let decisions = decisions.unwrap_or_default();
+    run_blocking(move || crate::harness_takeover::take_over(&locations, &ids, &decisions)).await
 }
 
 /// 正常模式下导入统一来源中勾选的技能。

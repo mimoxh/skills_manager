@@ -885,6 +885,11 @@ pub fn print_help() {
     println!(
         "    --decide <路径>=<history|variant|separate>[:<名称>]  确认同名技能的处理方式（可重复）"
     );
+    println!("  skills-manager harness-scan     扫描各 Harness 中尚未管理的技能（只读，支持 --json）");
+    println!("  skills-manager harness-takeover --select <id>... 接管勾选技能（支持 --json）");
+    println!(
+        "    --decide <id>=<history|variant|separate>[:<名称>]  确认接管同名技能的处理方式（可重复）"
+    );
     println!("  skills-manager library-categories 列出分类与计数（支持 --json）");
     println!("  skills-manager library-category-add <名称> 新增分类（支持 --json）");
     println!(

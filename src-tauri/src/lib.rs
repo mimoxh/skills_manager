@@ -211,6 +211,8 @@ pub fn run() {
             get_library_skill_history,
             set_library_recommended,
             scan_library_import,
+            scan_harness_skills,
+            take_over_harness_skills,
             import_library_skills,
             compare_library_import,
             list_library_categories,
