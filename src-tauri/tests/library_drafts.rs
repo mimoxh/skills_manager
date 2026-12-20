@@ -731,6 +731,15 @@ fn pending_tuples(entry: &Value) -> Vec<(String, String, bool)> {
         .collect()
 }
 
+fn distributable_targets(entry: &Value) -> Vec<String> {
+    entry["distributableTo"]
+        .as_array()
+        .expect("distributableTo")
+        .iter()
+        .map(|target| target.as_str().expect("target").to_string())
+        .collect()
+}
+
 fn verify_manual_passed(iso: &Path, draft_id: &str, target: &str) -> Value {
     let args = vec![
         "draft-verify".to_string(),
@@ -1348,6 +1357,111 @@ fn promoted_revision_shows_pending_targets_and_accepts_supplementary_verificatio
     let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
     let show = json_stdout(&show_output, "A library-show final");
     assert_eq!(pending_tuples(revision_entry(&show, &revision)), Vec::new());
+}
+
+#[test]
+fn revision_is_not_distributable_to_targets_that_failed_verification() {
+    let fix = copy_fixture();
+    migrate(&fix.iso);
+    let pdf_revision = general_revision(&fix.iso, "pdf-tools");
+
+    let draft = create_draft(&fix.iso, &pdf_revision);
+    let draft_id = draft["id"].as_str().unwrap().to_string();
+    let draft_path = PathBuf::from(draft["path"].as_str().unwrap());
+    let mut skill_md = fs::read_to_string(draft_path.join("SKILL.md")).unwrap();
+    skill_md.push_str("\n失败保护内容。\n");
+    fs::write(draft_path.join("SKILL.md"), skill_md).unwrap();
+    verify_manual_passed(&fix.iso, &draft_id, "cursor");
+    let verify_args = vec![
+        "draft-verify".to_string(),
+        draft_id.clone(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--manual".to_string(),
+        "failed".to_string(),
+        "--note".to_string(),
+        "不识别".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    assert_eq!(
+        json_stdout(&verify_output, "draft-verify trae failed")["status"],
+        json!("failed")
+    );
+    let promote_args = promote_variant_args(&draft_id, "desk", &["cursor", "trae"]);
+    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promoted = json_stdout(&promote_output, "draft-promote distribution guard");
+    let revision = promoted["revision"].as_str().unwrap().to_string();
+
+    let library_verify_manual = |iso: &Path, target: &str, result: &str| {
+        let verify_args = vec![
+            "library-verify".to_string(),
+            revision.clone(),
+            "--target".to_string(),
+            target.to_string(),
+            "--manual".to_string(),
+            result.to_string(),
+            "--json".to_string(),
+        ];
+        let output = run_owned(&verify_args, iso);
+        assert_eq!(
+            json_stdout(&output, "library-verify manual")["status"],
+            json!(result)
+        );
+    };
+    let show_entry = |iso: &Path| {
+        let output = run(&["library-show", "pdf-tools", "--json"], iso);
+        let show = json_stdout(&output, "library-show distribution guard");
+        revision_entry(&show, &revision).clone()
+    };
+
+    let entry = show_entry(&fix.iso);
+    assert_eq!(distributable_targets(&entry), vec!["cursor".to_string()]);
+    assert!(
+        entry["verifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| { record["target"] == "trae" && record["status"] == "failed" }),
+        "trae failed 记录应可见：{}",
+        entry["verifications"]
+    );
+    assert_eq!(pending_tuples(&entry), Vec::new(), "failed 不应待补验");
+    let output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show general distribution guard");
+    assert_eq!(
+        distributable_targets(revision_entry(&show, &pdf_revision)),
+        Vec::<String>::new(),
+        "无 passed 记录的通用修订不可分发到任何目标"
+    );
+
+    library_verify_manual(&fix.iso, "trae", "passed");
+    assert_eq!(
+        distributable_targets(&show_entry(&fix.iso)),
+        vec!["cursor".to_string(), "trae".to_string()]
+    );
+    library_verify_manual(&fix.iso, "cursor", "failed");
+    assert_eq!(
+        distributable_targets(&show_entry(&fix.iso)),
+        vec!["trae".to_string()]
+    );
+
+    let content_file = fix
+        .iso
+        .join("data/library/revisions")
+        .join(revision_hex(&revision))
+        .join("content/SKILL.md");
+    fs::write(&content_file, b"tampered\n").unwrap();
+    let entry = show_entry(&fix.iso);
+    assert_eq!(entry["distributable"], json!(false));
+    assert_eq!(distributable_targets(&entry), Vec::<String>::new());
+
+    let human_output = run(&["library-show", "pdf-tools"], &fix.iso);
+    assert!(
+        String::from_utf8_lossy(&human_output.stdout).contains("可分发到："),
+        "人类可读输出应包含可分发到：{}",
+        String::from_utf8_lossy(&human_output.stdout)
+    );
 }
 
 #[test]
