@@ -333,6 +333,17 @@ fn draft_dir_names(iso: &Path) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+fn revision_entry<'a>(show: &'a Value, revision: &str) -> &'a Value {
+    show["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .flat_map(|variant| variant["versions"].as_array().expect("versions").iter())
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .find(|entry| entry["revision"] == revision)
+        .unwrap_or_else(|| panic!("library-show 应包含修订 {revision}"))
+}
+
 #[test]
 fn draft_copy_matches_any_revision_and_editing_it_leaves_revision_untouched() {
     let fix = copy_fixture();
@@ -449,6 +460,210 @@ fn draft_copy_matches_any_revision_and_editing_it_leaves_revision_untouched() {
         draft_dir_names(&fix.iso),
         before,
         "拒绝创建草稿时不得新增 drafts 目录"
+    );
+}
+
+#[test]
+fn external_folder_imports_as_draft_and_promotes_after_verification() {
+    let fix = copy_fixture();
+    migrate(&fix.iso);
+
+    let source = fix.iso.join("inbox/mac-helper");
+    fs::create_dir_all(source.join("notes")).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: mac-helper\ndescription: Mac 助手\nversion: \"0.3.0\"\n---\n\n# Mac Helper\n",
+    )
+    .unwrap();
+    fs::write(source.join("notes/x.md"), "外部笔记\n").unwrap();
+    let source_snapshot = full_snapshot(&source, &[]);
+    let source_arg = source.to_string_lossy().to_string();
+    let source_absolute = std::path::absolute(&source)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let import_output = run(&["draft-import", &source_arg, "--json"], &fix.iso);
+    let imported = json_stdout(&import_output, "draft-import mac-helper");
+    let draft_id = imported["id"].as_str().expect("draft id").to_string();
+    assert_eq!(draft_id.len(), 12);
+    assert!(draft_id
+        .chars()
+        .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()));
+    let draft_path = PathBuf::from(imported["path"].as_str().expect("draft path"));
+    assert_eq!(
+        draft_path,
+        fix.iso.join("data/drafts").join(&draft_id).join("content")
+    );
+    let draft_fingerprint = imported["fingerprint"]
+        .as_str()
+        .expect("draft fingerprint")
+        .to_string();
+    assert_eq!(
+        imported["source"],
+        json!({"kind":"folder","folder":source_absolute})
+    );
+    assert_eq!(
+        full_snapshot(&draft_path, &[]),
+        source_snapshot,
+        "外部草稿内容应与源文件夹一致"
+    );
+
+    let pending_output = run(
+        &["draft-verify", &draft_id, "--target", "cursor", "--json"],
+        &fix.iso,
+    );
+    let pending = json_stdout(&pending_output, "draft-verify cursor pending");
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["recorded"], false);
+    let steps = pending["steps"].as_array().expect("manual steps");
+    assert!(
+        steps.iter().any(|step| step
+            .as_str()
+            .is_some_and(|step| step.contains(&format!("draft-verify {draft_id}")))),
+        "人工步骤应包含 draft-verify {draft_id}：{steps:?}"
+    );
+
+    let manual_args = vec![
+        "draft-verify".to_string(),
+        draft_id.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--note".to_string(),
+        "外部导入".to_string(),
+        "--json".to_string(),
+    ];
+    let manual_output = run_owned(&manual_args, &fix.iso);
+    let manual = json_stdout(&manual_output, "draft-verify cursor manual");
+    assert_eq!(manual["status"], "passed");
+    assert_eq!(manual["recorded"], true);
+    assert_eq!(manual["method"], "manual");
+    assert_eq!(manual["revision"], json!(draft_fingerprint));
+
+    let promote_output = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    let promoted = json_stdout(&promote_output, "draft-promote mac-helper");
+    assert_eq!(promoted["status"], "added");
+    assert_eq!(promoted["skill"], "mac-helper");
+    assert_eq!(promoted["variant"], "general");
+    assert_eq!(promoted["targets"], json!([]));
+    assert_eq!(promoted["version"], "0.3.0");
+    assert_eq!(promoted["newSkill"], true);
+    let promoted_revision = promoted["revision"]
+        .as_str()
+        .expect("promoted revision")
+        .to_string();
+    assert_eq!(promoted_revision, draft_fingerprint);
+
+    let show_output = run(&["library-show", "mac-helper", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "library-show mac-helper");
+    let general = show["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .find(|variant| variant["name"] == "general")
+        .expect("general 变体");
+    assert_eq!(general["targets"], json!([]));
+    let entry = revision_entry(&show, &promoted_revision);
+    let origins = entry["origins"].as_array().expect("origins");
+    assert_eq!(origins.len(), 1);
+    assert_eq!(origins[0]["folder"], json!(source_absolute));
+    assert!(
+        origins[0].get("derivedFrom").is_none(),
+        "外部导入不应有 derivedFrom：{origins:?}"
+    );
+    let verifications = entry["verifications"].as_array().expect("verifications");
+    assert!(verifications.iter().any(|record| {
+        record["target"] == "cursor" && record["status"] == "passed" && record["method"] == "manual"
+    }));
+    assert_eq!(
+        full_snapshot(&source, &[]),
+        source_snapshot,
+        "导入、验证与入库不得改变外部源文件夹"
+    );
+
+    let collision = fix.iso.join("inbox/pdf-alt");
+    fs::create_dir_all(&collision).unwrap();
+    fs::write(
+        collision.join("SKILL.md"),
+        "---\nname: pdf-tools\ndescription: PDF 替代\nversion: \"1.2.1\"\n---\n\n不同正文。\n",
+    )
+    .unwrap();
+    let collision_arg = collision.to_string_lossy().to_string();
+    let import_output = run(&["draft-import", &collision_arg, "--json"], &fix.iso);
+    let collision_import = json_stdout(&import_output, "draft-import pdf-alt");
+    let collision_id = collision_import["id"]
+        .as_str()
+        .expect("collision id")
+        .to_string();
+    let verify_args = vec![
+        "draft-verify".to_string(),
+        collision_id.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verified = json_stdout(&verify_output, "draft-verify pdf-alt");
+    assert_eq!(verified["status"], "passed");
+
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let refused = run(&["draft-promote", &collision_id, "--json"], &fix.iso);
+    assert_eq!(refused.status.code(), Some(1), "同名无 --skill 应退出 1");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("同名"), "stderr 应说明同名：{stderr}");
+    assert!(
+        stderr.contains("--skill"),
+        "stderr 应提示 --skill：{stderr}"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before,
+        "同名拒绝后资源库（含验证记录）应逐字节不变"
+    );
+
+    let promote_args = vec![
+        "draft-promote".to_string(),
+        collision_id.clone(),
+        "--skill".to_string(),
+        "pdf-tools".to_string(),
+        "--json".to_string(),
+    ];
+    let promote_output = run_owned(&promote_args, &fix.iso);
+    let collision_promoted = json_stdout(&promote_output, "draft-promote pdf-alt");
+    assert_eq!(collision_promoted["status"], "added");
+    assert_eq!(collision_promoted["skill"], "pdf-tools");
+    assert_eq!(collision_promoted["variant"], "general");
+
+    let drafts_before = draft_dir_names(&fix.iso);
+    let outside = fix.iso.parent().unwrap().join("outside-helper");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(
+        outside.join("SKILL.md"),
+        "---\nname: outside-helper\ndescription: 隔离外\n---\n",
+    )
+    .unwrap();
+    let outside_arg = outside.to_string_lossy().to_string();
+    let outside_output = run(&["draft-import", &outside_arg, "--json"], &fix.iso);
+    assert_eq!(outside_output.status.code(), Some(1), "隔离外导入应退出 1");
+
+    let no_manifest = fix.iso.join("inbox/no-manifest");
+    fs::create_dir_all(&no_manifest).unwrap();
+    fs::write(no_manifest.join("notes.txt"), "没有清单\n").unwrap();
+    let no_manifest_arg = no_manifest.to_string_lossy().to_string();
+    let no_manifest_output = run(&["draft-import", &no_manifest_arg, "--json"], &fix.iso);
+    assert_eq!(
+        no_manifest_output.status.code(),
+        Some(1),
+        "无清单导入应退出 1"
+    );
+    assert_eq!(
+        draft_dir_names(&fix.iso),
+        drafts_before,
+        "失败的 draft-import 不得新增 drafts 目录"
     );
 }
 
