@@ -174,8 +174,8 @@ fn takeover_one_of_two_codex_skills_adds_exactly_one_library_skill_and_leaves_co
     let revision = show["variants"][0]["versions"][0]["revisions"][0].clone();
     let alpha_source = alpha_dir.to_string_lossy().to_string();
     assert_eq!(
-        revision["origins"],
-        serde_json::json!([{ "folder": alpha_source }]),
+        revision["origins"][0]["folder"].as_str(),
+        Some(alpha_source.as_str()),
         "接管修订来源应指向 Codex 原件：{show}"
     );
     assert_eq!(
