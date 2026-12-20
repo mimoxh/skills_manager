@@ -611,3 +611,76 @@ fn detection_is_read_only_and_creates_nothing_in_harness_dirs() {
         );
     }
 }
+// ===== S5：追加到 src-tauri/tests/harness_presets.rs 末尾 =====
+
+/// 测试结束（包括断言失败）时恢复目录权限，保证临时目录可以清理。
+#[cfg(unix)]
+struct RestorePermissions(PathBuf);
+
+#[cfg(unix)]
+impl Drop for RestorePermissions {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unreadable_preset_dir_marks_only_that_preset_abnormal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sb = sandbox();
+    let expected: Vec<(&str, PathBuf)> = PRESETS
+        .iter()
+        .map(|kind| (*kind, synthesize(&sb.home, kind).0))
+        .collect();
+    let cursor = sb.home.join(".cursor");
+    fs::set_permissions(&cursor, fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = RestorePermissions(cursor.clone());
+    if fs::read_dir(&cursor).is_ok() {
+        eprintln!("当前用户可以绕过目录权限，无法构造不可读目录，跳过");
+        return;
+    }
+
+    let presets = cli_presets(&sb.root);
+    let abnormal = preset(&presets, "cursor");
+    assert_eq!(abnormal["status"], "unreadable", "{presets:#?}");
+    assert_eq!(
+        abnormal["inMainList"],
+        json!(true),
+        "异常项留在主列表并标记"
+    );
+    assert!(
+        abnormal["message"]
+            .as_str()
+            .is_some_and(|m| m.contains(&text(&cursor))),
+        "异常原因应指出不可读的目录：{abnormal:#?}"
+    );
+    for (kind, skills) in expected.iter().filter(|(kind, _)| *kind != "cursor") {
+        let found = preset(&presets, kind);
+        assert_eq!(
+            found["status"], "detected",
+            "{kind} 不应受影响：{presets:#?}"
+        );
+        assert_eq!(found["skillsPath"], json!(text(skills)), "{kind}");
+    }
+
+    let (ok, human, stderr) = cli(&sb.root, &["harness-presets"]);
+    assert!(ok, "CLI harness-presets 失败：\n{human}{stderr}");
+    assert!(human.contains("异常"), "CLI 应标出异常项：\n{human}");
+
+    let (mcp_presets, agents) = mcp_presets_and_agents(&sb.root);
+    assert_eq!(mcp_presets, presets, "MCP 与 CLI 列出的预设不一致");
+    let agent_types: BTreeSet<String> = agents
+        .iter()
+        .filter(|a| a["isHub"] != json!(true))
+        .map(|a| a["type"].as_str().unwrap_or_default().to_string())
+        .collect();
+    let others: Vec<&str> = PRESETS.iter().copied().filter(|k| *k != "cursor").collect();
+    assert_eq!(
+        agent_types,
+        set(&others),
+        "其他 7 个预设照常进入 list_agents，异常的 Cursor 不作为可用目标：{agents:#?}"
+    );
+}
