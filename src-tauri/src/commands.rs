@@ -452,6 +452,44 @@ pub fn remove_mcp_server_from_agents(
         .remove_mcp_server_from_agents(&agents, &server_name, &agent_ids)
 }
 
+#[tauri::command]
+pub fn list_library_mcp_servers(
+    service: State<AppService>,
+) -> AppResult<Vec<crate::mcp_library::StoredServer>> {
+    service.list_library_mcp_servers()
+}
+
+#[tauri::command]
+pub fn scan_mcp_import_candidates(
+    service: State<AppService>,
+) -> AppResult<crate::mcp_library::McpScanResult> {
+    let (candidates, warnings) = service.scan_mcp_import_candidates()?;
+    Ok(crate::mcp_library::McpScanResult {
+        candidates: candidates.iter().map(Into::into).collect(),
+        warnings,
+    })
+}
+
+#[tauri::command]
+pub fn import_mcp_servers(
+    selections: Vec<crate::mcp_library::McpImportSelection>,
+    service: State<AppService>,
+) -> AppResult<crate::mcp_library::ImportOutcome> {
+    let selections: Vec<(String, Option<String>)> = selections
+        .into_iter()
+        .map(|selection| (selection.id, selection.rename))
+        .collect();
+    service.import_mcp_servers(&selections)
+}
+
+#[tauri::command]
+pub fn add_library_mcp_servers(
+    text: String,
+    service: State<AppService>,
+) -> AppResult<crate::mcp_library::ImportOutcome> {
+    service.add_library_mcp_servers(&text)
+}
+
 // ── 远程源码与外部 Agent 集成 Commands ─────────────────────────────────────
 
 #[tauri::command]

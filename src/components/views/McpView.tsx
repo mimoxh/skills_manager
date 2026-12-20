@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { handleCardActivation } from "../../lib/utils";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { McpLibraryPanel } from "./McpLibraryPanel";
 import { Dialog } from "../ui/Dialog";
 import type {
   AgentProfile,
@@ -195,6 +196,8 @@ export function McpView({ servers, agents, busy, noFullCoverageMcpTitles, onAdd,
           <div className="metric-label">需同步</div>
         </div>
       </div>
+
+      <McpLibraryPanel />
 
       <div className="skills-panel">
         <div className="skills-header">

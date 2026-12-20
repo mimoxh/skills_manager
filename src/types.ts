@@ -237,6 +237,59 @@ export interface McpOperationResult {
   message: string;
 }
 
+// ── MCP 资源库类型（#24）─────────────────────────────────────────────
+
+export interface LibraryMcpServer {
+  formatVersion: number;
+  name: string;
+  transport: McpTransport;
+  command: string | null;
+  args: string[];
+  env: Record<string, string>;
+  url: string | null;
+  headers: Record<string, string>;
+  secrets: string[];
+  localPaths: string[];
+  origin: string;
+  addedAt: string;
+}
+
+export interface McpImportCandidateSource {
+  harnessId: string;
+  harnessName: string;
+  configPath: string;
+}
+
+export interface McpImportCandidate {
+  id: string;
+  name: string;
+  transport: McpTransport;
+  command: string | null;
+  args: string[];
+  env: Record<string, string>;
+  url: string | null;
+  headers: Record<string, string>;
+  secrets: string[];
+  localPaths: string[];
+  sources: McpImportCandidateSource[];
+  library: "absent" | "same" | "conflict";
+}
+
+export interface McpScanResult {
+  candidates: McpImportCandidate[];
+  warnings: string[];
+}
+
+export interface McpImportSelection {
+  id: string;
+  rename?: string;
+}
+
+export interface McpImportOutcome {
+  imported: string[];
+  unchanged: string[];
+}
+
 // ── Skills 同步类型 ──────────────────────────────────────────────────
 
 export interface SyncConfig {
