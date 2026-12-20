@@ -460,6 +460,20 @@ fn get_tool_definitions() -> Vec<Value> {
                 "required": ["name"]
             }
         }),
+        json!({
+            "name": "scan_library_import",
+            "description": "扫描文件夹、ZIP 或 Git URL 中可导入的技能（只读，默认不勾选；导入请用 CLI library-import 或桌面）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "description": "文件夹、ZIP 或 Git URL"
+                    }
+                },
+                "required": ["source"]
+            }
+        }),
     ]
 }
 
@@ -852,6 +866,23 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             Ok(tool_success(
                 serde_json::to_string_pretty(&history).unwrap_or_default(),
             ))
+        }
+        "scan_library_import" => {
+            let source = args
+                .get("source")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'source'"))?;
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::library_import::scan_import(&locations, source) {
+                Ok(scan) => Ok(tool_success(
+                    serde_json::to_string_pretty(&scan).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
         }
         _ => Err(JsonRpcError {
             code: -32601,
