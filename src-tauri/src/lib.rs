@@ -14,8 +14,11 @@ pub mod harness;
 pub mod isolation;
 pub mod legacy_migration;
 pub mod library;
+pub mod library_import;
+pub mod library_categories;
 pub mod library_revisions;
 pub mod library_drafts;
+pub mod library_recommend;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_library;
@@ -213,6 +216,16 @@ pub fn run() {
             verify_draft,
             promote_draft,
             read_library_revision_file,
+            get_library_skill_history,
+            set_library_recommended,
+            scan_library_import,
+            import_library_skills,
+            list_library_categories,
+            add_library_category,
+            rename_library_category,
+            delete_library_category,
+            set_library_skill_categories,
+            unlock_library_skill_categories,
             request_migration_rollback
         ])
         .run(context)

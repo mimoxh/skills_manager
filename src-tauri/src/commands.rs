@@ -5,6 +5,7 @@ use crate::{
     library_drafts::{
         DraftDetail, DraftListOutcome, DraftShow, PromoteOutcome, PromoteRequest, SweepReport,
     },
+    library_import::{ImportOutcome, ImportScan},
     library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
@@ -883,6 +884,163 @@ pub async fn read_library_revision_file(
         MigrationStartupMode::Normal { locations, .. } => locations.clone(),
     };
     run_blocking(move || crate::library_revisions::read_revision_file(&locations, &revision, &path))
+        .await
+}
+
+/// 正常模式下查看资源库 Skill 的版本历史。
+#[tauri::command]
+pub async fn get_library_skill_history(
+    name: String,
+    variant: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_recommend::LibraryHistory> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || {
+        crate::library_recommend::library_history(&locations, &name, variant.as_deref())
+    })
+    .await
+}
+
+/// 正常模式下手动改选一个变体的推荐版本：只写资源库索引，不动 Harness。
+#[tauri::command]
+pub async fn set_library_recommended(
+    name: String,
+    variant: Option<String>,
+    version: Option<String>,
+    revision: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_recommend::RecommendOutcome> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || {
+        crate::library_recommend::set_recommended(
+            &locations,
+            &crate::library_recommend::RecommendRequest {
+                skill: name,
+                variant,
+                version,
+                revision,
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下扫描统一导入来源。
+#[tauri::command]
+pub async fn scan_library_import(
+    source: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<ImportScan> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || crate::library_import::scan_import(&locations, &source)).await
+}
+
+/// 正常模式下导入统一来源中勾选的技能。
+#[tauri::command]
+pub async fn import_library_skills(
+    source: String,
+    paths: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<ImportOutcome> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || crate::library_import::import_selected(&locations, &source, &paths)).await
+}
+
+fn category_locations(
+    mode: &MigrationStartupMode,
+) -> AppResult<crate::legacy_migration::LegacyLocations> {
+    match mode {
+        MigrationStartupMode::Migration(_) => {
+            Err(AppError::Message("迁移预览模式下不可用".to_string()))
+        }
+        MigrationStartupMode::Normal { locations, .. } => Ok(locations.clone()),
+    }
+}
+
+/// 正常模式下列出分类与计数。
+#[tauri::command]
+pub async fn list_library_categories(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_categories::CategoryListing> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::library_categories::list_categories(&locations)).await
+}
+
+/// 正常模式下新增分类。
+#[tauri::command]
+pub async fn add_library_category(
+    name: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::library_categories::add_category(&locations, &name)).await
+}
+
+/// 正常模式下重命名分类。
+#[tauri::command]
+pub async fn rename_library_category(
+    from: String,
+    to: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::library_categories::rename_category(&locations, &from, &to)).await
+}
+
+/// 正常模式下删除分类；仍被使用或有关联 Harness 且未确认时返回 confirmationRequired。
+#[tauri::command]
+pub async fn delete_library_category(
+    name: String,
+    confirmed: bool,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::library_categories::delete_category(&locations, &name, confirmed))
+        .await
+}
+
+/// 正常模式下手动设置一个 Skill 的分类（非空即锁定，空数组清空为待分类）。
+#[tauri::command]
+pub async fn set_library_skill_categories(
+    skill: String,
+    categories: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::library_categories::set_skill_categories(&locations, &skill, &categories)
+    })
+    .await
+}
+
+/// 正常模式下解锁一个 Skill 的分类。
+#[tauri::command]
+pub async fn unlock_library_skill_categories(
+    skill: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::library_categories::unlock_skill_categories(&locations, &skill))
         .await
 }
 

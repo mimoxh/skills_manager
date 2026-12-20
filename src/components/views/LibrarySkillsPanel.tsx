@@ -6,6 +6,9 @@ import { LibraryDraftsPanel } from "./LibraryDraftsPanel";
 import type { LibraryDraftsHandle } from "./LibraryDraftsPanel";
 import type {
   AgentProfile,
+  CategoryListing,
+  ImportScan,
+  LibraryHistory,
   LibraryListing,
   LibraryOrigin,
   LibraryRevisionEntry,
@@ -14,6 +17,7 @@ import type {
   LibraryVerificationOutcome,
   RevisionFileText,
 } from "../../types";
+import { LibraryCategoryColumn, type CategoryFilter } from "./LibraryCategoryColumn";
 
 const DETAIL_COLLAPSED_KEY = "skills-manager.skills.detailCollapsed";
 
@@ -25,6 +29,23 @@ type FilePreviewState =
 function readDetailCollapsed(): boolean {
   if (typeof window === "undefined") return false;
   return window.localStorage.getItem(DETAIL_COLLAPSED_KEY) === "1";
+}
+
+async function pickImportFolder(): Promise<string | null> {
+  if (!("__TAURI_INTERNALS__" in window)) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({ directory: true, multiple: false });
+  return typeof selected === "string" ? selected : null;
+}
+
+async function pickImportZip(): Promise<string | null> {
+  if (!("__TAURI_INTERNALS__" in window)) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    multiple: false,
+    filters: [{ name: "ZIP", extensions: ["zip"] }],
+  });
+  return typeof selected === "string" ? selected : null;
 }
 
 function allRevisions(skill: LibrarySkillEntry): LibraryRevisionEntry[] {
@@ -41,14 +62,19 @@ function revisionWarning(revisions: LibraryRevisionEntry[]): string | null {
 
 function originLabel(origin: LibraryOrigin): string {
   const legacy = origin.legacyDir ? `旧版目录 ${origin.legacyDir}` : null;
-  const git = origin.source
-    ? `Git ${origin.source.sourceUrl}${origin.source.relativePath ? ` · ${origin.source.relativePath}` : ""}`
-    : null;
-  if (legacy && git) return `${legacy} · ${git}`;
-  if (legacy) return legacy;
-  if (origin.folder) return `文件夹 ${origin.folder}`;
-  if (git) return git;
-  return "来源未知";
+  let git: string | null = null;
+  if (origin.source) {
+    const relative = origin.source.relativePath ?? ".";
+    git = `Git ${origin.source.sourceUrl} · ${relative}`;
+    if (origin.source.ref || origin.source.commit) {
+      const reference = origin.source.ref ?? "默认分支";
+      const commit = origin.source.commit ? origin.source.commit.slice(0, 12) : "未知提交";
+      git += `（${reference} @ ${commit}）`;
+    }
+  }
+  const zip = origin.archive ? `ZIP ${origin.archive.path} · ${origin.archive.entry ?? "."}` : null;
+  const parts = [legacy, origin.folder ? `文件夹 ${origin.folder}` : null, git, zip].filter(Boolean);
+  return parts.length ? parts.join("、") : "来源未知";
 }
 
 function integrityBadge(revision: LibraryRevisionEntry) {
@@ -58,6 +84,7 @@ function integrityBadge(revision: LibraryRevisionEntry) {
   }
   return <span className="badge badge-warning">修订缺失 · 不可分发</span>;
 }
+
 
 
 function verificationStatusBadge(status: string) {
@@ -222,7 +249,7 @@ function RevisionVerificationBlock({
   );
 }
 
-export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
+export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryListing; onImported: () => Promise<void> | void }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [detail, setDetail] = useState<LibrarySkillEntry | null>(null);
@@ -235,16 +262,79 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
   const [copyingDraftRevision, setCopyingDraftRevision] = useState<string | null>(null);
   const [draftCopyError, setDraftCopyError] = useState<string | null>(null);
   const draftPanelRef = useRef<LibraryDraftsHandle | null>(null);
+  const [history, setHistory] = useState<LibraryHistory | null>(null);
+  const [recommendError, setRecommendError] = useState<string | null>(null);
+  const [recommending, setRecommending] = useState<string | null>(null);
+  const [detailReloadToken, setDetailReloadToken] = useState(0);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importSource, setImportSource] = useState("");
+  const [importScan, setImportScan] = useState<ImportScan | null>(null);
+  const [selectedImportPaths, setSelectedImportPaths] = useState<string[]>([]);
+  const [scanningImport, setScanningImport] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [categoryListing, setCategoryListing] = useState<CategoryListing | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>({ kind: "all" });
+  const [categoryEditing, setCategoryEditing] = useState(false);
+  const [categoryChecked, setCategoryChecked] = useState<string[]>([]);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [categoryBusy, setCategoryBusy] = useState(false);
 
   useEffect(() => {
     setCurrentListing(listing);
   }, [listing]);
 
+  function reloadCategories() {
+    return api.listLibraryCategories()
+      .then((result) => setCategoryListing(result))
+      .catch(() => setCategoryListing(null));
+  }
+
+  useEffect(() => {
+    void reloadCategories();
+  }, []);
+
+  useEffect(() => {
+    if (categoryFilter.kind !== "category" || !categoryListing) return;
+    const exists = categoryListing.categories.some(
+      (category) => category.name.trim().toLowerCase() === categoryFilter.name.trim().toLowerCase(),
+    );
+    if (!exists) setCategoryFilter({ kind: "all" });
+  }, [categoryListing, categoryFilter]);
+
+  useEffect(() => {
+    setCategoryEditing(false);
+    setCategoryError(null);
+  }, [selectedName]);
+
+  async function afterCategoryChange() {
+    await Promise.all([reloadCategories(), Promise.resolve(onImported())]);
+    setDetailReloadToken((token) => token + 1);
+  }
+
+  function followRename(from: string, to: string) {
+    setCategoryFilter((current) => (
+      current.kind === "category" && current.name.trim().toLowerCase() === from.trim().toLowerCase()
+        ? { kind: "category", name: to }
+        : current
+    ));
+  }
+
   const filteredSkills = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return currentListing.skills;
-    return currentListing.skills.filter((skill) => skill.name.toLowerCase().includes(query));
-  }, [currentListing.skills, searchQuery]);
+    let skills = currentListing.skills;
+    if (categoryFilter.kind === "uncategorized") {
+      skills = skills.filter((skill) => skill.categories.length === 0);
+    } else if (categoryFilter.kind === "category") {
+      const wanted = categoryFilter.name.trim().toLowerCase();
+      skills = skills.filter((skill) => (
+        skill.categories.some((category) => category.name.trim().toLowerCase() === wanted)
+      ));
+    }
+    if (!query) return skills;
+    return skills.filter((skill) => skill.name.toLowerCase().includes(query));
+  }, [currentListing.skills, searchQuery, categoryFilter]);
 
   useEffect(() => {
     let cancelled = false;
@@ -260,12 +350,50 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
     };
   }, []);
 
+  function startCategoryEdit() {
+    if (!detail) return;
+    setCategoryChecked(detail.categories.map((category) => category.name));
+    setCategoryEditing(true);
+    setCategoryError(null);
+  }
+
+  function toggleCategoryChecked(name: string, checked: boolean) {
+    setCategoryChecked((current) => (
+      checked ? [...current, name] : current.filter((item) => item !== name)
+    ));
+  }
+
+  function saveCategories() {
+    if (!detail) return;
+    setCategoryBusy(true);
+    setCategoryError(null);
+    api.setLibrarySkillCategories(detail.name, categoryChecked)
+      .then(async () => {
+        setCategoryEditing(false);
+        await afterCategoryChange();
+      })
+      .catch((error) => setCategoryError(String(error)))
+      .finally(() => setCategoryBusy(false));
+  }
+
+  function unlockCategories() {
+    if (!detail) return;
+    setCategoryBusy(true);
+    setCategoryError(null);
+    api.unlockLibrarySkillCategories(detail.name)
+      .then(afterCategoryChange)
+      .catch((error) => setCategoryError(String(error)))
+      .finally(() => setCategoryBusy(false));
+  }
+
   useEffect(() => {
     if (!selectedName) return;
     let cancelled = false;
     setDetailLoading(true);
     setDetailError(null);
     setDetail(null);
+    setHistory(null);
+    setRecommendError(null);
     setFilePreviews({});
     api.getLibrarySkill(selectedName)
       .then((skill) => {
@@ -277,10 +405,33 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
       .finally(() => {
         if (!cancelled) setDetailLoading(false);
       });
+    api.getLibrarySkillHistory(selectedName)
+      .then((result) => {
+        if (!cancelled) setHistory(result);
+      })
+      .catch(() => {
+        if (!cancelled) setHistory(null);
+      });
     return () => {
       cancelled = true;
     };
-  }, [selectedName]);
+  }, [selectedName, detailReloadToken]);
+
+  function setRecommended(variantName: string, version: string, revision: string) {
+    if (!selectedName) return;
+    setRecommendError(null);
+    setRecommending(revision);
+    api.setLibraryRecommended(selectedName, variantName, version, revision)
+      .then(() => {
+        setDetailReloadToken((token) => token + 1);
+      })
+      .catch((error) => {
+        setRecommendError(String(error));
+      })
+      .finally(() => {
+        setRecommending(null);
+      });
+  }
 
   function selectSkill(name: string) {
     setSelectedName(name);
@@ -317,6 +468,89 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
     }
   }
 
+  function resetImportScan() {
+    setImportScan(null);
+    setSelectedImportPaths([]);
+  }
+
+  function changeImportSource(source: string) {
+    setImportSource(source);
+    resetImportScan();
+    setImportError(null);
+    setImportNotice(null);
+  }
+
+  async function chooseImportFolder() {
+    const selected = await pickImportFolder();
+    if (selected) changeImportSource(selected);
+  }
+
+  async function chooseImportZip() {
+    const selected = await pickImportZip();
+    if (selected) changeImportSource(selected);
+  }
+
+  function scanImportSource() {
+    const source = importSource.trim();
+    if (!source) {
+      setImportError("请输入文件夹路径、ZIP 文件或 Git URL");
+      return;
+    }
+    setScanningImport(true);
+    setImportError(null);
+    setImportNotice(null);
+    api.scanLibraryImport(source)
+      .then((scan) => {
+        setImportScan(scan);
+        setSelectedImportPaths([]);
+      })
+      .catch((error) => {
+        resetImportScan();
+        setImportError(String(error));
+      })
+      .finally(() => {
+        setScanningImport(false);
+      });
+  }
+
+  function toggleImportPath(path: string, checked: boolean) {
+    setSelectedImportPaths((current) => (
+      checked ? [...current, path] : current.filter((item) => item !== path)
+    ));
+  }
+
+  function importSelectedSkills() {
+    const source = importSource.trim();
+    if (!source || !selectedImportPaths.length) return;
+    setImporting(true);
+    setImportError(null);
+    setImportNotice(null);
+    api.importLibrarySkills(source, selectedImportPaths)
+      .then(async (outcome) => {
+        setImportNotice(`已导入 ${outcome.imported.length} 个技能`);
+        setSelectedImportPaths([]);
+        await onImported();
+        try {
+          setImportScan(await api.scanLibraryImport(source));
+        } catch {
+          resetImportScan();
+        }
+      })
+      .catch((error) => {
+        setImportError(String(error));
+      })
+      .finally(() => {
+        setImporting(false);
+      });
+  }
+
+  function importKindLabel(kind: string): string {
+    if (kind === "folder") return "文件夹";
+    if (kind === "zip") return "ZIP";
+    if (kind === "git") return "Git";
+    return kind;
+  }
+
   function loadFilePreview(revision: string, path: string) {
     const key = `${revision}\n${path}`;
     if (filePreviews[key]?.status === "loading" || filePreviews[key]?.status === "loaded") return;
@@ -337,6 +571,9 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
           <div className="card-title">资源库</div>
           <div className="card-desc">集中保存的 Skill、版本与修订</div>
         </div>
+        <button className="btn btn-secondary" onClick={() => setImportOpen((open) => !open)} type="button">
+          导入技能
+        </button>
         <input
           aria-label="搜索资源库 Skill"
           className="library-search"
@@ -346,12 +583,94 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
           value={searchQuery}
         />
       </div>
+      {importOpen && (
+        <section className="library-import" aria-label="导入技能">
+          <div className="library-import-controls">
+            <input
+              aria-label="导入来源"
+              className="library-import-input"
+              onChange={(event) => changeImportSource(event.target.value)}
+              placeholder="文件夹路径、ZIP 文件或 Git URL（可用 …/tree/<分支>/<子目录> 指定仓库子目录）"
+              type="text"
+              value={importSource}
+            />
+            <button className="btn btn-secondary" onClick={() => void chooseImportFolder()} type="button">
+              选择文件夹
+            </button>
+            <button className="btn btn-secondary" onClick={() => void chooseImportZip()} type="button">
+              选择 ZIP
+            </button>
+            <button
+              className="btn btn-primary"
+              disabled={scanningImport || !importSource.trim()}
+              onClick={scanImportSource}
+              type="button"
+            >
+              {scanningImport ? "扫描中…" : "扫描"}
+            </button>
+          </div>
+          {importError && <div className="library-error">{importError}</div>}
+          {importNotice && <div className="library-import-notice">{importNotice}</div>}
+          {importScan && (
+            <div className="library-import-result">
+              <div className="library-import-source">
+                来源：{importKindLabel(importScan.source.kind)} · {importScan.source.location}
+                {importScan.source.kind === "git" && (
+                  <span>
+                    {" · "}{importScan.source.ref ?? "默认分支"} · {importScan.source.subpath ?? "仓库根"} ·{" "}
+                    {(importScan.source.commit ?? "").slice(0, 12) || "未知提交"}
+                  </span>
+                )}
+              </div>
+              <div className="library-import-items">
+                {importScan.skills.map((skill) => {
+                  const checked = selectedImportPaths.includes(skill.path);
+                  const disabled = Boolean(skill.existingSkill);
+                  return (
+                    <label className={`library-import-item${disabled ? " disabled" : ""}`} key={skill.path}>
+                      <input
+                        checked={checked}
+                        disabled={disabled}
+                        onChange={(event) => toggleImportPath(skill.path, event.target.checked)}
+                        type="checkbox"
+                      />
+                      <span className="library-import-name">{skill.name}</span>
+                      <span className="library-muted">{skill.description ?? "无简介"}</span>
+                      <span className="library-import-location">{skill.location}</span>
+                      {skill.existingSkill && (
+                        <span className="library-import-existing">
+                          资源库已有同名 Skill「{skill.existingSkill}」，暂不能导入（不会自动合并）
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+              <button
+                className="btn btn-primary"
+                disabled={importing || selectedImportPaths.length === 0}
+                onClick={importSelectedSkills}
+                type="button"
+              >
+                {importing ? "导入中…" : `导入所选（${selectedImportPaths.length}）`}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
       <LibraryDraftsPanel
         customAgents={agents.filter((agent) => agent.type === "custom")}
         onLibraryChanged={refreshLibraryData}
         ref={draftPanelRef}
       />
       <div className="library-body">
+        <LibraryCategoryColumn
+          filter={categoryFilter}
+          listing={categoryListing}
+          onChanged={afterCategoryChange}
+          onRenamed={followRename}
+          onSelectFilter={setCategoryFilter}
+        />
         <div className="library-list" aria-label="资源库 Skill 列表">
           {filteredSkills.map((skill) => {
             const revisions = allRevisions(skill);
@@ -405,7 +724,59 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
                         {category.name}{category.locked ? " · 锁定" : ""}
                       </span>
                     )) : <span className="library-muted">无分类</span>}
+                    <span className={`badge ${detail.categoriesLocked ? "badge-warning" : "badge-muted"}`}>
+                      {detail.categoriesLocked ? "已锁定（手动设置）" : "未锁定"}
+                    </span>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      disabled={categoryBusy}
+                      onClick={startCategoryEdit}
+                      type="button"
+                    >
+                      编辑分类
+                    </button>
+                    {detail.categoriesLocked && (
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        disabled={categoryBusy}
+                        onClick={unlockCategories}
+                        type="button"
+                      >
+                        解锁
+                      </button>
+                    )}
                   </div>
+                )}
+                {detail && categoryEditing && (
+                  <div className="library-category-editor">
+                    {(categoryListing?.categories ?? []).map((category) => (
+                      <label className="library-category-checkbox" key={category.name}>
+                        <input
+                          checked={categoryChecked.includes(category.name)}
+                          onChange={(event) => toggleCategoryChecked(category.name, event.target.checked)}
+                          type="checkbox"
+                        />
+                        {category.name}
+                      </label>
+                    ))}
+                    <div className="library-category-editor-actions">
+                      <button className="btn btn-primary btn-sm" disabled={categoryBusy} onClick={saveCategories} type="button">
+                        {categoryChecked.length ? "保存并锁定" : "清空为待分类"}
+                      </button>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        disabled={categoryBusy}
+                        onClick={() => setCategoryEditing(false)}
+                        type="button"
+                      >
+                        取消
+                      </button>
+                    </div>
+                    {categoryError && <div className="library-error">{categoryError}</div>}
+                  </div>
+                )}
+                {detail && !categoryEditing && categoryError && (
+                  <div className="library-error">{categoryError}</div>
                 )}
               </div>
               <button className="btn btn-secondary btn-sm" onClick={() => setDetailCollapsed(true)} type="button">
@@ -423,6 +794,15 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
                     <div className="library-variant-title">
                       变体 {variant.name} · {variant.targets.length ? variant.targets.join("、") : "通用"}
                     </div>
+                    {variant.recommended && (
+                      <div className="library-recommend-line">
+                        推荐 {variant.recommended.version} · {variant.recommended.revision.replace(/^sha256:/, "").slice(0, 12)} ·{" "}
+                        {variant.recommended.mode === "auto"
+                          ? "首个版本自动推荐"
+                          : `手动改选于 ${new Date(variant.recommended.setAt).toLocaleString()}`}
+                      </div>
+                    )}
+                    {recommendError && <div className="library-error">{recommendError}</div>}
                     {variant.versions.map((version) => (
                       <div className="library-version" key={version.version}>
                         <div className="library-version-title">
@@ -436,6 +816,18 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
                               <span className="library-muted" title={revision.importedAt}>
                                 入库 {new Date(revision.importedAt).toLocaleString()}
                               </span>
+                              {variant.recommended?.revision === revision.revision ? (
+                                <span className="badge badge-success">推荐</span>
+                              ) : (
+                                <button
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={recommending !== null}
+                                  onClick={() => setRecommended(variant.name, version.version, revision.revision)}
+                                  type="button"
+                                >
+                                  设为推荐
+                                </button>
+                              )}
                             </div>
                             <div className="library-fingerprint">{revision.revision}</div>
                             <div className="library-origins">
@@ -505,6 +897,36 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
                         ))}
                       </div>
                     ))}
+                    {(() => {
+                      const variantHistory = history?.variants.find((entry) => entry.name === variant.name);
+                      if (!variantHistory || !variantHistory.history.length) return null;
+                      return (
+                        <div className="library-history">
+                          <div className="library-version-title">历史版本</div>
+                          {variantHistory.history.map((entry) => (
+                            <div className="library-history-row" key={entry.revision}>
+                              <span className="library-muted" title={entry.importedAt}>
+                                {new Date(entry.importedAt).toLocaleString()}
+                              </span>
+                              <span>
+                                版本 {entry.version}
+                                {entry.versionInferred && <span className="badge badge-muted">推断</span>}
+                              </span>
+                              <span className="library-fingerprint-inline" title={entry.revision}>
+                                {entry.revision.replace(/^sha256:/, "").slice(0, 12)}
+                              </span>
+                              <span className="library-muted">
+                                {entry.origins.map(originLabel).join("、") || "来源未知"}
+                              </span>
+                              <span className="badge badge-muted">
+                                {entry.verification.status === "unverified" ? "未验证" : entry.verification.status}
+                              </span>
+                              {entry.recommended && <span className="badge badge-success">推荐</span>}
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </section>
                 ))}
               </div>

@@ -873,6 +873,25 @@ pub fn print_help() {
     println!("    --manual passed|failed        记录自定义 Harness 的人工验收结果");
     println!("    --note <说明>                 人工验收备注");
     println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager library-history <名称> 显示一个资源库 Skill 的版本历史（只读，支持 --variant/--json）");
+    println!("  skills-manager library-recommend <名称> 手动改选变体的推荐版本（只改资源库，不动 Harness）");
+    println!("    --variant <变体>               指定变体（默认 general）");
+    println!("    --version <版本>               设为推荐的版本");
+    println!("    --revision <修订>              设为推荐的修订（可为唯一前缀）");
+    println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager library-scan <来源> 扫描可导入技能（只读，支持 --json）");
+    println!(
+        "  skills-manager library-import <来源> --select <路径>... 导入勾选技能（支持 --json）"
+    );
+    println!("  skills-manager library-categories 列出分类与计数（支持 --json）");
+    println!("  skills-manager library-category-add <名称> 新增分类（支持 --json）");
+    println!(
+        "  skills-manager library-category-rename <旧名称> <新名称> 重命名分类（支持 --json）"
+    );
+    println!("  skills-manager library-category-delete <名称> [--yes] 删除分类（不影响 Skill 本身，支持 --json）");
+    println!("  skills-manager library-category-set <Skill> (--category <分类>... | --none) 手动设置分类并锁定（支持 --json）");
+    println!("  skills-manager library-category-unlock <Skill> 解锁分类（支持 --json）");
+    println!("    library-list 可用 --category <分类> 或 --uncategorized 筛选");
     println!("  skills-manager draft-import <文件夹> 将外部文件夹导入为可编辑草稿");
     println!("    --json                        以 JSON 输出草稿");
     println!("  skills-manager draft-list       列出草稿并执行过期提醒/清理");
@@ -909,6 +928,24 @@ fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {
     for folder in origins.iter().filter_map(|origin| origin.folder.as_deref()) {
         parts.push(format!("文件夹 {folder}"));
     }
+    for source in origins.iter().filter_map(|origin| origin.source.as_ref()) {
+        let relative = source.relative_path.as_deref().unwrap_or(".");
+        let mut text = format!("Git {} · {relative}", source.source_url);
+        if source.git_ref.is_some() || source.commit.is_some() {
+            let reference = source.git_ref.as_deref().unwrap_or("默认分支");
+            let commit = source
+                .commit
+                .as_deref()
+                .map(|commit| commit.chars().take(12).collect::<String>())
+                .unwrap_or_else(|| "未知提交".to_string());
+            text.push_str(&format!("（{reference} @ {commit}）"));
+        }
+        parts.push(text);
+    }
+    for archive in origins.iter().filter_map(|origin| origin.archive.as_ref()) {
+        let entry = archive.entry.as_deref().unwrap_or(".");
+        parts.push(format!("ZIP {} · {entry}", archive.path));
+    }
     if parts.is_empty() {
         "来源未知".to_string()
     } else {
@@ -930,13 +967,40 @@ fn library_integrity_marker(
 pub fn library_list(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-list"));
     let json = args.iter().any(|arg| arg == "--json");
-    for arg in args {
-        if arg != "--json" {
-            return Err(AppError::Message(format!("未知参数：{arg}")));
+    let mut category: Option<String> = None;
+    let mut uncategorized = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--category" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --category 的值".into()));
+                };
+                category = Some(value.clone());
+            }
+            "--uncategorized" => uncategorized = true,
+            other => {
+                return Err(AppError::Message(format!("未知参数：{other}")));
+            }
         }
+        index += 1;
     }
+    if category.is_some() && uncategorized {
+        return Err(AppError::Message(
+            "--category 与 --uncategorized 只能二选一".into(),
+        ));
+    }
+    let filter = if uncategorized {
+        crate::library_categories::CategoryFilter::Uncategorized
+    } else if let Some(name) = category {
+        crate::library_categories::CategoryFilter::Category(name)
+    } else {
+        crate::library_categories::CategoryFilter::All
+    };
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
-    let listing = crate::library_revisions::list_library(&locations)?;
+    let listing = crate::library_categories::list_library_filtered(&locations, &filter)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&listing)?);
         return Ok(());
@@ -1035,6 +1099,18 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
     println!("{}  分类：{}", detail.name, categories);
     for variant in &detail.variants {
         println!("  变体 {}", variant.name);
+        if let Some(recommended) = &variant.recommended {
+            let mode_text = match recommended.mode {
+                crate::library::RecommendationMode::Auto => "首个版本自动推荐".to_string(),
+                crate::library::RecommendationMode::Manual => {
+                    format!("手动改选于 {}", recommended.set_at)
+                }
+            };
+            println!(
+                "    推荐 {} {}（{}）",
+                recommended.version, recommended.revision, mode_text
+            );
+        }
         for version in &variant.versions {
             let inferred = if version.version_inferred {
                 "（推断）"
@@ -1043,12 +1119,22 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
             };
             println!("    版本 {}{}", version.version, inferred);
             for revision in &version.revisions {
+                let recommended_marker = if variant
+                    .recommended
+                    .as_ref()
+                    .is_some_and(|entry| entry.revision == revision.revision)
+                {
+                    "（推荐）"
+                } else {
+                    ""
+                };
                 println!(
-                    "      修订 {}  入库 {}  来源 {}{}",
+                    "      修订 {}  入库 {}  来源 {}{}{}",
                     revision.revision,
                     revision.imported_at,
                     library_origin_text(&revision.origins),
-                    library_integrity_marker(revision)
+                    library_integrity_marker(revision),
+                    recommended_marker
                 );
                 if let Some(files) = &revision.files {
                     for file in files {
@@ -1168,6 +1254,7 @@ pub fn library_add(args: &[String]) -> AppResult<()> {
         &crate::library_revisions::AddRequest {
             source: std::path::PathBuf::from(source),
             skill,
+            origin: None,
         },
     )?;
     if json {
@@ -1323,6 +1410,512 @@ pub fn library_verify(args: &[String]) -> AppResult<()> {
         }
     } else if !outcome.recorded {
         println!("已有确定结果，未覆盖");
+    }
+    Ok(())
+}
+
+/// 只读显示一个资源库 Skill 的版本历史：时间 版本 修订 来源 验证状态及推荐标记。
+pub fn library_history(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-history"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut name: Option<String> = None;
+    let mut variant: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--variant" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --variant 的值".into()));
+                };
+                variant = Some(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if name.is_some() {
+                    return Err(AppError::Message(format!("多余的名称参数：{value}")));
+                }
+                name = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(name) = name else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-history <名称> [--variant <变体>] [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let history = crate::library_recommend::library_history(&locations, &name, variant.as_deref())?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&history)?);
+        return Ok(());
+    }
+    println!("{} 的版本历史：", history.skill);
+    for variant in &history.variants {
+        println!("  变体 {}", variant.name);
+        for entry in &variant.history {
+            let verification = match entry.verification.status {
+                crate::library_recommend::VerificationStatus::Unverified => "未验证",
+            };
+            let recommended = if entry.recommended {
+                "（推荐）"
+            } else {
+                ""
+            };
+            println!(
+                "    {}  版本 {}  修订 {}  来源 {}  {}{}",
+                entry.imported_at,
+                entry.version,
+                entry.revision,
+                library_origin_text(&entry.origins),
+                verification,
+                recommended
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 手动改选一个变体的推荐版本：只写资源库索引，不动 Harness、state.json 或中枢。
+pub fn library_recommend(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-recommend"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut name: Option<String> = None;
+    let mut variant: Option<String> = None;
+    let mut version: Option<String> = None;
+    let mut revision: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--variant" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --variant 的值".into()));
+                };
+                variant = Some(value.clone());
+            }
+            "--version" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --version 的值".into()));
+                };
+                version = Some(value.clone());
+            }
+            "--revision" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --revision 的值".into()));
+                };
+                revision = Some(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if name.is_some() {
+                    return Err(AppError::Message(format!("多余的名称参数：{value}")));
+                }
+                name = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(name) = name else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-recommend <名称> [--variant <变体>] [--version <版本>] [--revision <修订>] [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_recommend::set_recommended(
+        &locations,
+        &crate::library_recommend::RecommendRequest {
+            skill: name,
+            variant,
+            version,
+            revision,
+        },
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else if outcome.status == "unchanged" {
+        println!(
+            "推荐已是 {} {}，未做任何改动",
+            outcome.recommended.version, outcome.recommended.revision
+        );
+    } else {
+        println!(
+            "已改选推荐为 {} {}（手动改选）",
+            outcome.recommended.version, outcome.recommended.revision
+        );
+    }
+    Ok(())
+}
+
+/// 只读扫描统一导入来源，列出名称、简介、位置与同名冲突；不写资源库。
+pub fn library_scan(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-scan"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut source: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if source.is_some() {
+                    return Err(AppError::Message(format!("多余的来源参数：{value}")));
+                }
+                source = Some(value.to_string());
+            }
+        }
+    }
+    let Some(source) = source else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-scan <来源> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let scan = crate::library_import::scan_import(&locations, &source)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&scan)?);
+        return Ok(());
+    }
+    for skill in &scan.skills {
+        let description = skill.description.as_deref().unwrap_or("-");
+        let existing = skill
+            .existing_skill
+            .as_ref()
+            .map(|name| format!("（资源库已有同名 Skill「{name}」，不能直接导入）"))
+            .unwrap_or_default();
+        println!(
+            "[ ] {}  {}  {}{}",
+            skill.path, skill.name, description, existing
+        );
+        println!("  来源 {}", skill.location);
+    }
+    println!("提示：library-import <来源> --select <路径>");
+    Ok(())
+}
+
+/// 统一导入入口：重新扫描来源，只把显式勾选的路径入库。
+pub fn library_import(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-import"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut source: Option<String> = None;
+    let mut selected = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--select" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --select 的值".into()));
+                };
+                selected.push(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if source.is_some() {
+                    return Err(AppError::Message(format!("多余的来源参数：{value}")));
+                }
+                source = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(source) = source else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-import <来源> --select <路径> [--select <路径>]... [--json]"
+                .into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_import::import_selected(&locations, &source, &selected)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        for item in &outcome.imported {
+            println!(
+                "已导入 {} → Skill {} 修订 {}",
+                item.path, item.outcome.skill, item.outcome.revision
+            );
+        }
+    }
+    Ok(())
+}
+
+fn print_delete_impact(category: &str, impact: &serde_json::Value) {
+    println!("分类「{category}」仍被使用或关联：");
+    let skills = impact["skills"].as_array().cloned().unwrap_or_default();
+    if skills.is_empty() {
+        println!("  没有 Skill 使用该分类");
+    }
+    for skill in &skills {
+        let locked = if skill["locked"].as_bool().unwrap_or(false) {
+            "（锁定）"
+        } else {
+            ""
+        };
+        println!("  Skill {}{}", skill["name"].as_str().unwrap_or(""), locked);
+    }
+    let harnesses = impact["linkedHarnesses"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for harness in &harnesses {
+        println!("  关联 Harness {}", harness.as_str().unwrap_or(""));
+    }
+    let becomes = impact["becomesUncategorized"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if !becomes.is_empty() {
+        let names: Vec<&str> = becomes.iter().filter_map(|item| item.as_str()).collect();
+        println!("  删除后变为待分类：{}", names.join("、"));
+    }
+    println!("删除分类只移除分类关联，Skill 本身不会被删除。");
+}
+
+/// 分类清单：只读列出有效分类与计数。
+pub fn library_categories(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-categories"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let listing = crate::library_categories::list_categories(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&listing)?);
+        return Ok(());
+    }
+    println!("分类（共 {} 个）：", listing.categories.len());
+    for category in &listing.categories {
+        println!(
+            "  {}  {} 个 Skill（{} 个锁定）",
+            category.name, category.skill_count, category.locked_skill_count
+        );
+    }
+    println!(
+        "待分类 Skill：{} 个；资源库共 {} 个 Skill",
+        listing.uncategorized_count, listing.skill_count
+    );
+    Ok(())
+}
+
+fn single_name_arg(args: &[String], usage: &str) -> AppResult<(String, bool)> {
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut name: Option<String> = None;
+    for arg in args {
+        if arg == "--json" {
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+        if name.is_some() {
+            return Err(AppError::Message(format!("多余的名称参数：{arg}")));
+        }
+        name = Some(arg.clone());
+    }
+    let Some(name) = name else {
+        return Err(AppError::Message(usage.to_string()));
+    };
+    Ok((name, json))
+}
+
+/// 新增分类：重名拒绝且零写入。
+pub fn library_category_add(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-category-add"));
+    let (name, json) = single_name_arg(
+        args,
+        "用法: skills-manager library-category-add <名称> [--json]",
+    )?;
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_categories::add_category(&locations, &name)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!(
+            "已添加分类「{}」",
+            outcome["category"].as_str().unwrap_or("")
+        );
+    }
+    Ok(())
+}
+
+/// 重命名分类：各 Skill 条目同步改名，锁定状态不变。
+pub fn library_category_rename(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-category-rename"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut names = Vec::new();
+    for arg in args {
+        if arg == "--json" {
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+        names.push(arg.clone());
+    }
+    if names.len() != 2 {
+        return Err(AppError::Message(
+            "用法: skills-manager library-category-rename <旧名称> <新名称> [--json]".into(),
+        ));
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_categories::rename_category(&locations, &names[0], &names[1])?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        let skills: Vec<&str> = outcome["skills"]
+            .as_array()
+            .map(|list| list.iter().filter_map(|item| item.as_str()).collect())
+            .unwrap_or_default();
+        println!(
+            "已将分类「{}」重命名为「{}」",
+            outcome["from"].as_str().unwrap_or(""),
+            outcome["to"].as_str().unwrap_or("")
+        );
+        if !skills.is_empty() {
+            println!("影响 {} 个 Skill：{}", skills.len(), skills.join("、"));
+        }
+    }
+    Ok(())
+}
+
+/// 删除分类：仍被使用或有关联 Harness 时需 --yes 确认；Skill 本身不会被删除。
+pub fn library_category_delete(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-category-delete"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let yes = args.iter().any(|arg| arg == "--yes");
+    let mut name: Option<String> = None;
+    for arg in args {
+        if arg == "--json" || arg == "--yes" {
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+        if name.is_some() {
+            return Err(AppError::Message(format!("多余的名称参数：{arg}")));
+        }
+        name = Some(arg.clone());
+    }
+    let Some(name) = name else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-category-delete <名称> [--yes] [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_categories::delete_category(&locations, &name, yes)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+    let category = outcome["category"].as_str().unwrap_or("");
+    if outcome["status"] == "confirmationRequired" {
+        print_delete_impact(category, &outcome["impact"]);
+        println!("未删除：确认删除请加 --yes。");
+    } else {
+        println!("已删除分类「{category}」；Skill 本身不会被删除。");
+    }
+    Ok(())
+}
+
+/// 手动设置分类：非空即锁定；--none 清空为待分类且不锁定。
+pub fn library_category_set(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-category-set"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut skill: Option<String> = None;
+    let mut categories = Vec::new();
+    let mut none = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--none" => none = true,
+            "--category" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --category 的值".into()));
+                };
+                categories.push(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if skill.is_some() {
+                    return Err(AppError::Message(format!("多余的 Skill 参数：{value}")));
+                }
+                skill = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(skill) = skill else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-category-set <Skill> (--category <分类>... | --none) [--json]"
+                .into(),
+        ));
+    };
+    if none == !categories.is_empty() {
+        return Err(AppError::Message("--category 与 --none 只能二选一".into()));
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_categories::set_skill_categories(&locations, &skill, &categories)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+    let names: Vec<&str> = outcome["categories"]
+        .as_array()
+        .map(|list| list.iter().filter_map(|item| item.as_str()).collect())
+        .unwrap_or_default();
+    let skill_name = outcome["skill"].as_str().unwrap_or("");
+    if outcome["status"] == "unchanged" {
+        println!("Skill「{skill_name}」的分类未变化");
+    } else if names.is_empty() {
+        println!("已清空 Skill「{skill_name}」的分类（待分类，不锁定）");
+    } else {
+        println!(
+            "已设置 Skill「{skill_name}」的分类：{}（已锁定）",
+            names.join("、")
+        );
+    }
+    Ok(())
+}
+
+/// 解锁分类：分类保留，自动分类可再次覆盖。
+pub fn library_category_unlock(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-category-unlock"));
+    let (name, json) = single_name_arg(
+        args,
+        "用法: skills-manager library-category-unlock <Skill> [--json]",
+    )?;
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_categories::unlock_skill_categories(&locations, &name)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+    let skill_name = outcome["skill"].as_str().unwrap_or("");
+    if outcome["status"] == "unchanged" {
+        println!("Skill「{skill_name}」的分类本就未锁定，未变化");
+    } else {
+        println!("已解锁 Skill「{skill_name}」的分类（分类保留）");
     }
     Ok(())
 }

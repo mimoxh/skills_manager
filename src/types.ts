@@ -452,6 +452,8 @@ export interface MigrationBackupInfo {
 export interface PreviewSource {
   sourceUrl: string;
   relativePath?: string | null;
+  ref?: string | null;
+  commit?: string | null;
 }
 
 export interface PreviewSkill {
@@ -568,6 +570,8 @@ export interface LibraryOrigin {
   legacyDir?: string | null;
   source?: PreviewSource | null;
   folder?: string | null;
+  archive?: { path: string; entry?: string | null } | null;
+  derivedFrom?: string | null;
 }
 
 export interface LibraryVerificationFlag {
@@ -633,6 +637,7 @@ export interface LibraryVersionEntry {
 export interface LibraryVariantEntry {
   name: string;
   targets: string[];
+  recommended: LibraryRecommendation | null;
   versions: LibraryVersionEntry[];
 }
 
@@ -644,6 +649,7 @@ export interface LibraryCategoryEntry {
 export interface LibrarySkillEntry {
   name: string;
   categories: LibraryCategoryEntry[];
+  categoriesLocked: boolean;
   variants: LibraryVariantEntry[];
 }
 
@@ -755,4 +761,127 @@ export interface PromoteOutcome {
   revision: string;
   newSkill: boolean;
   newVariant: boolean;
+}
+
+export interface LibraryRecommendation {
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  mode: "auto" | "manual";
+  setAt: string;
+}
+
+export interface LibraryHistoryEntry {
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  importedAt: string;
+  origins: LibraryOrigin[];
+  integrity: "ok" | "mismatch" | "missing";
+  distributable: boolean;
+  recommended: boolean;
+  verification: { status: "unverified" | string };
+}
+
+export interface LibraryHistoryVariant {
+  name: string;
+  targets: string[];
+  recommended: LibraryRecommendation | null;
+  history: LibraryHistoryEntry[];
+}
+
+export interface LibraryHistory {
+  skill: string;
+  variants: LibraryHistoryVariant[];
+}
+
+export interface LibraryRecommendOutcome {
+  status: string;
+  skill: string;
+  variant: string;
+  previous: LibraryRecommendation | null;
+  recommended: LibraryRecommendation;
+}
+
+export interface ImportSource {
+  kind: string;
+  input: string;
+  location: string;
+  ref?: string | null;
+  subpath?: string | null;
+  commit?: string | null;
+}
+
+export interface ImportCandidate {
+  path: string;
+  name: string;
+  description?: string | null;
+  version?: string | null;
+  location: string;
+  selected: boolean;
+  existingSkill?: string | null;
+}
+
+export interface ImportScan {
+  source: ImportSource;
+  skills: ImportCandidate[];
+}
+
+export interface ImportedSkill {
+  path: string;
+  status: string;
+  skill: string;
+  variant: string;
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  newSkill: boolean;
+}
+
+export interface ImportOutcome {
+  source: ImportSource;
+  imported: ImportedSkill[];
+}
+
+export interface CategoryCount {
+  name: string;
+  skillCount: number;
+  lockedSkillCount: number;
+}
+
+export interface CategoryListing {
+  categories: CategoryCount[];
+  uncategorizedCount: number;
+  skillCount: number;
+}
+
+export interface CategoryDeleteImpactSkill {
+  name: string;
+  locked: boolean;
+}
+
+export interface CategoryDeleteImpact {
+  skills: CategoryDeleteImpactSkill[];
+  becomesUncategorized: string[];
+  linkedHarnesses: string[];
+}
+
+export interface CategoryDeleteOutcome {
+  status: "deleted" | "confirmationRequired";
+  category: string;
+  impact: CategoryDeleteImpact;
+}
+
+export interface SkillCategoriesOutcome {
+  status: "updated" | "unchanged" | "unlocked";
+  skill: string;
+  categories: string[];
+  locked: boolean;
+}
+
+export interface CategoryRenameOutcome {
+  status: "renamed" | "unchanged";
+  from: string;
+  to: string;
+  skills: string[];
 }

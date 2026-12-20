@@ -83,6 +83,8 @@ pub(crate) struct LibraryIndex {
     #[serde(default)]
     pub(crate) migration: Option<LibraryMigrationRecord>,
     pub(crate) categories: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) category_presets_applied: bool,
     pub(crate) skills: Vec<LibrarySkill>,
 }
 
@@ -103,11 +105,28 @@ pub(crate) struct LibrarySkill {
     pub(crate) variants: Vec<LibraryVariant>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryCategory {
     pub(crate) name: String,
     pub(crate) locked: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RecommendationMode {
+    Auto,
+    Manual,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LibraryRecommendation {
+    pub(crate) version: String,
+    pub(crate) revision: String,
+    pub(crate) mode: RecommendationMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) set_at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -115,6 +134,8 @@ pub(crate) struct LibraryCategory {
 pub(crate) struct LibraryVariant {
     pub(crate) name: String,
     pub(crate) targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recommended: Option<LibraryRecommendation>,
     pub(crate) versions: Vec<LibraryVersion>,
 }
 
@@ -134,7 +155,14 @@ pub(crate) struct LibraryRevision {
     pub(crate) origins: Vec<LibraryOrigin>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ArchiveOrigin {
+    pub(crate) path: String,
+    pub(crate) entry: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryOrigin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,6 +171,8 @@ pub(crate) struct LibraryOrigin {
     pub(crate) source: Option<PreviewSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) archive: Option<ArchiveOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) derived_from: Option<String>,
 }
@@ -339,10 +369,38 @@ fn origins_for_dirs(preview: &MigrationPreview, legacy_dirs: &[String]) -> Vec<L
                 .find(|skill| skill.legacy_dir == *legacy_dir)
                 .and_then(|skill| skill.source.clone()),
             folder: None,
+            archive: None,
             derived_from: None,
         })
         .collect();
-    origins.sort_by(|a, b| (&a.legacy_dir, &a.folder).cmp(&(&b.legacy_dir, &b.folder)));
+    origins.sort_by(|a, b| {
+        (
+            &a.legacy_dir,
+            &a.folder,
+            a.source.as_ref().map(|source| &source.source_url),
+            a.source
+                .as_ref()
+                .and_then(|source| source.relative_path.as_ref()),
+            a.archive.as_ref().map(|archive| &archive.path),
+            a.archive
+                .as_ref()
+                .and_then(|archive| archive.entry.as_ref()),
+            &a.derived_from,
+        )
+            .cmp(&(
+                &b.legacy_dir,
+                &b.folder,
+                b.source.as_ref().map(|source| &source.source_url),
+                b.source
+                    .as_ref()
+                    .and_then(|source| source.relative_path.as_ref()),
+                b.archive.as_ref().map(|archive| &archive.path),
+                b.archive
+                    .as_ref()
+                    .and_then(|archive| archive.entry.as_ref()),
+                &b.derived_from,
+            ))
+    });
     origins
 }
 
@@ -524,6 +582,7 @@ fn build_library_index(
                 .map(|(name, versions)| LibraryVariant {
                     name,
                     targets: Vec::new(),
+                    recommended: None,
                     versions: versions
                         .into_iter()
                         .map(|(version, (version_inferred, revisions))| LibraryVersion {
@@ -567,7 +626,7 @@ fn build_library_index(
         .map(|category| category.category.clone())
         .collect();
 
-    LibraryIndex {
+    let mut index = LibraryIndex {
         format_version: 1,
         created_at: created_at.to_string(),
         migration: Some(LibraryMigrationRecord {
@@ -577,8 +636,11 @@ fn build_library_index(
             decisions: decisions.clone(),
         }),
         categories: categories.into_iter().collect(),
+        category_presets_applied: false,
         skills,
-    }
+    };
+    crate::library_recommend::fill_missing_recommendations(&mut index);
+    index
 }
 
 /// 复制技能内容树（跳过 .git，Unix 上保留符号链接）并返回其修订文件清单。
@@ -723,6 +785,7 @@ fn init_empty_library(loc: &LegacyLocations) -> AppResult<()> {
             created_at: chrono::Utc::now().to_rfc3339(),
             migration: None,
             categories: Vec::new(),
+            category_presets_applied: false,
             skills: Vec::new(),
         };
         fs::write(

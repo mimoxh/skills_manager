@@ -98,8 +98,89 @@ fn main() {
         return;
     }
 
+
     if command == Some("library-verify") {
         if let Err(e) = cli::library_verify(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-history") {
+        if let Err(e) = cli::library_history(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-recommend") {
+        if let Err(e) = cli::library_recommend(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-scan") {
+        if let Err(e) = cli::library_scan(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-import") {
+        if let Err(e) = cli::library_import(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-categories") {
+        if let Err(e) = cli::library_categories(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-category-add") {
+        if let Err(e) = cli::library_category_add(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-category-rename") {
+        if let Err(e) = cli::library_category_rename(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-category-delete") {
+        if let Err(e) = cli::library_category_delete(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-category-set") {
+        if let Err(e) = cli::library_category_set(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-category-unlock") {
+        if let Err(e) = cli::library_category_unlock(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);
             std::process::exit(1);
         }

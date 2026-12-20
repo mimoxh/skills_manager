@@ -422,10 +422,19 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "list_library_skills",
-            "description": "列出新版资源库中的 Skill、变体、版本、修订、来源与完整性",
+            "description": "列出新版资源库中的 Skill、变体、版本、修订、来源与完整性；可按分类或待分类筛选",
             "inputSchema": {
                 "type": "object",
-                "properties": {}
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "description": "只列出该分类下的 Skill（与 uncategorized 互斥）"
+                    },
+                    "uncategorized": {
+                        "type": "boolean",
+                        "description": "只列出没有分类的 Skill（与 category 互斥）"
+                    }
+                }
             }
         }),
         json!({
@@ -463,6 +472,46 @@ fn get_tool_definitions() -> Vec<Value> {
         json!({
             "name": "list_drafts",
             "description": "只读列出当前草稿；不清理过期草稿，也不写入即将清理标记",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "get_library_skill_history",
+            "description": "按名称查看新版资源库中一个 Skill 的版本历史：时间、版本、修订、来源、完整性、验证状态与推荐标记",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "资源库 Skill 名称"
+                    },
+                    "variant": {
+                        "type": "string",
+                        "description": "变体名称（可选，缺省含全部变体）"
+                    }
+                },
+                "required": ["name"]
+            }
+        }),
+        json!({
+            "name": "scan_library_import",
+            "description": "扫描文件夹、ZIP 或 Git URL 中可导入的技能（只读，默认不勾选；导入请用 CLI library-import 或桌面）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "description": "文件夹、ZIP 或 Git URL"
+                    }
+                },
+                "required": ["source"]
+            }
+        }),
+        json!({
+            "name": "list_library_categories",
+            "description": "列出新版资源库的分类、各分类的 Skill 计数与锁定计数（只读）",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -826,13 +875,43 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             )))
         }
         "list_library_skills" => {
+            let category = args.get("category").and_then(|value| value.as_str());
+            let uncategorized = args
+                .get("uncategorized")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            if category.is_some() && uncategorized {
+                return Err(invalid_params(
+                    "参数 'category' 与 'uncategorized' 只能二选一",
+                ));
+            }
+            let filter = if uncategorized {
+                crate::library_categories::CategoryFilter::Uncategorized
+            } else if let Some(name) = category {
+                crate::library_categories::CategoryFilter::Category(name.to_string())
+            } else {
+                crate::library_categories::CategoryFilter::All
+            };
             let locations =
                 crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
-            let listing =
-                crate::library_revisions::list_library(&locations).map_err(to_jsonrpc_err)?;
+            let listing = crate::library_categories::list_library_filtered(&locations, &filter)
+                .map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&listing).unwrap_or_default(),
             ))
+        }
+        "list_library_categories" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::library_categories::list_categories(&locations) {
+                Ok(listing) => Ok(tool_success(
+                    serde_json::to_string_pretty(&listing).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
         }
         "get_library_skill" => {
             let name = args
@@ -882,6 +961,37 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             Ok(tool_success(
                 serde_json::to_string_pretty(&outcome).unwrap_or_default(),
             ))
+        }
+        "get_library_skill_history" => {
+            let name = args
+                .get("name")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'name'"))?;
+            let variant = args.get("variant").and_then(|value| value.as_str());
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let history = crate::library_recommend::library_history(&locations, name, variant)
+                .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&history).unwrap_or_default(),
+            ))
+        }
+        "scan_library_import" => {
+            let source = args
+                .get("source")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'source'"))?;
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::library_import::scan_import(&locations, source) {
+                Ok(scan) => Ok(tool_success(
+                    serde_json::to_string_pretty(&scan).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
         }
         _ => Err(JsonRpcError {
             code: -32601,

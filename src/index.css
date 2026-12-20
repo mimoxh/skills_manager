@@ -1782,7 +1782,7 @@ select.input:focus {
 }
 .library-body {
   display: grid;
-  grid-template-columns: minmax(260px, 0.9fr) minmax(420px, 1.35fr);
+  grid-template-columns: 180px minmax(260px, 0.9fr) minmax(420px, 1.35fr);
   flex: 1;
   min-height: 0;
 }
@@ -1986,6 +1986,202 @@ select.input:focus {
   font-size: 11.5px;
   line-height: 1.5;
   white-space: pre-wrap;
+}
+.library-recommend-line {
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin: 4px 0 8px;
+}
+.library-history {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.library-history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  padding: 3px 0;
+}
+.library-fingerprint-inline {
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+}
+.library-import {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+.library-import-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.library-import-input {
+  flex: 1 1 360px;
+  min-width: 220px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+}
+.library-import-result {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.library-import-source {
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.library-import-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.library-import-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.library-import-item.disabled {
+  color: var(--text-tertiary);
+}
+.library-import-name {
+  font-weight: 600;
+}
+.library-import-location {
+  color: var(--text-tertiary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.library-import-existing {
+  color: var(--warning);
+  font-size: 12px;
+}
+.library-import-notice {
+  color: var(--success);
+  font-size: 13px;
+  margin-top: 8px;
+}
+.library-category-column {
+  min-width: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.library-category-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 6px 8px;
+}
+.library-category-item:hover {
+  background: var(--surface-raised);
+}
+.library-category-item.selected {
+  background: var(--accent-light);
+}
+.library-category-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.library-category-actions {
+  display: flex;
+  gap: 8px;
+  padding: 0 8px 4px;
+}
+.library-category-action {
+  background: none;
+  border: 0;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0;
+}
+.library-category-rename {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+}
+.library-category-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.library-category-add {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.library-category-confirm {
+  border: 1px solid var(--warning);
+  border-radius: 8px;
+  font-size: 12px;
+  margin-top: 8px;
+  padding: 8px;
+}
+.library-category-confirm-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.library-category-confirm-section {
+  margin-top: 4px;
+}
+.library-category-confirm-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.library-category-editor {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px;
+}
+.library-category-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.library-category-editor-actions {
+  display: flex;
+  gap: 8px;
 }
 @media (max-width: 900px) {
   .library-body {

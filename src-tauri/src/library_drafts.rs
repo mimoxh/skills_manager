@@ -876,6 +876,7 @@ pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResu
                 legacy_dir: None,
                 source: None,
                 folder,
+                archive: None,
                 derived_from,
             },
             verifications: transfer_records,

@@ -67,11 +67,15 @@ pub struct PreviewSkill {
     pub source: Option<PreviewSource>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewSource {
     pub source_url: String,
     pub relative_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "ref")]
+    pub git_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -975,6 +979,8 @@ fn parse_source_record(value: &serde_json::Value) -> Option<PreviewSource> {
     Some(PreviewSource {
         source_url,
         relative_path,
+        git_ref: None,
+        commit: None,
     })
 }
 

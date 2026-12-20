@@ -42,6 +42,7 @@ pub struct LibraryListing {
 pub struct LibrarySkillEntry {
     pub(crate) name: String,
     pub(crate) categories: Vec<LibraryCategoryEntry>,
+    pub(crate) categories_locked: bool,
     pub(crate) variants: Vec<LibraryVariantEntry>,
 }
 
@@ -57,6 +58,7 @@ pub struct LibraryCategoryEntry {
 pub struct LibraryVariantEntry {
     pub(crate) name: String,
     pub(crate) targets: Vec<String>,
+    pub(crate) recommended: Option<crate::library_recommend::RecommendationEntry>,
     pub(crate) versions: Vec<LibraryVersionEntry>,
 }
 
@@ -101,6 +103,7 @@ pub struct AddOutcome {
 pub struct AddRequest {
     pub source: PathBuf,
     pub skill: Option<String>,
+    pub(crate) origin: Option<LibraryOrigin>,
 }
 
 #[derive(Serialize)]
@@ -128,7 +131,7 @@ fn revision_hex(revision: &str) -> Option<&str> {
     (hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit())).then_some(hex)
 }
 
-fn read_index(loc: &LegacyLocations) -> AppResult<LibraryIndex> {
+pub(crate) fn read_index(loc: &LegacyLocations) -> AppResult<LibraryIndex> {
     let path = library_path(loc).join("library.json");
     let text = fs::read_to_string(&path)
         .map_err(|error| AppError::Message(format!("资源库索引不可读：{error}")))?;
@@ -195,6 +198,7 @@ fn skill_entry(
 ) -> LibrarySkillEntry {
     LibrarySkillEntry {
         name: skill.name.clone(),
+        categories_locked: crate::library_categories::categories_locked(&skill.categories),
         categories: skill
             .categories
             .iter()
@@ -209,6 +213,7 @@ fn skill_entry(
             .map(|variant| LibraryVariantEntry {
                 name: variant.name.clone(),
                 targets: variant.targets.clone(),
+                recommended: crate::library_recommend::effective_recommendation(variant),
                 versions: variant
                     .versions
                     .iter()
@@ -373,7 +378,34 @@ pub fn revision_distributable_to(loc: &LegacyLocations, revision: &str, target: 
 }
 
 fn sort_origins(origins: &mut [LibraryOrigin]) {
-    origins.sort_by(|a, b| (&a.legacy_dir, &a.folder).cmp(&(&b.legacy_dir, &b.folder)));
+    origins.sort_by(|a, b| {
+        (
+            &a.legacy_dir,
+            &a.folder,
+            a.source.as_ref().map(|source| &source.source_url),
+            a.source
+                .as_ref()
+                .and_then(|source| source.relative_path.as_ref()),
+            a.archive.as_ref().map(|archive| &archive.path),
+            a.archive
+                .as_ref()
+                .and_then(|archive| archive.entry.as_ref()),
+            &a.derived_from,
+        )
+            .cmp(&(
+                &b.legacy_dir,
+                &b.folder,
+                b.source.as_ref().map(|source| &source.source_url),
+                b.source
+                    .as_ref()
+                    .and_then(|source| source.relative_path.as_ref()),
+                b.archive.as_ref().map(|archive| &archive.path),
+                b.archive
+                    .as_ref()
+                    .and_then(|archive| archive.entry.as_ref()),
+                &b.derived_from,
+            ))
+    });
 }
 
 fn sort_index(index: &mut LibraryIndex) {
@@ -408,7 +440,7 @@ fn write_index_file(index: &LibraryIndex, path: &std::path::Path) -> AppResult<(
 }
 
 /// 在资源库目录内写临时文件并 rename 覆盖索引，避免留下半个 JSON。
-fn write_index_atomic(library: &std::path::Path, index: &LibraryIndex) -> AppResult<()> {
+pub(crate) fn write_index_atomic(library: &std::path::Path, index: &LibraryIndex) -> AppResult<()> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let temporary = library.join(format!(".library.json.tmp-{}", &id[..8]));
     let result = write_index_file(index, &temporary)
@@ -519,12 +551,12 @@ pub(crate) fn add_prepared_to_library(
     }
 
     let mut index = read_index(loc)?;
+    crate::library_recommend::fill_missing_recommendations(&mut index);
     let title = request.title.clone();
     let version_inferred = request.version_inferred;
     let version = request.version.clone();
     let revision = request.revision.clone();
     let origin = request.origin.clone();
-    let folder = origin.folder.clone();
     let variant_name = request.variant.clone();
     let targets = request.targets.clone();
 
@@ -591,6 +623,7 @@ pub(crate) fn add_prepared_to_library(
             skill.variants.push(LibraryVariant {
                 name: variant_name.clone(),
                 targets: targets.clone(),
+                recommended: None,
                 versions: Vec::new(),
             });
             new_variant = true;
@@ -629,17 +662,7 @@ pub(crate) fn add_prepared_to_library(
                 )));
             }
             duplicate = true;
-            let already_recorded = match &folder {
-                Some(folder) => existing
-                    .origins
-                    .iter()
-                    .any(|item| item.folder.as_deref() == Some(folder.as_str())),
-                None => existing
-                    .origins
-                    .iter()
-                    .any(|item| item.folder.is_none() && item.derived_from == origin.derived_from),
-            };
-            if !already_recorded {
+            if !existing.origins.iter().any(|item| item == &origin) {
                 existing.origins.push(origin.clone());
                 sort_origins(&mut existing.origins);
                 sort_index(&mut index);
@@ -689,6 +712,7 @@ pub(crate) fn add_prepared_to_library(
             origins: vec![origin],
         });
         sort_index(&mut index);
+        crate::library_recommend::fill_missing_recommendations(&mut index);
         for record in &request.verifications {
             let mut record = record.clone();
             record.revision = revision.clone();
@@ -744,6 +768,7 @@ pub(crate) fn add_prepared_to_library(
             origins: vec![origin],
         });
         sort_index(&mut index);
+        crate::library_recommend::fill_missing_recommendations(&mut index);
         write_index_file(&index, &staging_root.join("library.json")).map_err(add_failure)?;
         fail_point("library-add:index").map_err(add_failure)?;
         for record in &request.verifications {
@@ -801,6 +826,13 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
     let folder = std::path::absolute(&request.source)?
         .to_string_lossy()
         .to_string();
+    let origin = request.origin.clone().unwrap_or(LibraryOrigin {
+        legacy_dir: None,
+        source: None,
+        folder: Some(folder),
+        archive: None,
+        derived_from: None,
+    });
     let outcome = add_prepared_to_library(
         loc,
         &PreparedAddRequest {
@@ -812,12 +844,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
             version,
             version_inferred,
             revision,
-            origin: LibraryOrigin {
-                legacy_dir: None,
-                source: None,
-                folder: Some(folder),
-                derived_from: None,
-            },
+            origin,
             verifications: Vec::new(),
         },
     )?;
