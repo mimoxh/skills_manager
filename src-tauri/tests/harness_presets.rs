@@ -684,3 +684,130 @@ fn unreadable_preset_dir_marks_only_that_preset_abnormal() {
         "其他 7 个预设照常进入 list_agents，异常的 Cursor 不作为可用目标：{agents:#?}"
     );
 }
+// ===== S6：追加到 src-tauri/tests/harness_presets.rs 末尾 =====
+
+/// 递归读取目录下全部文件内容（按字节转成文本，二进制内容也照样搜索）。
+fn all_file_contents(root: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let content = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+                out.push((path, content));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn harness_settings_never_enter_sync_content() {
+    let sb = sandbox();
+    let folder = sb.root.join("sync-folder");
+    let expected: Vec<(&str, PathBuf, Option<PathBuf>)> = PRESETS
+        .iter()
+        .map(|kind| {
+            let (skills, mcp) = synthesize(&sb.home, kind);
+            (*kind, skills, mcp)
+        })
+        .collect();
+    // 一个手动添加、带 adapterConfig 的 Harness（Cowork 插件不在默认位置）。
+    let plugin = sb.home.join("cowork-sessions").join("plugin-manual");
+    fs::create_dir_all(plugin.join("skills")).unwrap();
+    write_file(&plugin.join("manifest.json"), "{\"skills\":[]}\n");
+    write_file(&plugin.join(".claude-plugin").join("plugin.json"), "{}\n");
+    let (ok, stdout, stderr) = cli(
+        &sb.root,
+        &[
+            "add-agent",
+            "claudeCowork",
+            "--path",
+            &text(&plugin.join("skills")),
+        ],
+    );
+    assert!(ok, "CLI add-agent claudeCowork 失败：\n{stdout}{stderr}");
+    // 中枢里放一个合成技能，证明同步确实上传了资源库内容。
+    write_file(
+        &sb.root.join("hub").join("sync-sentinel").join("SKILL.md"),
+        "---\nname: sync-sentinel\ndescription: 合成哨兵\n---\n",
+    );
+    // 本地目录同步（不联网、不用任何远端凭据），不加密以便检查明文内容。
+    let state_path = sb.root.join("data").join("state.json");
+    let mut state: Value = serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    state["syncConfig"] = json!({
+        "enabled": true,
+        "endpoint": format!("local://{}", folder.display()),
+        "bucket": "skills",
+        "region": "us-east-1",
+        "pathStyle": true,
+        "accessKeyId": "",
+        "pollSecs": 3600,
+        "encrypt": false,
+    });
+    fs::write(&state_path, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+
+    let presets = cli_presets(&sb.root);
+    let agent_ids: Vec<String> = presets
+        .iter()
+        .flat_map(|p| p["agentIds"].as_array().cloned().unwrap_or_default())
+        .filter_map(|id| id.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        agent_ids.len() >= 9,
+        "应有 8 个识别到的预设和 1 个手动添加的 Cowork：{presets:#?}"
+    );
+    mcp_tools(&sb.root, &[("sync_skills", json!({}))]);
+
+    let files = all_file_contents(&folder);
+    assert!(
+        files
+            .iter()
+            .any(|(_, content)| content.contains("sync-sentinel")),
+        "同步目录中应有资源库内容：{:?}",
+        files.iter().map(|(p, _)| p).collect::<Vec<_>>()
+    );
+    let mut forbidden: Vec<String> = vec![
+        text(&sb.home),
+        text(&plugin),
+        "skillsPath".into(),
+        "adapterConfig".into(),
+        "pluginRoot".into(),
+        "manifestPath".into(),
+        "mcpConfigPath".into(),
+        "inMainList".into(),
+        "notDetected".into(),
+    ];
+    for (_, skills, mcp) in &expected {
+        forbidden.push(text(skills));
+        forbidden.extend(mcp.iter().map(|p| text(p)));
+    }
+    forbidden.extend(agent_ids);
+    // JSON 中的路径会转义反斜杠（Windows），一并检查转义后的形式。
+    let escaped: Vec<String> = forbidden
+        .iter()
+        .map(|needle| {
+            serde_json::to_string(needle)
+                .unwrap()
+                .trim_matches('"')
+                .to_string()
+        })
+        .collect();
+    forbidden.extend(escaped);
+    for (path, content) in &files {
+        for needle in &forbidden {
+            assert!(
+                !content.contains(needle.as_str()),
+                "同步内容 {} 含有本机 Harness 设置 {needle}",
+                path.display()
+            );
+        }
+    }
+}
