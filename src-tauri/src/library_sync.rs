@@ -522,24 +522,35 @@ fn sanitize_source_url(url: &str) -> Option<String> {
         };
         let authority_start = scheme_end + 3;
         let authority_end = url[authority_start..]
-            .find('/')
+            .find(|ch| matches!(ch, '/' | '?' | '#'))
             .map(|index| authority_start + index)
             .unwrap_or(url.len());
         let authority = &url[authority_start..authority_end];
+        let path_end = url[authority_end..]
+            .find(|ch| matches!(ch, '?' | '#'))
+            .map(|index| authority_end + index)
+            .unwrap_or(url.len());
+        let without_query = &url[..path_end];
         if let Some((userinfo, host)) = authority.split_once('@') {
             let user = userinfo.split(':').next().unwrap_or_default();
+            let rewritten_authority = if user.is_empty() {
+                host.to_string()
+            } else {
+                format!("{user}@{host}")
+            };
             return Some(format!(
-                "{}{}@{}{}",
+                "{}{}{}",
                 &url[..authority_start],
-                user,
-                host,
-                &url[authority_end..]
+                rewritten_authority,
+                &without_query[authority_end..]
             ));
         }
-        return Some(url.to_string());
+        return Some(without_query.to_string());
     }
     let scp_like = !url.starts_with('/')
         && !url.contains("://")
+        && !url.contains('\\')
+        && url.as_bytes().get(1) != Some(&b':')
         && url
             .find('@')
             .and_then(|at| url[at + 1..].find(':').map(|colon| at + 1 + colon))
@@ -729,7 +740,8 @@ fn pull_remote_entries(
                 continue;
             }
         };
-        for entry in manifest.entries {
+        for mut entry in manifest.entries {
+            entry.origins = entry.origins.iter().filter_map(sanitize_origin).collect();
             if placement_has_revision(index, &entry) {
                 continue;
             }
@@ -967,6 +979,14 @@ fn sync_inner(
     Ok((report, remote_revisions))
 }
 
+fn saved_secret_values() -> Vec<String> {
+    let secrets = crate::sync::secrets::default_secret_store();
+    [ACCESS_KEY_ID_KEY, SECRET_ACCESS_KEY_KEY, PASSWORD_KEY]
+        .iter()
+        .filter_map(|key| secrets.get(key).ok().flatten())
+        .collect()
+}
+
 pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {
@@ -980,20 +1000,13 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
         )
     })?;
     let result = resolve_config(&state).and_then(|resolved| sync_inner(loc, &state, &resolved));
+    let secret_values = saved_secret_values();
+    let secret_refs = secret_values.iter().map(String::as_str).collect::<Vec<_>>();
 
     match result {
         Ok((mut report, remote_revisions)) => {
-            let secrets = crate::sync::secrets::default_secret_store();
-            let access_key = secrets.get(ACCESS_KEY_ID_KEY).ok().flatten();
-            let secret_key = secrets.get(SECRET_ACCESS_KEY_KEY).ok().flatten();
-            let password = secrets.get(PASSWORD_KEY).ok().flatten();
-            let values = [access_key, secret_key, password];
-            let refs = values
-                .iter()
-                .filter_map(|value| value.as_deref())
-                .collect::<Vec<_>>();
             for skipped in &mut report.skipped {
-                skipped.reason = redact_external(&skipped.reason, &refs);
+                skipped.reason = redact_external(&skipped.reason, &secret_refs);
             }
             state.last_run_at = Some(chrono::Utc::now().to_rfc3339());
             state.last_error = None;
@@ -1003,20 +1016,44 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             Ok(report)
         }
         Err(error) => {
-            let secrets = crate::sync::secrets::default_secret_store();
-            let access_key = secrets.get(ACCESS_KEY_ID_KEY).ok().flatten();
-            let secret_key = secrets.get(SECRET_ACCESS_KEY_KEY).ok().flatten();
-            let password = secrets.get(PASSWORD_KEY).ok().flatten();
-            let values = [access_key, secret_key, password];
-            let refs = values
-                .iter()
-                .filter_map(|value| value.as_deref())
-                .collect::<Vec<_>>();
-            let message = redact_external(&error.to_string(), &refs);
+            let message = redact_external(&error.to_string(), &secret_refs);
             state.last_run_at = Some(chrono::Utc::now().to_rfc3339());
             state.last_error = Some(message.clone());
             let _ = save_state(loc, &state);
             Err(AppError::Message(message))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_source_url;
+
+    #[test]
+    fn sanitize_source_url_strips_password_and_query() {
+        assert_eq!(
+            sanitize_source_url("https://user:pass@example.com/repo.git?token=abc#frag"),
+            Some("https://user@example.com/repo.git".to_string())
+        );
+        assert_eq!(
+            sanitize_source_url("https://example.com/repo.git?token=abc"),
+            Some("https://example.com/repo.git".to_string())
+        );
+    }
+
+    #[test]
+    fn sanitize_source_url_drops_local_paths() {
+        assert_eq!(sanitize_source_url("file:///x"), None);
+        assert_eq!(sanitize_source_url("/abs/path"), None);
+        assert_eq!(sanitize_source_url("C:\\Users\\a@b:c"), None);
+        assert_eq!(sanitize_source_url("C:/Users/a@b:c"), None);
+    }
+
+    #[test]
+    fn sanitize_source_url_keeps_scp_like_git_url() {
+        assert_eq!(
+            sanitize_source_url("git@github.com:o/r.git"),
+            Some("git@github.com:o/r.git".to_string())
+        );
     }
 }
