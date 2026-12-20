@@ -1407,3 +1407,137 @@ fn mcp_link_tools_are_refused_before_migration() {
         "迁移前 MCP 拒绝不得写入任何内容"
     );
 }
+
+#[test]
+fn mcp_exposes_no_link_mutation_tools() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    setup_verified_linked_skill(&fix, "guard-skill");
+    let linked = link_install(&fix.iso);
+    assert_eq!(
+        linked["items"][0]["result"], "succeeded",
+        "guard-skill 应已通过关联分发安装：{linked}"
+    );
+    // 第二个技能形成新的就绪建议，供 previewId/select 诱饵参数使用。
+    let revision = add_skill(&fix, "guard-second");
+    set_categories(&fix.iso, "guard-second", &["开发"]);
+    verify_revision(&fix.iso, &revision, "opencode");
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "library-link-distribute preview");
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
+    let ready_id = preview["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["status"] == "ready")
+        .expect("应存在就绪建议")["id"]
+        .as_str()
+        .expect("就绪项 id")
+        .to_string();
+
+    let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let mut mcp = McpSession::start(&fix.iso);
+    let tools = mcp.call(json!({"method":"tools/list"}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    let mut link_like: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| name.contains("link") || name.contains("keep") || name.contains("confirm"))
+        .collect();
+    link_like.sort_unstable();
+    assert_eq!(
+        link_like,
+        ["list_harness_links", "preview_link_distribution"],
+        "含 link/keep/confirm 的工具应只有这两个只读工具：{names:?}"
+    );
+    for forbidden in [
+        "link_harness_categories",
+        "unlink_harness_categories",
+        "keep_library_install",
+        "unkeep_library_install",
+        "confirm_link_distribution",
+        "confirm_distribution",
+    ] {
+        assert!(
+            !names.contains(&forbidden),
+            "MCP 不得暴露变更工具 {forbidden}：{names:?}"
+        );
+    }
+
+    // 以未知工具方式调用六个变更名称：服务器对未知工具一致返回 JSON-RPC -32601。
+    for (name, args) in [
+        (
+            "link_harness_categories",
+            json!({"target": "opencode", "categories": ["开发"]}),
+        ),
+        (
+            "unlink_harness_categories",
+            json!({"target": "opencode", "categories": ["开发"]}),
+        ),
+        (
+            "keep_library_install",
+            json!({"skill": "guard-skill", "target": "opencode"}),
+        ),
+        (
+            "unkeep_library_install",
+            json!({"skill": "guard-skill", "target": "opencode"}),
+        ),
+        (
+            "confirm_link_distribution",
+            json!({"previewId": preview_id, "select": [], "deselect": []}),
+        ),
+        (
+            "confirm_distribution",
+            json!({"previewId": preview_id, "select": [], "deselect": []}),
+        ),
+    ] {
+        let response = mcp.call_tool(name, args);
+        assert_eq!(
+            response["error"]["code"],
+            json!(-32601),
+            "未知工具 {name} 应为 -32601 错误：{response}"
+        );
+        let message = response["error"]["message"].as_str().expect("错误消息");
+        assert!(
+            message.contains("未知工具"),
+            "未知工具 {name} 错误消息：{message}"
+        );
+    }
+
+    // preview_link_distribution 即使带上确认诱饵参数也只读预览，绝不执行。
+    let response = mcp.call_tool(
+        "preview_link_distribution",
+        json!({"previewId": preview_id, "select": [ready_id]}),
+    );
+    assert_ne!(
+        response["result"]["isError"],
+        json!(true),
+        "preview_link_distribution 带额外参数不应报错：{response}"
+    );
+    let result = mcp_result_json(&response);
+    assert_eq!(
+        result["executed"],
+        json!(false),
+        "preview_link_distribution 绝不执行：{result}"
+    );
+    assert!(
+        result.get("summary").is_none(),
+        "preview_link_distribution 不得有 summary：{result}"
+    );
+
+    drop(mcp);
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "MCP 调用不得写入任何内容"
+    );
+}
