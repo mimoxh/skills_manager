@@ -230,7 +230,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - `library-install-keep <Skill> --target <目标>` 手动保留某个安装，保留后不受关联变化影响（预览中显示为不可执行的「已手动保留」项）；`library-install-unkeep` 取消保留后恢复关联语义。
 - 与统一分发一样，所有变更只能经 `library-link-distribute` 预览加 `--preview-id` 确认执行；预览编号失效或伪造同样拒绝且零写入，关联、保留与分类变更本身永远不触碰 Harness 目录或安装记录。
 - 分类重命名会跟随改写关联；删除被关联的分类时确认提示会列出关联的 Harness，删除后关联保留但标记为已缺失、不再匹配任何内容。
-- MCP 只读：`list_harness_category_links` 与 `preview_link_distribution` 返回与对应 CLI `--json` 完全相同的结果，绝不执行或写入。
+- MCP 只读：`list_harness_links` 与 `preview_link_distribution` 返回与对应 CLI `--json` 完全相同的结果，绝不执行或写入。
 
 ### 推荐版本与历史版本
 
@@ -336,7 +336,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_library_installs`: 只读列出本机 Harness 与资源库安装记录；结果与 CLI `library-installs --json` 一致。
 - `match_library_variants`: 只读计算变体匹配的安装/更新分发预览；结果与 CLI `library-install ... --json` 一致，绝不执行安装。
 - `preview_distribution`: 只读生成统一分发预览（安装、更新与 `--remove` 移除）；结果与 CLI `library-distribute --json` 一致，绝不写入。
-- `list_harness_category_links`: 只读列出 Harness 分类持续关联；结果与 CLI `harness-category-links --json` 一致。
+- `list_harness_links`: 只读列出 Harness 分类持续关联；结果与 CLI `harness-category-links --json` 一致。
 - `preview_link_distribution`: 只读生成关联分类分发预览；结果与 CLI `library-link-distribute --json` 一致，绝不执行或写入。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。

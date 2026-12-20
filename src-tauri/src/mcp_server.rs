@@ -619,7 +619,7 @@ fn get_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "list_harness_category_links",
+            "name": "list_harness_links",
             "description": "只读列出 Harness 分类持续关联，结果与 CLI harness-category-links --json 相同",
             "inputSchema": {
                 "type": "object",
@@ -1154,7 +1154,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 serde_json::to_string_pretty(&preview).unwrap_or_default(),
             ))
         }
-        "list_harness_category_links" => {
+        "list_harness_links" => {
             let target = args.get("target").and_then(|value| value.as_str());
             let locations =
                 crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;

@@ -1346,20 +1346,20 @@ fn mcp_link_tools_match_cli_json_and_write_nothing() {
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     assert!(
-        names.contains(&"list_harness_category_links"),
-        "tools/list 缺少 list_harness_category_links：{names:?}"
+        names.contains(&"list_harness_links"),
+        "tools/list 缺少 list_harness_links：{names:?}"
     );
     assert!(
         names.contains(&"preview_link_distribution"),
         "tools/list 缺少 preview_link_distribution：{names:?}"
     );
 
-    let response = mcp.call_tool("list_harness_category_links", json!({}));
+    let response = mcp.call_tool("list_harness_links", json!({}));
     assert_ne!(response["result"]["isError"], json!(true), "{response}");
     assert_eq!(
         mcp_result_json(&response),
         cli_links,
-        "MCP list_harness_category_links 应与 CLI --json 相同"
+        "MCP list_harness_links 应与 CLI --json 相同"
     );
 
     let response = mcp.call_tool("preview_link_distribution", json!({}));
@@ -1383,7 +1383,7 @@ fn mcp_link_tools_are_refused_before_migration() {
     let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
     let mut mcp = McpSession::start(&fix.iso);
     for (tool, args) in [
-        ("list_harness_category_links", json!({})),
+        ("list_harness_links", json!({})),
         ("preview_link_distribution", json!({})),
     ] {
         let response = mcp.call_tool(tool, args);

@@ -227,7 +227,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - `library-install-keep <Skill> --target <target>` manually keeps an install so link changes no longer affect it (the preview shows it as a non-selectable "manually kept" item); `library-install-unkeep` removes the keep and restores link semantics.
 - As with unified distribution, every change only happens through a `library-link-distribute` preview confirmed with its `--preview-id`; stale or forged preview ids are refused with zero writes, and linking, keeping, and category changes themselves never touch Harness directories or install records.
 - Renaming a category rewrites the links to follow the new name; deleting a linked category lists the linked Harnesses in the confirmation prompt, and afterwards the link is kept but shown as missing and matches nothing.
-- MCP is read-only: `list_harness_category_links` and `preview_link_distribution` return exactly the same result as the corresponding CLI `--json` output and never execute or write.
+- MCP is read-only: `list_harness_links` and `preview_link_distribution` return exactly the same result as the corresponding CLI `--json` output and never execute or write.
 
 ### Recommended versions and history
 
@@ -333,7 +333,7 @@ Add to your agent's MCP configuration file:
 - `list_library_installs`: read-only list of local Harnesses and library install records; the result matches CLI `library-installs --json`.
 - `match_library_variants`: read-only variant-match install/update distribution preview; the result matches CLI `library-install ... --json`, and installation is never executed.
 - `preview_distribution`: read-only unified distribution preview (installs, updates, and `--remove` removals); the result matches CLI `library-distribute --json` and never writes.
-- `list_harness_category_links`: read-only list of persistent Harness category links; the result matches CLI `harness-category-links --json`.
+- `list_harness_links`: read-only list of persistent Harness category links; the result matches CLI `harness-category-links --json`.
 - `preview_link_distribution`: read-only link distribution preview; the result matches CLI `library-link-distribute --json` and never executes or writes.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
