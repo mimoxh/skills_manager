@@ -1578,6 +1578,25 @@ mod tests {
     use super::fail_point_from;
     use std::fs;
 
+    #[cfg(unix)]
+    #[test]
+    fn outside_symlinks_reports_absolute_targets_even_pointing_inside() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("content");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("SKILL.md"), "body\n").unwrap();
+        let absolute_inside = root.join("SKILL.md").to_string_lossy().to_string();
+        std::os::unix::fs::symlink(&absolute_inside, root.join("abs-inside")).unwrap();
+        std::os::unix::fs::symlink("SKILL.md", root.join("rel-ok")).unwrap();
+        let links = super::outside_symlinks(&root).expect("outside_symlinks 应成功");
+        let paths: Vec<&str> = links.iter().map(|link| link.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["abs-inside"],
+            "绝对目标一律算越界；相对内部链接不算：{links:?}"
+        );
+    }
+
     #[test]
     fn undo_journal_reports_failure_without_deleting_destination() {
         let temp = tempfile::tempdir().unwrap();
