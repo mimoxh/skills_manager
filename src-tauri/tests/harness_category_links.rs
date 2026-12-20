@@ -116,7 +116,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let iso = temp.path().join("iso");
-    let src = temp.path().join("src");
+    let src = iso.join("src");
     fs::create_dir_all(&iso).unwrap();
     fs::create_dir_all(&src).unwrap();
     fs::write(iso.join(MARKER), "").unwrap();

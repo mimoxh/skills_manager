@@ -337,6 +337,38 @@ fn main() {
         return;
     }
 
+    if command == Some("harness-category-link") {
+        if let Err(e) = skill_sync_manager_lib::cli_harness_links::harness_category_link(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("harness-category-unlink") {
+        if let Err(e) = skill_sync_manager_lib::cli_harness_links::harness_category_unlink(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("harness-category-links") {
+        if let Err(e) = skill_sync_manager_lib::cli_harness_links::harness_category_links(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-link-distribute") {
+        if let Err(e) = skill_sync_manager_lib::cli_harness_links::library_link_distribute(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if !args.is_empty() {
         let service = match skill_sync_manager_lib::service::AppService::new() {
             Ok(s) => s,

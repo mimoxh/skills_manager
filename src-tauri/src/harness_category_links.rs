@@ -1,0 +1,477 @@
+//! 工单 #22：Harness ↔ 分类持续关联与关联分发建议。
+
+use crate::{
+    error::{AppError, AppResult},
+    legacy_migration::{check_isolation_containment, library_initialized, LegacyLocations},
+    library_install::{local_harnesses, target_display_name},
+    library_revisions::read_index,
+    variant_verification::canonical_target,
+};
+use serde::Serialize;
+use std::{collections::BTreeMap, fs, path::PathBuf};
+
+pub struct LinkDistributionRequest {
+    pub targets: Vec<String>,
+    pub preview_id: Option<String>,
+    pub select: Vec<String>,
+    pub deselect: Vec<String>,
+}
+
+fn path(loc: &LegacyLocations) -> PathBuf {
+    loc.data_dir.join("harness-tags.json")
+}
+
+fn uninitialized_error() -> AppError {
+    AppError::Message(
+        "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+    )
+}
+
+fn empty_store() -> serde_json::Value {
+    serde_json::json!({"formatVersion": 1, "harnessTags": []})
+}
+
+fn read_store(loc: &LegacyLocations) -> AppResult<serde_json::Value> {
+    match fs::read_to_string(path(loc)) {
+        Ok(text) => {
+            let value: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|error| AppError::Message(format!("Harness 关联记录无法解析：{error}")))?;
+            if !value.is_object() || !value["harnessTags"].is_array() {
+                return Err(AppError::Message(
+                    "Harness 关联记录格式无效：缺少 harnessTags 数组".to_string(),
+                ));
+            }
+            Ok(value)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(empty_store()),
+        Err(error) => Err(AppError::Message(format!(
+            "Harness 关联记录不可读：{error}"
+        ))),
+    }
+}
+
+fn write_store(loc: &LegacyLocations, value: &serde_json::Value) -> AppResult<()> {
+    check_isolation_containment(loc)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let temporary = loc
+        .data_dir
+        .join(format!(".harness-tags.json.tmp-{}", &id[..8]));
+    let result = fs::write(&temporary, serde_json::to_vec_pretty(value)?)
+        .and_then(|()| fs::rename(&temporary, path(loc)));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map_err(Into::into)
+}
+
+fn normalize(value: &str) -> String {
+    crate::util::normalize_title(value)
+}
+
+fn sorted_unique(values: Vec<String>) -> Vec<String> {
+    let mut by_normalized: BTreeMap<String, String> = BTreeMap::new();
+    for value in values {
+        by_normalized.entry(normalize(&value)).or_insert(value);
+    }
+    let mut out: Vec<String> = by_normalized.into_values().collect();
+    out.sort();
+    out
+}
+
+fn string_list(entry: &serde_json::Value, key: &str) -> Vec<String> {
+    entry[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str().map(str::to_string))
+        .collect()
+}
+
+fn available_categories(loc: &LegacyLocations) -> AppResult<Vec<String>> {
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    Ok(crate::library_categories::list_categories(loc)?
+        .categories
+        .into_iter()
+        .map(|category| category.name)
+        .collect())
+}
+
+fn resolve_categories(
+    loc: &LegacyLocations,
+    categories: &[String],
+) -> AppResult<Vec<String>> {
+    let available = available_categories(loc)?;
+    let mut resolved = Vec::new();
+    for category in categories {
+        let wanted = normalize(category.trim());
+        let Some(stored) = available.iter().find(|name| normalize(name) == wanted) else {
+            return Err(AppError::Message(format!(
+                "没有名为「{}」的分类；可用分类：{}",
+                category.trim(),
+                available.join("、")
+            )));
+        };
+        resolved.push(stored.clone());
+    }
+    Ok(sorted_unique(resolved))
+}
+
+fn find_entry_mut<'a>(
+    store: &'a mut serde_json::Value,
+    target: &str,
+) -> Option<&'a mut serde_json::Value> {
+    store["harnessTags"].as_array_mut()?.iter_mut().find(|entry| {
+        entry["harness"].as_str() == Some(target)
+    })
+}
+
+fn ensure_entry<'a>(store: &'a mut serde_json::Value, target: &str) -> &'a mut serde_json::Value {
+    if find_entry_mut(store, target).is_none() {
+        let entry = serde_json::json!({
+            "harness": target,
+            "tags": [],
+            "localOnly": true,
+            "linkedCategories": [],
+            "linkedInstalls": [],
+            "keptInstalls": [],
+        });
+        store["harnessTags"]
+            .as_array_mut()
+            .expect("read_store 已校验 harnessTags")
+            .push(entry);
+    }
+    find_entry_mut(store, target).expect("刚创建的条目")
+}
+
+fn set_string_list(entry: &mut serde_json::Value, key: &str, values: Vec<String>) {
+    entry[key] = serde_json::json!(values);
+}
+
+fn link_entry(store: &serde_json::Value, target: &str) -> Option<serde_json::Value> {
+    store["harnessTags"].as_array()?.iter().find_map(|entry| {
+        (entry["harness"].as_str() == Some(target)).then(|| entry.clone())
+    })
+}
+
+/// 增加持续分类关联；只写 data/harness-tags.json，保留其他条目与未知字段。
+pub fn link_categories(
+    loc: &LegacyLocations,
+    target: &str,
+    categories: &[String],
+) -> AppResult<serde_json::Value> {
+    let target = canonical_target(loc, target)?;
+    let resolved = resolve_categories(loc, categories)?;
+    if resolved.is_empty() {
+        return Err(AppError::Message(
+            "用法: skills-manager harness-category-link <目标> <分类>... [--json]".to_string(),
+        ));
+    }
+    let mut store = read_store(loc)?;
+    {
+        let entry = ensure_entry(&mut store, &target);
+        let mut linked = string_list(entry, "linkedCategories");
+        linked.extend(resolved);
+        set_string_list(entry, "linkedCategories", sorted_unique(linked));
+        if entry.get("tags").is_none() {
+            entry["tags"] = serde_json::json!([]);
+        }
+        if entry.get("localOnly").is_none() {
+            entry["localOnly"] = serde_json::json!(true);
+        }
+        if entry.get("linkedInstalls").is_none() {
+            entry["linkedInstalls"] = serde_json::json!([]);
+        }
+        if entry.get("keptInstalls").is_none() {
+            entry["keptInstalls"] = serde_json::json!([]);
+        }
+    }
+    write_store(loc, &store)?;
+    Ok(link_entry(&store, &target).expect("刚写入的关联条目"))
+}
+
+/// 移除持续分类关联；未关联的分类视为无操作，未知目标或分类仍拒绝且零写入。
+pub fn unlink_categories(
+    loc: &LegacyLocations,
+    target: &str,
+    categories: &[String],
+) -> AppResult<serde_json::Value> {
+    let target = canonical_target(loc, target)?;
+    let resolved = resolve_categories(loc, categories)?;
+    if resolved.is_empty() {
+        return Err(AppError::Message(
+            "用法: skills-manager harness-category-unlink <目标> <分类>... [--json]".to_string(),
+        ));
+    }
+    let mut store = read_store(loc)?;
+    {
+        let entry = ensure_entry(&mut store, &target);
+        let removing: Vec<String> = resolved.iter().map(|name| normalize(name)).collect();
+        let linked = string_list(entry, "linkedCategories")
+            .into_iter()
+            .filter(|name| !removing.contains(&normalize(name)))
+            .collect();
+        set_string_list(entry, "linkedCategories", sorted_unique(linked));
+    }
+    write_store(loc, &store)?;
+    Ok(link_entry(&store, &target).expect("刚写入的关联条目"))
+}
+
+fn target_name(loc: &LegacyLocations, target: &str) -> String {
+    local_harnesses(loc)
+        .into_iter()
+        .find(|harness| harness.target == target)
+        .map(|harness| harness.target_name)
+        .unwrap_or_else(|| target_display_name(target))
+}
+
+fn category_exists(categories: &[String], name: &str) -> bool {
+    let wanted = normalize(name);
+    categories.iter().any(|category| normalize(category) == wanted)
+}
+
+fn link_view(
+    loc: &LegacyLocations,
+    entry: &serde_json::Value,
+    available: &[String],
+) -> Option<serde_json::Value> {
+    let target = entry["harness"].as_str()?;
+    if canonical_target(loc, target).ok().as_deref() != Some(target) {
+        return None;
+    }
+    let categories = string_list(entry, "linkedCategories")
+        .into_iter()
+        .map(|name| {
+            serde_json::json!({
+                "name": name,
+                "exists": category_exists(available, &name),
+            })
+        })
+        .collect::<Vec<_>>();
+    Some(serde_json::json!({
+        "target": target,
+        "targetName": target_name(loc, target),
+        "categories": categories,
+        "linkedInstalls": sorted_unique(string_list(entry, "linkedInstalls")),
+        "keptInstalls": sorted_unique(string_list(entry, "keptInstalls")),
+    }))
+}
+
+/// 只读列出规范目标上的持续关联；旧版 Agent 键条目保留在文件中但不作为关联目标解释。
+pub fn list_links(loc: &LegacyLocations, target: Option<&str>) -> AppResult<serde_json::Value> {
+    let target = target
+        .map(|value| canonical_target(loc, value))
+        .transpose()?;
+    let available = available_categories(loc)?;
+    let store = read_store(loc)?;
+    let mut links: Vec<serde_json::Value> = store["harnessTags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| link_view(loc, entry, &available))
+        .filter(|entry| {
+            target
+                .as_ref()
+                .map(|target| entry["target"].as_str() == Some(target))
+                .unwrap_or(true)
+        })
+        .collect();
+    links.sort_by(|a, b| a["target"].as_str().cmp(&b["target"].as_str()));
+    Ok(serde_json::json!({ "links": links }))
+}
+
+#[derive(Clone)]
+struct TargetLink {
+    target: String,
+    categories: Vec<String>,
+    linked_installs: Vec<String>,
+    kept_installs: Vec<String>,
+}
+
+fn target_links(loc: &LegacyLocations, targets: &[String]) -> AppResult<Vec<TargetLink>> {
+    let mut filter = Vec::new();
+    for target in targets {
+        let canonical = canonical_target(loc, target)?;
+        if !filter.contains(&canonical) {
+            filter.push(canonical);
+        }
+    }
+    filter.sort();
+    let store = read_store(loc)?;
+    let mut out = Vec::new();
+    for entry in store["harnessTags"].as_array().into_iter().flatten() {
+        let Some(target) = entry["harness"].as_str() else {
+            continue;
+        };
+        if canonical_target(loc, target).ok().as_deref() != Some(target) {
+            continue;
+        }
+        if !filter.is_empty() && !filter.iter().any(|item| item == target) {
+            continue;
+        }
+        let linked = TargetLink {
+            target: target.to_string(),
+            categories: sorted_unique(string_list(entry, "linkedCategories")),
+            linked_installs: sorted_unique(string_list(entry, "linkedInstalls")),
+            kept_installs: sorted_unique(string_list(entry, "keptInstalls")),
+        };
+        if !linked.categories.is_empty() || !linked.linked_installs.is_empty() {
+            out.push(linked);
+        }
+    }
+    out.sort_by(|a, b| a.target.cmp(&b.target));
+    Ok(out)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkPreviewFingerprint<'a> {
+    format_version: u32,
+    targets: &'a [String],
+    links: &'a serde_json::Value,
+    items: &'a [serde_json::Value],
+    conflicts: &'a [serde_json::Value],
+    per_skill_preview_ids: &'a BTreeMap<String, String>,
+}
+
+fn merge_groups(
+    loc: &LegacyLocations,
+    links: &[TargetLink],
+    items: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    let mut groups = Vec::new();
+    for link in links {
+        let ids: Vec<String> = items
+            .iter()
+            .filter(|item| item["target"].as_str() == Some(link.target.as_str()))
+            .filter_map(|item| item["id"].as_str().map(str::to_string))
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let first = items
+            .iter()
+            .find(|item| item["target"].as_str() == Some(link.target.as_str()));
+        let mut group = serde_json::json!({
+            "target": link.target,
+            "targetName": first
+                .and_then(|item| item["targetName"].as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| target_name(loc, &link.target)),
+            "items": ids,
+        });
+        if let Some(agent_id) = first.and_then(|item| item["agentId"].as_str()) {
+            group["agentId"] = serde_json::json!(agent_id);
+        }
+        if let Some(skills_path) = first.and_then(|item| item["skillsPath"].as_str()) {
+            group["skillsPath"] = serde_json::json!(skills_path);
+        }
+        groups.push(group);
+    }
+    groups
+}
+
+/// 只读生成关联分发建议；不写 Harness、资源库、安装记录或关联记录。
+pub fn preview_link_distribution(
+    loc: &LegacyLocations,
+    req: &LinkDistributionRequest,
+) -> AppResult<serde_json::Value> {
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    let links = target_links(loc, &req.targets)?;
+    let links_listing = list_links(loc, None)?["links"].clone();
+    let index = read_index(loc)?;
+    let mut items = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut per_skill_preview_ids = BTreeMap::new();
+
+    for skill in &index.skills {
+        let mut targets = Vec::new();
+        let mut linked_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for link in &links {
+            let mut matched = Vec::new();
+            for linked_category in &link.categories {
+                let wanted = normalize(linked_category);
+                if skill
+                    .categories
+                    .iter()
+                    .any(|category| normalize(&category.name) == wanted)
+                {
+                    matched.push(linked_category.clone());
+                }
+            }
+            if !matched.is_empty() {
+                matched.sort();
+                targets.push(link.target.clone());
+                linked_by.insert(link.target.clone(), matched);
+            }
+        }
+        if targets.is_empty() {
+            continue;
+        }
+        let preview = crate::distribution::preview_distribution(
+            loc,
+            &crate::distribution::DistributionRequest {
+                skill: skill.name.clone(),
+                targets,
+                removes: Vec::new(),
+                choices: Vec::new(),
+                preview_id: None,
+                select: Vec::new(),
+                deselect: Vec::new(),
+            },
+        )?;
+        per_skill_preview_ids.insert(skill.name.clone(), preview.preview_id.clone());
+        for item in preview
+            .items
+            .into_iter()
+            .filter(|item| item.action != "register")
+        {
+            let target = item.install.target.clone();
+            let mut value = serde_json::to_value(item)?;
+            let object = value
+                .as_object_mut()
+                .ok_or_else(|| AppError::Message("分发项序列化格式无效".to_string()))?;
+            object.insert("skill".to_string(), serde_json::json!(skill.name));
+            object.insert(
+                "linkedBy".to_string(),
+                serde_json::json!(linked_by.get(&target).cloned().unwrap_or_default()),
+            );
+            object.insert("kept".to_string(), serde_json::json!(false));
+            items.push(value);
+        }
+        for conflict in preview.conflicts {
+            conflicts.push(serde_json::to_value(conflict)?);
+        }
+    }
+
+    let normalized_targets: Vec<String> = links.iter().map(|link| link.target.clone()).collect();
+    let groups = merge_groups(loc, &links, &items);
+    let fingerprint = crate::hash::stable_fingerprint(&LinkPreviewFingerprint {
+        format_version: 1,
+        targets: &normalized_targets,
+        links: &links_listing,
+        items: &items,
+        conflicts: &conflicts,
+        per_skill_preview_ids: &per_skill_preview_ids,
+    })?;
+    Ok(serde_json::json!({
+        "executed": false,
+        "previewId": format!("lp-{}", &fingerprint[..32]),
+        "links": links_listing,
+        "groups": groups,
+        "items": items,
+        "conflicts": conflicts,
+    }))
+}
+
+pub fn confirm_link_distribution(
+    _loc: &LegacyLocations,
+    _req: &LinkDistributionRequest,
+) -> AppResult<serde_json::Value> {
+    Err(AppError::Message(
+        "关联分发确认尚未实现，请重新生成预览".to_string(),
+    ))
+}
