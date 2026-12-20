@@ -657,10 +657,31 @@ struct UnifiedLine {
 }
 
 /// 统一 diff：上下文 2 行，相邻上下文重叠的改动并入同一 hunk。
-fn unified_line_diff(old_text: &str, new_text: &str) -> (usize, usize, String) {
+/// 去掉公共首尾后再跑 LCS；剩余规模过大时返回 None，避免预览被大额分配拖垮。
+fn unified_line_diff(old_text: &str, new_text: &str) -> Option<(usize, usize, String)> {
     let old_lines: Vec<String> = old_text.lines().map(str::to_string).collect();
     let new_lines: Vec<String> = new_text.lines().map(str::to_string).collect();
-    let ops = lcs_line_ops(&old_lines, &new_lines);
+    let common_limit = old_lines.len().min(new_lines.len());
+    let mut prefix = 0usize;
+    while prefix < common_limit && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < common_limit - prefix
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    // 给 hunk 上下文保留最多 2 行公共首尾；行号仍按原文件计算。
+    let slice_start = prefix.saturating_sub(2);
+    let old_end = old_lines.len() - suffix.saturating_sub(2);
+    let new_end = new_lines.len() - suffix.saturating_sub(2);
+    let old_core = &old_lines[slice_start..old_end];
+    let new_core = &new_lines[slice_start..new_end];
+    if old_core.len().saturating_mul(new_core.len()) > 4_000_000 {
+        return None;
+    }
+    let ops = lcs_line_ops(old_core, new_core);
     let added = ops.iter().filter(|op| **op == LineOp::Insert).count();
     let removed = ops.iter().filter(|op| **op == LineOp::Delete).count();
 
@@ -671,9 +692,9 @@ fn unified_line_diff(old_text: &str, new_text: &str) -> (usize, usize, String) {
             LineOp::Equal => {
                 let event = UnifiedLine {
                     op,
-                    old_line: Some(old_index + 1),
-                    new_line: Some(new_index + 1),
-                    text: old_lines[old_index].clone(),
+                    old_line: Some(slice_start + old_index + 1),
+                    new_line: Some(slice_start + new_index + 1),
+                    text: old_core[old_index].clone(),
                 };
                 old_index += 1;
                 new_index += 1;
@@ -682,9 +703,9 @@ fn unified_line_diff(old_text: &str, new_text: &str) -> (usize, usize, String) {
             LineOp::Delete => {
                 let event = UnifiedLine {
                     op,
-                    old_line: Some(old_index + 1),
+                    old_line: Some(slice_start + old_index + 1),
                     new_line: None,
-                    text: old_lines[old_index].clone(),
+                    text: old_core[old_index].clone(),
                 };
                 old_index += 1;
                 event
@@ -693,8 +714,8 @@ fn unified_line_diff(old_text: &str, new_text: &str) -> (usize, usize, String) {
                 let event = UnifiedLine {
                     op,
                     old_line: None,
-                    new_line: Some(new_index + 1),
-                    text: new_lines[new_index].clone(),
+                    new_line: Some(slice_start + new_index + 1),
+                    text: new_core[new_index].clone(),
                 };
                 new_index += 1;
                 event
@@ -756,7 +777,7 @@ fn unified_line_diff(old_text: &str, new_text: &str) -> (usize, usize, String) {
             output.push('\n');
         }
     }
-    (added, removed, output)
+    Some((added, removed, output))
 }
 
 fn modified_file_diff(path: &str, old_bytes: &[u8], new_bytes: &[u8]) -> PreviewModifiedDiff {
@@ -768,11 +789,22 @@ fn modified_file_diff(path: &str, old_bytes: &[u8], new_bytes: &[u8]) -> Preview
     {
         let old_text = std::str::from_utf8(old_bytes).unwrap();
         let new_text = std::str::from_utf8(new_bytes).unwrap();
-        let (added, removed, line_diff) = unified_line_diff(old_text, new_text);
-        PreviewModifiedDiff {
-            path: path.to_string(),
-            summary: format!("+{added} -{removed} 行"),
-            line_diff: Some(line_diff),
+        if let Some((added, removed, line_diff)) = unified_line_diff(old_text, new_text) {
+            PreviewModifiedDiff {
+                path: path.to_string(),
+                summary: format!("+{added} -{removed} 行"),
+                line_diff: Some(line_diff),
+            }
+        } else {
+            PreviewModifiedDiff {
+                path: path.to_string(),
+                summary: format!(
+                    "文本差异过大，{} → {} 行",
+                    old_text.lines().count(),
+                    new_text.lines().count()
+                ),
+                line_diff: None,
+            }
         }
     } else {
         PreviewModifiedDiff {
@@ -1269,6 +1301,61 @@ mod tests {
             data_dir: temp.path().join("data"),
             hub_dir: temp.path().join("hub"),
         }
+    }
+
+    #[test]
+    fn oversized_text_diff_is_not_computed_but_small_diff_is() {
+        let old_text: String = (0..3000)
+            .map(|i| {
+                if i % 2 == 0 {
+                    format!("old-{i}\n")
+                } else {
+                    format!("same-{i}\n")
+                }
+            })
+            .collect();
+        let new_text: String = (0..3000)
+            .map(|i| {
+                if i % 2 == 0 {
+                    format!("new-{i}\n")
+                } else {
+                    format!("same-{i}\n")
+                }
+            })
+            .collect();
+        let large = modified_file_diff("large.txt", old_text.as_bytes(), new_text.as_bytes());
+        assert_eq!(large.line_diff, None);
+        assert_eq!(large.summary, "文本差异过大，3000 → 3000 行");
+
+        let small = modified_file_diff("small.txt", b"a\nold\nb\n", b"a\nnew\nb\n");
+        assert_eq!(small.summary, "+1 -1 行");
+        let diff = small.line_diff.expect("小文件仍应有 lineDiff");
+        assert!(diff.starts_with("@@ "), "{diff}");
+        assert!(diff.contains("-old"));
+        assert!(diff.contains("+new"));
+
+        let mut prefixed_old = String::new();
+        let mut prefixed_new = String::new();
+        for i in 1..=10 {
+            prefixed_old.push_str(&format!("common-{i}\n"));
+            prefixed_new.push_str(&format!("common-{i}\n"));
+        }
+        prefixed_old.push_str("old\ntail\n");
+        prefixed_new.push_str("new\ntail\n");
+        let prefixed = modified_file_diff(
+            "prefixed.txt",
+            prefixed_old.as_bytes(),
+            prefixed_new.as_bytes(),
+        );
+        let diff = prefixed.line_diff.expect("有公共前缀的小文件仍应有 lineDiff");
+        assert!(
+            diff.starts_with("@@ -9,"),
+            "公共前缀裁剪后 hunk 旧行号应从第 9 行开始：{diff}"
+        );
+        assert!(
+            diff.contains(" +9,"),
+            "公共前缀裁剪后 hunk 新行号应从第 9 行开始：{diff}"
+        );
     }
 
     #[test]
