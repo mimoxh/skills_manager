@@ -2554,6 +2554,23 @@ impl AppService {
         )
     }
 
+    /// 扫描各 Harness 已配置 MCP 服务并按同名同配置合并候选（只读；#24）。
+    pub fn scan_mcp_import_candidates(
+        &self,
+    ) -> AppResult<(Vec<crate::mcp_library::ScanCandidate>, Vec<String>)> {
+        crate::mcp_library::require_library(self)?;
+        crate::mcp_library::scan_candidates(self)
+    }
+
+    /// 导入扫描候选到 MCP 资源库；全部校验通过才写入（#24）。
+    pub fn import_mcp_servers(
+        &self,
+        selections: &[(String, Option<String>)],
+    ) -> AppResult<crate::mcp_library::ImportOutcome> {
+        crate::mcp_library::require_library(self)?;
+        crate::mcp_library::import_candidates(self, selections)
+    }
+
     /// 将 Skills Manager 自身注册为目标 Agent 的 MCP Server
     pub fn register_self_as_mcp(
         &self,

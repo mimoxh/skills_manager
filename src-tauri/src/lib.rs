@@ -16,6 +16,7 @@ pub mod legacy_migration;
 pub mod library;
 pub mod manifest;
 pub mod mcp_adapter;
+pub mod mcp_library;
 pub mod mcp_claude;
 pub mod mcp_codex;
 pub mod mcp_opencode;
