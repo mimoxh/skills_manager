@@ -1014,3 +1014,177 @@ fn removed_mcp_server_is_deleted_everywhere_and_never_restored_by_stale_peers() 
         );
     }
 }
+
+fn library_list_skill_names(iso: &Path, label: &str) -> Vec<String> {
+    let output = run(&["library-list", "--json"], iso);
+    let list = json_stdout(&output, label);
+    list["skills"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label} skills 应为数组：{list}"))
+        .iter()
+        .filter_map(|skill| skill["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn snapshot_tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    if !root.exists() {
+        return out;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                let relative = path.strip_prefix(root).unwrap().to_string_lossy().to_string();
+                out.insert(relative, fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+fn sorted_revisions(value: &Value) -> Vec<String> {
+    let mut revisions: Vec<String> = value
+        .as_array()
+        .expect("revisions 应为数组")
+        .iter()
+        .filter_map(|item| item.as_str().map(str::to_string))
+        .collect();
+    revisions.sort();
+    revisions
+}
+
+/// 删除 Skill（#29 验收 4、5）：各端从资源库删除、Harness 安装逐字节不变、
+/// 陈旧设备的旧数据不回灌、其他条目照常同步、不产生冲突。
+#[test]
+fn deleted_skill_is_removed_everywhere_keeps_installs_and_is_never_restored() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b, iso_c) = prepare_three_synced_instances(temp.path());
+
+    let skill = "sm26-del";
+    let live = "sm26-live";
+    let r1 = add_skill(&iso_a, "sm26-del-r1", skill, "1.0.0", &token("sm26-del-r1"));
+    let r2 = add_skill_with_override(
+        &iso_a,
+        "sm26-del-r2",
+        skill,
+        "1.1.0",
+        &token("sm26-del-r2"),
+        Some(skill),
+    );
+    // 自动推荐停留在 r1；显式推荐 r2 即手动模式的用户改动。
+    recommend(&iso_a, skill, "general", &r2);
+    add_category_locked(&iso_a, skill, &token("sm26delcat"));
+    add_skill(&iso_a, "sm26-live-r1", live, "1.0.0", &token("sm26-live-r1"));
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+    sync_json(&iso_c, "C 初始同步");
+
+    // 在 B 上模拟一份已安装副本，随后逐字节快照 B 的 home。
+    let installed = iso_b.join("home/.claude/skills/sm26-del");
+    fs::create_dir_all(&installed).unwrap();
+    fs::write(installed.join("SKILL.md"), "---\nname: sm26-del\n---\n\n已安装副本\n").unwrap();
+    fs::write(installed.join("extra.txt"), "额外文件\n").unwrap();
+    let before = snapshot_tree(&iso_b.join("home"));
+
+    // C 保持陈旧，直到第 6 步才同步。
+    let deleted = run(&["library-delete", skill, "--json"], &iso_a);
+    let outcome = json_stdout(&deleted, "A library-delete");
+    assert_eq!(outcome["skill"], json!(skill), "{outcome}");
+    let mut expected = vec![r1.clone(), r2.clone()];
+    expected.sort();
+    assert_eq!(sorted_revisions(&outcome["revisions"]), expected, "{outcome}");
+    assert!(
+        !library_list_skill_names(&iso_a, "A 删除后 library-list").contains(&skill.to_string()),
+        "A 删除后不应再有 {skill}"
+    );
+    let missing = run(&["library-delete", "no-such-skill", "--json"], &iso_a);
+    assert!(
+        !missing.status.success(),
+        "删除不存在的 Skill 应失败：{}",
+        String::from_utf8_lossy(&missing.stdout)
+    );
+    let live_r2 = add_skill_with_override(
+        &iso_a,
+        "sm26-live-r2",
+        live,
+        "1.1.0",
+        &token("sm26-live-r2"),
+        Some(live),
+    );
+
+    sync_json(&iso_a, "A 删除后同步");
+    sync_json(&iso_b, "B 同步");
+    assert!(
+        !library_list_skill_names(&iso_b, "B library-list").contains(&skill.to_string()),
+        "B 应删除 {skill}"
+    );
+    let show_live_b = show_json(&iso_b, live, "B library-show sm26-live");
+    revision_entry(&show_live_b, &live_r2);
+    let after = snapshot_tree(&iso_b.join("home"));
+    assert_eq!(after, before, "B 的 Harness 安装不得有任何字节变化");
+
+    let status_b = sync_status(&iso_b, "B 状态");
+    let deletions_b = status_b["libraryDeletions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("libraryDeletions 应为数组：{status_b}"));
+    let entry_b = deletions_b
+        .iter()
+        .find(|entry| entry["skill"] == json!(skill))
+        .unwrap_or_else(|| panic!("B 应有删除记录：{status_b}"));
+    assert_eq!(entry_b["kind"], "skill", "{entry_b}");
+    assert_eq!(sorted_revisions(&entry_b["revisions"]), expected, "{entry_b}");
+    assert_eq!(entry_b["source"], "sync", "{entry_b}");
+    assert!(entry_b["deletedAt"].is_string(), "{entry_b}");
+    let status_a = sync_status(&iso_a, "A 状态");
+    let deletions_a = status_a["libraryDeletions"]
+        .as_array()
+        .expect("libraryDeletions 应为数组");
+    let entry_a = deletions_a
+        .iter()
+        .find(|entry| entry["skill"] == json!(skill))
+        .unwrap_or_else(|| panic!("A 应有删除记录：{status_a}"));
+    assert_eq!(entry_a["source"], "local", "{entry_a}");
+
+    let report_a = sync_json(&iso_a, "A 再同步");
+    assert!(
+        !library_list_skill_names(&iso_a, "A 再同步后 library-list").contains(&skill.to_string()),
+        "C 的陈旧数据不得回灌 {skill}"
+    );
+    let deferred = report_a["metadataDeferred"]
+        .as_array()
+        .expect("metadataDeferred 应为数组");
+    assert!(
+        !deferred
+            .iter()
+            .any(|item| item["key"].as_str().unwrap_or("").contains("sm26-del")),
+        "陈旧条目应被静默忽略而不是推迟：{report_a}"
+    );
+
+    sync_json(&iso_c, "C 同步");
+    assert!(
+        !library_list_skill_names(&iso_c, "C library-list").contains(&skill.to_string()),
+        "C 应删除 {skill}"
+    );
+    let show_live_c = show_json(&iso_c, live, "C library-show sm26-live");
+    revision_entry(&show_live_c, &live_r2);
+
+    sync_json(&iso_a, "A 收尾同步");
+    sync_json(&iso_b, "B 收尾同步");
+    sync_json(&iso_c, "C 收尾同步");
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B"), (&iso_c, "C")] {
+        assert!(
+            !library_list_skill_names(iso, &format!("{label} 最终 library-list"))
+                .contains(&skill.to_string()),
+            "{label} 最终不得有 {skill}"
+        );
+        assert_eq!(
+            conflicts_json(iso, &format!("{label} 最终冲突列表"))["conflictCount"],
+            0,
+            "{label} 不应有冲突"
+        );
+    }
+}
