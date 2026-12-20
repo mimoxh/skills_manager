@@ -858,8 +858,17 @@ pub fn rollback_plan(loc: &LegacyLocations) -> AppResult<RollbackPlan> {
             )
         })?
         .to_string();
-    let backup_path = validate_backup(loc, &backup_name, &legacy_fingerprint)
-        .map_err(|error| rollback_refusal(error))?;
+    let backup_path = validate_backup(loc, &backup_name, &legacy_fingerprint).map_err(|error| {
+        let message = error.to_string();
+        let mut reason = message.as_str();
+        if let Some(stripped) = reason.strip_prefix("备份缺失或损坏：") {
+            reason = stripped;
+        }
+        if let Some(stripped) = reason.strip_suffix("，未做任何改动") {
+            reason = stripped;
+        }
+        rollback_refusal(reason)
+    })?;
     Ok(RollbackPlan {
         backup: backup_path.to_string_lossy().to_string(),
         backup_path,
