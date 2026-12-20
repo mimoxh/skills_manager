@@ -1,0 +1,477 @@
+//! 工单 11：草稿与变体。
+//!
+//! 只通过真实程序调用；子进程只设置隔离根目录。
+
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const MARKER: &str = ".skills-manager-isolation";
+
+const PDF_RUN_TXT: &str = "run-script-bytes\n";
+
+fn token(prefix: &str) -> String {
+    format!(
+        "{}-{}",
+        prefix,
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    )
+}
+
+/// 预先创建隔离入场每次启动都会创建的空目录，使快照只反映被测行为本身。
+fn isolation_scaffold(iso: &Path) {
+    for dir in [
+        "home",
+        "data",
+        "hub",
+        "tmp",
+        "secrets",
+        "home/.config",
+        "home/.local/share",
+        "home/.cache",
+        "data/webview",
+    ] {
+        fs::create_dir_all(iso.join(dir)).unwrap();
+    }
+    if cfg!(windows) {
+        fs::create_dir_all(iso.join("home/AppData/Roaming")).unwrap();
+        fs::create_dir_all(iso.join("home/AppData/Local")).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+/// 不跟随符号链接的完整快照：文件 → 字节，符号链接 → 链接目标，目录 → 标记。
+fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
+    fn walk(dir: &Path, root: &Path, exclude: &[&str], out: &mut BTreeMap<String, SnapEntry>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
+            {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if meta.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if meta.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
+fn write_hub_skill(iso: &Path, dir_name: &str, skill_md: &str, extra: &[(&str, &str)]) {
+    let dir = iso.join("hub").join(dir_name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("SKILL.md"), skill_md).unwrap();
+    for (rel, content) in extra {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+}
+
+fn run_with_env(args: &[&str], iso: &Path, extra_env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .env_remove("SKILLS_MANAGER_TEST_NOW");
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    command.output().expect("启动程序失败")
+}
+
+fn run(args: &[&str], iso: &Path) -> Output {
+    run_with_env(args, iso, &[])
+}
+
+fn run_owned(args: &[String], iso: &Path) -> Output {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&refs, iso)
+}
+
+fn json_stdout(output: &Output, label: &str) -> Value {
+    assert!(
+        output.status.success(),
+        "{label} 退出码应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .unwrap_or_else(|e| panic!("{label} stdout 应为 JSON：{e}"))
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+    control_token: String,
+}
+
+fn fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+
+    let pdf_skill_md =
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n";
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        pdf_skill_md,
+        &[("scripts/run.txt", PDF_RUN_TXT)],
+    );
+    let control_token = token("SYNC-CONTROL");
+    let control_md =
+        format!("---\nname: control-skill\ndescription: 同步对照\n---\n\n{control_token}\n");
+    write_hub_skill(&iso, "control-skill", &control_md, &[]);
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let state = json!({
+        "agents": [{
+            "id": codex_id,
+            "name": "Codex",
+            "type": "codex",
+            "skillsPath": codex_skills.to_string_lossy(),
+        }],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "syncConfig": {
+            "enabled": true,
+            "endpoint": format!("local://{}", iso.join("remote").display()),
+            "bucket": "",
+            "region": "us-east-1",
+            "pathStyle": true,
+            "accessKeyId": "",
+            "pollSecs": 5,
+            "encrypt": false,
+        },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    Fixture {
+        iso,
+        control_token,
+        _temp: temp,
+    }
+}
+
+fn migrate(iso: &Path) {
+    let preview_output = run(&["migration-preview", "--json"], iso);
+    let preview = json_stdout(&preview_output, "migration-preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let confirm_output = run(
+        &["migration-confirm", "--preview-id", preview_id, "--json"],
+        iso,
+    );
+    let confirm = json_stdout(&confirm_output, "migration-confirm");
+    assert_eq!(confirm["status"], "migrated");
+}
+
+/// 只检查 PATH 项中是否存在这个文件，绝不执行它。
+fn on_path(name: &str) -> bool {
+    env::var_os("PATH")
+        .is_some_and(|paths| env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+}
+
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+fn plaintext_parts(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut parts = Vec::new();
+    for (path, entry) in full_snapshot(root, &[]) {
+        let SnapEntry::File(bytes) = entry else {
+            continue;
+        };
+        parts.push((format!("{path}#object"), bytes.clone()));
+        if bytes.starts_with(b"PK") {
+            if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+                for index in 0..archive.len() {
+                    if let Ok(mut file) = archive.by_index(index) {
+                        let mut decoded = Vec::new();
+                        use std::io::Read as _;
+                        if file.read_to_end(&mut decoded).is_ok() {
+                            parts.push((format!("{path}#zip:{}", file.name()), decoded));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    parts
+}
+
+#[test]
+fn draft_from_revision_verified_for_claude_code_promotes_as_dedicated_variant() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show_before = json_stdout(&show_output, "library-show pdf-tools");
+    let general = show_before["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .find(|variant| variant["name"] == "general")
+        .expect("general 变体");
+    let base_entry = general["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .next()
+        .expect("general 修订");
+    let base_revision = base_entry["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string();
+    let base_snapshot = base_entry.clone();
+    let hex = base_revision
+        .strip_prefix("sha256:")
+        .expect("sha256 修订指纹");
+    let revision_dir = fix.iso.join("data/library/revisions").join(hex);
+    let revision_snapshot_before = full_snapshot(&revision_dir, &[]);
+
+    let create_output = run(
+        &["draft-create", "--from", &base_revision, "--json"],
+        &fix.iso,
+    );
+    let created = json_stdout(&create_output, "draft-create");
+    let draft_id = created["id"].as_str().expect("draft id").to_string();
+    assert_eq!(draft_id.len(), 12, "草稿 id 应为 12 位");
+    assert!(
+        draft_id
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()),
+        "草稿 id 应为小写十六进制：{draft_id}"
+    );
+    let expected_content = fix.iso.join("data/drafts").join(&draft_id).join("content");
+    assert_eq!(
+        PathBuf::from(created["path"].as_str().expect("draft path")),
+        expected_content,
+        "草稿内容路径"
+    );
+    assert_eq!(created["fingerprint"], json!(base_revision));
+
+    let draft_token = token("DRAFT-TOKEN");
+    let skill_md_path = expected_content.join("SKILL.md");
+    let mut skill_md = fs::read_to_string(&skill_md_path).unwrap();
+    skill_md.push_str(&format!("\n{draft_token}\n"));
+    fs::write(&skill_md_path, skill_md).unwrap();
+
+    let verify_output = run(
+        &[
+            "draft-verify",
+            &draft_id,
+            "--target",
+            "claudeCode",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let verified = json_stdout(&verify_output, "draft-verify claudeCode");
+    let draft_revision = verified["revision"]
+        .as_str()
+        .expect("draft verification revision")
+        .to_string();
+    if on_path("claude") {
+        assert_eq!(verified["status"], "passed");
+        assert_eq!(verified["load"]["status"], "recognized");
+        assert_eq!(verified["method"], "automatic");
+        assert_ne!(draft_revision, base_revision);
+    } else {
+        assert_eq!(verified["status"], "unverified");
+        let promote_args = vec![
+            "draft-promote".to_string(),
+            draft_id.clone(),
+            "--variant".to_string(),
+            "claude-code".to_string(),
+            "--target".to_string(),
+            "claudeCode".to_string(),
+            "--json".to_string(),
+        ];
+        let refused = run_owned(&promote_args, &fix.iso);
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "未验证草稿入库应退出 1：{}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+        eprintln!("T4 未验证：本机没有 claude");
+        return;
+    }
+
+    let promote_args = vec![
+        "draft-promote".to_string(),
+        draft_id.clone(),
+        "--variant".to_string(),
+        "claude-code".to_string(),
+        "--target".to_string(),
+        "claudeCode".to_string(),
+        "--json".to_string(),
+    ];
+    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promoted = json_stdout(&promote_output, "draft-promote");
+    assert_eq!(promoted["status"], "added");
+    assert_eq!(promoted["skill"], "pdf-tools");
+    assert_eq!(promoted["variant"], "claude-code");
+    assert_eq!(promoted["targets"], json!(["claudeCode"]));
+    assert_eq!(promoted["version"], "1.2.0");
+    let promoted_revision = promoted["revision"]
+        .as_str()
+        .expect("promoted revision")
+        .to_string();
+    assert_eq!(promoted_revision, draft_revision);
+    assert_ne!(promoted_revision, base_revision);
+
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show_after = json_stdout(&show_output, "library-show pdf-tools 入库后");
+    let dedicated = show_after["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .find(|variant| variant["name"] == "claude-code")
+        .expect("claude-code 专用变体");
+    assert_eq!(dedicated["targets"], json!(["claudeCode"]));
+    let promoted_entry = dedicated["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .find(|entry| entry["revision"] == promoted_revision)
+        .expect("专用变体应含入库修订");
+    assert_eq!(promoted_entry["integrity"], "ok");
+    let verifications = promoted_entry["verifications"]
+        .as_array()
+        .expect("入库修订 verifications");
+    assert!(verifications
+        .iter()
+        .any(|record| { record["target"] == "claudeCode" && record["status"] == "passed" }));
+    let origins = promoted_entry["origins"].as_array().expect("origins");
+    assert!(
+        origins
+            .iter()
+            .any(|origin| origin["derivedFrom"] == base_revision),
+        "入库来源应记录 derivedFrom={base_revision}：{origins:?}"
+    );
+
+    let general_after = show_after["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .find(|variant| variant["name"] == "general")
+        .expect("general 变体仍在");
+    let base_after = general_after["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .find(|entry| entry["revision"] == base_revision)
+        .expect("原修订仍在 general");
+    for key in [
+        "importedAt",
+        "origins",
+        "integrity",
+        "distributable",
+        "verifications",
+    ] {
+        assert_eq!(
+            base_after[key], base_snapshot[key],
+            "原修订字段 {key} 不应变化"
+        );
+    }
+    assert_eq!(
+        full_snapshot(&revision_dir, &[]),
+        revision_snapshot_before,
+        "原修订目录应逐字节不变"
+    );
+
+    let sync_output = run(&["sync"], &fix.iso);
+    assert!(
+        sync_output.status.success(),
+        "sync 应成功：{}",
+        String::from_utf8_lossy(&sync_output.stderr)
+    );
+    let remote = fix.iso.join("remote");
+    let remote_parts = plaintext_parts(&remote);
+    assert!(
+        remote_parts
+            .iter()
+            .any(|(_, bytes)| bytes_contain(bytes, fix.control_token.as_bytes())),
+        "远端同步内容中应能找到控制令牌，证明检查确实覆盖技能内容"
+    );
+    assert!(
+        !remote_parts
+            .iter()
+            .any(|(_, bytes)| bytes_contain(bytes, draft_token.as_bytes())),
+        "草稿令牌不应出现在远端同步内容"
+    );
+    for (path, _) in full_snapshot(&remote, &[]) {
+        assert!(!path.contains(&draft_id), "远端路径不应包含草稿 id：{path}");
+    }
+
+    let library_parts = plaintext_parts(&fix.iso.join("data/library"));
+    // 令牌是本次入库内容的一部分，必然存在于新修订；此外不应作为草稿残留另存。
+    let token_locations: Vec<&str> = library_parts
+        .iter()
+        .filter(|(_, bytes)| bytes_contain(bytes, draft_token.as_bytes()))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let promoted_hex = promoted_revision
+        .strip_prefix("sha256:")
+        .expect("入库修订指纹");
+    let promoted_content = format!("revisions/{promoted_hex}/content/SKILL.md#object");
+    assert_eq!(
+        token_locations,
+        vec![promoted_content.as_str()],
+        "草稿令牌只能作为已入库修订内容出现，不应另存到资源库其他文件"
+    );
+    for (path, _) in full_snapshot(&fix.iso.join("data/library"), &[]) {
+        assert!(
+            !path.contains("drafts"),
+            "data/library 内不应有 drafts 路径：{path}"
+        );
+    }
+}
