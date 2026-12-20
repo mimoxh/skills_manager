@@ -661,6 +661,17 @@ pub enum MigrationStartupMode {
     },
 }
 
+fn normal_library_sync_locations(
+    mode: &MigrationStartupMode,
+) -> AppResult<crate::legacy_migration::LegacyLocations> {
+    match mode {
+        MigrationStartupMode::Migration(_) => Err(AppError::Message(
+            "迁移预览模式下不可用".to_string(),
+        )),
+        MigrationStartupMode::Normal { locations, .. } => Ok(locations.clone()),
+    }
+}
+
 /// 唯一的 `get_migration_preview` 命令：迁移预览模式备份并生成预览；正常模式恒为 NotNeeded，绝不调用 prepare_preview。
 #[tauri::command]
 pub async fn get_migration_preview(
@@ -1098,6 +1109,77 @@ pub async fn unlock_library_skill_categories(
     let locations = category_locations(mode.inner())?;
     run_blocking(move || crate::library_categories::unlock_skill_categories(&locations, &skill))
         .await
+}
+
+/// 正常模式下读取新版 S3 同步状态。
+#[tauri::command]
+pub async fn get_library_sync_status(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_sync::SyncStatusView> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_sync::library_sync_status(&locations)).await
+}
+
+/// 正常模式下以桌面表单值保存新版 S3 同步配置；机密只写机密存储。
+#[tauri::command]
+pub async fn save_library_sync_config(
+    input: crate::library_sync::LibrarySyncConfigInput,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_sync::SyncConfigView> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_sync::save_library_sync_config(&locations, input)).await
+}
+
+/// 正常模式下用桌面表单值测试新版 S3 连接，不保存任何输入。
+#[tauri::command]
+pub async fn test_library_sync_connection(
+    input: crate::library_sync::LibrarySyncConfigInput,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_sync::ConnectionReport> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || {
+        let connection_input = crate::library_sync::ConnectionInput {
+            endpoint: input.endpoint.unwrap_or_default(),
+            bucket: input.bucket.unwrap_or_default(),
+            region: input.region,
+            access_key_id: input.access_key_id,
+            secret_access_key: input.secret_access_key,
+        };
+        crate::library_sync::test_connection(&locations, Some(&connection_input))
+    })
+    .await
+}
+
+/// 正常模式下手动执行一次新版 S3 同步。
+#[tauri::command]
+pub async fn run_library_sync(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_sync::SyncReport> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_sync::run_library_sync(&locations)).await
+}
+
+/// 正常模式下记录疑似敏感修订的排除或确认决定。
+#[tauri::command]
+pub async fn decide_library_sync_revision(
+    revision: String,
+    decision: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_sync::SyncDecisionView> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || {
+        let (exclude, not_sensitive) = match decision.as_str() {
+            "exclude" => (true, false),
+            "notSensitive" => (false, true),
+            _ => {
+                return Err(AppError::Message(
+                    "decision 必须是 exclude 或 notSensitive".to_string(),
+                ))
+            }
+        };
+        crate::library_sync::decide_library_sync(&locations, &revision, exclude, not_sensitive)
+    })
+    .await
 }
 
 /// 请求重启后执行回退；先只读验证计划，成功后只写一次性请求文件。

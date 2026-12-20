@@ -241,6 +241,19 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - `library-category-delete <name>` first shows the impact when the category is still used by Skills or linked to Harnesses (which Skills use it and their lock state, which Skills would become uncategorized, linked Harnesses); without `--yes` the exit code is still 0 and nothing is written — pass `--yes` to confirm.
 - MCP is read-only: `list_library_categories` queries the category listing, `list_library_skills` supports the `category` / `uncategorized` filter parameters (mutually exclusive), and no category mutation tools are exposed.
 
+### New-version sync (S3)
+
+- New-version sync can reuse the same bucket but reads and writes only the separate `skills-manager-v2/` prefix; legacy sync objects such as `blobs/`, `devices/`, and `_format.json` are left untouched.
+- In #26, sync covers skill revision contents plus each revision's skill / variant / version placement. Origin metadata is sanitized before storage and does not contain local paths. Environment files, private keys, suspected secret values, and local user paths are kept out of synced content; Harness settings, distribution relationships, `harness-tags.json`, and `library-mcp-local.json` are not synced either. MCP services, recommendations, categories, and verification results will arrive in later tickets.
+- `envFile` and `privateKey` matches are hard exclusions. Revisions with suspected tokens, keys, or local paths are first held as "pending review"; the user can inspect masked excerpts and then choose "exclude" or "confirm not sensitive". Hard-excluded revisions cannot be confirmed as non-sensitive.
+- Optional client-side encryption derives a key with Argon2id and encrypts content with ChaCha20-Poly1305. Every device must use the same password, and the password cannot be recovered. A wrong password refuses the sync with `口令不一致` (`password mismatch`) and writes neither to the remote nor to the local library.
+- The access key, secret access key, and encryption password live only in the secret store: the OS keychain in normal mode and `<isolation root>/secrets` in isolation mode. They never appear in state files, remote objects, stdout/stderr, or values returned to the frontend.
+- `library-sync-test` reports three checks separately — address, credentials, and bucket — so connection failures, bad keys, missing buckets, access denial, and missing write permission are distinguishable.
+- Automatic sync runs once at startup, once per library change within a 5-second coalescing window, and on a schedule (default 15 minutes; adjust or disable with `library-sync-config --interval <1..1440|off>`); a manual `library-sync` is always available. The desktop app runs the same runtime on a background thread in normal mode, and the CLI `library-sync-watch [--json]` provides it as a long-running foreground process (`--json` prints one event JSON per line); the stdio MCP server never auto-syncs and only exposes read-only status.
+- Offline local changes enter a persistent queue `<data dir>/library-sync-queue.json` (enqueue time and attempt counts survive restarts); once connectivity returns they are uploaded automatically, with retries backing off from 30 seconds, doubling up to a 15-minute cap, and failed items stay queued until they succeed.
+- Only one sync runs at a time, including across processes: the `library-sync.lock` file in the data directory serializes them, and a manual sync waits for an in-progress automatic sync.
+- `library-sync-status --json` and the MCP `get_library_sync_status` report `pendingUploadCount`, `pendingUploads` (queued revisions, attempts, last error), and `intervalMinutes`; the desktop "new-version sync" card configures the interval and shows the pending count, and the workbench has a pending-uploads stat card.
+
 ### MCP library
 
 - The MCP library stores shareable MCP server definitions (one file per server under `<data directory>\library\mcp\servers\`). It requires the new library to be initialized through the migration preview and `migration-confirm` first; before that, `scan-mcp`, `import-mcp`, `add-library-mcp`, `list-library-mcp` and the MCP tool `list_library_mcp_servers` all refuse and write nothing.
@@ -291,6 +304,7 @@ Add to your agent's MCP configuration file:
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
 - `compare_library_import`: read-only comparison of same-name candidates with the latest revision of each variant, including file-level differences and both sources; the result matches CLI `library-compare <source> --json`.
 - `scan_harness_skills`: read-only scan of harnesses for unmanaged skills (merged by revision fingerprint); the result matches CLI `harness-scan --json`, and no takeover tool is exposed.
+- `get_library_sync_status`: read-only view of new-version S3 sync status, pending sensitive-content review, and user decisions; the result matches CLI `library-sync-status --json`.
 
 ### 2. CLI Usage
 
@@ -369,6 +383,27 @@ Add to your agent's MCP configuration file:
 # Verify the current draft content, then promote it as a general or dedicated variant
 .\SkillsManager.exe draft-verify <draft id> --target cursor --manual passed --note "Confirmed in Cursor"
 .\SkillsManager.exe draft-promote <draft id> --variant desk --target cursor --target trae --json
+
+# Configure new-version S3 sync (credentials and password are read only from the named environment variables; --encrypt/--password-env are optional)
+.\SkillsManager.exe library-sync-config --endpoint https://s3.example.com --bucket nas-skills --access-key-id-env SM_AK --secret-access-key-env SM_SK --encrypt on --password-env SM_SYNC_PASSWORD
+
+# Test address, credentials, and bucket permission separately
+.\SkillsManager.exe library-sync-test
+
+# Adjust or disable the schedule interval (minutes; off disables)
+.\SkillsManager.exe library-sync-config --interval 15
+.\SkillsManager.exe library-sync-config --interval off
+
+# Run one manual new-version sync / show status, pending review, and the pending-upload queue
+.\SkillsManager.exe library-sync
+.\SkillsManager.exe library-sync-status --json
+
+# Run automatic sync in the foreground (startup/change/schedule triggers; the desktop already runs it in the background)
+.\SkillsManager.exe library-sync-watch --json
+
+# Record an exclude or not-sensitive decision for a pending revision
+.\SkillsManager.exe library-sync-decide <revision> --exclude
+.\SkillsManager.exe library-sync-decide <revision> --not-sensitive
 
 # Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
 .\SkillsManager.exe scan-mcp --json

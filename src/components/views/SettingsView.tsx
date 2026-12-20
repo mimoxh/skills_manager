@@ -5,6 +5,7 @@ import { DEFAULT_PALETTE, THEME_GROUPS, THEME_OPTIONS, type ThemeOption } from "
 import type { AgentProfile, AppUpdateInfo, AppUpdateInstallResult, MigrationStatus, SyncConfig, SyncConflict, SyncConflictChoice, SyncStatus } from "../../types";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ConflictDialog } from "./ConflictDialog";
+import { LibrarySyncPanel } from "./LibrarySyncPanel";
 
 interface SettingsViewProps {
   palette: Palette;
@@ -381,6 +382,7 @@ export function SettingsView({
             </div>
           </div>
         </div>
+        <LibrarySyncPanel />
       </section>
 
       <section id="settings-agents" className="settings-section" tabIndex={-1}>

@@ -244,6 +244,19 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - `library-category-delete <名称>` 在分类仍被 Skill 使用或有 Harness 关联时先提示影响（使用该分类的 Skill 及锁定状态、删除后变为待分类的 Skill、关联的 Harness），不加 `--yes` 时退出码仍为 0 且不写任何文件；确认删除请加 `--yes`。
 - MCP 只读：`list_library_categories` 查询分类清单，`list_library_skills` 支持 `category` / `uncategorized` 筛选参数（互斥），不提供任何分类变更工具。
 
+### 新版同步（S3）
+
+- 新版同步可以复用同一个桶，但只读写独立的 `skills-manager-v2/` 前缀；旧版同步的 `blobs/`、`devices/`、`_format.json` 等对象保持原样，不会被读取或改动。
+- #26 同步的内容是技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；Harness 设置、分发关系、`harness-tags.json`、`library-mcp-local.json` 也不同步。MCP 服务、推荐版本、分类与人工验收结果将在后续工单接入。
+- `envFile` 与 `privateKey` 属于硬排除；疑似密钥、令牌或本机路径的修订会先拦截为「待确认」，用户可查看脱敏摘录后选择「排除」或「确认非敏感」。含硬排除内容的修订不能确认为非敏感。
+- 可选客户端加密使用 Argon2id 派生密钥并以 ChaCha20-Poly1305 加密；每台设备必须使用相同口令，口令无法找回。口令不一致时同步会以「口令不一致」拒绝，且不写远端也不写本机资源库。
+- Access Key、Secret Access Key 与加密口令只保存到机密存储：正常运行使用操作系统钥匙串，隔离模式使用 `<隔离根目录>/secrets`；它们不会出现在状态文件、远端对象、stdout/stderr 或前端返回值中。
+- `library-sync-test` 分别报告地址、凭据、桶三项检查，便于区分网络不通、密钥错误、桶不存在、无权限或没有写权限。
+- 自动同步在启动后先同步一次；资源库变更后在 5 秒合并窗口内触发一次；按定时间隔定时同步（默认 15 分钟，可用 `library-sync-config --interval <1..1440|off>` 调整或关闭）；手动 `library-sync` 随时可用。桌面正常模式在后台线程运行同一运行时，CLI `library-sync-watch [--json]` 以前台长期运行方式提供同一能力（`--json` 每行一个事件 JSON）；stdio MCP 服务不做自动同步，只提供只读状态。
+- 离线期间的本地变更进入持久队列 `<数据目录>/library-sync-queue.json`（跨重启保留入队时间与重试次数）；恢复联网后自动补传，失败后按 30 秒起步、指数翻倍、上限 15 分钟的退避重试，补传失败的项留在队列中直到成功。
+- 同一时刻只有一个同步（含跨进程）：数据目录的 `library-sync.lock` 互斥，手动同步会等待进行中的自动同步结束后串行执行。
+- `library-sync-status --json` 与 MCP `get_library_sync_status` 报告 `pendingUploadCount`、`pendingUploads`（待补传修订、尝试次数、最近错误）与 `intervalMinutes`；桌面「新版同步」卡片可设置定时间隔并显示待补传数量，工作台有「待补传」统计卡。
+
 ### MCP 资源库
 
 - MCP 资源库集中保存可分享的 MCP 服务定义（一个服务一个文件，位于 `<数据目录>\library\mcp\servers\`），需先通过迁移预览与 `migration-confirm` 初始化新版资源库；未初始化时 `scan-mcp`、`import-mcp`、`add-library-mcp`、`list-library-mcp` 与 MCP 工具 `list_library_mcp_servers` 一律拒绝且不写任何文件。
@@ -294,6 +307,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
 - `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
 - `scan_harness_skills`: 只读扫描各 Harness 中尚未管理的技能（按修订指纹合并）；结果与 CLI `harness-scan --json` 一致，不提供接管工具。
+- `get_library_sync_status`: 只读查看新版 S3 同步状态、待确认敏感内容与用户决定；结果与 CLI `library-sync-status --json` 一致。
 
 ### 2. 命令行 CLI 用法
 
@@ -372,6 +386,27 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 验证草稿当前内容，并入库为通用或专用变体
 .\SkillsManager.exe draft-verify <草稿 id> --target cursor --manual passed --note "已在 Cursor 中确认"
 .\SkillsManager.exe draft-promote <草稿 id> --variant desk --target cursor --target trae --json
+
+# 配置新版 S3 同步（凭据与口令只从指定环境变量读取；--encrypt/--password-env 可选）
+.\SkillsManager.exe library-sync-config --endpoint https://s3.example.com --bucket nas-skills --access-key-id-env SM_AK --secret-access-key-env SM_SK --encrypt on --password-env SM_SYNC_PASSWORD
+
+# 分别测试地址、凭据与桶权限
+.\SkillsManager.exe library-sync-test
+
+# 调整或关闭定时同步间隔（分钟；off 为关闭）
+.\SkillsManager.exe library-sync-config --interval 15
+.\SkillsManager.exe library-sync-config --interval off
+
+# 手动执行一次新版同步 / 查看状态、待确认敏感内容与待补传队列
+.\SkillsManager.exe library-sync
+.\SkillsManager.exe library-sync-status --json
+
+# 前台长期运行自动同步（启动/变更/定时自动触发；桌面正常模式已在后台运行同一运行时）
+.\SkillsManager.exe library-sync-watch --json
+
+# 对一个待确认修订记录排除或非敏感决定
+.\SkillsManager.exe library-sync-decide <修订> --exclude
+.\SkillsManager.exe library-sync-decide <修订> --not-sensitive
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json

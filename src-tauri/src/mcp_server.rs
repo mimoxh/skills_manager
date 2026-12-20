@@ -544,6 +544,14 @@ fn get_tool_definitions() -> Vec<Value> {
                 "required": ["source"]
             }
         }),
+        json!({
+            "name": "get_library_sync_status",
+            "description": "查看新版 S3 同步状态、待确认敏感内容与用户决定（只读，离线计算）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
     ]
 }
 
@@ -1048,6 +1056,19 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             match crate::library_import::compare_import(&locations, source, paths.as_deref()) {
                 Ok(compare) => Ok(tool_success(
                     serde_json::to_string_pretty(&compare).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
+        }
+        "get_library_sync_status" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::library_sync::library_sync_status(&locations) {
+                Ok(status) => Ok(tool_success(
+                    serde_json::to_string_pretty(&status).unwrap_or_default(),
                 )),
                 Err(error) => Ok(json!({
                     "content": [{"type": "text", "text": error.to_string()}],

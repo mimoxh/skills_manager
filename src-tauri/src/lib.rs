@@ -19,6 +19,9 @@ pub mod library_import;
 pub mod library_categories;
 pub mod library_revisions;
 pub mod library_drafts;
+pub mod library_sync;
+pub mod library_auto_sync;
+pub mod library_sync_scan;
 pub mod library_recommend;
 pub mod manifest;
 pub mod mcp_adapter;
@@ -138,11 +141,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(service)
         .manage(MigrationStartupMode::Normal {
-            locations,
+            locations: locations.clone(),
             notice: rollback_notice,
         })
-        // 主窗口在 setup 中按配置创建，隔离运行时可把 WebView 数据目录放进隔离根目录。
-        .setup(|app| create_main_window(app))
+        // 主窗口在 setup 中按配置创建，隔离运行时可把 WebView 数据目录放进隔离根目录；
+        // 正常模式在后台线程运行新版自动同步（迁移预览模式不启动）。
+        .setup(move |app| {
+            create_main_window(app)?;
+            library_auto_sync::spawn_background(locations);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_initial_data,
             import_skill_upload,
@@ -230,6 +238,11 @@ pub fn run() {
             delete_library_category,
             set_library_skill_categories,
             unlock_library_skill_categories,
+            get_library_sync_status,
+            save_library_sync_config,
+            test_library_sync_connection,
+            run_library_sync,
+            decide_library_sync_revision,
             request_migration_rollback
         ])
         .run(context)
