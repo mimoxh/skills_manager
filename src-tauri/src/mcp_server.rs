@@ -442,6 +442,24 @@ fn get_tool_definitions() -> Vec<Value> {
                 "required": ["name"]
             }
         }),
+        json!({
+            "name": "get_library_skill_history",
+            "description": "按名称查看新版资源库中一个 Skill 的版本历史：时间、版本、修订、来源、完整性、验证状态与推荐标记",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "资源库 Skill 名称"
+                    },
+                    "variant": {
+                        "type": "string",
+                        "description": "变体名称（可选，缺省含全部变体）"
+                    }
+                },
+                "required": ["name"]
+            }
+        }),
     ]
 }
 
@@ -819,6 +837,20 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&detail).unwrap_or_default(),
+            ))
+        }
+        "get_library_skill_history" => {
+            let name = args
+                .get("name")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'name'"))?;
+            let variant = args.get("variant").and_then(|value| value.as_str());
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let history = crate::library_recommend::library_history(&locations, name, variant)
+                .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&history).unwrap_or_default(),
             ))
         }
         _ => Err(JsonRpcError {
