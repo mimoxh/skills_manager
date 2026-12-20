@@ -103,6 +103,7 @@ pub enum AgentType {
     Trae,
     Custom,
     CherryStudio,
+    #[serde(alias = "opencode")]
     OpenCode,
 }
 
@@ -731,4 +732,25 @@ pub struct AppUpdateInstallResult {
     pub version: String,
     pub exe_path: String,
     pub message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AgentType;
+
+    #[test]
+    fn opencode_accepts_wire_alias_without_changing_state_format() {
+        assert_eq!(
+            serde_json::from_str::<AgentType>("\"opencode\"").unwrap(),
+            AgentType::OpenCode
+        );
+        assert_eq!(
+            serde_json::from_str::<AgentType>("\"openCode\"").unwrap(),
+            AgentType::OpenCode
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::OpenCode).unwrap(),
+            "\"openCode\""
+        );
+    }
 }

@@ -1,5 +1,7 @@
 use crate::{
     error::{AppError, AppResult},
+    custom_harness::HarnessVerification,
+    harness::HarnessPreset,
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
         CatalogSafetyMode, CatalogSearchResult, CatalogSort, CatalogSource, ConflictPolicy,
@@ -63,6 +65,11 @@ pub fn list_agents(service: State<AppService>) -> AppResult<Vec<AgentProfile>> {
 }
 
 #[tauri::command]
+pub fn list_harness_presets(service: State<AppService>) -> AppResult<Vec<HarnessPreset>> {
+    service.list_harness_presets()
+}
+
+#[tauri::command]
 pub fn add_agent(profile: AgentProfile, service: State<AppService>) -> AppResult<AgentProfile> {
     service.add_agent(profile)
 }
@@ -70,6 +77,31 @@ pub fn add_agent(profile: AgentProfile, service: State<AppService>) -> AppResult
 #[tauri::command]
 pub fn remove_agent(agent_id: String, service: State<AppService>) -> AppResult<()> {
     service.remove_agent(&agent_id)
+}
+
+#[tauri::command]
+pub async fn get_harness_verification(
+    agent_id: String,
+    skill: Option<String>,
+    service: State<'_, AppService>,
+) -> AppResult<HarnessVerification> {
+    let service = service.inner().clone();
+    run_blocking(move || service.harness_verification(&agent_id, skill.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn record_harness_verification(
+    agent_id: String,
+    skill: Option<String>,
+    result: String,
+    note: Option<String>,
+    service: State<'_, AppService>,
+) -> AppResult<HarnessVerification> {
+    let service = service.inner().clone();
+    run_blocking(move || {
+        service.record_harness_verification(&agent_id, skill.as_deref(), &result, note)
+    })
+    .await
 }
 
 #[tauri::command]

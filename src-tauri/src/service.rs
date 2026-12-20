@@ -9,6 +9,7 @@ use crate::{
     cherry_studio::CherryStudioAdapter,
     error::{AppError, AppResult},
     hash::{copy_dir_all, hash_dir, is_symlink_path, read_symlink_target, remove_dir_or_symlink, symlink_or_copy_dir},
+    harness::{HarnessPreset, HarnessStatus, PresetDetection, PRESET_TYPES},
     manifest::{read_skill, scan_repository, scan_skill_md_only, synthesize_manifest_from_skill_md},
     mcp_service::McpService,
     models::{
@@ -302,6 +303,88 @@ impl AppService {
         }
     }
 
+    fn harness_scan_enabled(&self) -> bool {
+        #[cfg(test)]
+        {
+            false
+        }
+        #[cfg(not(test))]
+        {
+            self.demo_hub_path.is_none()
+        }
+    }
+
+    pub fn list_harness_presets(&self) -> AppResult<Vec<HarnessPreset>> {
+        let agents = self.list_agents()?;
+        let saved_targets: HashSet<(AgentType, String)> = self
+            .list_saved_agents()?
+            .into_iter()
+            .map(|agent| (agent.agent_type, agent.skills_path))
+            .collect();
+        let locations = crate::harness::current_preset_locations();
+        let scan_enabled = self.harness_scan_enabled();
+        let mut presets = Vec::new();
+        for agent_type in PRESET_TYPES {
+            let location = locations
+                .iter()
+                .find(|location| location.agent_type == agent_type);
+            let detection = if scan_enabled {
+                location.map(crate::harness::detect).unwrap_or(PresetDetection {
+                    profiles: Vec::new(),
+                    error: None,
+                })
+            } else {
+                PresetDetection {
+                    profiles: Vec::new(),
+                    error: None,
+                }
+            };
+            let matching: Vec<&AgentProfile> = agents
+                .iter()
+                .filter(|agent| agent.agent_type == agent_type)
+                .collect();
+            let newly_detected = detection.profiles.iter().any(|profile| {
+                !saved_targets.contains(&(profile.agent_type.clone(), profile.skills_path.clone()))
+            });
+            let status = if detection.error.is_some() {
+                HarnessStatus::Unreadable
+            } else if newly_detected {
+                HarnessStatus::Detected
+            } else if !matching.is_empty() {
+                HarnessStatus::Added
+            } else {
+                HarnessStatus::NotDetected
+            };
+            let first_agent = matching.first().copied();
+            let skills_path = first_agent
+                .map(|agent| agent.skills_path.clone())
+                .or_else(|| {
+                    location
+                        .and_then(|location| location.skills_path.as_ref())
+                        .map(|path| path.to_string_lossy().to_string())
+                });
+            let mcp_config_path = first_agent
+                .and_then(crate::mcp_service::mcp_config_path_for)
+                .map(|path| path.to_string_lossy().to_string())
+                .or_else(|| {
+                    location
+                        .and_then(|location| location.mcp_config_path.as_ref())
+                        .map(|path| path.to_string_lossy().to_string())
+                });
+            presets.push(HarnessPreset {
+                name: agent_type.default_name().unwrap_or_default().to_string(),
+                in_main_list: status != HarnessStatus::NotDetected,
+                agent_ids: matching.iter().map(|agent| agent.id.clone()).collect(),
+                skills_path,
+                mcp_config_path,
+                message: detection.error,
+                agent_type,
+                status,
+            });
+        }
+        Ok(presets)
+    }
+
     pub fn get_initial_data(&self) -> AppResult<InitialData> {
         #[cfg(not(test))]
         self.ensure_hub_agent()?;
@@ -409,6 +492,59 @@ impl AppService {
         Ok(values)
     }
 
+    pub fn harness_installed_skills(&self, agent_id: &str) -> AppResult<Vec<String>> {
+        let mut titles = self
+            .scan_agent_skills()?
+            .into_iter()
+            .filter(|skill| skill.installed_agent_ids.iter().any(|id| id == agent_id))
+            .map(|skill| skill.title)
+            .collect::<Vec<_>>();
+        titles.sort();
+        titles.dedup();
+        Ok(titles)
+    }
+
+    fn agent_by_id(&self, agent_id: &str) -> AppResult<AgentProfile> {
+        self.list_agents()?
+            .into_iter()
+            .find(|agent| agent.id == agent_id)
+            .ok_or_else(|| AppError::Message(format!("找不到 Agent: {}", agent_id)))
+    }
+
+    pub fn harness_verification(
+        &self,
+        agent_id: &str,
+        skill: Option<&str>,
+    ) -> AppResult<crate::custom_harness::HarnessVerification> {
+        let agent = self.agent_by_id(agent_id)?;
+        let installed = self.harness_installed_skills(agent_id)?;
+        crate::custom_harness::harness_verification(
+            &agent,
+            &installed,
+            skill,
+            &self.store.data_dir(),
+        )
+    }
+
+    pub fn record_harness_verification(
+        &self,
+        agent_id: &str,
+        skill: Option<&str>,
+        result: &str,
+        note: Option<String>,
+    ) -> AppResult<crate::custom_harness::HarnessVerification> {
+        let agent = self.agent_by_id(agent_id)?;
+        let installed = self.harness_installed_skills(agent_id)?;
+        crate::custom_harness::record_harness_verification(
+            &agent,
+            &installed,
+            skill,
+            result,
+            note,
+            &self.store.data_dir(),
+        )
+    }
+
     pub fn add_agent(&self, mut profile: AgentProfile) -> AppResult<AgentProfile> {
         // 内置类型允许留空名称/目录，使用该类型的默认值，避免用户必须手动填写。
         if profile.name.trim().is_empty() {
@@ -427,6 +563,58 @@ impl AppService {
         #[cfg(not(test))]
         if profile.agent_type == AgentType::Universal {
             profile.skills_path = program_skills_path()?.to_string_lossy().to_string();
+        }
+        if profile.agent_type == AgentType::Custom {
+            crate::custom_harness::validate_and_normalize(&mut profile, &self.list_agents()?)?;
+        }
+        if profile.agent_type == AgentType::ClaudeCowork
+            && profile
+                .adapter_config
+                .as_ref()
+                .and_then(|config| config.get("pluginRoot"))
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.trim().is_empty())
+                .is_none()
+        {
+            if profile.skills_path.trim().is_empty() {
+                return Err(AppError::Message(
+                    "Claude Desktop Cowork 没有默认技能目录，请用 --path 或在桌面选择插件的 skills 目录".to_string(),
+                ));
+            }
+            let skills_path = PathBuf::from(&profile.skills_path);
+            let Some((plugin_root, manifest_path)) =
+                crate::harness::claude_cowork_plugin_package(&skills_path)
+            else {
+                return Err(AppError::Message(format!(
+                    "Claude Desktop Cowork 的技能目录必须位于现有插件包内（父目录包含 manifest.json 与 .claude-plugin/plugin.json）：{}",
+                    profile.skills_path
+                )));
+            };
+            profile.adapter_config = Some(serde_json::json!({
+                "pluginRoot": plugin_root.to_string_lossy(),
+                "manifestPath": manifest_path.to_string_lossy()
+            }));
+        }
+        if profile.agent_type == AgentType::Custom && profile.id.trim().is_empty() {
+            profile.id = uuid::Uuid::new_v4().to_string();
+        }
+        if profile.id.trim().is_empty() && PRESET_TYPES.contains(&profile.agent_type) {
+            let plugin_root = if profile.agent_type == AgentType::ClaudeCowork {
+                profile
+                    .adapter_config
+                    .as_ref()
+                    .and_then(|config| config.get("pluginRoot"))
+                    .and_then(|value| value.as_str())
+                    .map(PathBuf::from)
+            } else {
+                None
+            };
+            profile.id = crate::harness::preset_agent_id(
+                &profile.agent_type,
+                &profile.skills_path,
+                plugin_root.as_deref(),
+            )
+            .unwrap_or_default();
         }
         profile.supports_universal = profile.agent_type == AgentType::Universal
             || is_universal_skills_path(&profile.skills_path);
@@ -882,6 +1070,7 @@ impl AppService {
 
     pub fn remove_agent(&self, agent_id: &str) -> AppResult<()> {
         self.store.remove_agent(agent_id)?;
+        crate::custom_harness::remove_harness_verifications(&self.store.data_dir(), agent_id)?;
         self.invalidate_installed_cache();
         Ok(())
     }
@@ -2187,18 +2376,7 @@ impl AppService {
         let mut recommended_agent_ids = Vec::new();
 
         for agent in &agents {
-            let supports_mcp = matches!(
-                agent.agent_type,
-                crate::models::AgentType::Codex
-                    | crate::models::AgentType::ClaudeCode
-                    | crate::models::AgentType::OpenCode
-                    | crate::models::AgentType::Trae
-            ) || (agent.agent_type == crate::models::AgentType::Custom
-                && agent
-                    .adapter_config
-                    .as_ref()
-                    .and_then(|c| c.get("mcpFormat"))
-                    .is_some());
+            let supports_mcp = crate::harness::supports_mcp(agent);
 
             let is_hub = agent.agent_type == crate::models::AgentType::Universal
                 || crate::util::is_universal_skills_path(&agent.skills_path);

@@ -7,8 +7,10 @@ pub mod cherry_db;
 pub mod cherry_studio;
 #[cfg(not(test))]
 mod commands;
+pub mod custom_harness;
 pub mod error;
 pub mod hash;
+pub mod harness;
 pub mod isolation;
 pub mod legacy_migration;
 pub mod library;
@@ -130,8 +132,11 @@ pub fn run() {
             import_skill_upload,
             detect_agents,
             list_agents,
+            list_harness_presets,
             add_agent,
             remove_agent,
+            get_harness_verification,
+            record_harness_verification,
             scan_agent_skills,
             read_agent_skill_readme,
             sync_grouped_skill,

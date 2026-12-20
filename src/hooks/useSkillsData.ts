@@ -7,6 +7,7 @@ import type {
   ConflictPolicy,
   GroupedMcpServer,
   GroupedSkill,
+  HarnessPreset,
   ImportSkillFile,
   InstallResult,
 } from "../types";
@@ -33,6 +34,7 @@ const IGNORED_IMPORT_DIRS = new Set([".git", "node_modules", "target", ".venv", 
 export function useSkillsData({ showToast, setBusy, setMcpServers, setNoFullCoverageMcpTitles, onSkillsChanged }: Props) {
   const [skills, setSkills] = useState<GroupedSkill[]>([]);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
+  const [harnessPresets, setHarnessPresets] = useState<HarnessPreset[]>([]);
   const [customAgent, setCustomAgent] = useState<AgentProfile>(emptyCustom);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [pendingImport, setPendingImport] = useState<{ fileName: string; files: ImportSkillFile[] } | null>(null);
@@ -50,6 +52,11 @@ export function useSkillsData({ showToast, setBusy, setMcpServers, setNoFullCove
       setNoFullCoverageTitles(new Set(data.noFullCoverageTitles));
       setNoFullCoverageMcpTitles(new Set(data.noFullCoverageMcpTitles));
       setDefaultCatalogSourceId(data.defaultCatalogSourceId || "clawhub");
+      try {
+        setHarnessPresets(await api.listHarnessPresets());
+      } catch {
+        // Harness 预设识别失败不影响主流程
+      }
       showToast(`已识别 ${data.skills.length} 个去重 skills，${data.agents.length} 个 agent 配置。`, "info");
       // 同时刷新 MCP servers
       try {
@@ -88,7 +95,7 @@ export function useSkillsData({ showToast, setBusy, setMcpServers, setNoFullCove
     const source = override ?? customAgent;
     const agent = {
       ...source,
-      id: source.id || crypto.randomUUID(),
+      id: source.id || (source.type === "custom" ? crypto.randomUUID() : ""),
       name: source.name.trim(),
       skillsPath: source.skillsPath.trim(),
       userTags: source.userTags ?? [],
@@ -96,6 +103,15 @@ export function useSkillsData({ showToast, setBusy, setMcpServers, setNoFullCove
     if (source.type === "custom" && (!agent.name || !agent.skillsPath)) {
       showToast("自定义 Agent 需要填写名称和 Skills 安装目录。", "error");
       return false;
+    }
+    if (source.type === "custom") {
+      const config = (agent.adapterConfig ?? {}) as Record<string, unknown>;
+      const hasFormat = typeof config.mcpFormat === "string" && config.mcpFormat.trim().length > 0;
+      const hasMcpPath = typeof config.mcpConfigPath === "string" && config.mcpConfigPath.trim().length > 0;
+      if (hasFormat !== hasMcpPath) {
+        showToast("自定义 Harness 需要同时填写 MCP 配置路径和格式。", "error");
+        return false;
+      }
     }
     setBusy(true);
     try {
@@ -107,6 +123,26 @@ export function useSkillsData({ showToast, setBusy, setMcpServers, setNoFullCove
     } catch (error) {
       showToast(String(error), "error");
       return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addPreset(preset: HarnessPreset) {
+    setBusy(true);
+    try {
+      const saved = await api.addAgent({
+        id: "",
+        name: "",
+        type: preset.type,
+        skillsPath: "",
+        adapterConfig: null,
+        userTags: [],
+      });
+      await refreshAll();
+      showToast(`已添加 ${saved.name}。`, "success");
+    } catch (error) {
+      showToast(String(error), "error");
     } finally {
       setBusy(false);
     }
@@ -340,6 +376,8 @@ export function useSkillsData({ showToast, setBusy, setMcpServers, setNoFullCove
     customAgent,
     setCustomAgent,
     saveCustomAgent,
+    harnessPresets,
+    addPreset,
     isInitialLoading,
     pendingImport,
     executeImport,

@@ -94,20 +94,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result
 }
 
 fn agent_supports_mcp(agent: &crate::models::AgentProfile) -> bool {
-    matches!(
-        agent.agent_type,
-        crate::models::AgentType::Codex
-            | crate::models::AgentType::ClaudeCode
-            | crate::models::AgentType::OpenCode
-            | crate::models::AgentType::Trae
-    ) || (agent.agent_type == crate::models::AgentType::Custom
-        && agent
-            .adapter_config
-            .as_ref()
-            .and_then(|c| c.get("mcpFormat"))
-            .and_then(|v| v.as_str())
-            .and_then(crate::mcp_adapter::mcp_format_to_agent_type)
-            .is_some())
+    crate::harness::supports_mcp(agent)
 }
 
 pub fn run_stdio(service: AppService) -> AppResult<()> {
@@ -235,6 +222,14 @@ fn get_tool_definitions() -> Vec<Value> {
         json!({
             "name": "list_agents",
             "description": "列出当前受 Skills Manager 管理的所有 Agent 与目录路径，包含 Universal 中枢及各 Agent 是否支持 MCP",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "list_harness_presets",
+            "description": "列出 8 个预设 Harness 的识别状态、主列表归属、默认技能目录与 MCP 配置位置",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -403,23 +398,14 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
         "list_agents" => {
             let agents = service.list_agents().map_err(to_jsonrpc_err)?;
             let list: Vec<Value> = agents
-                .into_iter()
-                .map(|a| {
-                    let is_hub = a.agent_type == crate::models::AgentType::Universal
-                        || crate::util::is_universal_skills_path(&a.skills_path);
-                    let supports_mcp = agent_supports_mcp(&a);
-                    json!({
-                        "id": a.id,
-                        "name": a.name,
-                        "type": a.agent_type.as_str(),
-                        "skillsPath": a.skills_path,
-                        "isHub": is_hub,
-                        "supportsUniversal": a.supports_universal,
-                        "supportsMcp": supports_mcp,
-                    })
-                })
+                .iter()
+                .map(crate::harness::agent_summary)
                 .collect();
             Ok(tool_success(serde_json::to_string_pretty(&list).unwrap_or_default()))
+        }
+        "list_harness_presets" => {
+            let presets = service.list_harness_presets().map_err(to_jsonrpc_err)?;
+            Ok(tool_success(serde_json::to_string_pretty(&presets).unwrap_or_default()))
         }
         "list_skills" => {
             let skills = service.scan_agent_skills().map_err(to_jsonrpc_err)?;

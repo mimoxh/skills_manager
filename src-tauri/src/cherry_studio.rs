@@ -36,8 +36,8 @@ pub struct CherryStudioAdapter {
 
 impl CherryStudioAdapter {
     pub fn new() -> Option<Self> {
-        let data_dir = crate::isolation::roaming_app_data()
-            .map(|p| p.join("CherryStudio").join("Data"))?;
+        let data_dir = crate::adapter::default_skills_path(&crate::models::AgentType::CherryStudio)
+            .and_then(|path| path.parent().map(Path::to_path_buf))?;
         if data_dir.exists() {
             Some(Self { data_dir })
         } else {

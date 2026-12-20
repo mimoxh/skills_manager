@@ -24,56 +24,9 @@ impl DirectoryAdapter {
         Self { agent_type }
     }
 
-    fn home_path(parts: &[&str]) -> Option<PathBuf> {
-        home_dir_path(parts)
-    }
-
+    #[cfg(test)]
     fn detect_claude_cowork_profiles(session_root: &Path) -> Vec<AgentProfile> {
-        let skills_plugin_root = session_root.join("skills-plugin");
-        let Ok(workspaces) = fs::read_dir(&skills_plugin_root) else {
-            return Vec::new();
-        };
-        let mut profiles = Vec::new();
-        for workspace in workspaces.filter_map(Result::ok) {
-            let Ok(file_type) = workspace.file_type() else {
-                continue;
-            };
-            if !file_type.is_dir() {
-                continue;
-            }
-            let Ok(plugins) = fs::read_dir(workspace.path()) else {
-                continue;
-            };
-            for plugin in plugins.filter_map(Result::ok) {
-                let Ok(file_type) = plugin.file_type() else {
-                    continue;
-                };
-                if !file_type.is_dir() {
-                    continue;
-                }
-                let plugin_root = plugin.path();
-                let manifest_path = plugin_root.join("manifest.json");
-                let skills_path = plugin_root.join("skills");
-                let plugin_json = plugin_root.join(".claude-plugin").join("plugin.json");
-                if !(manifest_path.exists() && skills_path.is_dir() && plugin_json.exists()) {
-                    continue;
-                }
-                profiles.push(AgentProfile {
-                    id: format!("claudeCowork:{}", plugin_root.to_string_lossy()),
-                    name: "Claude Desktop Cowork".to_string(),
-                    agent_type: AgentType::ClaudeCowork,
-                    skills_path: skills_path.to_string_lossy().to_string(),
-                    adapter_config: Some(serde_json::json!({
-                        "pluginRoot": plugin_root.to_string_lossy(),
-                        "manifestPath": manifest_path.to_string_lossy()
-                    })),
-                    user_tags: Vec::new(),
-                    supports_universal: false,
-                });
-            }
-        }
-        profiles.sort_by(|a, b| a.skills_path.cmp(&b.skills_path));
-        profiles
+        crate::harness::detect_claude_cowork_profiles(session_root).unwrap_or_default()
     }
 }
 
@@ -91,92 +44,27 @@ fn safe_path_segment(value: &str) -> String {
 
 impl AgentAdapter for DirectoryAdapter {
     fn detect(&self) -> Vec<AgentProfile> {
-        // OpenCode 特殊处理：检测 ~/.config/opencode 配置目录
-        if self.agent_type == AgentType::OpenCode {
-            let Some(config_dir) = opencode_config_dir() else {
-                return vec![];
+        if self.agent_type == AgentType::Universal {
+            let Some(path) = program_skills_path().ok().filter(|path| path.exists()) else {
+                return Vec::new();
             };
-            let config_exists = config_dir.join("opencode.json").exists()
-                || config_dir.join("opencode.jsonc").exists()
-                || Self::home_path(&[".opencode.json"]).map_or(false, |p| p.exists());
-            let skills_dir = config_dir.join("skills");
-            if config_exists || config_dir.is_dir() || skills_dir.exists() {
-                let skills_path = skills_dir.to_string_lossy().to_string();
-                return vec![AgentProfile {
-                    id: format!("opencode:{}", skills_path),
-                    name: "OpenCode".to_string(),
-                    agent_type: AgentType::OpenCode,
-                    skills_path,
-                    adapter_config: None,
-                    user_tags: Vec::new(),
-                    supports_universal: false,
-                }];
-            }
-            return vec![];
+            let path_str = path.to_string_lossy().to_string();
+            return vec![AgentProfile {
+                id: format!("universal:{}", path_str),
+                name: "Skills Manager 中枢".to_string(),
+                agent_type: AgentType::Universal,
+                skills_path: path_str.clone(),
+                adapter_config: None,
+                user_tags: Vec::new(),
+                supports_universal: effective_supports_universal(true, &path_str, false),
+            }];
         }
-
-        if self.agent_type == AgentType::ClaudeCowork {
-            return crate::isolation::local_app_data()
-                .map(|path| {
-                    Self::detect_claude_cowork_profiles(
-                        &path.join("Claude-3p").join("local-agent-mode-sessions"),
-                    )
-                })
-                .unwrap_or_default();
+        if self.agent_type == AgentType::Custom {
+            return Vec::new();
         }
-
-        let candidates = match self.agent_type {
-            AgentType::Universal => vec![program_skills_path().ok()],
-            AgentType::Codex => vec![Self::home_path(&[".codex", "skills"])],
-            AgentType::Claude => vec![
-                crate::isolation::roaming_app_data()
-                    .map(|path| path.join("Claude").join("skills")),
-            ],
-            AgentType::ClaudeCode => vec![Self::home_path(&[".claude", "skills"])],
-            AgentType::ClaudeCowork => unreachable!(),
-            AgentType::Cursor => vec![Self::home_path(&[".cursor", "skills"])],
-            AgentType::Trae => vec![Self::home_path(&[".trae", "skills"])],
-            AgentType::Custom => vec![],
-            AgentType::CherryStudio => vec![
-                crate::isolation::roaming_app_data()
-                    .map(|path| path.join("CherryStudio").join("Data").join("Skills")),
-            ],
-            AgentType::OpenCode => unreachable!(),
-        };
-
-        candidates
-            .into_iter()
-            .flatten()
-            .filter(|path| path.exists())
-            .map(|path| {
-                let type_name = self.agent_type.as_str();
-                let path_str = path.to_string_lossy();
-                AgentProfile {
-                    id: format!("{}:{}", type_name, path_str),
-                    name: match self.agent_type {
-                        AgentType::Universal => "Skills Manager 中枢".to_string(),
-                        AgentType::Codex => "Codex".to_string(),
-                        AgentType::Claude => "Claude".to_string(),
-                        AgentType::ClaudeCode => "Claude Code".to_string(),
-                        AgentType::ClaudeCowork => "Claude Desktop Cowork".to_string(),
-                        AgentType::Cursor => "Cursor".to_string(),
-                        AgentType::Trae => "Trae".to_string(),
-                        AgentType::Custom => "Custom".to_string(),
-                        AgentType::CherryStudio => "Cherry Studio".to_string(),
-                        AgentType::OpenCode => "OpenCode".to_string(),
-                    },
-                    agent_type: self.agent_type.clone(),
-                    skills_path: path_str.to_string(),
-                    adapter_config: None,
-                    user_tags: Vec::new(),
-                    supports_universal: effective_supports_universal(
-                        self.agent_type == AgentType::Universal,
-                        &path_str,
-                        false,
-                    ),
-                }
-            })
-            .collect()
+        crate::harness::location_for(&self.agent_type)
+            .map(|location| crate::harness::detect(&location).profiles)
+            .unwrap_or_default()
     }
 
     fn validate(&self, profile: &AgentProfile) -> AppResult<()> {
@@ -207,40 +95,16 @@ pub fn adapter_for(profile: &AgentProfile) -> DirectoryAdapter {
     DirectoryAdapter::new(profile.agent_type.clone())
 }
 
-/// 拼接用户主目录下的路径。
-fn home_dir_path(parts: &[&str]) -> Option<PathBuf> {
-    let mut path = crate::isolation::home_dir()?;
-    for part in parts {
-        path.push(part);
-    }
-    Some(path)
-}
-
-/// OpenCode 全局配置目录。优先 `XDG_CONFIG_HOME/opencode`，
-/// 否则回退到 `~/.config/opencode`（Windows 上同样使用该路径）。
-fn opencode_config_dir() -> Option<PathBuf> {
-    if let Some(xdg) = crate::isolation::xdg_config_home() {
-        return Some(xdg.join("opencode"));
-    }
-    crate::isolation::home_dir().map(|home| home.join(".config").join("opencode"))
-}
-
 /// 内置 Agent 类型的默认 Skills 目录（用于新增未检测到的 Agent）。
 /// `Custom` 与 `ClaudeCowork` 没有可推断的默认目录，返回 `None`。
 pub fn default_skills_path(agent_type: &AgentType) -> Option<PathBuf> {
-    match agent_type {
-        AgentType::Universal => program_skills_path().ok(),
-        AgentType::Codex => home_dir_path(&[".codex", "skills"]),
-        AgentType::ClaudeCode => home_dir_path(&[".claude", "skills"]),
-        AgentType::Cursor => home_dir_path(&[".cursor", "skills"]),
-        AgentType::Trae => home_dir_path(&[".trae", "skills"]),
-        AgentType::OpenCode => opencode_config_dir().map(|dir| dir.join("skills")),
-        AgentType::Claude => crate::isolation::roaming_app_data()
-            .map(|path| path.join("Claude").join("skills")),
-        AgentType::CherryStudio => crate::isolation::roaming_app_data()
-            .map(|path| path.join("CherryStudio").join("Data").join("Skills")),
-        AgentType::ClaudeCowork | AgentType::Custom => None,
+    if agent_type == &AgentType::Universal {
+        return program_skills_path().ok();
     }
+    if agent_type == &AgentType::Custom {
+        return None;
+    }
+    crate::harness::location_for(agent_type).and_then(|location| location.skills_path)
 }
 
 pub fn built_in_adapters() -> Vec<DirectoryAdapter> {

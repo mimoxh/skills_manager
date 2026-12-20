@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { hasTauriRuntime } from "./lib/env";
+import { normalizeAgentType } from "./lib/agentType";
 import type {
   AgentProfile,
   CatalogFilters,
@@ -11,6 +12,8 @@ import type {
   CatalogSource,
   ConflictPolicy,
   GroupedMcpServer,
+  HarnessPreset,
+  HarnessVerification,
   ImportSkillFile,
   ImportSkillResult,
   InitialData,
@@ -42,6 +45,28 @@ function command<T>(name: string, args: Record<string, unknown>, fallback: () =>
   return Promise.resolve(fallback());
 }
 
+function normalizeProfile(agent: AgentProfile): AgentProfile {
+  return { ...agent, type: normalizeAgentType(agent.type) };
+}
+
+function normalizePreset(preset: HarnessPreset): HarnessPreset {
+  return { ...preset, type: normalizeAgentType(preset.type) };
+}
+
+function normalizeInitialData(data: InitialData): InitialData {
+  return { ...data, agents: data.agents.map(normalizeProfile) };
+}
+
+function normalizeInspection(data: RemoteSourceInspection): RemoteSourceInspection {
+  return {
+    ...data,
+    availableAgents: data.availableAgents.map((agent) => ({
+      ...agent,
+      agentType: normalizeAgentType(agent.agentType),
+    })),
+  };
+}
+
 export const api = {
   getMigrationPreview() {
     return command<MigrationStartup>("get_migration_preview", {}, () => ({ status: "notNeeded" }));
@@ -69,7 +94,7 @@ export const api = {
       noFullCoverageTitles: [],
       noFullCoverageMcpTitles: [],
       defaultCatalogSourceId: "clawhub",
-    }));
+    })).then(normalizeInitialData);
   },
   importSkillUpload(fileName: string, files: ImportSkillFile[], targetAgentIds: string[], conflictPolicy: ConflictPolicy, toHub = true) {
     return command<ImportSkillResult>("import_skill_upload", { fileName, files, targetAgentIds, conflictPolicy, toHub }, () => ({
@@ -79,16 +104,41 @@ export const api = {
     }));
   },
   detectAgents() {
-    return command<AgentProfile[]>("detect_agents", {}, () => []);
+    return command<AgentProfile[]>("detect_agents", {}, () => []).then((agents) => agents.map(normalizeProfile));
   },
   listAgents() {
-    return command<AgentProfile[]>("list_agents", {}, () => []);
+    return command<AgentProfile[]>("list_agents", {}, () => []).then((agents) => agents.map(normalizeProfile));
+  },
+  listHarnessPresets() {
+    return command<HarnessPreset[]>("list_harness_presets", {}, () => []).then((presets) => presets.map(normalizePreset));
   },
   addAgent(profile: AgentProfile) {
-    return command<AgentProfile>("add_agent", { profile }, () => profile);
+    return command<AgentProfile>("add_agent", { profile }, () => profile).then(normalizeProfile);
   },
   removeAgent(agentId: string) {
     return command<void>("remove_agent", { agentId }, () => undefined);
+  },
+  getHarnessVerification(agentId: string, skill?: string | null) {
+    return command<HarnessVerification>("get_harness_verification", { agentId, skill: skill ?? null }, () => ({
+      harnessId: agentId,
+      harnessName: "",
+      skillsPath: "",
+      mcpConfigPath: null,
+      skill: skill ?? null,
+      steps: [],
+      records: [],
+    }));
+  },
+  recordHarnessVerification(agentId: string, skill: string | null, result: "passed" | "failed", note?: string | null) {
+    return command<HarnessVerification>("record_harness_verification", { agentId, skill, result, note: note ?? null }, () => ({
+      harnessId: agentId,
+      harnessName: "",
+      skillsPath: "",
+      mcpConfigPath: null,
+      skill,
+      steps: [],
+      records: [],
+    }));
   },
   syncGroupedSkill(title: string, sourceAgentId: string | null | undefined, targetAgentIds: string[], conflictPolicy: ConflictPolicy, toHub = true) {
     return command<InstallResult[]>(
@@ -332,7 +382,7 @@ export const api = {
       mcpServers: [],
       availableAgents: [],
       recommendedAgentIds: [],
-    }));
+    })).then(normalizeInspection);
   },
   installRemoteSource(options: RemoteInstallOptions) {
     return command<RemoteInstallResult>("install_remote_source", { options }, () => ({

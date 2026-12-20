@@ -111,6 +111,8 @@ export default function App() {
             <AgentsView
               agents={state.agents}
               skills={state.skills}
+              presets={state.harnessPresets}
+              onAddPreset={state.addPreset}
               customAgent={state.customAgent}
               busy={state.busy}
               onCustomChange={state.setCustomAgent}

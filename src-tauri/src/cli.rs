@@ -97,14 +97,267 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
         }
         "list-agents" | "agents" => {
             let agents = service.list_agents()?;
-            println!("已配置的 Agent 列表 (共 {} 个):", agents.len());
-            println!("{:<15} {:<25} {:<10} {:<30}", "ID", "名称", "中枢状态", "Skills 路径");
-            println!("{}", "-".repeat(80));
-            for a in agents {
-                let is_hub = a.agent_type == crate::models::AgentType::Universal
-                    || crate::util::is_universal_skills_path(&a.skills_path);
-                let hub_str = if is_hub { "Universal 中枢" } else { "常规" };
-                println!("{:<15} {:<25} {:<10} {:<30}", a.id, a.name, hub_str, a.skills_path);
+            if rest.iter().any(|arg| arg == "--json") {
+                let list: Vec<_> = agents.iter().map(crate::harness::agent_summary).collect();
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                println!("已配置的 Agent 列表 (共 {} 个):", agents.len());
+                println!("{:<15} {:<25} {:<10} {:<30}", "ID", "名称", "中枢状态", "Skills 路径");
+                println!("{}", "-".repeat(80));
+                for a in agents {
+                    let is_hub = a.agent_type == crate::models::AgentType::Universal
+                        || crate::util::is_universal_skills_path(&a.skills_path);
+                    let hub_str = if is_hub { "Universal 中枢" } else { "常规" };
+                    println!("{:<15} {:<25} {:<10} {:<30}", a.id, a.name, hub_str, a.skills_path);
+                }
+            }
+        }
+        "add-agent" | "add-harness" => {
+            let Some(type_name) = rest.first() else {
+                return Err(AppError::Message(
+                    "用法: skills-manager add-agent <type> [--name <名称>] [--path <技能目录>]".into(),
+                ));
+            };
+            let is_custom = type_name == &crate::models::AgentType::Custom.as_str();
+            let Some(agent_type) = (if is_custom {
+                Some(crate::models::AgentType::Custom)
+            } else {
+                crate::harness::PRESET_TYPES
+                    .iter()
+                    .find(|agent_type| agent_type.as_str() == type_name)
+                    .cloned()
+            }) else {
+                return Err(AppError::Message(format!(
+                    "仅支持预设 Harness 类型或 custom：{}",
+                    crate::harness::PRESET_TYPES
+                        .iter()
+                        .map(|agent_type| agent_type.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            };
+            let mut name = None;
+            let mut path = None;
+            let mut mcp_config = None;
+            let mut mcp_format = None;
+            let mut json_output = false;
+            let mut idx = 1;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--name" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--name 需要提供名称".into()));
+                        }
+                        name = Some(rest[idx].clone());
+                    }
+                    "--path" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--path 需要提供技能目录".into()));
+                        }
+                        path = Some(rest[idx].clone());
+                    }
+                    "--mcp-config" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--mcp-config 需要提供配置文件".into()));
+                        }
+                        mcp_config = Some(rest[idx].clone());
+                    }
+                    "--mcp-format" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--mcp-format 需要提供格式".into()));
+                        }
+                        mcp_format = Some(rest[idx].clone());
+                    }
+                    "--json" => json_output = true,
+                    other => {
+                        return Err(AppError::Message(format!("未知参数: {other}")));
+                    }
+                }
+                idx += 1;
+            }
+            if !is_custom && (name.is_some() || mcp_config.is_some() || mcp_format.is_some()) {
+                return Err(AppError::Message(
+                    "仅自定义 Harness 支持 --name、--mcp-config 与 --mcp-format".into(),
+                ));
+            }
+            let adapter_config = if mcp_config.is_some() || mcp_format.is_some() {
+                let mut config = serde_json::Map::new();
+                if let Some(value) = mcp_config {
+                    config.insert("mcpConfigPath".into(), value.into());
+                }
+                if let Some(value) = mcp_format {
+                    config.insert("mcpFormat".into(), value.into());
+                }
+                Some(serde_json::Value::Object(config))
+            } else {
+                None
+            };
+            let saved = service.add_agent(crate::models::AgentProfile {
+                id: String::new(),
+                name: name.unwrap_or_default(),
+                agent_type,
+                skills_path: path.unwrap_or_default(),
+                adapter_config,
+                user_tags: Vec::new(),
+                supports_universal: false,
+            })?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&crate::harness::agent_summary(&saved))?);
+            } else {
+                println!("已添加 {}（{}）", saved.name, saved.id);
+            }
+        }
+        "edit-agent" | "edit-harness" => {
+            let Some(agent_id) = rest.first() else {
+                return Err(AppError::Message(
+                    "用法: skills-manager edit-agent <id> [--name <名称>] [--path <目录>] [--mcp-config <文件> --mcp-format <格式>] [--no-mcp] [--json]".into(),
+                ));
+            };
+            let mut name = None;
+            let mut path = None;
+            let mut mcp_config = None;
+            let mut mcp_format = None;
+            let mut no_mcp = false;
+            let mut json_output = false;
+            let mut idx = 1;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--name" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--name 需要提供名称".into()));
+                        }
+                        name = Some(rest[idx].clone());
+                    }
+                    "--path" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--path 需要提供技能目录".into()));
+                        }
+                        path = Some(rest[idx].clone());
+                    }
+                    "--mcp-config" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--mcp-config 需要提供配置文件".into()));
+                        }
+                        mcp_config = Some(rest[idx].clone());
+                    }
+                    "--mcp-format" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--mcp-format 需要提供格式".into()));
+                        }
+                        mcp_format = Some(rest[idx].clone());
+                    }
+                    "--no-mcp" => no_mcp = true,
+                    "--json" => json_output = true,
+                    other => return Err(AppError::Message(format!("未知参数: {other}"))),
+                }
+                idx += 1;
+            }
+            if no_mcp && (mcp_config.is_some() || mcp_format.is_some()) {
+                return Err(AppError::Message("--no-mcp 不能同时指定 MCP 配置".into()));
+            }
+            let mut profile = service
+                .list_agents()?
+                .into_iter()
+                .find(|agent| &agent.id == agent_id)
+                .ok_or_else(|| AppError::Message(format!("找不到 Agent: {}", agent_id)))?;
+            if profile.agent_type != crate::models::AgentType::Custom {
+                return Err(AppError::Message("只能编辑自定义 Harness".into()));
+            }
+            if let Some(value) = name {
+                profile.name = value;
+            }
+            if let Some(value) = path {
+                profile.skills_path = value;
+            }
+            if no_mcp {
+                profile.adapter_config = None;
+            } else if mcp_config.is_some() || mcp_format.is_some() {
+                let mut config = profile
+                    .adapter_config
+                    .take()
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_default();
+                if let Some(value) = mcp_config {
+                    config.insert("mcpConfigPath".into(), value.into());
+                }
+                if let Some(value) = mcp_format {
+                    config.insert("mcpFormat".into(), value.into());
+                }
+                profile.adapter_config = Some(serde_json::Value::Object(config));
+            }
+            let saved = service.add_agent(profile)?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&crate::harness::agent_summary(&saved))?);
+            } else {
+                println!("已保存 {}（{}）", saved.name, saved.id);
+            }
+        }
+        "remove-agent" | "remove-harness" => {
+            let Some(agent_id) = rest.first() else {
+                return Err(AppError::Message(
+                    "用法: skills-manager remove-agent <id> [--yes]".into(),
+                ));
+            };
+            let mut confirmed = false;
+            for arg in &rest[1..] {
+                match arg.as_str() {
+                    "--yes" | "-y" => confirmed = true,
+                    other => return Err(AppError::Message(format!("未知参数: {other}"))),
+                }
+            }
+            let agent = service
+                .list_agents()?
+                .into_iter()
+                .find(|agent| &agent.id == agent_id)
+                .ok_or_else(|| AppError::Message(format!("找不到 Agent: {}", agent_id)))?;
+            if agent.agent_type != crate::models::AgentType::Custom {
+                return Err(AppError::Message("只能删除自定义 Harness".into()));
+            }
+            let installed = service.harness_installed_skills(agent_id)?;
+            if !confirmed && !installed.is_empty() {
+                return Err(AppError::Message(format!(
+                    "{} 已有 {} 个安装：{}；删除 Harness 设置不会删除 {} 中的文件。确认删除请加 --yes",
+                    agent.name,
+                    installed.len(),
+                    installed.join("、"),
+                    agent.skills_path
+                )));
+            }
+            service.remove_agent(agent_id)?;
+            println!(
+                "已删除 Harness 设置 {}；目录 {} 中的文件未删除",
+                agent.name, agent.skills_path
+            );
+        }
+        "harness-presets" | "presets" => {
+            let presets = service.list_harness_presets()?;
+            if rest.iter().any(|arg| arg == "--json") {
+                println!("{}", serde_json::to_string_pretty(&presets)?);
+            } else {
+                let main: Vec<_> = presets.iter().filter(|preset| preset.in_main_list).collect();
+                let menu: Vec<_> = presets.iter().filter(|preset| !preset.in_main_list).collect();
+                println!("主列表中的预设 Harness ({} 个):", main.len());
+                for preset in &main {
+                    println!("- {} [{}]", preset.name, serde_json::to_string(&preset.status)?.trim_matches('"'));
+                    println!("  技能目录: {}", preset.skills_path.as_deref().unwrap_or("无"));
+                    println!("  MCP 配置: {}", preset.mcp_config_path.as_deref().unwrap_or("无"));
+                    if let Some(message) = &preset.message {
+                        println!("  异常: {}", message);
+                    }
+                }
+                println!("「添加」菜单中的预设 Harness（未检测到，可用 add-agent 手动添加，{} 个）:", menu.len());
+                for preset in &menu {
+                    println!("- {} [{}]", preset.name, serde_json::to_string(&preset.status)?.trim_matches('"'));
+                    println!("  默认技能目录: {}", preset.skills_path.as_deref().unwrap_or("无"));
+                }
             }
         }
         "list-skills" | "skills" => {
@@ -245,6 +498,78 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 println!("    {}", r.message);
             }
         }
+        "verify-harness" | "verify" => {
+            let Some(agent_id) = rest.first() else {
+                return Err(AppError::Message(
+                    "用法: skills-manager verify-harness <id> [--skill <技能标题>] [--result passed|failed] [--note <文本>] [--json]".into(),
+                ));
+            };
+            let mut skill = None;
+            let mut result = None;
+            let mut note = None;
+            let mut json_output = false;
+            let mut idx = 1;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--skill" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--skill 需要提供技能标题".into()));
+                        }
+                        skill = Some(rest[idx].clone());
+                    }
+                    "--result" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--result 需要提供 passed 或 failed".into()));
+                        }
+                        result = Some(rest[idx].clone());
+                    }
+                    "--note" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--note 需要提供文本".into()));
+                        }
+                        note = Some(rest[idx].clone());
+                    }
+                    "--json" => json_output = true,
+                    other => return Err(AppError::Message(format!("未知参数: {other}"))),
+                }
+                idx += 1;
+            }
+            let verification = if let Some(result) = result {
+                service.record_harness_verification(
+                    agent_id,
+                    skill.as_deref(),
+                    &result,
+                    note,
+                )?
+            } else {
+                service.harness_verification(agent_id, skill.as_deref())?
+            };
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&verification)?);
+            } else {
+                println!("人工验收步骤（{}）:", verification.harness_name);
+                for (index, step) in verification.steps.iter().enumerate() {
+                    println!("{}. {}", index + 1, step);
+                }
+                if verification.records.is_empty() {
+                    println!("暂无验收记录。");
+                } else {
+                    println!("验收记录（最新在前）:");
+                    for record in &verification.records {
+                        println!(
+                            "- {} [{}] {}{}",
+                            record.recorded_at,
+                            record.result,
+                            record.skill.as_deref().unwrap_or("全部技能"),
+                            record.note.as_deref().map(|note| format!("：{note}")).unwrap_or_default()
+                        );
+                    }
+                }
+            }
+        }
         "uninstall" => {
             if rest.is_empty() {
                 return Err(AppError::Message(
@@ -334,7 +659,12 @@ fn print_help() {
     println!("用法:");
     println!("  skills-manager                  启动桌面 GUI 界面");
     println!("  skills-manager mcp              以 MCP Server 模式运行 (stdio 协议，供 Agent 调用)");
-    println!("  skills-manager list-agents      列出所有受管理的 Agent 与中枢目录");
+    println!("  skills-manager list-agents      列出所有受管理的 Agent 与中枢目录（支持 --json）");
+    println!("  skills-manager harness-presets  列出预设 Harness 的主列表与添加菜单（别名 presets，支持 --json）");
+    println!("  skills-manager add-agent <type> 添加预设或 custom Harness（别名 add-harness，可用 --name/--path/--mcp-config/--mcp-format）");
+    println!("  skills-manager edit-agent <id>  编辑自定义 Harness（别名 edit-harness，支持 --no-mcp/--json）");
+    println!("  skills-manager remove-agent <id> 删除自定义 Harness 设置（别名 remove-harness，确认加 --yes）");
+    println!("  skills-manager verify-harness <id> 显示或记录自定义 Harness 人工验收（别名 verify，支持 --json）");
     println!("  skills-manager list-skills      列出所有已安装技能及状态");
     println!("  skills-manager inspect <source> 探测 GitHub 仓库或本地目录中的 Skills/MCP");
     println!("  skills-manager install <source> 安装技能（默认交互式提问目标目录，支持 GitHub URL）");
