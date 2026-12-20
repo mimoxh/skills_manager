@@ -196,7 +196,10 @@ fn files_text_under(root: &Path) -> Vec<(String, String)> {
             } else if path.is_file() {
                 if let Ok(content) = fs::read_to_string(&path) {
                     out.push((
-                        path.strip_prefix(root).unwrap().to_string_lossy().to_string(),
+                        path.strip_prefix(root)
+                            .unwrap()
+                            .to_string_lossy()
+                            .to_string(),
                         content,
                     ));
                 }
@@ -260,7 +263,14 @@ fn scan_and_import_from_codex_and_claude_code_keeps_only_placeholders_and_leaves
     // 导入两个候选。
     let (ok, import_stdout, import_stderr) = cli(
         &sb.root,
-        &["import-mcp", "--select", "github", "--select", "search", "--json"],
+        &[
+            "import-mcp",
+            "--select",
+            "github",
+            "--select",
+            "search",
+            "--json",
+        ],
     );
     assert!(ok, "import-mcp 失败：\n{import_stdout}{import_stderr}");
     let import: Value = serde_json::from_str(import_stdout.trim()).unwrap();
@@ -278,7 +288,8 @@ fn scan_and_import_from_codex_and_claude_code_keeps_only_placeholders_and_leaves
     // 资源库文件只含占位符。
     let github_file = sb.root.join("data/library/mcp/servers/github.json");
     let github: Value = serde_json::from_str(
-        &fs::read_to_string(&github_file).unwrap_or_else(|e| panic!("读取 {github_file:?} 失败：{e}")),
+        &fs::read_to_string(&github_file)
+            .unwrap_or_else(|e| panic!("读取 {github_file:?} 失败：{e}")),
     )
     .unwrap();
     assert_eq!(
@@ -294,7 +305,8 @@ fn scan_and_import_from_codex_and_claude_code_keeps_only_placeholders_and_leaves
 
     let search_file = sb.root.join("data/library/mcp/servers/search.json");
     let search: Value = serde_json::from_str(
-        &fs::read_to_string(&search_file).unwrap_or_else(|e| panic!("读取 {search_file:?} 失败：{e}")),
+        &fs::read_to_string(&search_file)
+            .unwrap_or_else(|e| panic!("读取 {search_file:?} 失败：{e}")),
     )
     .unwrap();
     assert_eq!(
@@ -346,7 +358,11 @@ fn scan_and_import_from_codex_and_claude_code_keeps_only_placeholders_and_leaves
     );
 
     // Harness 配置文件逐字节不变。
-    assert_eq!(fs::read(&codex_config).unwrap(), codex_before, "codex 配置被改动");
+    assert_eq!(
+        fs::read(&codex_config).unwrap(),
+        codex_before,
+        "codex 配置被改动"
+    );
     assert_eq!(
         fs::read(&claude_config).unwrap(),
         claude_before,
@@ -506,7 +522,12 @@ command = "extra-mcp"
     assert_eq!(fs_entries.len(), 1, "fs 应只有一个候选：{candidates:#?}");
     assert_eq!(fs_entries[0]["id"], json!("fs"));
     let fs_sources = fs_entries[0]["sources"].as_array().unwrap();
-    assert_eq!(fs_sources.len(), 2, "fs 应有 2 个来源：{:#?}", fs_entries[0]);
+    assert_eq!(
+        fs_sources.len(),
+        2,
+        "fs 应有 2 个来源：{:#?}",
+        fs_entries[0]
+    );
     let source_ids: Vec<&str> = fs_sources
         .iter()
         .map(|s| s["harnessId"].as_str().unwrap())
@@ -516,11 +537,12 @@ command = "extra-mcp"
         "fs 来源应含 codex 与 claudeCode：{source_ids:?}"
     );
     // notes 两种配置 → 两个候选，每个 1 来源。
-    let notes_entries: Vec<&Value> = candidates
-        .iter()
-        .filter(|c| c["name"] == "notes")
-        .collect();
-    assert_eq!(notes_entries.len(), 2, "notes 应有两个候选：{candidates:#?}");
+    let notes_entries: Vec<&Value> = candidates.iter().filter(|c| c["name"] == "notes").collect();
+    assert_eq!(
+        notes_entries.len(),
+        2,
+        "notes 应有两个候选：{candidates:#?}"
+    );
     for entry in &notes_entries {
         let id = entry["id"].as_str().unwrap();
         assert!(
@@ -530,10 +552,7 @@ command = "extra-mcp"
         assert_eq!(entry["sources"].as_array().unwrap().len(), 1);
     }
     // extra 只有 codex 有。
-    let extra_entries: Vec<&Value> = candidates
-        .iter()
-        .filter(|c| c["name"] == "extra")
-        .collect();
+    let extra_entries: Vec<&Value> = candidates.iter().filter(|c| c["name"] == "extra").collect();
     assert_eq!(extra_entries.len(), 1);
     assert_eq!(extra_entries[0]["id"], json!("extra"));
 
@@ -541,7 +560,13 @@ command = "extra-mcp"
     let select_notes_codex = format!("notes@{codex_id}");
     let import = cli_json(
         &sb.root,
-        &["import-mcp", "--select", "fs", "--select", &select_notes_codex],
+        &[
+            "import-mcp",
+            "--select",
+            "fs",
+            "--select",
+            &select_notes_codex,
+        ],
     );
     let mut imported: Vec<&str> = import["imported"]
         .as_array()
@@ -550,7 +575,11 @@ command = "extra-mcp"
         .map(|v| v.as_str().unwrap())
         .collect();
     imported.sort();
-    assert_eq!(imported, vec!["fs", "notes"], "应只导入 fs 与 notes：{import}");
+    assert_eq!(
+        imported,
+        vec!["fs", "notes"],
+        "应只导入 fs 与 notes：{import}"
+    );
     let notes_file: Value = serde_json::from_str(
         &fs::read_to_string(sb.root.join("data/library/mcp/servers/notes.json")).unwrap(),
     )
@@ -743,16 +772,17 @@ fn library_commands_refuse_before_migration_and_write_nothing() {
     );
 
     for args in [
-        vec!["add-library-mcp", "--config", r#"{"mcpServers":{"x":{"command":"x"}}}"#],
+        vec![
+            "add-library-mcp",
+            "--config",
+            r#"{"mcpServers":{"x":{"command":"x"}}}"#,
+        ],
         vec!["import-mcp", "--select", "demo"],
         vec!["list-library-mcp"],
         vec!["scan-mcp", "--json"],
     ] {
         let (ok, stdout, stderr) = cli(&sb.root, &args);
-        assert!(
-            !ok,
-            "{args:?} 应拒绝：\n{stdout}{stderr}"
-        );
+        assert!(!ok, "{args:?} 应拒绝：\n{stdout}{stderr}");
         assert!(
             stderr.contains("migration-preview"),
             "{args:?} stderr 应含 migration-preview：\n{stderr}"
@@ -761,7 +791,12 @@ fn library_commands_refuse_before_migration_and_write_nothing() {
 
     // MCP 工具返回 isError，文本含 migration-preview。
     let results = mcp_results_allow_error(&sb.root, &[("list_library_mcp_servers", json!({}))]);
-    assert_eq!(results[0]["isError"], json!(true), "MCP 应 isError：{:#?}", results[0]);
+    assert_eq!(
+        results[0]["isError"],
+        json!(true),
+        "MCP 应 isError：{:#?}",
+        results[0]
+    );
     assert!(
         result_text(&results[0]).contains("migration-preview"),
         "MCP 错误文本应含 migration-preview：{}",

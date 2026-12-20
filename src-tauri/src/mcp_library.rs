@@ -105,7 +105,9 @@ fn is_env_reference(value: &str) -> bool {
     fn valid_name(s: &str) -> bool {
         !s.is_empty()
             && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && s.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
     }
     fn strip_env_prefix(inner: &str) -> &str {
         inner.strip_prefix("env:").unwrap_or(inner)
@@ -113,7 +115,10 @@ fn is_env_reference(value: &str) -> bool {
     if let Some(inner) = value.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
         return valid_name(strip_env_prefix(inner));
     }
-    if let Some(inner) = value.strip_prefix("{env:").and_then(|s| s.strip_suffix('}')) {
+    if let Some(inner) = value
+        .strip_prefix("{env:")
+        .and_then(|s| s.strip_suffix('}'))
+    {
         return valid_name(inner);
     }
     if let Some(inner) = value.strip_prefix('$') {
@@ -143,7 +148,9 @@ fn url_has_userinfo(value: &str) -> bool {
     if !is_url_like(value) {
         return false;
     }
-    let Some(pos) = value.find("://") else { return false };
+    let Some(pos) = value.find("://") else {
+        return false;
+    };
     let rest = &value[pos + 3..];
     let authority = rest.split('/').next().unwrap_or("");
     authority.contains('@')
@@ -372,12 +379,16 @@ fn render(class: Class, path: &str, raw: &str, prepared: &mut PreparedServer) ->
         Class::Plain => raw.to_string(),
         Class::Secret => {
             prepared.secrets.push(path.to_string());
-            prepared.secret_values.insert(path.to_string(), raw.to_string());
+            prepared
+                .secret_values
+                .insert(path.to_string(), raw.to_string());
             format!("<secret:{path}>")
         }
         Class::Local => {
             prepared.local_paths.push(path.to_string());
-            prepared.local_values.insert(path.to_string(), raw.to_string());
+            prepared
+                .local_values
+                .insert(path.to_string(), raw.to_string());
             format!("<local:{path}>")
         }
     }
@@ -676,8 +687,12 @@ pub fn list_stored_servers(data_dir: &Path) -> AppResult<Vec<StoredServer>> {
         entries.sort();
         for path in entries {
             let text = fs::read_to_string(&path)?;
-            let value: serde_json::Value = serde_json::from_str(&text)
-                .map_err(|e| AppError::Message(format!("资源库 MCP 服务文件损坏（{}）：{e}", path.display())))?;
+            let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+                AppError::Message(format!(
+                    "资源库 MCP 服务文件损坏（{}）：{e}",
+                    path.display()
+                ))
+            })?;
             if let Some(server) = StoredServer::from_json(&value) {
                 out.push(server);
             }
@@ -738,11 +753,7 @@ pub fn write_local_file(data_dir: &Path, local: &LocalFile) -> AppResult<()> {
         for (k, v) in paths {
             lp.insert(k.clone(), serde_json::Value::String(v.clone()));
         }
-        let origins = local
-            .origins
-            .get(name)
-            .cloned()
-            .unwrap_or_default();
+        let origins = local.origins.get(name).cloned().unwrap_or_default();
         let mut entry = serde_json::Map::new();
         entry.insert("localPaths".into(), serde_json::Value::Object(lp));
         entry.insert("origins".into(), serde_json::Value::Array(origins));
@@ -860,7 +871,10 @@ pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, V
     let mut by_name: BTreeMap<String, Vec<crate::models::AgentMcpServer>> = BTreeMap::new();
     for group in grouped {
         for copy in group.copies {
-            by_name.entry(copy.config.name.clone()).or_default().push(copy);
+            by_name
+                .entry(copy.config.name.clone())
+                .or_default()
+                .push(copy);
         }
     }
     let stored = list_stored_servers(&service.data_dir()).unwrap_or_default();
@@ -994,7 +1008,11 @@ pub fn import_candidates(
         let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
         return Err(AppError::Message(format!(
             "缺少 --select：请从扫描候选中选择（候选 id：{}）",
-            if ids.is_empty() { "（无）".into() } else { ids.join(", ") }
+            if ids.is_empty() {
+                "（无）".into()
+            } else {
+                ids.join(", ")
+            }
         )));
     }
 
@@ -1127,9 +1145,14 @@ fn string_map_field(
     prefix: &str,
 ) -> Result<HashMap<String, String>, AppError> {
     let mut out = HashMap::new();
-    let Some(value) = obj.get(key) else { return Ok(out) };
+    let Some(value) = obj.get(key) else {
+        return Ok(out);
+    };
     let Some(map) = value.as_object() else {
-        return Err(semantic_error(&format!("{prefix}.{key}"), "应为字符串键值对象"));
+        return Err(semantic_error(
+            &format!("{prefix}.{key}"),
+            "应为字符串键值对象",
+        ));
     };
     for (k, v) in map {
         let Some(s) = v.as_str() else {
@@ -1172,7 +1195,10 @@ fn parse_server_object(
             } else if obj.get("url").is_some() {
                 "http".to_string()
             } else {
-                return Err(semantic_error(prefix, "缺少 command（stdio）或 url（http、sse）"));
+                return Err(semantic_error(
+                    prefix,
+                    "缺少 command（stdio）或 url（http、sse）",
+                ));
             }
         }
     };
@@ -1211,17 +1237,15 @@ fn parse_server_object(
     let headers = string_map_field(obj, "headers", prefix)?;
 
     match transport.as_str() {
-        "stdio" => {
-            match command.as_deref() {
-                Some(c) if !c.is_empty() => {}
-                _ => {
-                    return Err(semantic_error(
-                        &format!("{prefix}.command"),
-                        "stdio 服务的 command 必须是非空字符串",
-                    ));
-                }
+        "stdio" => match command.as_deref() {
+            Some(c) if !c.is_empty() => {}
+            _ => {
+                return Err(semantic_error(
+                    &format!("{prefix}.command"),
+                    "stdio 服务的 command 必须是非空字符串",
+                ));
             }
-        }
+        },
         _ => {
             let valid = url
                 .as_deref()
@@ -1255,7 +1279,10 @@ pub fn parse_manual_json(text: &str) -> Result<Vec<ManualServerInput>, AppError>
         ))
     })?;
     let Some(obj) = value.as_object() else {
-        return Err(semantic_error("$", "应包含 mcpServers 对象，或带 name 字段的单个服务"));
+        return Err(semantic_error(
+            "$",
+            "应包含 mcpServers 对象，或带 name 字段的单个服务",
+        ));
     };
     if let Some(servers) = obj.get("mcpServers") {
         let Some(map) = servers.as_object() else {
@@ -1272,14 +1299,21 @@ pub fn parse_manual_json(text: &str) -> Result<Vec<ManualServerInput>, AppError>
                     "应为服务对象",
                 ));
             };
-            out.push(parse_server_object(name, server_obj, &format!("mcpServers.{name}"))?);
+            out.push(parse_server_object(
+                name,
+                server_obj,
+                &format!("mcpServers.{name}"),
+            )?);
         }
         return Ok(out);
     }
     if let Some(name) = obj.get("name").and_then(|v| v.as_str()) {
         return Ok(vec![parse_server_object(name, obj, "$")?]);
     }
-    Err(semantic_error("$", "应包含 mcpServers 对象，或带 name 字段的单个服务"))
+    Err(semantic_error(
+        "$",
+        "应包含 mcpServers 对象，或带 name 字段的单个服务",
+    ))
 }
 
 /// 手填添加：全部合法才写入，任一非法零写入。同名完全相同 → unchanged；不同 → 拒绝。
