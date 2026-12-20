@@ -127,7 +127,7 @@ fn uninitialized_error() -> AppError {
     )
 }
 
-fn normalize_revision(revision: &str) -> AppResult<String> {
+pub(crate) fn normalize_revision(revision: &str) -> AppResult<String> {
     let hex = revision.strip_prefix("sha256:").unwrap_or(revision);
     if hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
         Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
@@ -170,7 +170,7 @@ fn revision_dir(loc: &LegacyLocations, revision: &str) -> PathBuf {
         .join(revision_hex(revision))
 }
 
-fn read_revision_index(loc: &LegacyLocations, revision: &str) -> AppResult<RevisionIndex> {
+pub(crate) fn read_revision_index(loc: &LegacyLocations, revision: &str) -> AppResult<RevisionIndex> {
     let text = fs::read_to_string(revision_dir(loc, revision).join("revision.json"))
         .map_err(|error| AppError::Message(format!("修订索引不可读：{error}")))?;
     serde_json::from_str(&text)
@@ -380,26 +380,14 @@ fn previous_revision(
         .map(|revision| revision.revision.clone())
 }
 
-fn check_content(
-    loc: &LegacyLocations,
-    index: &LibraryIndex,
-    skill_name: &str,
-    variant_name: &str,
-    revision: &LibraryRevision,
-) -> AppResult<ContentCheck> {
-    let current = read_revision_index(loc, &revision.revision)?;
-    let previous = previous_revision(index, skill_name, variant_name, revision);
-    let previous_files: BTreeMap<String, String> = match previous.as_deref() {
-        Some(previous) => read_revision_index(loc, previous)?
-            .files
-            .into_iter()
-            .map(|file| (file.path, file.sha256))
-            .collect(),
-        None => BTreeMap::new(),
-    };
-    let content_dir = revision_dir(loc, &revision.revision).join("content");
+pub(crate) fn content_check_from_files(
+    content_dir: &Path,
+    current_files: Vec<crate::library::RevisionFile>,
+    previous_revision: Option<String>,
+    previous_files: BTreeMap<String, String>,
+) -> ContentCheck {
     let mut flags = Vec::new();
-    for file in current.files {
+    for file in current_files {
         let change = match previous_files.get(&file.path) {
             None => "added",
             Some(previous_sha) if previous_sha != &file.sha256 => "changed",
@@ -425,10 +413,78 @@ fn check_content(
         }
     }
     flags.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(ContentCheck {
-        previous_revision: previous,
+    ContentCheck {
+        previous_revision,
         flags,
-    })
+    }
+}
+
+/// 计算一个内容目录当前的修订文件清单（路径、sha256、大小），跳过 .git；符号链接按链接目标哈希。
+pub(crate) fn scan_content_files(content_dir: &Path) -> AppResult<Vec<crate::library::RevisionFile>> {
+    let mut files = Vec::new();
+    let skip_git = |entry: &walkdir::DirEntry| {
+        !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
+    };
+    for entry in WalkDir::new(content_dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(skip_git)
+    {
+        let entry = entry.map_err(|error| AppError::Message(error.to_string()))?;
+        let path = entry.path();
+        if path == content_dir {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(content_dir)
+            .map_err(|error| AppError::Message(error.to_string()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if entry.file_type().is_symlink() {
+            let target = fs::read_link(path)?;
+            let bytes = target.to_string_lossy().as_bytes().to_vec();
+            files.push(crate::library::RevisionFile {
+                path: relative,
+                sha256: crate::legacy_migration::sha256_bytes(&bytes),
+                size: bytes.len() as u64,
+            });
+        } else if entry.file_type().is_file() {
+            let bytes = fs::read(path)?;
+            files.push(crate::library::RevisionFile {
+                path: relative,
+                sha256: crate::legacy_migration::sha256_bytes(&bytes),
+                size: bytes.len() as u64,
+            });
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+fn check_content(
+    loc: &LegacyLocations,
+    index: &LibraryIndex,
+    skill_name: &str,
+    variant_name: &str,
+    revision: &LibraryRevision,
+) -> AppResult<ContentCheck> {
+    let current = read_revision_index(loc, &revision.revision)?;
+    let previous = previous_revision(index, skill_name, variant_name, revision);
+    let previous_files: BTreeMap<String, String> = match previous.as_deref() {
+        Some(previous) => read_revision_index(loc, previous)?
+            .files
+            .into_iter()
+            .map(|file| (file.path, file.sha256))
+            .collect(),
+        None => BTreeMap::new(),
+    };
+    let content_dir = revision_dir(loc, &revision.revision).join("content");
+    Ok(content_check_from_files(
+        &content_dir,
+        current.files,
+        previous,
+        previous_files,
+    ))
 }
 
 fn custom_agents(loc: &LegacyLocations) -> Vec<serde_json::Value> {
@@ -485,6 +541,10 @@ fn resolve_target(loc: &LegacyLocations, target: &str) -> AppResult<TargetInfo> 
     Err(AppError::Message(format!(
         "未知的验证目标：{target}（可选 codex、claudeCode…，或自定义 Harness id）"
     )))
+}
+
+pub(crate) fn validate_target(loc: &LegacyLocations, target: &str) -> AppResult<()> {
+    resolve_target(loc, target).map(|_| ())
 }
 
 fn target_configured(loc: &LegacyLocations, target: &str) -> bool {
@@ -569,7 +629,7 @@ fn write_store_atomic(library: &Path, store: &VerificationStore) -> AppResult<()
     result.map_err(Into::into)
 }
 
-fn record_verification(loc: &LegacyLocations, record: &VerificationRecord) -> AppResult<bool> {
+pub(crate) fn record_verification(loc: &LegacyLocations, record: &VerificationRecord) -> AppResult<bool> {
     let library = library_path(loc);
     let _lock = StoreLock::acquire(&library)?;
     let mut store = read_store(loc)?;
@@ -1198,7 +1258,7 @@ fn harness_load(
 }
 
 fn manual_steps(
-    revision: &str,
+    subject: &VerificationSubject,
     target: &TargetInfo,
     skill_dir: &str,
     skill_name: &str,
@@ -1226,10 +1286,14 @@ fn manual_steps(
     };
     vec![
         "确认上方结构检查已通过。".to_string(),
-        format!("把修订 {revision} 的内容放到 {destination}（本程序不会自动写入该目录）。"),
+        format!(
+            "把{} 的内容放到 {destination}（本程序不会自动写入该目录）。",
+            subject.subject_label
+        ),
         open_step,
         format!(
-            "记录结果：skills-manager library-verify {revision} --target {} --manual passed|failed [--note <说明>]",
+            "记录结果：{} --target {} --manual passed|failed [--note <说明>]",
+            subject.record_command,
             target.custom_id.as_deref().unwrap_or(&target.key)
         ),
     ]
@@ -1258,30 +1322,24 @@ fn base_load(status: &str, harness: Option<&str>, reason: Option<String>) -> Loa
     }
 }
 
-/// 验证一个资源库修订并按目标记录当前结果。
-pub fn verify_revision(
+pub(crate) struct VerificationSubject {
+    pub(crate) fingerprint: String,
+    pub(crate) content_dir: PathBuf,
+    pub(crate) fallback_skill_name: String,
+    pub(crate) content: ContentCheck,
+    pub(crate) subject_label: String,
+    pub(crate) record_command: String,
+}
+
+/// 对任意内容主题执行结构、内容与加载评估；不写验证记录。
+pub(crate) fn evaluate_content(
     loc: &LegacyLocations,
-    request: &VerifyRequest,
+    subject: &VerificationSubject,
+    target: &str,
+    manual: Option<&ManualVerdict>,
 ) -> AppResult<VerificationOutcome> {
-    if !library_initialized(loc) {
-        return Err(uninitialized_error());
-    }
-    let revision_text = normalize_revision(&request.revision)?;
-    let index = read_library_index(loc)?;
-    let Some((skill_title, variant_name, revision_entry)) = find_revision(&index, &revision_text)
-    else {
-        return Err(AppError::Message(format!(
-            "修订不存在：{}",
-            request.revision
-        )));
-    };
-    if revision_integrity(loc, &revision_text) != RevisionIntegrity::Ok {
-        return Err(AppError::Message(format!(
-            "修订 {revision_text} 完整性不符（指纹不符或缺失），不能验证"
-        )));
-    }
-    let target = resolve_target(loc, &request.target)?;
-    if request.manual.is_some()
+    let target = resolve_target(loc, target)?;
+    if manual.is_some()
         && matches!(
             target.preset,
             Some(AgentType::Codex) | Some(AgentType::ClaudeCode)
@@ -1292,7 +1350,7 @@ pub fn verify_revision(
             target.name
         )));
     }
-    if let Some(manual) = &request.manual {
+    if let Some(manual) = manual {
         if !matches!(manual.result.as_str(), "passed" | "failed") {
             return Err(AppError::Message(
                 "人工验收结果必须是 passed 或 failed".to_string(),
@@ -1300,16 +1358,17 @@ pub fn verify_revision(
         }
     }
 
-    let content_dir = revision_dir(loc, &revision_text).join("content");
+    let content_dir = subject.content_dir.clone();
     let structure = check_structure(&content_dir);
-    let content = check_content(loc, &index, skill_title, variant_name, revision_entry)?;
-    let skill_name = frontmatter_name(&content_dir).unwrap_or_else(|| skill_title.to_string());
+    let content = subject.content.clone();
+    let skill_name = frontmatter_name(&content_dir)
+        .unwrap_or_else(|| subject.fallback_skill_name.clone());
     let skill_dir = sanitize_component(&skill_name);
 
-    if manual_verification_target(&target) && request.manual.is_none() {
+    if manual_verification_target(&target) && manual.is_none() {
         let load = base_load("manual", None, None);
         let record = VerificationRecord {
-            revision: revision_text,
+            revision: subject.fingerprint.clone(),
             target: target.key.clone(),
             target_name: target.name.clone(),
             status: "pending".to_string(),
@@ -1321,18 +1380,13 @@ pub fn verify_revision(
             recorded_at: String::new(),
         };
         return Ok(VerificationOutcome {
-            steps: Some(manual_steps(
-                &record.revision,
-                &target,
-                &skill_dir,
-                &skill_name,
-            )),
+            steps: Some(manual_steps(subject, &target, &skill_dir, &skill_name)),
             record,
             recorded: false,
         });
     }
 
-    let (status, method, load, note) = if let Some(manual) = &request.manual {
+    let (status, method, load, note) = if let Some(manual) = manual {
         if manual.result == "passed" && !structure.ok {
             return Err(AppError::Message(
                 "结构检查未通过，不能记录人工通过".to_string(),
@@ -1357,7 +1411,13 @@ pub fn verify_revision(
             Some(AgentType::ClaudeCode) => HarnessKind::ClaudeCode,
             _ => unreachable!("人工验收目标已在前面返回"),
         };
-        let load = harness_load(loc, &revision_text, &content_dir, &skill_name, kind);
+        let load = harness_load(
+            loc,
+            &subject.fingerprint,
+            &content_dir,
+            &skill_name,
+            kind,
+        );
         let status = match load.status.as_str() {
             "recognized" => "passed",
             "notRecognized" => "failed",
@@ -1367,7 +1427,7 @@ pub fn verify_revision(
     };
 
     let record = VerificationRecord {
-        revision: revision_text,
+        revision: subject.fingerprint.clone(),
         target: target.key,
         target_name: target.name,
         status,
@@ -1378,12 +1438,55 @@ pub fn verify_revision(
         note,
         recorded_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
     };
-    let recorded = record_verification(loc, &record)?;
     Ok(VerificationOutcome {
         record,
-        recorded,
+        recorded: false,
         steps: None,
     })
+}
+
+/// 验证一个资源库修订并按目标记录当前结果。
+pub fn verify_revision(
+    loc: &LegacyLocations,
+    request: &VerifyRequest,
+) -> AppResult<VerificationOutcome> {
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    let revision_text = normalize_revision(&request.revision)?;
+    let index = read_library_index(loc)?;
+    let Some((skill_title, variant_name, revision_entry)) = find_revision(&index, &revision_text)
+    else {
+        return Err(AppError::Message(format!(
+            "修订不存在：{}",
+            request.revision
+        )));
+    };
+    if revision_integrity(loc, &revision_text) != RevisionIntegrity::Ok {
+        return Err(AppError::Message(format!(
+            "修订 {revision_text} 完整性不符（指纹不符或缺失），不能验证"
+        )));
+    }
+    let content_dir = revision_dir(loc, &revision_text).join("content");
+    let content = check_content(loc, &index, skill_title, variant_name, revision_entry)?;
+    let subject = VerificationSubject {
+        fingerprint: revision_text.clone(),
+        content_dir,
+        fallback_skill_name: skill_title.to_string(),
+        content,
+        subject_label: format!("修订 {revision_text}"),
+        record_command: format!("skills-manager library-verify {revision_text}"),
+    };
+    let mut outcome = evaluate_content(
+        loc,
+        &subject,
+        &request.target,
+        request.manual.as_ref(),
+    )?;
+    if outcome.steps.is_none() {
+        outcome.recorded = record_verification(loc, &outcome.record)?;
+    }
+    Ok(outcome)
 }
 
 /// 修订完好且当前存在该目标的 passed 记录时才可视为已验证。

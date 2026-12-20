@@ -428,8 +428,41 @@ fn cleanup_staging(staging_root: &std::path::Path, staging_base: &std::path::Pat
     }
 }
 
-/// 文件夹入库：内容寻址、先 staging 校验再原子提交修订与索引。
-pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<AddOutcome> {
+pub(crate) struct PreparedAddRequest {
+    pub(crate) source: PathBuf,
+    pub(crate) skill: Option<String>,
+    pub(crate) title: String,
+    pub(crate) variant: String,
+    pub(crate) targets: Vec<String>,
+    pub(crate) version: String,
+    pub(crate) version_inferred: bool,
+    pub(crate) revision: String,
+    pub(crate) origin: LibraryOrigin,
+}
+
+pub(crate) struct PreparedAddOutcome {
+    pub(crate) status: String,
+    pub(crate) skill: String,
+    pub(crate) variant: String,
+    pub(crate) targets: Vec<String>,
+    pub(crate) version: String,
+    pub(crate) version_inferred: bool,
+    pub(crate) revision: String,
+    pub(crate) new_skill: bool,
+    pub(crate) new_variant: bool,
+}
+
+fn same_targets(left: &[String], right: &[String]) -> bool {
+    let left: std::collections::BTreeSet<_> = left.iter().collect();
+    let right: std::collections::BTreeSet<_> = right.iter().collect();
+    left == right
+}
+
+/// 已确定元数据的内容入库：通用与专用变体共用同一 staging/rename/index 提交路径。
+pub(crate) fn add_prepared_to_library(
+    loc: &LegacyLocations,
+    request: &PreparedAddRequest,
+) -> AppResult<PreparedAddOutcome> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {
         return Err(uninitialized_error());
@@ -453,19 +486,20 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
     }
 
     let mut index = read_index(loc)?;
-    let (title, detected_version, _, _) =
-        crate::skill_scan::read_agent_skill_info(&request.source, false);
-    let version_inferred = detected_version.is_none();
-    let version = detected_version.unwrap_or_else(|| "1.0.0".to_string());
-    let revision = revision_fingerprint(&request.source)?;
-    let folder = std::path::absolute(&request.source)?
-        .to_string_lossy()
-        .to_string();
-    let origin = LibraryOrigin {
-        legacy_dir: None,
-        source: None,
-        folder: Some(folder.clone()),
-    };
+    let title = request.title.clone();
+    let version_inferred = request.version_inferred;
+    let version = request.version.clone();
+    let revision = request.revision.clone();
+    let origin = request.origin.clone();
+    let folder = origin.folder.clone();
+    let variant_name = request.variant.clone();
+    let targets = request.targets.clone();
+
+    if variant_name == "general" && !targets.is_empty() {
+        return Err(AppError::Message(
+            "通用变体不限目标，不能带 --target，未做任何改动".to_string(),
+        ));
+    }
 
     let normalized = crate::util::normalize_title(&title);
     let mut new_skill = false;
@@ -490,36 +524,50 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
         index.skills.push(LibrarySkill {
             name: title.clone(),
             categories: Vec::new(),
-            variants: vec![LibraryVariant {
-                name: "general".to_string(),
-                targets: Vec::new(),
-                versions: Vec::new(),
-            }],
+            variants: Vec::new(),
         });
         index.skills.len() - 1
     };
 
     let skill_name;
+    let outcome_targets;
+    let mut new_variant = false;
     let mut duplicate = false;
     {
         let skill = &mut index.skills[skill_position];
         skill_name = skill.name.clone();
-        if !skill
+        if let Some(existing_variant) = skill
             .variants
             .iter()
-            .any(|variant| variant.name == "general")
+            .find(|variant| variant.name == variant_name)
         {
+            if variant_name != "general" {
+                if !targets.is_empty() && !same_targets(&targets, &existing_variant.targets) {
+                    return Err(AppError::Message(format!(
+                        "专用变体「{variant_name}」已有目标 [{}]，--target 必须完全相同，未做任何改动",
+                        existing_variant.targets.join("、")
+                    )));
+                }
+            }
+        } else {
+            if variant_name != "general" && targets.is_empty() {
+                return Err(AppError::Message(
+                    "新专用变体必须至少提供一个 --target，未做任何改动".to_string(),
+                ));
+            }
             skill.variants.push(LibraryVariant {
-                name: "general".to_string(),
-                targets: Vec::new(),
+                name: variant_name.clone(),
+                targets: targets.clone(),
                 versions: Vec::new(),
             });
+            new_variant = true;
         }
         let variant = skill
             .variants
             .iter_mut()
-            .find(|variant| variant.name == "general")
-            .expect("general 变体");
+            .find(|variant| variant.name == variant_name)
+            .expect("入库变体");
+        outcome_targets = variant.targets.clone();
         if !variant
             .versions
             .iter()
@@ -548,11 +596,16 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
                 )));
             }
             duplicate = true;
-            if !existing
-                .origins
-                .iter()
-                .any(|item| item.folder.as_deref() == Some(folder.as_str()))
-            {
+            let already_recorded = match &folder {
+                Some(folder) => existing
+                    .origins
+                    .iter()
+                    .any(|item| item.folder.as_deref() == Some(folder.as_str())),
+                None => existing.origins.iter().any(|item| {
+                    item.folder.is_none() && item.derived_from == origin.derived_from
+                }),
+            };
+            if !already_recorded {
                 existing.origins.push(origin.clone());
                 sort_origins(&mut existing.origins);
                 sort_index(&mut index);
@@ -562,14 +615,16 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
     }
 
     if duplicate {
-        return Ok(AddOutcome {
+        return Ok(PreparedAddOutcome {
             status: "duplicate".to_string(),
             skill: skill_name,
-            variant: "general".to_string(),
+            variant: variant_name,
+            targets: outcome_targets,
             version,
             version_inferred,
             revision,
             new_skill,
+            new_variant,
         });
     }
 
@@ -587,8 +642,8 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
         let variant = skill
             .variants
             .iter_mut()
-            .find(|variant| variant.name == "general")
-            .expect("general 变体");
+            .find(|variant| variant.name == variant_name)
+            .expect("入库变体");
         let version_entry = variant
             .versions
             .iter_mut()
@@ -601,14 +656,16 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
         });
         sort_index(&mut index);
         write_index_atomic(&library, &index)?;
-        return Ok(AddOutcome {
+        return Ok(PreparedAddOutcome {
             status: "added".to_string(),
             skill: skill_name,
-            variant: "general".to_string(),
+            variant: variant_name,
+            targets: outcome_targets,
             version,
             version_inferred,
             revision,
             new_skill,
+            new_variant,
         });
     }
 
@@ -635,8 +692,8 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
         let variant = skill
             .variants
             .iter_mut()
-            .find(|variant| variant.name == "general")
-            .expect("general 变体");
+            .find(|variant| variant.name == variant_name)
+            .expect("入库变体");
         let version_entry = variant
             .versions
             .iter_mut()
@@ -666,14 +723,67 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
         return Err(error);
     }
 
-    Ok(AddOutcome {
+    Ok(PreparedAddOutcome {
         status: "added".to_string(),
         skill: skill_name,
-        variant: "general".to_string(),
+        variant: variant_name,
+        targets: outcome_targets,
         version,
         version_inferred,
         revision,
         new_skill,
+        new_variant,
+    })
+}
+
+/// 文件夹入库：内容寻址、先 staging 校验再原子提交修订与索引。
+pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<AddOutcome> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    source_within_isolation(&request.source)?;
+    if !request.source.is_dir() || !has_skill_manifest(&request.source) {
+        return Err(AppError::Message(format!(
+            "入库来源必须是含 SKILL.md、skill.json、skill.yaml 或 skill.yml 的目录：{}",
+            request.source.display()
+        )));
+    }
+    let (title, detected_version, _, _) =
+        crate::skill_scan::read_agent_skill_info(&request.source, false);
+    let version_inferred = detected_version.is_none();
+    let version = detected_version.unwrap_or_else(|| "1.0.0".to_string());
+    let revision = revision_fingerprint(&request.source)?;
+    let folder = std::path::absolute(&request.source)?
+        .to_string_lossy()
+        .to_string();
+    let outcome = add_prepared_to_library(
+        loc,
+        &PreparedAddRequest {
+            source: request.source.clone(),
+            skill: request.skill.clone(),
+            title,
+            variant: "general".to_string(),
+            targets: Vec::new(),
+            version,
+            version_inferred,
+            revision,
+            origin: LibraryOrigin {
+                legacy_dir: None,
+                source: None,
+                folder: Some(folder),
+                derived_from: None,
+            },
+        },
+    )?;
+    Ok(AddOutcome {
+        status: outcome.status,
+        skill: outcome.skill,
+        variant: outcome.variant,
+        version: outcome.version,
+        version_inferred: outcome.version_inferred,
+        revision: outcome.revision,
+        new_skill: outcome.new_skill,
     })
 }
 

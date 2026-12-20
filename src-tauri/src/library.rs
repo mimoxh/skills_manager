@@ -143,6 +143,8 @@ pub(crate) struct LibraryOrigin {
     pub(crate) source: Option<PreviewSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) derived_from: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -337,6 +339,7 @@ fn origins_for_dirs(preview: &MigrationPreview, legacy_dirs: &[String]) -> Vec<L
                 .find(|skill| skill.legacy_dir == *legacy_dir)
                 .and_then(|skill| skill.source.clone()),
             folder: None,
+            derived_from: None,
         })
         .collect();
     origins.sort_by(|a, b| (&a.legacy_dir, &a.folder).cmp(&(&b.legacy_dir, &b.folder)));
@@ -578,14 +581,9 @@ fn build_library_index(
     }
 }
 
-/// 复制一个修订内容（跳过 .git）并写 revision.json；返回文件数。
-pub(crate) fn copy_revision(
-    source: &Path,
-    revision_dir: &Path,
-    revision: &str,
-) -> AppResult<usize> {
-    let content = revision_dir.join("content");
-    fs::create_dir_all(&content)?;
+/// 复制技能内容树（跳过 .git，Unix 上保留符号链接）并返回其修订文件清单。
+pub(crate) fn copy_content_tree(source: &Path, content: &Path) -> AppResult<Vec<RevisionFile>> {
+    fs::create_dir_all(content)?;
     let mut files = Vec::new();
     let skip_git = |entry: &walkdir::DirEntry| {
         !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
@@ -639,6 +637,16 @@ pub(crate) fn copy_revision(
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// 复制一个修订内容（跳过 .git）并写 revision.json；返回文件数。
+pub(crate) fn copy_revision(
+    source: &Path,
+    revision_dir: &Path,
+    revision: &str,
+) -> AppResult<usize> {
+    let files = copy_content_tree(source, &revision_dir.join("content"))?;
     let index = RevisionIndex {
         format_version: 1,
         revision: revision.to_string(),

@@ -873,6 +873,17 @@ pub fn print_help() {
     println!("    --manual passed|failed        记录自定义 Harness 的人工验收结果");
     println!("    --note <说明>                 人工验收备注");
     println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager draft-create --from <修订> 从资源库修订创建可编辑草稿");
+    println!("    --json                        以 JSON 输出草稿");
+    println!("  skills-manager draft-verify <id> --target <目标> 验证草稿当前内容");
+    println!("    --manual passed|failed        记录自定义 Harness 的人工验收结果");
+    println!("    --note <说明>                 人工验收备注");
+    println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager draft-promote <id> 将通过验证的草稿入库");
+    println!("    --skill <已有 Skill 名>        归入指定 Skill");
+    println!("    --variant <名>                入库为指定变体");
+    println!("    --target <目标>               专用变体目标（可重复）");
+    println!("    --json                        以 JSON 输出结果");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -1264,6 +1275,200 @@ pub fn library_verify(args: &[String]) -> AppResult<()> {
         }
     } else if !outcome.recorded {
         println!("已有确定结果，未覆盖");
+    }
+    Ok(())
+}
+
+/// 从资源库修订创建可编辑草稿。
+pub fn draft_create(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("draft-create"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut revision: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--from" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --from 的修订".into()));
+                };
+                revision = Some(value.clone());
+            }
+            value => return Err(AppError::Message(format!("未知参数：{value}"))),
+        }
+        index += 1;
+    }
+    let Some(revision) = revision else {
+        return Err(AppError::Message(
+            "用法: skills-manager draft-create --from <修订> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_drafts::create_from_revision(&locations, &revision)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!("已创建草稿 {}：{}", outcome.id, outcome.path);
+    }
+    Ok(())
+}
+
+/// 验证草稿当前内容在指定目标中的隔离加载结果。
+pub fn draft_verify(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("draft-verify"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut id: Option<String> = None;
+    let mut target: Option<String> = None;
+    let mut manual: Option<String> = None;
+    let mut note: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--target" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --target 的值".into()));
+                };
+                target = Some(value.clone());
+            }
+            "--manual" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --manual 的值".into()));
+                };
+                manual = Some(value.clone());
+            }
+            "--note" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --note 的值".into()));
+                };
+                note = Some(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if id.is_some() {
+                    return Err(AppError::Message(format!("多余的草稿参数：{value}")));
+                }
+                id = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let (Some(id), Some(target)) = (id, target) else {
+        return Err(AppError::Message(
+            "用法: skills-manager draft-verify <id> --target <目标> [--manual passed|failed] [--note <说明>] [--json]".into(),
+        ));
+    };
+    if note.is_some() && manual.is_none() {
+        return Err(AppError::Message("--note 只能配合 --manual 使用".into()));
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_drafts::verify_draft(
+        &locations,
+        &id,
+        &target,
+        manual.map(|result| crate::variant_verification::ManualVerdict { result, note }),
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+    let record = &outcome.record;
+    println!(
+        "验证草稿 {} × {}（{}）：{}",
+        id,
+        record.target_name,
+        record.target,
+        verification_status_text(&record.status)
+    );
+    if let Some(steps) = &outcome.steps {
+        println!("人工验收步骤：");
+        for (index, step) in steps.iter().enumerate() {
+            println!("  {}. {step}", index + 1);
+        }
+    } else if !outcome.recorded {
+        println!("已有确定结果，未覆盖");
+    }
+    Ok(())
+}
+
+/// 将通过验证的草稿入库。
+pub fn draft_promote(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("draft-promote"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut id: Option<String> = None;
+    let mut skill: Option<String> = None;
+    let mut variant: Option<String> = None;
+    let mut targets = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--skill" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --skill 的值".into()));
+                };
+                skill = Some(value.clone());
+            }
+            "--variant" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --variant 的值".into()));
+                };
+                variant = Some(value.clone());
+            }
+            "--target" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --target 的值".into()));
+                };
+                targets.push(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if id.is_some() {
+                    return Err(AppError::Message(format!("多余的草稿参数：{value}")));
+                }
+                id = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(id) = id else {
+        return Err(AppError::Message(
+            "用法: skills-manager draft-promote <id> [--skill <已有 Skill 名>] [--variant <名>] [--target <目标>]... [--json]".into(),
+        ));
+    };
+    if !targets.is_empty() && variant.is_none() {
+        return Err(AppError::Message(
+            "--target 必须配合 --variant 使用，未做任何改动".into(),
+        ));
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_drafts::promote_draft(
+        &locations,
+        &crate::library_drafts::PromoteRequest {
+            id: id.clone(),
+            skill,
+            variant,
+            targets,
+        },
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!(
+            "草稿 {id} 已入库为 {} / {} / 修订 {}",
+            outcome.skill, outcome.variant, outcome.revision
+        );
     }
     Ok(())
 }

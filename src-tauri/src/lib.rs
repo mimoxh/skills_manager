@@ -15,6 +15,7 @@ pub mod isolation;
 pub mod legacy_migration;
 pub mod library;
 pub mod library_revisions;
+pub mod library_drafts;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_library;
