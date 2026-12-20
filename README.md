@@ -215,6 +215,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - JSON/桌面预览按 Harness 分组，每项包含动作（新安装/更新/移除/保持）、原因、状态与说明、来源/目标修订、由 `revision.json` 文件清单计算的 added/removed/modified 差异、计划分发方式、目标当前观测状态、可否选择和默认勾选状态。
 - 移除项即使可执行也默认不勾选，确认时必须用 `--select <Skill>@<目标>` 明确加入；`--deselect` 可取消默认勾选的安装或更新。
 - 多个 Harness 的可执行来源指向同一目标目录时会进入 `conflicts` 并全部默认不选；确认时每个目录必须恰好选择一个来源，否则以退出码 1 拒绝且零写入。
+- 修订内容中的符号链接若指向修订内容之外（绝对链接一律视为越界），对应安装或更新项会被阻断并列出越界链接；只指向修订内部的链接仍可正常分发。
 - 确认必须带预览中的 `--preview-id`；该编号绑定请求、资源库修订与目标目录观测状态。预览生成后目标或资源库变化会使编号失效，程序重新计算预览、拒绝执行并报告新的预览编号；伪造编号同样拒绝且零写入。
 - 分发优先创建符号链接，仅在 Windows 上尝试 Junction，最后回退复制；链接/联接和复制都先放入临时 staging 并校验修订指纹。记录中的 `method` 是实际使用的 `link`/`junction`/`copy`，`fingerprint` 是安装时校验过的内容指纹，`linkTarget` 保存创建链接/联接时的原始目标字符串。
 - MCP 只读：`list_library_installs` 查询本机安装记录，`preview_distribution` 返回与 CLI `library-distribute --json` 完全相同的预览，`match_library_variants` 保留为只读安装/更新预览入口；执行仍由 CLI 或桌面确认进行。
