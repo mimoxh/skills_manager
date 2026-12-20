@@ -4,7 +4,10 @@ use crate::{
     util::{expand_user_path, normalize_title},
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -81,9 +84,7 @@ pub fn validate_and_normalize(
     }
     profile.skills_path = expand_user_path(&profile.skills_path);
     if profile.skills_path.is_empty() {
-        return Err(AppError::Message(
-            "自定义 Harness 需要技能目录".to_string(),
-        ));
+        return Err(AppError::Message("自定义 Harness 需要技能目录".to_string()));
     }
     if let Some(existing) = existing_agents.iter().find(|existing| {
         existing.id != profile.id && same_skills_path(&existing.skills_path, &profile.skills_path)
@@ -116,7 +117,10 @@ pub fn validate_and_normalize(
     match (mcp_path.is_empty(), mcp_format.is_empty()) {
         (true, true) => {}
         (false, false) => {
-            if !matches!(mcp_format.as_str(), "generic" | "claude" | "codex" | "opencode" | "trae") {
+            if !matches!(
+                mcp_format.as_str(),
+                "generic" | "claude" | "codex" | "opencode" | "trae"
+            ) {
                 return Err(AppError::Message(format!(
                     "不支持的 MCP 格式：{}（可选 generic、claude、codex、opencode、trae）",
                     mcp_format
@@ -152,12 +156,7 @@ fn mismatched_mcp_file(path: &Path, format: &str, reason: &str) -> AppError {
     ))
 }
 
-fn foreign_mcp_format_error(
-    path: &Path,
-    format: &str,
-    key: &str,
-    foreign: &str,
-) -> AppError {
+fn foreign_mcp_format_error(path: &Path, format: &str, key: &str, foreign: &str) -> AppError {
     AppError::Message(format!(
         "MCP 配置文件 {} 内容看起来是 {} 格式（含 {}），与所选格式 {} 不符，未写入",
         path.display(),
@@ -205,7 +204,11 @@ pub fn check_mcp_file_matches_format(agent: &AgentProfile) -> AppResult<()> {
         ),
         "opencode" => (
             "mcp",
-            [("mcpServers", "generic/claude/trae"), ("mcp_servers", "codex")].as_slice(),
+            [
+                ("mcpServers", "generic/claude/trae"),
+                ("mcp_servers", "codex"),
+            ]
+            .as_slice(),
             "JSON",
         ),
         _ => (
@@ -217,9 +220,8 @@ pub fn check_mcp_file_matches_format(agent: &AgentProfile) -> AppResult<()> {
 
     if format == "codex" {
         let text = fs::read_to_string(&path)?;
-        let root: toml::Value = toml::from_str(&text).map_err(|_| {
-            mismatched_mcp_file(&path, format, &format!("不是有效的 {syntax}"))
-        })?;
+        let root: toml::Value = toml::from_str(&text)
+            .map_err(|_| mismatched_mcp_file(&path, format, &format!("不是有效的 {syntax}")))?;
         let Some(table) = root.as_table() else {
             return Err(mismatched_mcp_file(&path, format, "根节点不是表"));
         };
@@ -241,9 +243,8 @@ pub fn check_mcp_file_matches_format(agent: &AgentProfile) -> AppResult<()> {
         return Ok(());
     }
 
-    let root = crate::mcp_adapter::read_json_file(&path).map_err(|_| {
-        mismatched_mcp_file(&path, format, &format!("不是有效的 {syntax}"))
-    })?;
+    let root = crate::mcp_adapter::read_json_file(&path)
+        .map_err(|_| mismatched_mcp_file(&path, format, &format!("不是有效的 {syntax}")))?;
     let Some(object) = root.as_object() else {
         return Err(mismatched_mcp_file(&path, format, "根节点不是对象"));
     };
@@ -341,9 +342,15 @@ fn steps_for(agent: &AgentProfile, skill: Option<&str>) -> Vec<String> {
         .and_then(|value| value.as_str())
         .filter(|value| !value.trim().is_empty());
     let mut steps = vec![
-        format!("确认技能目录 {} 中有 {}（含 SKILL.md）。", agent.skills_path, skill),
+        format!(
+            "确认技能目录 {} 中有 {}（含 SKILL.md）。",
+            agent.skills_path, skill
+        ),
         format!("重启或刷新 {}，让它重新加载技能目录。", agent.name),
-        format!("在 {} 中确认 {} 出现在可用技能里，并能按说明触发。", agent.name, skill),
+        format!(
+            "在 {} 中确认 {} 出现在可用技能里，并能按说明触发。",
+            agent.name, skill
+        ),
     ];
     if let Some(path) = mcp_config_path {
         steps.push(format!(

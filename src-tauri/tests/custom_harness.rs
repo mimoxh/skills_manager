@@ -183,7 +183,10 @@ fn custom_harness_with_only_name_and_dir_is_a_distribution_target_but_not_an_mcp
         &[
             ("list_agents", json!({})),
             ("inspect_source", json!({"source": source_text})),
-            ("install_mcp_server", json!({"name":"demo","command":"echo"})),
+            (
+                "install_mcp_server",
+                json!({"name":"demo","command":"echo"}),
+            ),
         ],
     );
     let mcp_agents = result_json(&results[0]);
@@ -209,16 +212,18 @@ fn custom_harness_with_only_name_and_dir_is_a_distribution_target_but_not_an_mcp
 
     let available_mcp = results[2]["metadata"]["availableMcpAgents"]
         .as_array()
-        .unwrap_or_else(|| panic!("install_mcp_server 缺少 availableMcpAgents：{:#?}", results[2]));
+        .unwrap_or_else(|| {
+            panic!(
+                "install_mcp_server 缺少 availableMcpAgents：{:#?}",
+                results[2]
+            )
+        });
     assert!(
         !available_mcp.iter().any(|agent| agent["id"] == id),
         "未填写 MCP 设置的自定义 Harness 不应成为 MCP 写入目标：{available_mcp:#?}"
     );
 
-    let (ok, stdout, stderr) = cli(
-        &sb.root,
-        &["install", &source_text, "--target", &id, "-y"],
-    );
+    let (ok, stdout, stderr) = cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]);
     assert!(ok, "CLI install 到自定义 Harness 失败：\n{stdout}{stderr}");
     assert!(
         skills_dir.join("demo-skill").join("SKILL.md").is_file(),
@@ -238,7 +243,12 @@ fn custom_harness_with_mcp_path_and_format_becomes_an_mcp_write_target() {
         &sb.root,
         "Acme MCP",
         &generic_skills,
-        &["--mcp-config", &generic_config_text, "--mcp-format", "generic"],
+        &[
+            "--mcp-config",
+            &generic_config_text,
+            "--mcp-format",
+            "generic",
+        ],
     );
 
     let codex_dir = sb.home.join("tools").join("codexlike");
@@ -267,15 +277,28 @@ fn custom_harness_with_mcp_path_and_format_becomes_an_mcp_write_target() {
     let results = mcp_results(
         &sb.root,
         &[
-            ("install_mcp_server", json!({"name":"demo","command":"echo"})),
-            ("install_mcp_server", json!({"name":"demo","command":"echo","agent_ids":[generic_id]})),
-            ("install_mcp_server", json!({"name":"demo","command":"echo","agent_ids":[codex_id]})),
+            (
+                "install_mcp_server",
+                json!({"name":"demo","command":"echo"}),
+            ),
+            (
+                "install_mcp_server",
+                json!({"name":"demo","command":"echo","agent_ids":[generic_id]}),
+            ),
+            (
+                "install_mcp_server",
+                json!({"name":"demo","command":"echo","agent_ids":[codex_id]}),
+            ),
         ],
     );
-    let available = results[0]["metadata"]["availableMcpAgents"].as_array().unwrap();
+    let available = results[0]["metadata"]["availableMcpAgents"]
+        .as_array()
+        .unwrap();
     for id in [&generic_id, &codex_id] {
         assert!(
-            available.iter().any(|agent| &agent["id"].as_str().unwrap_or_default() == id),
+            available
+                .iter()
+                .any(|agent| &agent["id"].as_str().unwrap_or_default() == id),
             "availableMcpAgents 缺少 {id}：{available:#?}"
         );
     }
@@ -318,13 +341,31 @@ fn custom_harness_verification_shows_manual_steps_and_records_manual_result() {
 
     let (ok, stdout, stderr) = cli(&sb.root, &["verify-harness", &id, "--skill", "Demo Skill"]);
     assert!(ok, "verify-harness 显示步骤失败：\n{stdout}{stderr}");
-    assert!(stdout.contains(&text(&skills_dir)), "步骤应包含技能目录：\n{stdout}");
-    assert!(stdout.contains("Demo Skill"), "步骤应包含技能名：\n{stdout}");
-    assert!(stdout.contains("重启或刷新 Acme Verify"), "步骤应包含人工操作：\n{stdout}");
+    assert!(
+        stdout.contains(&text(&skills_dir)),
+        "步骤应包含技能目录：\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Demo Skill"),
+        "步骤应包含技能名：\n{stdout}"
+    );
+    assert!(
+        stdout.contains("重启或刷新 Acme Verify"),
+        "步骤应包含人工操作：\n{stdout}"
+    );
 
     let passed = cli_json(
         &sb.root,
-        &["verify-harness", &id, "--skill", "Demo Skill", "--result", "passed", "--note", "人工确认"],
+        &[
+            "verify-harness",
+            &id,
+            "--skill",
+            "Demo Skill",
+            "--result",
+            "passed",
+            "--note",
+            "人工确认",
+        ],
     );
     assert_eq!(passed["harnessId"], id);
     assert_eq!(passed["skill"], "Demo Skill");
@@ -339,17 +380,36 @@ fn custom_harness_verification_shows_manual_steps_and_records_manual_result() {
 
     let failed = cli_json(
         &sb.root,
-        &["verify-harness", &id, "--skill", "Demo Skill", "--result", "failed", "--note", "触发失败"],
+        &[
+            "verify-harness",
+            &id,
+            "--skill",
+            "Demo Skill",
+            "--result",
+            "failed",
+            "--note",
+            "触发失败",
+        ],
     );
     let records = failed["records"].as_array().unwrap();
     assert_eq!(records.len(), 2, "历史应保留两条：{failed:#?}");
-    assert_eq!(records[0]["result"], "failed", "最新记录应排在最前：{records:#?}");
+    assert_eq!(
+        records[0]["result"], "failed",
+        "最新记录应排在最前：{records:#?}"
+    );
     assert_eq!(records[0]["note"], "触发失败");
     assert_eq!(records[1]["result"], "passed");
 
     let (ok, stdout, stderr) = cli(
         &sb.root,
-        &["verify-harness", &id, "--skill", "Missing Skill", "--result", "passed"],
+        &[
+            "verify-harness",
+            &id,
+            "--skill",
+            "Missing Skill",
+            "--result",
+            "passed",
+        ],
     );
     assert!(!ok, "未安装到该 Harness 的技能应被拒绝：\n{stdout}{stderr}");
     assert!(
@@ -360,11 +420,15 @@ fn custom_harness_verification_shows_manual_steps_and_records_manual_result() {
     let (ok, stdout, stderr) = cli(&sb.root, &["verify-harness", &id, "--result", "unknown"]);
     assert!(!ok, "非法 --result 应被拒绝：\n{stdout}{stderr}");
     assert!(
-        combined(&stdout, &stderr).contains("passed") && combined(&stdout, &stderr).contains("failed"),
+        combined(&stdout, &stderr).contains("passed")
+            && combined(&stdout, &stderr).contains("failed"),
         "拒绝原因应说明可选结果：\n{stdout}{stderr}"
     );
 
-    write_file(&sb.home.join(".codex").join("config.toml"), "model = \"synthetic\"\n");
+    write_file(
+        &sb.home.join(".codex").join("config.toml"),
+        "model = \"synthetic\"\n",
+    );
     let agents = cli_json(&sb.root, &["list-agents"]);
     let codex_id = agents
         .as_array()
@@ -393,7 +457,14 @@ fn custom_harness_can_be_edited() {
     let new_dir_text = text(&new_dir);
     let (ok, stdout, stderr) = cli(
         &sb.root,
-        &["edit-agent", &id, "--name", "Acme After", "--path", &new_dir_text],
+        &[
+            "edit-agent",
+            &id,
+            "--name",
+            "Acme After",
+            "--path",
+            &new_dir_text,
+        ],
     );
     assert!(ok, "edit-agent 失败：\n{stdout}{stderr}");
 
@@ -419,19 +490,39 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
     assert!(ok, "安装技能失败：\n{stdout}{stderr}");
     let recorded = cli_json(
         &sb.root,
-        &["verify-harness", &id, "--skill", "Demo Skill", "--result", "passed"],
+        &[
+            "verify-harness",
+            &id,
+            "--skill",
+            "Demo Skill",
+            "--result",
+            "passed",
+        ],
     );
     assert_eq!(recorded["records"][0]["result"], "passed");
 
     let (ok, stdout, stderr) = cli(&sb.root, &["remove-agent", &id]);
     assert!(!ok, "有安装且未确认时删除应失败：\n{stdout}{stderr}");
     let refusal = combined(&stdout, &stderr);
-    assert!(refusal.contains("Demo Skill"), "拒绝输出应列出技能名：\n{refusal}");
-    assert!(refusal.contains("不会删除"), "拒绝输出应说明不删文件：\n{refusal}");
-    assert!(refusal.contains("--yes"), "拒绝输出应给出确认参数：\n{refusal}");
+    assert!(
+        refusal.contains("Demo Skill"),
+        "拒绝输出应列出技能名：\n{refusal}"
+    );
+    assert!(
+        refusal.contains("不会删除"),
+        "拒绝输出应说明不删文件：\n{refusal}"
+    );
+    assert!(
+        refusal.contains("--yes"),
+        "拒绝输出应给出确认参数：\n{refusal}"
+    );
     let agents = cli_json(&sb.root, &["list-agents"]);
     assert!(
-        agents.as_array().unwrap().iter().any(|agent| agent["id"] == id),
+        agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|agent| agent["id"] == id),
         "未确认时 Harness 应仍在列表中：{agents:#?}"
     );
 
@@ -448,7 +539,11 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
 
     let agents = cli_json(&sb.root, &["list-agents"]);
     assert!(
-        !agents.as_array().unwrap().iter().any(|agent| agent["id"] == id),
+        !agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|agent| agent["id"] == id),
         "删除后 CLI list-agents 不应含该 Harness：{agents:#?}"
     );
     let results = mcp_results(
@@ -460,20 +555,33 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
     );
     let mcp_agents = result_json(&results[0]);
     assert!(
-        !mcp_agents.as_array().unwrap().iter().any(|agent| agent["id"] == id),
+        !mcp_agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|agent| agent["id"] == id),
         "删除后 MCP list_agents 不应含该 Harness：{mcp_agents:#?}"
     );
     let inspection = result_json(&results[1]);
     assert!(
-        !inspection["availableAgents"].as_array().unwrap().iter().any(|agent| agent["id"] == id),
+        !inspection["availableAgents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|agent| agent["id"] == id),
         "删除后 inspect_source 不应含该 Harness：{inspection:#?}"
     );
 
     let records_path = sb.root.join("data").join("harness-verifications.json");
     if records_path.exists() {
-        let records: Value = serde_json::from_str(&fs::read_to_string(records_path).unwrap()).unwrap();
+        let records: Value =
+            serde_json::from_str(&fs::read_to_string(records_path).unwrap()).unwrap();
         assert!(
-            !records["records"].as_array().unwrap().iter().any(|record| record["harnessId"] == id),
+            !records["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|record| record["harnessId"] == id),
             "删除 Harness 后其验收记录应一并删除：{records:#?}"
         );
     }
@@ -481,10 +589,17 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
     let empty_dir = sb.home.join("tools").join("empty").join("skills");
     let empty_id = add_custom(&sb.root, "Acme Empty", &empty_dir, &[]);
     let (ok, stdout, stderr) = cli(&sb.root, &["remove-agent", &empty_id]);
-    assert!(ok, "无安装的 Harness 不需 --yes 即可删除：\n{stdout}{stderr}");
+    assert!(
+        ok,
+        "无安装的 Harness 不需 --yes 即可删除：\n{stdout}{stderr}"
+    );
     let agents = cli_json(&sb.root, &["list-agents"]);
     assert!(
-        !agents.as_array().unwrap().iter().any(|agent| agent["id"] == empty_id),
+        !agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|agent| agent["id"] == empty_id),
         "无安装 Harness 删除后不应再列出：{agents:#?}"
     );
 }
@@ -504,7 +619,10 @@ fn assert_cli_rejected(root: &Path, args: &[&str], reason: &str, baseline: &Valu
 #[test]
 fn custom_harness_save_is_rejected_for_empty_name_empty_dir_or_duplicate_dir() {
     let sb = sandbox();
-    write_file(&sb.home.join(".codex").join("config.toml"), "model = \"synthetic\"\n");
+    write_file(
+        &sb.home.join(".codex").join("config.toml"),
+        "model = \"synthetic\"\n",
+    );
     let dir_a = sb.home.join("tools").join("alpha").join("skills");
     let dir_b = sb.home.join("tools").join("beta").join("skills");
     let id_a = add_custom(&sb.root, "Alpha", &dir_a, &[]);
@@ -539,14 +657,28 @@ fn custom_harness_save_is_rejected_for_empty_name_empty_dir_or_duplicate_dir() {
     let dir_a_text = text(&dir_a);
     assert_cli_rejected(
         &sb.root,
-        &["add-agent", "custom", "--name", "Duplicate", "--path", &dir_a_text],
+        &[
+            "add-agent",
+            "custom",
+            "--name",
+            "Duplicate",
+            "--path",
+            &dir_a_text,
+        ],
         "技能目录与已有 Harness",
         &baseline,
     );
     let trailing = format!("{}{}", dir_a_text, std::path::MAIN_SEPARATOR);
     assert_cli_rejected(
         &sb.root,
-        &["add-agent", "custom", "--name", "Trailing", "--path", &trailing],
+        &[
+            "add-agent",
+            "custom",
+            "--name",
+            "Trailing",
+            "--path",
+            &trailing,
+        ],
         "技能目录与已有 Harness",
         &baseline,
     );
@@ -554,7 +686,14 @@ fn custom_harness_save_is_rejected_for_empty_name_empty_dir_or_duplicate_dir() {
     let preset_dir = text(&sb.home.join(".codex").join("skills"));
     assert_cli_rejected(
         &sb.root,
-        &["add-agent", "custom", "--name", "Preset Duplicate", "--path", &preset_dir],
+        &[
+            "add-agent",
+            "custom",
+            "--name",
+            "Preset Duplicate",
+            "--path",
+            &preset_dir,
+        ],
         "技能目录与已有 Harness",
         &baseline,
     );
@@ -586,8 +725,14 @@ fn custom_harness_mcp_settings_must_be_complete_and_supported() {
     assert_cli_rejected(
         &sb.root,
         &[
-            "add-agent", "custom", "--name", "Only Path", "--path", &only_path_dir,
-            "--mcp-config", &valid_json_text,
+            "add-agent",
+            "custom",
+            "--name",
+            "Only Path",
+            "--path",
+            &only_path_dir,
+            "--mcp-config",
+            &valid_json_text,
         ],
         "MCP 配置路径和格式需要同时填写",
         &baseline,
@@ -596,8 +741,14 @@ fn custom_harness_mcp_settings_must_be_complete_and_supported() {
     assert_cli_rejected(
         &sb.root,
         &[
-            "add-agent", "custom", "--name", "Only Format", "--path", &only_format_dir,
-            "--mcp-format", "generic",
+            "add-agent",
+            "custom",
+            "--name",
+            "Only Format",
+            "--path",
+            &only_format_dir,
+            "--mcp-format",
+            "generic",
         ],
         "MCP 配置路径和格式需要同时填写",
         &baseline,
@@ -606,8 +757,16 @@ fn custom_harness_mcp_settings_must_be_complete_and_supported() {
     assert_cli_rejected(
         &sb.root,
         &[
-            "add-agent", "custom", "--name", "Unknown Format", "--path", &unknown_dir,
-            "--mcp-config", &valid_json_text, "--mcp-format", "yaml",
+            "add-agent",
+            "custom",
+            "--name",
+            "Unknown Format",
+            "--path",
+            &unknown_dir,
+            "--mcp-config",
+            &valid_json_text,
+            "--mcp-format",
+            "yaml",
         ],
         "不支持的 MCP 格式",
         &baseline,
@@ -616,8 +775,16 @@ fn custom_harness_mcp_settings_must_be_complete_and_supported() {
     assert_cli_rejected(
         &sb.root,
         &[
-            "add-agent", "custom", "--name", "Wrong Extension", "--path", &wrong_ext_dir,
-            "--mcp-config", &wrong_toml_text, "--mcp-format", "generic",
+            "add-agent",
+            "custom",
+            "--name",
+            "Wrong Extension",
+            "--path",
+            &wrong_ext_dir,
+            "--mcp-config",
+            &wrong_toml_text,
+            "--mcp-format",
+            "generic",
         ],
         "mcpConfigPath 必须指向",
         &baseline,
@@ -625,13 +792,20 @@ fn custom_harness_mcp_settings_must_be_complete_and_supported() {
 }
 
 fn operation_results(text: &str) -> Vec<Value> {
-    let start = text.find('[').unwrap_or_else(|| panic!("MCP 结果文本缺少 JSON 数组：\n{text}"));
+    let start = text
+        .find('[')
+        .unwrap_or_else(|| panic!("MCP 结果文本缺少 JSON 数组：\n{text}"));
     serde_json::from_str(&text[start..])
         .unwrap_or_else(|e| panic!("MCP 结果 JSON 无法解析：{e}\n{text}"))
 }
 
 fn assert_file_unchanged(path: &Path, bytes: &[u8], modified: std::time::SystemTime) {
-    assert_eq!(fs::read(path).unwrap(), bytes, "{} 的字节不应变化", path.display());
+    assert_eq!(
+        fs::read(path).unwrap(),
+        bytes,
+        "{} 的字节不应变化",
+        path.display()
+    );
     assert_eq!(
         fs::metadata(path).unwrap().modified().unwrap(),
         modified,
@@ -653,7 +827,12 @@ fn mcp_write_is_refused_when_file_content_does_not_match_custom_format() {
         &sb.root,
         "Shaped MCP",
         &shaped_dir.join("skills"),
-        &["--mcp-config", &shaped_config_text, "--mcp-format", "generic"],
+        &[
+            "--mcp-config",
+            &shaped_config_text,
+            "--mcp-format",
+            "generic",
+        ],
     );
     let shaped_bytes = fs::read(&shaped_config).unwrap();
     let shaped_modified = fs::metadata(&shaped_config).unwrap().modified().unwrap();
@@ -674,14 +853,26 @@ fn mcp_write_is_refused_when_file_content_does_not_match_custom_format() {
     let results = mcp_results(
         &sb.root,
         &[
-            ("install_mcp_server", json!({"name":"demo","command":"echo","agent_ids":[shaped_id]})),
-            ("remove_mcp_server", json!({"name":"demo","agent_ids":[shaped_id]})),
-            ("install_mcp_server", json!({"name":"demo","command":"echo","agent_ids":[toml_id]})),
+            (
+                "install_mcp_server",
+                json!({"name":"demo","command":"echo","agent_ids":[shaped_id]}),
+            ),
+            (
+                "remove_mcp_server",
+                json!({"name":"demo","agent_ids":[shaped_id]}),
+            ),
+            (
+                "install_mcp_server",
+                json!({"name":"demo","command":"echo","agent_ids":[toml_id]}),
+            ),
         ],
     );
 
     let install_ops = operation_results(result_text(&results[0]));
-    assert_eq!(install_ops[0]["action"], "error", "格式不符时应记 error：{install_ops:#?}");
+    assert_eq!(
+        install_ops[0]["action"], "error",
+        "格式不符时应记 error：{install_ops:#?}"
+    );
     let install_message = install_ops[0]["message"].as_str().unwrap_or_default();
     assert!(
         install_message.contains("格式") && install_message.contains("未写入"),
@@ -690,7 +881,10 @@ fn mcp_write_is_refused_when_file_content_does_not_match_custom_format() {
     assert_file_unchanged(&shaped_config, &shaped_bytes, shaped_modified);
 
     let remove_ops = operation_results(result_text(&results[1]));
-    assert_eq!(remove_ops[0]["action"], "error", "删除也应先做格式检查：{remove_ops:#?}");
+    assert_eq!(
+        remove_ops[0]["action"], "error",
+        "删除也应先做格式检查：{remove_ops:#?}"
+    );
     let remove_message = remove_ops[0]["message"].as_str().unwrap_or_default();
     assert!(
         remove_message.contains("格式") && remove_message.contains("未写入"),
@@ -699,7 +893,10 @@ fn mcp_write_is_refused_when_file_content_does_not_match_custom_format() {
     assert_file_unchanged(&shaped_config, &shaped_bytes, shaped_modified);
 
     let toml_ops = operation_results(result_text(&results[2]));
-    assert_eq!(toml_ops[0]["action"], "error", "JSON 文件中的 TOML 文本应被拒绝：{toml_ops:#?}");
+    assert_eq!(
+        toml_ops[0]["action"], "error",
+        "JSON 文件中的 TOML 文本应被拒绝：{toml_ops:#?}"
+    );
     let toml_message = toml_ops[0]["message"].as_str().unwrap_or_default();
     assert!(
         toml_message.contains("不是有效的 JSON") && toml_message.contains("未写入"),
