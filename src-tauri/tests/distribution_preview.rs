@@ -1886,11 +1886,11 @@ fn prepare_copy_install_with_readonly_scripts(
 }
 
 #[cfg(unix)]
-fn confirm_distribution_preview(fix: &Fixture, args: Vec<String>) -> Value {
+fn confirm_distribution_preview(fix: &Fixture, args: Vec<String>, extra: &[&str]) -> Value {
     let preview_output = run_owned(&args, &fix.iso);
     let preview = json_stdout(&preview_output, "F1 preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm = confirm_args(args, preview_id, &[]);
+    let confirm = confirm_args(args, preview_id, extra);
     let output = run_owned(&confirm, &fix.iso);
     json_stdout(&output, "F1 confirm")
 }
@@ -1924,6 +1924,7 @@ fn cleanup_failure_after_update_or_remove_keeps_new_state_and_reports_leftover()
             "trae".to_string(),
             "--json".to_string(),
         ],
+        &[],
     );
     let update = item(&result, "pdf-tools@trae");
     assert_eq!(update["result"], "succeeded", "更新应成功：{result}");
@@ -1963,6 +1964,7 @@ fn cleanup_failure_after_update_or_remove_keeps_new_state_and_reports_leftover()
             "trae".to_string(),
             "--json".to_string(),
         ],
+        &["--select", "pdf-tools@trae"],
     );
     let remove = item(&result, "pdf-tools@trae");
     assert_eq!(remove["result"], "succeeded", "移除应成功：{result}");
