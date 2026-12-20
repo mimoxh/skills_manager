@@ -333,6 +333,7 @@ fn scan_harness_copies(
     agent: &AgentProfile,
     registry: &[TakeoverRecord],
     managed_targets: &[crate::store::ManagedTargetRecord],
+    install_records: &[crate::library_install::InstallRecord],
     warnings: &mut Vec<String>,
 ) -> AppResult<(Vec<CopyFact>, usize)> {
     let root = Path::new(&agent.skills_path);
@@ -406,6 +407,14 @@ fn scan_harness_copies(
             managed += 1;
             continue;
         }
+        if install_records.iter().any(|record| {
+            record.agent_id == agent.id
+                && same_path(Path::new(&record.path), &path)
+                && record.fingerprint == fingerprint
+        }) {
+            managed += 1;
+            continue;
+        }
 
         let (name, version, description, _) =
             crate::skill_scan::read_agent_skill_info(&path, false);
@@ -468,6 +477,7 @@ pub fn scan_harness(loc: &LegacyLocations) -> AppResult<HarnessScan> {
     let store = crate::store::AppStore::with_data_dir(loc.data_dir.clone())?;
     let managed_targets = store.list_managed_targets()?;
     let registry = read_registry(loc)?;
+    let install_records = crate::library_install::install_records(loc)?;
     let (agents, unreadable) = collect_harnesses(loc)?;
     let mut warnings = Vec::new();
     let mut entries = unreadable;
@@ -486,7 +496,14 @@ pub fn scan_harness(loc: &LegacyLocations) -> AppResult<HarnessScan> {
                 0,
             ),
             Ok(_) => {
-                match scan_harness_copies(loc, &agent, &registry, &managed_targets, &mut warnings) {
+                match scan_harness_copies(
+                    loc,
+                    &agent,
+                    &registry,
+                    &managed_targets,
+                    &install_records,
+                    &mut warnings,
+                ) {
                     Ok((copies, managed)) => ("ok", None, copies, managed),
                     Err(error) => (
                         "unreadable",

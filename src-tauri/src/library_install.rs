@@ -158,6 +158,17 @@ fn read_store(loc: &LegacyLocations) -> AppResult<InstallStore> {
     }
 }
 
+pub(crate) fn install_records(loc: &LegacyLocations) -> AppResult<Vec<InstallRecord>> {
+    let store = read_store(loc)?;
+    if store.format_version != 1 {
+        return Err(AppError::Message(format!(
+            "安装记录格式版本不受支持：{}",
+            store.format_version
+        )));
+    }
+    Ok(store.installs)
+}
+
 fn write_store(loc: &LegacyLocations, store: &InstallStore) -> AppResult<()> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let temporary = loc
