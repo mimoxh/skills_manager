@@ -3029,7 +3029,7 @@ fn print_distribution_preview(preview: &crate::distribution::DistributionPreview
             if let Some(reason) = &item.install.reason {
                 println!("    说明：{reason}");
             }
-            for link in &item.escaping_links {
+            for link in &item.install.outside_links {
                 println!("    越界链接：{} → {}", link.path, link.target);
             }
             let from = item.from_revision.as_deref().unwrap_or("（无）");

@@ -359,6 +359,39 @@ pub(crate) fn record_matches_disk(record: &InstallRecord) -> bool {
     }
 }
 
+/// 修订含越出内容目录的符号链接时阻断安装/更新；返回 true 表示已阻断。
+fn block_outside_links(
+    loc: &LegacyLocations,
+    item: &mut InstallItem,
+    revision: &str,
+    verb: &str,
+) -> bool {
+    match crate::library::outside_symlinks(&revision_content_dir(loc, revision)) {
+        Err(error) => {
+            item.status = "blocked".to_string();
+            item.reason = Some(format!(
+                "无法检查修订 {revision} 中的符号链接，{verb}：{error}"
+            ));
+            true
+        }
+        Ok(outside_links) if !outside_links.is_empty() => {
+            let links = outside_links
+                .iter()
+                .map(|link| format!("{} → {}", link.path, link.target))
+                .collect::<Vec<_>>()
+                .join("、");
+            item.status = "blocked".to_string();
+            item.reason = Some(format!(
+                "修订 {revision} 含指向修订内容之外的符号链接，安装后 {} 会读到技能目录之外的内容，{verb}：{links}",
+                item.target_name
+            ));
+            item.outside_links = outside_links;
+            true
+        }
+        Ok(_) => false,
+    }
+}
+
 pub(crate) fn plan_item(
     loc: &LegacyLocations,
     skill: &crate::library::LibrarySkill,
@@ -453,6 +486,9 @@ pub(crate) fn plan_item(
                                 "修订 {} 未通过 {} 的验证（或修订不完整），不更新",
                                 recommended.revision, item.target_name
                             ));
+                            return item;
+                        }
+                        if block_outside_links(loc, &mut item, &recommended.revision, "不更新") {
                             return item;
                         }
                         item.status = "ready".to_string();
@@ -551,30 +587,8 @@ pub(crate) fn plan_item(
         return item;
     }
 
-    match crate::library::outside_symlinks(&revision_content_dir(loc, &recommended.revision)) {
-        Err(error) => {
-            item.status = "blocked".to_string();
-            item.reason = Some(format!(
-                "无法检查修订 {} 中的符号链接，不安装：{error}",
-                recommended.revision
-            ));
-            return item;
-        }
-        Ok(outside_links) if !outside_links.is_empty() => {
-            let links = outside_links
-                .iter()
-                .map(|link| format!("{} → {}", link.path, link.target))
-                .collect::<Vec<_>>()
-                .join("、");
-            item.status = "blocked".to_string();
-            item.reason = Some(format!(
-                "修订 {} 含指向修订内容之外的符号链接，安装后 {} 会读到技能目录之外的内容，不安装：{links}",
-                recommended.revision, item.target_name
-            ));
-            item.outside_links = outside_links;
-            return item;
-        }
-        Ok(_) => {}
+    if block_outside_links(loc, &mut item, &recommended.revision, "不安装") {
+        return item;
     }
 
     let skills_path = PathBuf::from(&harness.skills_path);

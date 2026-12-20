@@ -1259,7 +1259,6 @@ export interface DistributionItem extends InstallItem {
   fromRevision?: string;
   diff?: RevisionDiff;
   method?: string;
-  escapingLinks?: { path: string; target: string }[];
   observed: string;
   selectable: boolean;
   defaultSelected: boolean;
