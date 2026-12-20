@@ -1027,3 +1027,74 @@ fn mcp_scan_matches_cli_for_folder_zip_and_git() {
     drop(stdin);
     let _ = child.kill();
 }
+
+#[test]
+fn zip_with_traversal_or_absolute_entries_is_refused_without_writing_files() {
+    let fix = three_skill_fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+    let parent = fix._temp.path().to_path_buf();
+    let ok_md = "---\nname: zip-ok\n---\n\nOK 正文。\n";
+    let malicious = [
+        "../evil.txt",
+        "pack/../../evil.txt",
+        "/abs-evil/evil.txt",
+        "C:\\evil\\evil.txt",
+    ];
+
+    for (index, evil_name) in malicious.iter().enumerate() {
+        let zip_path = fix.iso.join(format!("inbox/malicious-{index}.zip"));
+        write_zip_file(
+            &zip_path,
+            &[(evil_name, b"evil"), ("ok/SKILL.md", ok_md.as_bytes())],
+        );
+        {
+            let bytes = fs::read(&zip_path).unwrap();
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            let names: Vec<String> = (0..archive.len())
+                .map(|index| archive.by_index(index).unwrap().name().to_string())
+                .collect();
+            assert!(
+                names.iter().any(|name| name == evil_name),
+                "ZIP 读回应保留恶意原名 {evil_name}：{names:?}"
+            );
+        }
+        let zip_arg = zip_path.to_string_lossy().to_string();
+
+        for args in [
+            vec!["library-scan", zip_arg.as_str()],
+            vec!["library-import", zip_arg.as_str(), "--select", "ok"],
+        ] {
+            let before = full_snapshot(&parent, &[]);
+            let output = run(&args, &fix.iso);
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{args:?} 应退出 1：{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("不安全"), "{args:?} stderr：{stderr}");
+            assert!(stderr.contains(evil_name), "{args:?} stderr：{stderr}");
+            assert!(
+                stderr.contains("未写出任何文件"),
+                "{args:?} stderr：{stderr}"
+            );
+            assert_eq!(
+                before,
+                full_snapshot(&parent, &[]),
+                "{args:?} 不得写出任何文件"
+            );
+        }
+
+        let snapshot = full_snapshot(&parent, &[]);
+        assert!(
+            !snapshot.keys().any(|path| path.ends_with("evil.txt")),
+            "任何位置都不应出现 evil.txt：{:?}",
+            snapshot
+                .keys()
+                .filter(|path| path.contains("evil"))
+                .collect::<Vec<_>>()
+        );
+    }
+}
