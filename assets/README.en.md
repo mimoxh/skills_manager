@@ -13,10 +13,10 @@ Skills Manager is a local Windows desktop tool for managing Agent Skills and MCP
 ## Features
 
 - **Skills coverage:** scan local skill directories, group matching skills by title, compare installed and missing agents, choose a source copy, narrow sync targets by Agent tag, sync to selected agents, uninstall from selected agents, mark skills that do not need full coverage, and read `SKILL.md` or README content in the detail dialog.
-- **Agent management:** auto-detect the 8 preset Harnesses Codex, Claude, Claude Code, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio. The main list only shows detected or manually added Harnesses, other presets stay in the **Add** menu, and custom skill directories are supported. The agent preview shows installed and missing skills, can add selected missing skills, can delete selected installed skills from that agent, and can repair Claude Desktop Cowork manifests when needed. Agents can have custom user tags, and those tags appear in the list, preview, editor, and sync-target picker for filtering. Supports custom agents configuration file path.
+- **Agent management:** auto-detect the 8 preset Harnesses Codex, Claude, Claude Code, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio. The main list only shows detected or manually added Harnesses, other presets stay in the **Add** menu, and custom skill directories are supported. A custom Harness needs only a name and skills directory to become a distribution target, can optionally pair an MCP path and format, and supports manual verification records on the local device. The agent preview shows installed and missing skills, can add selected missing skills, can delete selected installed skills from that agent, and can repair Claude Desktop Cowork manifests when needed. Agents can have custom user tags, and those tags appear in the list, preview, editor, and sync-target picker for filtering. Supports custom agents configuration file path.
 - **Skill import:** import a skill folder or `.zip` archive and choose target agents with conflict handling.
 - **Skills repository:** browse built-in ClawHub, Claude, and Codex sources; search, sort, filter, refresh cached sources, use safety-mode filtering, add custom Git sources, and install skills to selected agents.
-- **MCP management:** scan, add, update, enable or disable, sync, and remove MCP servers for Codex, Claude Code, OpenCode, and Trae. Supported transports are `stdio`, `http`, and `sse`. Supports custom MCP configuration file path.
+- **MCP management:** scan, add, update, enable or disable, sync, and remove MCP servers for Codex, Claude Code, OpenCode, Trae, and custom Harnesses configured with both an MCP path and format. Supported transports are `stdio`, `http`, and `sse`. Supports custom MCP configuration file path.
 - **Multi-device Skills sync:** every Skill added through Skills Manager first enters `skills/` beside the executable. You may select no agents. Only hub content syncs across devices; each device chooses its own targets. Distribution tries a symlink, then a Windows Junction, then a copy. Independently installed skills with the same name or title remain untouched.
 - **External Agent Integration (MCP Server & CLI):** built-in stdio JSON-RPC 2.0 MCP Server (`SkillsManager.exe mcp`) and Windows console CLI for external coding agents (Claude Code, Cursor, Windsurf, Claude Desktop, Antigravity, etc.) to manage skills and MCP servers programmatically. During installation, if target directories are omitted, it prompts with candidate agents and recommends the Universal Hub. One-click registration is available in Settings.
 - **Skill source updates:** skills installed from a Git URL or local folder record their source and a content fingerprint at install time. **Check updates** on the Skills view fetches each source once and marks skills as update available or locally modified. Updates only replace hub content, back up the old content to the data folder first, then refresh this device's verified targets and sync to other devices.
@@ -90,6 +90,38 @@ Harness settings are local-only and never enter sync content: skills directories
 | Trae | `%USERPROFILE%\.trae\skills` | `%APPDATA%\Trae\User\mcp.json` | `~/.trae/skills` | `~/Library/Application Support/Trae/User/mcp.json` |
 | OpenCode | `%XDG_CONFIG_HOME%\opencode\skills`, or `%USERPROFILE%\.config\opencode\skills` when unset | `opencode.json` in the same directory | `$XDG_CONFIG_HOME/opencode/skills`, or `~/.config/opencode/skills` when unset | `opencode.json` in the same directory |
 | Cherry Studio | `%APPDATA%\CherryStudio\Data\Skills` | Managed internally by Cherry Studio | `~/Library/Application Support/CherryStudio/Data/Skills` | Managed internally by Cherry Studio |
+
+### Custom Harnesses
+
+In addition to the 8 presets, any local Harness can be registered. A name and skills directory are enough to make it a skills distribution target; in that form it is not offered as an MCP write target. To write MCP configuration, `mcpConfigPath` and `mcpFormat` must be provided together. Supported formats are `generic`, `claude`, `codex`, `opencode`, and `trae`. Before writing, Skills Manager checks the existing file against the selected format: a missing or empty file can be created, but invalid syntax or service-section keys belonging to another MCP format make the write fail without changing the file. `generic` / `claude` / `trae` use the JSON `mcpServers` key, `opencode` uses the JSON/JSONC `mcp` key, and `codex` uses the TOML `mcp_servers` table.
+
+A custom Harness directory must not duplicate any saved or detected Harness directory, including the hub. Deletion removes only the local Harness settings and manual verification records; files in the skills directory stay on disk, and existing installations are listed before confirmation. Because the app cannot automatically launch or refresh an unknown Harness, verification is manual: the details view or CLI lists the steps, and a pass/fail result with an optional note can be recorded for all skills or for one installed skill. History remains local to the device.
+
+CLI examples:
+
+```powershell
+# Add a custom Harness for skills distribution only
+.\SkillsManager.exe add-agent custom --name "Acme Agent" --path "D:\tools\acme\skills"
+
+# Add a custom Harness that is also an MCP write target
+.\SkillsManager.exe add-agent custom --name "Acme Agent" --path "D:\tools\acme\skills" --mcp-config "D:\tools\acme\mcp.json" --mcp-format generic
+
+# Print the machine-readable Harness list (type, skillsPath, supportsMcp)
+.\SkillsManager.exe list-agents --json
+
+# Edit the name, directory, or MCP settings; --no-mcp clears MCP settings
+.\SkillsManager.exe edit-agent "<Agent ID copied from list-agents>" --name "Acme Agent v2"
+.\SkillsManager.exe edit-agent "<Agent ID>" --mcp-config "D:\tools\acme\mcp.toml" --mcp-format codex
+
+# Show manual verification steps and history, or record a result for an installed skill
+.\SkillsManager.exe verify-harness "<Agent ID>"
+.\SkillsManager.exe verify-harness "<Agent ID>" --skill "demo-skill" --result passed --note "Manual trigger succeeded"
+
+# Remove custom Harness settings; --yes is required when skills are installed, files remain on disk
+.\SkillsManager.exe remove-agent "<Agent ID>" --yes
+```
+
+The desktop Agents view provides the same capabilities: the custom form keeps the blank “do not write MCP” option; selecting a format makes the MCP configuration path required; custom Harness details include a **Manual verification** section.
 
 ### Skills sync (Settings)
 

@@ -13,10 +13,10 @@ Skills Manager 是一个本地 Windows 桌面工具，用于管理多个 AI 客�
 ## 主要功能
 
 - **Skills 覆盖管理**：扫描本地技能目录，按标题分组匹配技能，对比已安装和缺失的 Agent，选择来源副本同步到指定 Agent，按 Agent 标签缩小同步目标范围，从指定 Agent 卸载技能，标记"不需要全覆盖"的技能，并在详情弹窗中读取 `SKILL.md` 或 README 内容。
-- **Agent 管理**：自动识别 Codex、Claude、Claude Code、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 8 个预设 Harness；主列表只显示检测到或手动添加的 Harness，其余预设位于「添加」菜单，也支持自定义技能目录。Agent 预览会展示已安装和缺失的 Skills，可向该 Agent 添加选中的缺失 Skills，也可从该 Agent 删除选中的已安装 Skills。支持为 Agent 添加自定义标签，并在列表、预览、编辑和同步目标选择中按标签展示或筛选；需要时可修复 Claude Desktop Cowork 清单。支持自定义 agents 配置文件路径。
+- **Agent 管理**：自动识别 Codex、Claude、Claude Code、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 8 个预设 Harness；主列表只显示检测到或手动添加的 Harness，其余预设位于「添加」菜单，也支持自定义技能目录。自定义 Harness 只需名称和技能目录即可作为分发目标，可同时配置 MCP 路径与格式，并通过人工验收步骤记录本机结果。Agent 预览会展示已安装和缺失的 Skills，可向该 Agent 添加选中的缺失 Skills，也可从该 Agent 删除选中的已安装 Skills。支持为 Agent 添加自定义标签，并在列表、预览、编辑和同步目标选择中按标签展示或筛选；需要时可修复 Claude Desktop Cowork 清单。支持自定义 agents 配置文件路径。
 - **Skill 导入**：导入技能文件夹或 `.zip` 压缩包，并在处理冲突时选择目标 Agent。
 - **Skills 仓库目录**：浏览内置 ClawHub、Claude、Codex 来源；支持搜索、排序、筛选、刷新缓存来源、安全模式筛选、添加自定义 Git 仓库源，并把 skills 仓库中的 skill 安装到指定 Agent。
-- **MCP 管理**：为 Codex、Claude Code、OpenCode 和 Trae 扫描、新增、更新、启用或禁用、同步、删除 MCP server。支持的传输类型为 `stdio`、`http` 和 `sse`。支持自定义 MCP 配置文件路径。
+- **MCP 管理**：为 Codex、Claude Code、OpenCode、Trae 以及已配置 MCP 路径与格式的自定义 Harness 扫描、新增、更新、启用或禁用、同步、删除 MCP server。支持的传输类型为 `stdio`、`http` 和 `sse`。支持自定义 MCP 配置文件路径。
 - **Skills 多设备同步**：所有由本程序添加的 Skill 都先存入 exe 旁的 `skills/` 中枢，可不选 Agent。只同步中枢内容；每台设备自行选择分发目标。优先软链接、然后 Junction、最后复制；同名或同标题的 Agent 自装 Skill 会保留并跳过。
 - **外部 Agent 接入 (MCP Server & CLI)**：内置标准 stdio JSON-RPC 2.0 MCP Server (`SkillsManager.exe mcp`) 与命令行工具，支持 Claude Code、Cursor、Windsurf、Claude Desktop、Antigravity 等 Agent 远程调用管理 Skills 和 MCP。调用安装时若未提供目标目录，会自动返回候选目录列表，引导 Agent 向用户提问确认。设置页支持一键将自身配置到本机检测到的 Agent。
 - **Skill 来源更新**：通过 Git / URL 或本地目录安装的 Skill 会记录来源和安装时的内容指纹。Skills 页「检查更新」会逐个来源拉取并比对，标出「可更新」「本机已修改」；更新只覆盖中枢内容，原内容先备份到数据目录，随后刷新本机可核实的分发目标，并通过同步传到其他设备。
@@ -93,6 +93,38 @@ Harness 设置只保存在本机、不进入同步内容：技能目录、MCP �
 | Trae | `%USERPROFILE%\.trae\skills` | `%APPDATA%\Trae\User\mcp.json` | `~/.trae/skills` | `~/Library/Application Support/Trae/User/mcp.json` |
 | OpenCode | `%XDG_CONFIG_HOME%\opencode\skills`，未设置时为 `%USERPROFILE%\.config\opencode\skills` | 同目录 `opencode.json` | `$XDG_CONFIG_HOME/opencode/skills`，未设置时为 `~/.config/opencode/skills` | 同目录 `opencode.json` |
 | Cherry Studio | `%APPDATA%\CherryStudio\Data\Skills` | 由 Cherry Studio 应用内部管理 | `~/Library/Application Support/CherryStudio/Data/Skills` | 由 Cherry Studio 应用内部管理 |
+
+### 自定义 Harness
+
+除 8 个预设外，可以登记任意本地 Harness。只填名称和技能目录即可作为 Skills 分发目标；此时它不会出现在 MCP 写入目标中。若要写入 MCP 配置，`mcpConfigPath` 与 `mcpFormat` 必须同时填写；格式支持 `generic`、`claude`、`codex`、`opencode`、`trae`。写入前会按所选格式检查既有文件内容：目标文件不存在或为空可以创建；若文件语法不符，或服务段键显示它是其他 MCP 格式，本程序拒绝写入并保持文件不变，避免误改其他 Harness 的配置。`generic` / `claude` / `trae` 使用 JSON 的 `mcpServers`，`opencode` 使用 JSON/JSONC 的 `mcp`，`codex` 使用 TOML 的 `mcp_servers`。
+
+自定义 Harness 的目录不能与其他已保存或已识别 Harness（包括中枢）重复。删除只删除本机 Harness 设置和人工验收记录，不删除技能目录中的文件；删除前会提示该 Harness 已有的安装。由于程序无法自动启动或刷新未知 Harness，验收采用人工流程：详情页或 CLI 会列出检查步骤，可针对全部技能或某个已安装技能记录「通过 / 未通过」与备注，历史只保存在本机。
+
+CLI 示例：
+
+```powershell
+# 添加仅分发 Skills 的自定义 Harness
+.\SkillsManager.exe add-agent custom --name "Acme Agent" --path "D:\tools\acme\skills"
+
+# 添加可作为 MCP 写入目标的自定义 Harness
+.\SkillsManager.exe add-agent custom --name "Acme Agent" --path "D:\tools\acme\skills" --mcp-config "D:\tools\acme\mcp.json" --mcp-format generic
+
+# 查看机器可读 Harness 列表（含 type、skillsPath 与 supportsMcp）
+.\SkillsManager.exe list-agents --json
+
+# 编辑名称、目录或 MCP 设置；--no-mcp 可清除 MCP 设置
+.\SkillsManager.exe edit-agent "<从 list-agents 复制的 Agent ID>" --name "Acme Agent v2"
+.\SkillsManager.exe edit-agent "<Agent ID>" --mcp-config "D:\tools\acme\mcp.toml" --mcp-format codex
+
+# 查看人工验收步骤与历史；或针对已安装技能记录结果
+.\SkillsManager.exe verify-harness "<Agent ID>"
+.\SkillsManager.exe verify-harness "<Agent ID>" --skill "demo-skill" --result passed --note "手动触发成功"
+
+# 删除自定义 Harness 设置；有安装时需要 --yes，目录文件保留
+.\SkillsManager.exe remove-agent "<Agent ID>" --yes
+```
+
+桌面端 Agents 页提供相同能力：自定义表单保留「不写入 MCP」选项；选择格式后必须填写 MCP 配置文件路径；自定义 Harness 详情页包含「人工验收」区。
 
 ### Skills 同步（设置页）
 
