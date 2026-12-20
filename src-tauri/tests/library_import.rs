@@ -487,6 +487,7 @@ fn zip_import_scans_like_folder_and_keeps_archive_bytes() {
         full_snapshot(&fix.iso, &[]),
         "ZIP 扫描不得写入任何内容"
     );
+    let before_import = full_snapshot(&fix.iso, &["data/library"]);
 
     let output = run(
         &[
@@ -507,7 +508,7 @@ fn zip_import_scans_like_folder_and_keeps_archive_bytes() {
 
     assert_eq!(fs::read(&zip_path).unwrap(), zip_bytes, "ZIP 字节不得变化");
     assert_eq!(
-        before,
+        before_import,
         full_snapshot(&fix.iso, &["data/library"]),
         "除 data/library 外不得有变化或 tmp 残留"
     );
