@@ -44,6 +44,10 @@ import type {
   LibrarySkillEntry,
   LibraryVerificationOutcome,
   RevisionFileText,
+  DraftDetail,
+  DraftListOutcome,
+  DraftShow,
+  PromoteOutcome,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -115,6 +119,38 @@ export const api = {
         throw new Error("Library revision verification is available in the desktop app");
       },
     );
+  },
+  listDrafts() {
+    return command<DraftListOutcome>("list_drafts", {}, () => ({ drafts: [], notices: [], cleaned: [] }));
+  },
+  getDraft(id: string) {
+    return command<DraftShow>("get_draft", { id }, () => {
+      throw new Error("Draft detail is available in the desktop app");
+    });
+  },
+  createDraft(revision: string) {
+    return command<DraftDetail>("create_draft", { revision }, () => {
+      throw new Error("Draft creation is available in the desktop app");
+    });
+  },
+  importDraft(folder: string) {
+    return command<DraftDetail>("import_draft", { folder }, () => {
+      throw new Error("Draft import is available in the desktop app");
+    });
+  },
+  verifyDraft(id: string, target: string, manualResult?: "passed" | "failed", note?: string) {
+    return command<LibraryVerificationOutcome>(
+      "verify_draft",
+      { id, target, manualResult, note },
+      () => {
+        throw new Error("Draft verification is available in the desktop app");
+      },
+    );
+  },
+  promoteDraft(id: string, skill: string | undefined, variant: string | undefined, targets: string[]) {
+    return command<PromoteOutcome>("promote_draft", { id, skill, variant, targets }, () => {
+      throw new Error("Draft promotion is available in the desktop app");
+    });
   },
   readLibraryRevisionFile(revision: string, path: string) {
     return command<RevisionFileText>("read_library_revision_file", { revision, path }, () => {

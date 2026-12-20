@@ -2,6 +2,9 @@ use crate::{
     error::{AppError, AppResult},
     custom_harness::HarnessVerification,
     harness::HarnessPreset,
+    library_drafts::{
+        DraftDetail, DraftListOutcome, DraftShow, PromoteOutcome, PromoteRequest, SweepReport,
+    },
     library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
@@ -747,6 +750,119 @@ pub async fn verify_library_revision(
                 revision,
                 target,
                 manual: manual_result.map(|result| ManualVerdict { result, note }),
+            },
+        )
+    })
+    .await
+}
+
+fn draft_locations(
+    mode: &MigrationStartupMode,
+) -> AppResult<crate::legacy_migration::LegacyLocations> {
+    match mode {
+        MigrationStartupMode::Migration(_) => {
+            Err(AppError::Message("迁移预览模式下不可用".to_string()))
+        }
+        MigrationStartupMode::Normal { locations, .. } => Ok(locations.clone()),
+    }
+}
+
+fn sweep_drafts_or_default(locations: &crate::legacy_migration::LegacyLocations) -> SweepReport {
+    crate::library_drafts::sweep_drafts(locations, crate::library_drafts::draft_now())
+        .unwrap_or_default()
+}
+
+/// 正常模式下列出草稿，并执行过期提醒与清理。
+#[tauri::command]
+pub async fn list_drafts(mode: State<'_, MigrationStartupMode>) -> AppResult<DraftListOutcome> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        let sweep = sweep_drafts_or_default(&locations);
+        crate::library_drafts::list_drafts(&locations, crate::library_drafts::draft_now(), sweep)
+    })
+    .await
+}
+
+/// 正常模式下查看草稿详情。
+#[tauri::command]
+pub async fn get_draft(id: String, mode: State<'_, MigrationStartupMode>) -> AppResult<DraftShow> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        let _ = sweep_drafts_or_default(&locations);
+        crate::library_drafts::show_draft(&locations, &id, crate::library_drafts::draft_now())
+    })
+    .await
+}
+
+/// 正常模式下从资源库修订复制草稿。
+#[tauri::command]
+pub async fn create_draft(
+    revision: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<DraftDetail> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        let _ = sweep_drafts_or_default(&locations);
+        crate::library_drafts::create_from_revision(&locations, &revision)
+    })
+    .await
+}
+
+/// 正常模式下导入文件夹为草稿。
+#[tauri::command]
+pub async fn import_draft(
+    folder: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<DraftDetail> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        let _ = sweep_drafts_or_default(&locations);
+        crate::library_drafts::import_folder(&locations, std::path::Path::new(&folder))
+    })
+    .await
+}
+
+/// 正常模式下验证草稿当前内容。
+#[tauri::command]
+pub async fn verify_draft(
+    id: String,
+    target: String,
+    manual_result: Option<String>,
+    note: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<VerificationOutcome> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        let _ = sweep_drafts_or_default(&locations);
+        crate::library_drafts::verify_draft(
+            &locations,
+            &id,
+            &target,
+            manual_result.map(|result| ManualVerdict { result, note }),
+        )
+    })
+    .await
+}
+
+/// 正常模式下把通过验证的草稿入库。
+#[tauri::command]
+pub async fn promote_draft(
+    id: String,
+    skill: Option<String>,
+    variant: Option<String>,
+    targets: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<PromoteOutcome> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        let _ = sweep_drafts_or_default(&locations);
+        crate::library_drafts::promote_draft(
+            &locations,
+            &PromoteRequest {
+                id,
+                skill,
+                variant,
+                targets,
             },
         )
     })

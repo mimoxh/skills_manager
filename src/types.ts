@@ -620,6 +620,8 @@ export interface LibraryRevisionEntry {
   distributable: boolean;
   files?: LibraryRevisionFile[];
   verifications?: LibraryRevisionVerification[];
+  pendingTargets?: PendingTarget[];
+  distributableTo?: string[];
 }
 
 export interface LibraryVersionEntry {
@@ -657,4 +659,100 @@ export interface RevisionFileText {
   size: number;
   text: string;
   truncated: boolean;
+}
+
+export interface PendingTarget {
+  target: string;
+  targetName: string;
+  targetConfigured: boolean;
+}
+
+export type DraftSource =
+  | {
+      kind: "revision";
+      revision: string;
+      skill: string;
+      variant: string;
+      version: string;
+    }
+  | { kind: "folder"; folder: string };
+
+export interface DraftListItem {
+  id: string;
+  name: string;
+  path: string;
+  createdAt: string;
+  expiresAt: string;
+  expiringSoon: boolean;
+  source: DraftSource;
+  fingerprint: string;
+  passedTargets: string[];
+}
+
+export interface DraftNotice {
+  id: string;
+  name: string;
+  expiresAt: string;
+  message: string;
+}
+
+export interface CleanedDraft {
+  id: string;
+  name: string;
+  expiresAt: string;
+}
+
+export interface DraftListOutcome {
+  drafts: DraftListItem[];
+  notices: DraftNotice[];
+  cleaned: CleanedDraft[];
+}
+
+export interface DraftShowVerification extends LibraryVerificationRecord {
+  stale: boolean;
+}
+
+export interface DraftPromotedRecord {
+  revision: string;
+  skill: string;
+  variant: string;
+  version: string;
+  at: string;
+}
+
+export interface DraftShow {
+  id: string;
+  name: string;
+  path: string;
+  createdAt: string;
+  expiresAt: string;
+  expiringSoon: boolean;
+  source: DraftSource;
+  fingerprint: string;
+  files: LibraryRevisionFile[];
+  verifications: DraftShowVerification[];
+  promotable: boolean;
+  blockers: string[];
+  promoted: DraftPromotedRecord[];
+}
+
+export interface DraftDetail {
+  id: string;
+  path: string;
+  fingerprint: string;
+  createdAt: string;
+  expiresAt: string;
+  source: DraftSource;
+}
+
+export interface PromoteOutcome {
+  status: string;
+  skill: string;
+  variant: string;
+  targets: string[];
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  newSkill: boolean;
+  newVariant: boolean;
 }

@@ -206,6 +206,12 @@ pub fn run() {
             list_library_skills,
             get_library_skill,
             verify_library_revision,
+            list_drafts,
+            get_draft,
+            create_draft,
+            import_draft,
+            verify_draft,
+            promote_draft,
             read_library_revision_file,
             request_migration_rollback
         ])

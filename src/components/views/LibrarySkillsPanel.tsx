@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import { handleCardActivation } from "../../lib/utils";
+import { verificationTargetOptions } from "../../lib/verificationTargets";
+import { LibraryDraftsPanel } from "./LibraryDraftsPanel";
+import type { LibraryDraftsHandle } from "./LibraryDraftsPanel";
 import type {
   AgentProfile,
   LibraryListing,
@@ -94,6 +97,7 @@ function RevisionVerificationBlock({
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const verifications = revision.verifications ?? [];
+  const targetOptions = useMemo(() => verificationTargetOptions(customAgents), [customAgents]);
 
   async function runVerification(manualResult?: "passed" | "failed", verificationTarget = target) {
     setRunning(true);
@@ -158,15 +162,7 @@ function RevisionVerificationBlock({
           onChange={(event) => setTarget(event.target.value)}
           value={target}
         >
-          <option value="codex">Codex</option>
-          <option value="claudeCode">Claude Code</option>
-          <option value="claude">Claude</option>
-          <option value="claudeCowork">Claude Desktop Cowork</option>
-          <option value="cursor">Cursor</option>
-          <option value="trae">Trae</option>
-          <option value="opencode">OpenCode</option>
-          <option value="cherryStudio">Cherry Studio</option>
-          {customAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+          {targetOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
         <button
           className="btn btn-secondary btn-sm"
@@ -235,12 +231,20 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
   const [detailCollapsed, setDetailCollapsedState] = useState(readDetailCollapsed);
   const [filePreviews, setFilePreviews] = useState<Record<string, FilePreviewState>>({});
   const [agents, setAgents] = useState<AgentProfile[]>([]);
+  const [currentListing, setCurrentListing] = useState(listing);
+  const [copyingDraftRevision, setCopyingDraftRevision] = useState<string | null>(null);
+  const [draftCopyError, setDraftCopyError] = useState<string | null>(null);
+  const draftPanelRef = useRef<LibraryDraftsHandle | null>(null);
+
+  useEffect(() => {
+    setCurrentListing(listing);
+  }, [listing]);
 
   const filteredSkills = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return listing.skills;
-    return listing.skills.filter((skill) => skill.name.toLowerCase().includes(query));
-  }, [listing.skills, searchQuery]);
+    if (!query) return currentListing.skills;
+    return currentListing.skills.filter((skill) => skill.name.toLowerCase().includes(query));
+  }, [currentListing.skills, searchQuery]);
 
   useEffect(() => {
     let cancelled = false;
@@ -291,6 +295,28 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
     window.localStorage.setItem(DETAIL_COLLAPSED_KEY, collapsed ? "1" : "0");
   }
 
+  async function refreshLibraryData() {
+    const freshListing = await api.listLibrarySkills();
+    setCurrentListing(freshListing);
+    if (selectedName) {
+      const freshDetail = await api.getLibrarySkill(selectedName);
+      setDetail(freshDetail);
+    }
+  }
+
+  async function copyRevisionAsDraft(revision: LibraryRevisionEntry) {
+    setCopyingDraftRevision(revision.revision);
+    setDraftCopyError(null);
+    try {
+      const draft = await api.createDraft(revision.revision);
+      await draftPanelRef.current?.refreshAndSelect(draft.id);
+    } catch (cause) {
+      setDraftCopyError(String(cause));
+    } finally {
+      setCopyingDraftRevision(null);
+    }
+  }
+
   function loadFilePreview(revision: string, path: string) {
     const key = `${revision}\n${path}`;
     if (filePreviews[key]?.status === "loading" || filePreviews[key]?.status === "loaded") return;
@@ -320,6 +346,11 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
           value={searchQuery}
         />
       </div>
+      <LibraryDraftsPanel
+        customAgents={agents.filter((agent) => agent.type === "custom")}
+        onLibraryChanged={refreshLibraryData}
+        ref={draftPanelRef}
+      />
       <div className="library-body">
         <div className="library-list" aria-label="资源库 Skill 列表">
           {filteredSkills.map((skill) => {
@@ -351,8 +382,8 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
               </div>
             );
           })}
-          {!listing.skills.length && <div className="library-empty">资源库中还没有 Skill</div>}
-          {!!listing.skills.length && !filteredSkills.length && (
+          {!currentListing.skills.length && <div className="library-empty">资源库中还没有 Skill</div>}
+          {!!currentListing.skills.length && !filteredSkills.length && (
             <div className="library-empty">没有匹配的资源库 Skill</div>
           )}
         </div>
@@ -384,6 +415,7 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
             {!selectedName && <div className="library-empty">选择一个 Skill 查看详情</div>}
             {detailLoading && <div className="library-empty">加载详情中…</div>}
             {detailError && <div className="library-error">{detailError}</div>}
+            {draftCopyError && <div className="library-error">{draftCopyError}</div>}
             {detail && !detailLoading && (
               <div className="library-detail-content">
                 {detail.variants.map((variant) => (
@@ -410,6 +442,28 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
                               {revision.origins.map((origin, index) => (
                                 <div key={`${originLabel(origin)}-${index}`}>{originLabel(origin)}</div>
                               ))}
+                            </div>
+                            {!!revision.pendingTargets?.length && (
+                              <div className="library-muted">
+                                待补验：{revision.pendingTargets.map((pending) =>
+                                  `${pending.targetName}（${pending.target}）${pending.targetConfigured ? "" : "（本机未配置）"}`,
+                                ).join("、")}
+                              </div>
+                            )}
+                            {revision.distributableTo && (
+                              <div className="library-muted">
+                                可分发到：{revision.distributableTo.length ? revision.distributableTo.join("、") : "无（尚无通过验证的目标）"}
+                              </div>
+                            )}
+                            <div className="library-revision-actions">
+                              <button
+                                className="btn btn-secondary btn-sm"
+                                disabled={copyingDraftRevision === revision.revision}
+                                onClick={() => void copyRevisionAsDraft(revision)}
+                                type="button"
+                              >
+                                {copyingDraftRevision === revision.revision ? "复制中…" : "复制为草稿"}
+                              </button>
                             </div>
                             <RevisionVerificationBlock
                               customAgents={agents.filter((agent) => agent.type === "custom")}
