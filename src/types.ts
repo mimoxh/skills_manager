@@ -706,6 +706,7 @@ export interface LibrarySyncConfigView {
   region: string;
   encrypt: boolean;
   prefix: string;
+  intervalMinutes: number;
   hasAccessKeyId: boolean;
   hasSecretAccessKey: boolean;
   hasPassword: boolean;
@@ -716,6 +717,7 @@ export interface LibrarySyncConfigInput {
   bucket: string;
   region: string;
   encrypt: boolean;
+  intervalMinutes?: number;
   accessKeyId?: string;
   secretAccessKey?: string;
   password?: string;
@@ -776,6 +778,17 @@ export interface LibrarySyncDecisionView {
   decidedAt: string;
 }
 
+export interface LibrarySyncPendingUpload {
+  revision: string;
+  skill: string;
+  variant: string;
+  version: string;
+  enqueuedAt: string | null;
+  attempts: number;
+  lastAttemptAt: string | null;
+  lastError: string | null;
+}
+
 export interface LibrarySyncStatusView {
   configured: boolean;
   endpoint: string | null;
@@ -783,6 +796,7 @@ export interface LibrarySyncStatusView {
   region: string;
   encrypt: boolean;
   prefix: string;
+  intervalMinutes: number;
   hasAccessKeyId: boolean;
   hasSecretAccessKey: boolean;
   hasPassword: boolean;
@@ -793,6 +807,8 @@ export interface LibrarySyncStatusView {
   pendingReview: LibrarySyncBlockedItem[];
   excludedRevisions: LibrarySyncExcludedItem[];
   decisions: LibrarySyncDecisionView[];
+  pendingUploadCount: number;
+  pendingUploads: LibrarySyncPendingUpload[];
 }
 
 export interface LibrarySyncConnectionCheck {

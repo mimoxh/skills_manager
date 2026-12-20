@@ -211,6 +211,20 @@ pub fn run_loop(
     }
 }
 
+/// 桌面正常模式的后台宿主：随应用进程存活，错误只记录日志，永不 panic。
+#[cfg_attr(test, allow(dead_code))]
+pub fn spawn_background(loc: LegacyLocations) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let stop = AtomicBool::new(false);
+        let timing = timing();
+        if let Err(error) = run_loop(&loc, &timing, &stop, |event| {
+            eprintln!("[skills-manager] {}", describe_event(event));
+        }) {
+            eprintln!("[skills-manager] 自动同步运行时退出：{error}");
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

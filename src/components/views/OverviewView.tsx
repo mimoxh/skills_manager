@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { api } from "../../api";
 import type { GroupedSkill, AgentProfile } from "../../types";
 
 interface OverviewViewProps {
@@ -12,11 +14,31 @@ interface OverviewViewProps {
 export function OverviewView({ skills, agents, noFullCoverageTitles, onNavigate, onFolder, onArchive }: OverviewViewProps) {
   const universalCount = skills.filter((s) => s.isUniversal).length;
   const missing = skills.filter((s) => s.missingAgentIds.length > 0 && !noFullCoverageTitles.has(s.title)).length;
+  const [pendingUploadCount, setPendingUploadCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      api.getLibrarySyncStatus()
+        .then((status) => {
+          if (!cancelled) setPendingUploadCount(status.pendingUploadCount);
+        })
+        .catch(() => {
+          if (!cancelled) setPendingUploadCount(null);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   return (
     <>
       {/* Stats */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14, marginBottom: 24 }}>
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${pendingUploadCount === null ? 4 : 5}, 1fr)`, gap: 14, marginBottom: 24 }}>
         <div className="card" onClick={() => onNavigate("skills")} style={{ cursor: "pointer" }}>
           <div className="card-header">
             <div className="card-desc">总技能数</div>
@@ -41,6 +63,14 @@ export function OverviewView({ skills, agents, noFullCoverageTitles, onNavigate,
             <div className="card-title" style={{ fontSize: 28, marginTop: 4, color: missing > 0 ? "var(--warning)" : "var(--success)" }}>{missing}</div>
           </div>
         </div>
+        {pendingUploadCount !== null && (
+          <div className="card">
+            <div className="card-header">
+              <div className="card-desc">待补传</div>
+              <div className="card-title" style={{ fontSize: 28, marginTop: 4, color: pendingUploadCount > 0 ? "var(--warning)" : "var(--success)" }}>{pendingUploadCount}</div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Quick Actions */}

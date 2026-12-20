@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import type {
   LibrarySyncConfigInput,
@@ -19,6 +19,7 @@ function inputFromStatus(status: LibrarySyncStatusView | null): LibrarySyncConfi
     bucket: status?.bucket ?? "",
     region: status?.region || "us-east-1",
     encrypt: status?.encrypt ?? false,
+    intervalMinutes: status?.intervalMinutes ?? 15,
   };
 }
 
@@ -40,7 +41,12 @@ export function LibrarySyncPanel() {
   const [accessKeyId, setAccessKeyId] = useState("");
   const [secretAccessKey, setSecretAccessKey] = useState("");
   const [password, setPassword] = useState("");
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirtyState] = useState(false);
+  const dirtyRef = useRef(false);
+  const setDirty = (value: boolean) => {
+    dirtyRef.current = value;
+    setDirtyState(value);
+  };
   const [busy, setBusy] = useState<"load" | "save" | "test" | "sync" | "decide" | null>("load");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -57,14 +63,28 @@ export function LibrarySyncPanel() {
   }
 
   useEffect(() => {
-    api.getLibrarySyncStatus()
-      .then((next) => {
-        setStatus(next);
-        setForm(inputFromStatus(next));
-        setLoadError(null);
-      })
-      .catch((error) => setLoadError(errorText(error)))
-      .finally(() => setBusy(null));
+    let cancelled = false;
+    const load = () => {
+      api.getLibrarySyncStatus()
+        .then((next) => {
+          if (cancelled) return;
+          setStatus(next);
+          setForm((current) => (dirtyRef.current ? current : inputFromStatus(next)));
+          setLoadError(null);
+        })
+        .catch((error) => {
+          if (!cancelled) setLoadError(errorText(error));
+        })
+        .finally(() => {
+          if (!cancelled) setBusy(null);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, []);
 
   function updateForm<K extends keyof LibrarySyncConfigInput>(key: K, value: LibrarySyncConfigInput[K]) {
@@ -144,7 +164,7 @@ export function LibrarySyncPanel() {
       <div className="card-header settings-card-header-row">
         <div>
           <div className="card-title">新版同步（S3）</div>
-          <div className="card-desc">只读写同一个桶内的 skills-manager-v2/ 前缀；当前需手动触发同步。</div>
+          <div className="card-desc">只读写同一个桶内的 skills-manager-v2/ 前缀；同步在启动时、资源库变更后与定时间隔自动运行，也可随时手动触发。</div>
         </div>
         <span className={`badge ${status?.lastError ? "badge-warning" : status?.configured ? "badge-success" : ""}`}>
           {status?.configured ? "已配置" : "未配置"}
@@ -237,6 +257,24 @@ export function LibrarySyncPanel() {
             <small>所有设备必须使用相同口令；口令无法找回，遗忘后无法解密远端内容。</small>
           </span>
         </label>
+        <div className="input-group library-sync-interval">
+          <label className="input-label" htmlFor="library-sync-interval">定时同步</label>
+          <select
+            id="library-sync-interval"
+            className="input"
+            value={form.intervalMinutes ?? 15}
+            onChange={(event) => updateForm("intervalMinutes", Number(event.target.value))}
+          >
+            {[0, 5, 15, 30, 60].includes(form.intervalMinutes ?? 15) ? null : (
+              <option value={form.intervalMinutes ?? 15}>{form.intervalMinutes} 分钟</option>
+            )}
+            <option value={0}>关闭</option>
+            <option value={5}>每 5 分钟</option>
+            <option value={15}>每 15 分钟</option>
+            <option value={30}>每 30 分钟</option>
+            <option value={60}>每 60 分钟</option>
+          </select>
+        </div>
         <div className="library-sync-meta">
           <span>远端前缀：<code>{status?.prefix || "skills-manager-v2/"}</code></span>
           <span>上次运行：{status?.lastRunAt ? new Date(status.lastRunAt).toLocaleString() : "从未"}</span>
@@ -279,6 +317,22 @@ export function LibrarySyncPanel() {
             <div>
               上传 {syncReport.uploaded.length}、下载 {syncReport.downloaded.length}、待确认 {syncReport.blocked.length}、已排除 {syncReport.excluded.length}、跳过 {syncReport.skipped.length}
             </div>
+          </div>
+        )}
+        {(status?.pendingUploadCount ?? 0) > 0 && (
+          <div className="library-sync-review">
+            <div className="settings-field-title">待补传 {status?.pendingUploadCount} 项</div>
+            {(status?.pendingUploads ?? []).map((item) => (
+              <div className="library-sync-review-item" key={item.revision}>
+                <div className="library-sync-review-heading">
+                  <strong>{item.skill}</strong>
+                  <span>
+                    {item.version} / {shortRevision(item.revision)} · 尝试 {item.attempts} 次
+                  </span>
+                </div>
+                {item.lastError && <div className="library-sync-finding"><span>{item.lastError}</span></div>}
+              </div>
+            ))}
           </div>
         )}
         <div className="library-sync-review">

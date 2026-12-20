@@ -137,11 +137,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(service)
         .manage(MigrationStartupMode::Normal {
-            locations,
+            locations: locations.clone(),
             notice: rollback_notice,
         })
-        // 主窗口在 setup 中按配置创建，隔离运行时可把 WebView 数据目录放进隔离根目录。
-        .setup(|app| create_main_window(app))
+        // 主窗口在 setup 中按配置创建，隔离运行时可把 WebView 数据目录放进隔离根目录；
+        // 正常模式在后台线程运行新版自动同步（迁移预览模式不启动）。
+        .setup(move |app| {
+            create_main_window(app)?;
+            library_auto_sync::spawn_background(locations);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_initial_data,
             import_skill_upload,
