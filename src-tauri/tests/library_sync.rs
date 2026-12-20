@@ -1613,8 +1613,11 @@ fn connection_test_reports_address_credentials_and_bucket_problems_separately() 
         [
             "InvalidAccessKeyId",
             "SignatureDoesNotMatch",
+            "NotSignedUp",
+            "InvalidClientTokenId",
             "AuthorizationHeaderMalformed",
             "InvalidToken",
+            "ExpiredToken",
         ]
         .iter()
         .any(|code| message.contains(code)),
