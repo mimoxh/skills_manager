@@ -204,7 +204,11 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 - `envFile` and `privateKey` matches are hard exclusions. Revisions with suspected tokens, keys, or local paths are first held as "pending review"; the user can inspect masked excerpts and then choose "exclude" or "confirm not sensitive". Hard-excluded revisions cannot be confirmed as non-sensitive.
 - Optional client-side encryption derives a key with Argon2id and encrypts content with ChaCha20-Poly1305. Every device must use the same password, and the password cannot be recovered. A wrong password refuses the sync with `口令不一致` (`password mismatch`) and writes neither to the remote nor to the local library.
 - The access key, secret access key, and encryption password live only in the secret store: the OS keychain in normal mode and `<isolation root>/secrets` in isolation mode. They never appear in state files, remote objects, stdout/stderr, or values returned to the frontend.
-- `library-sync-test` reports three checks separately — address, credentials, and bucket — so connection failures, bad keys, missing buckets, access denial, and missing write permission are distinguishable. New-version sync is currently manual-only; there is no background automatic sync yet.
+- `library-sync-test` reports three checks separately — address, credentials, and bucket — so connection failures, bad keys, missing buckets, access denial, and missing write permission are distinguishable.
+- Automatic sync runs once at startup, once per library change within a 5-second coalescing window, and on a schedule (default 15 minutes; adjust or disable with `library-sync-config --interval <1..1440|off>`); a manual `library-sync` is always available. The desktop app runs the same runtime on a background thread in normal mode, and the CLI `library-sync-watch [--json]` provides it as a long-running foreground process (`--json` prints one event JSON per line); the stdio MCP server never auto-syncs and only exposes read-only status.
+- Offline local changes enter a persistent queue `<data dir>/library-sync-queue.json` (enqueue time and attempt counts survive restarts); once connectivity returns they are uploaded automatically, with retries backing off from 30 seconds, doubling up to a 15-minute cap, and failed items stay queued until they succeed.
+- Only one sync runs at a time, including across processes: the `library-sync.lock` file in the data directory serializes them, and a manual sync waits for an in-progress automatic sync.
+- `library-sync-status --json` and the MCP `get_library_sync_status` report `pendingUploadCount`, `pendingUploads` (queued revisions, attempts, last error), and `intervalMinutes`; the desktop "new-version sync" card configures the interval and shows the pending count, and the workbench has a pending-uploads stat card.
 
 ### MCP library
 
@@ -306,9 +310,16 @@ Add to your agent's MCP configuration file:
 # Test address, credentials, and bucket permission separately
 .\SkillsManager.exe library-sync-test
 
-# Run one manual new-version sync / show status and pending sensitive-content review
+# Adjust or disable the schedule interval (minutes; off disables)
+.\SkillsManager.exe library-sync-config --interval 15
+.\SkillsManager.exe library-sync-config --interval off
+
+# Run one manual new-version sync / show status, pending review, and the pending-upload queue
 .\SkillsManager.exe library-sync
 .\SkillsManager.exe library-sync-status --json
+
+# Run automatic sync in the foreground (startup/change/schedule triggers; the desktop already runs it in the background)
+.\SkillsManager.exe library-sync-watch --json
 
 # Record an exclude or not-sensitive decision for a pending revision
 .\SkillsManager.exe library-sync-decide <revision> --exclude

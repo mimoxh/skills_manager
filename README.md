@@ -207,7 +207,11 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 - `envFile` 与 `privateKey` 属于硬排除；疑似密钥、令牌或本机路径的修订会先拦截为「待确认」，用户可查看脱敏摘录后选择「排除」或「确认非敏感」。含硬排除内容的修订不能确认为非敏感。
 - 可选客户端加密使用 Argon2id 派生密钥并以 ChaCha20-Poly1305 加密；每台设备必须使用相同口令，口令无法找回。口令不一致时同步会以「口令不一致」拒绝，且不写远端也不写本机资源库。
 - Access Key、Secret Access Key 与加密口令只保存到机密存储：正常运行使用操作系统钥匙串，隔离模式使用 `<隔离根目录>/secrets`；它们不会出现在状态文件、远端对象、stdout/stderr 或前端返回值中。
-- `library-sync-test` 分别报告地址、凭据、桶三项检查，便于区分网络不通、密钥错误、桶不存在、无权限或没有写权限。当前新版同步只支持手动触发，尚无后台自动同步。
+- `library-sync-test` 分别报告地址、凭据、桶三项检查，便于区分网络不通、密钥错误、桶不存在、无权限或没有写权限。
+- 自动同步在启动后先同步一次；资源库变更后在 5 秒合并窗口内触发一次；按定时间隔定时同步（默认 15 分钟，可用 `library-sync-config --interval <1..1440|off>` 调整或关闭）；手动 `library-sync` 随时可用。桌面正常模式在后台线程运行同一运行时，CLI `library-sync-watch [--json]` 以前台长期运行方式提供同一能力（`--json` 每行一个事件 JSON）；stdio MCP 服务不做自动同步，只提供只读状态。
+- 离线期间的本地变更进入持久队列 `<数据目录>/library-sync-queue.json`（跨重启保留入队时间与重试次数）；恢复联网后自动补传，失败后按 30 秒起步、指数翻倍、上限 15 分钟的退避重试，补传失败的项留在队列中直到成功。
+- 同一时刻只有一个同步（含跨进程）：数据目录的 `library-sync.lock` 互斥，手动同步会等待进行中的自动同步结束后串行执行。
+- `library-sync-status --json` 与 MCP `get_library_sync_status` 报告 `pendingUploadCount`、`pendingUploads`（待补传修订、尝试次数、最近错误）与 `intervalMinutes`；桌面「新版同步」卡片可设置定时间隔并显示待补传数量，工作台有「待补传」统计卡。
 
 ### MCP 资源库
 
@@ -309,9 +313,16 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 分别测试地址、凭据与桶权限
 .\SkillsManager.exe library-sync-test
 
-# 手动执行一次新版同步 / 查看状态与待确认敏感内容
+# 调整或关闭定时同步间隔（分钟；off 为关闭）
+.\SkillsManager.exe library-sync-config --interval 15
+.\SkillsManager.exe library-sync-config --interval off
+
+# 手动执行一次新版同步 / 查看状态、待确认敏感内容与待补传队列
 .\SkillsManager.exe library-sync
 .\SkillsManager.exe library-sync-status --json
+
+# 前台长期运行自动同步（启动/变更/定时自动触发；桌面正常模式已在后台运行同一运行时）
+.\SkillsManager.exe library-sync-watch --json
 
 # 对一个待确认修订记录排除或非敏感决定
 .\SkillsManager.exe library-sync-decide <修订> --exclude
