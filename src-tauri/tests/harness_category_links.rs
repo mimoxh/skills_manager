@@ -217,6 +217,215 @@ fn verify_revision(iso: &Path, revision: &str, target: &str) {
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 }
 
+fn add_skill(fix: &Fixture, name: &str) -> String {
+    let source = write_source_skill(fix, name);
+    let added = library_add(&fix.iso, &source);
+    added["revision"].as_str().expect("revision").to_string()
+}
+
+fn link_confirm(iso: &Path, preview_id: &str, extra: &[&str]) -> Value {
+    let mut args = vec![
+        "library-link-distribute".to_string(),
+        "--preview-id".to_string(),
+        preview_id.to_string(),
+    ];
+    args.extend(extra.iter().map(|value| (*value).to_string()));
+    args.push("--json".to_string());
+    let output = run_owned(&args, iso);
+    json_stdout(&output, "library-link-distribute confirm")
+}
+
+fn link_install(iso: &Path) -> Value {
+    let output = run(&["library-link-distribute", "--json"], iso);
+    let preview = json_stdout(&output, "library-link-distribute preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    link_confirm(iso, preview_id, &[])
+}
+
+fn manual_install(iso: &Path, skill: &str, target: &str) -> Value {
+    let output = run(
+        &["library-distribute", skill, "--target", target, "--json"],
+        iso,
+    );
+    let preview = json_stdout(&output, "library-distribute preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let output = run(
+        &[
+            "library-distribute",
+            skill,
+            "--target",
+            target,
+            "--preview-id",
+            preview_id,
+            "--json",
+        ],
+        iso,
+    );
+    json_stdout(&output, "library-distribute confirm")
+}
+
+fn opencode_skill_dir(iso: &Path, skill: &str) -> PathBuf {
+    iso.join("home/.config/opencode/skills").join(skill)
+}
+
+fn linked_installs(iso: &Path, target: &str) -> Value {
+    let output = run(&["harness-category-links", "--json"], iso);
+    let links = json_stdout(&output, "harness-category-links");
+    links["links"]
+        .as_array()
+        .expect("links")
+        .iter()
+        .find(|link| link["target"] == target)
+        .unwrap_or_else(|| panic!("缺少 {target} 关联：{links}"))["linkedInstalls"]
+        .clone()
+}
+
+#[test]
+fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let output = run(
+        &["harness-category-link", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-link");
+
+    let alpha_revision = add_skill(&fix, "alpha-skill");
+    set_categories(&fix.iso, "alpha-skill", &["开发"]);
+    verify_revision(&fix.iso, &alpha_revision, "opencode");
+    let manual_revision = add_skill(&fix, "manual-skill");
+    set_categories(&fix.iso, "manual-skill", &["数据"]);
+    verify_revision(&fix.iso, &manual_revision, "opencode");
+
+    let linked = link_install(&fix.iso);
+    assert_eq!(linked["items"][0]["result"], "succeeded");
+    let manual = manual_install(&fix.iso, "manual-skill", "opencode");
+    assert_eq!(manual["items"][0]["result"], "succeeded");
+    assert!(opencode_skill_dir(&fix.iso, "alpha-skill").exists());
+    assert!(opencode_skill_dir(&fix.iso, "manual-skill").exists());
+
+    let output = run(
+        &["harness-category-unlink", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-unlink");
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "unlink library-link-distribute");
+    let items = preview["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "只有 linkedInstalls 中失去关联的 Skill 应建议卸载：{preview}");
+    assert_eq!(items[0]["id"], "alpha-skill@opencode");
+    assert_eq!(items[0]["skill"], "alpha-skill");
+    assert_eq!(items[0]["target"], "opencode");
+    assert_eq!(items[0]["action"], "remove");
+    assert_eq!(items[0]["selectable"], true);
+    assert_eq!(items[0]["defaultSelected"], false);
+    assert_eq!(items[0]["linkedBy"], json!([]));
+    assert!(
+        items[0]["cause"]
+            .as_str()
+            .expect("cause")
+            .starts_with("卸载建议："),
+        "cause：{}",
+        items[0]["cause"]
+    );
+
+    let human_output = run(&["library-link-distribute"], &fix.iso);
+    assert!(
+        human_output.status.success(),
+        "human preview：{}",
+        String::from_utf8_lossy(&human_output.stderr)
+    );
+    let human = String::from_utf8_lossy(&human_output.stdout);
+    assert!(human.contains("OpenCode（opencode）:"), "human 缺少 Harness 分组标题：\n{human}");
+    assert!(human.contains("[ ]"), "human 卸载项应标记未勾选：\n{human}");
+    assert!(human.contains("alpha-skill"), "human 缺少 Skill：\n{human}");
+    assert!(human.contains("remove"), "human 缺少 action：\n{human}");
+    assert!(human.contains("卸载建议"), "human 缺少卸载建议原因：\n{human}");
+
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let skipped = link_confirm(&fix.iso, preview_id, &[]);
+    let skipped_item = skipped["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["id"] == "alpha-skill@opencode")
+        .expect("alpha item");
+    assert_eq!(skipped_item["result"], "skipped");
+    assert!(
+        opencode_skill_dir(&fix.iso, "alpha-skill").exists(),
+        "默认未勾选的卸载不得执行"
+    );
+    assert_eq!(linked_installs(&fix.iso, "opencode"), json!(["alpha-skill"]));
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let second = json_stdout(&output, "second unlink preview");
+    let second_id = second["previewId"].as_str().expect("previewId");
+    let removed = link_confirm(&fix.iso, second_id, &["--select", "alpha-skill@opencode"]);
+    let removed_item = removed["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["id"] == "alpha-skill@opencode")
+        .expect("alpha item");
+    assert_eq!(removed_item["result"], "succeeded");
+    assert!(
+        !opencode_skill_dir(&fix.iso, "alpha-skill").exists(),
+        "勾选卸载后目录应删除"
+    );
+    let installs_output = run(&["library-installs", "--json"], &fix.iso);
+    let installs = json_stdout(&installs_output, "library-installs after remove");
+    assert!(
+        !installs["installs"]
+            .as_array()
+            .expect("installs")
+            .iter()
+            .any(|record| record["skill"] == "alpha-skill" && record["target"] == "opencode"),
+        "alpha 安装记录应删除：{installs}"
+    );
+    assert!(
+        installs["installs"]
+            .as_array()
+            .expect("installs")
+            .iter()
+            .any(|record| record["skill"] == "manual-skill" && record["target"] == "opencode"),
+        "手动安装不受影响：{installs}"
+    );
+    assert_eq!(linked_installs(&fix.iso, "opencode"), json!([]));
+}
+
+#[test]
+fn changing_skill_away_from_linked_category_causes_uninstall_suggestion() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let output = run(
+        &["harness-category-link", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-link");
+    let revision = add_skill(&fix, "moving-skill");
+    set_categories(&fix.iso, "moving-skill", &["开发"]);
+    verify_revision(&fix.iso, &revision, "opencode");
+    let linked = link_install(&fix.iso);
+    assert_eq!(linked["items"][0]["result"], "succeeded");
+
+    set_categories(&fix.iso, "moving-skill", &["数据"]);
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "category-change library-link-distribute");
+    let items = preview["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "改到未关联分类后应有唯一卸载建议：{preview}");
+    assert_eq!(items[0]["id"], "moving-skill@opencode");
+    assert_eq!(items[0]["action"], "remove");
+    assert_eq!(items[0]["defaultSelected"], false);
+    assert_eq!(items[0]["linkedBy"], json!([]));
+    assert!(
+        items[0]["cause"]
+            .as_str()
+            .expect("cause")
+            .starts_with("卸载建议：")
+    );
+}
+
 #[test]
 fn uncategorized_skill_is_not_suggested_and_confirm_tracks_linked_install() {
     let fix = fixture();
