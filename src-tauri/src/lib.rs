@@ -191,6 +191,7 @@ pub fn run() {
             get_migration_status,
             list_library_skills,
             get_library_skill,
+            verify_library_revision,
             read_library_revision_file,
             request_migration_rollback
         ])

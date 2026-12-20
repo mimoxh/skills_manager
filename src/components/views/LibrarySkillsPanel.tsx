@@ -2,10 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { handleCardActivation } from "../../lib/utils";
 import type {
+  AgentProfile,
   LibraryListing,
   LibraryOrigin,
   LibraryRevisionEntry,
+  LibraryRevisionVerification,
   LibrarySkillEntry,
+  LibraryVerificationOutcome,
   RevisionFileText,
 } from "../../types";
 
@@ -53,6 +56,170 @@ function integrityBadge(revision: LibraryRevisionEntry) {
   return <span className="badge badge-warning">修订缺失 · 不可分发</span>;
 }
 
+
+function verificationStatusBadge(status: string) {
+  if (status === "passed") return <span className="badge badge-success">通过</span>;
+  if (status === "failed") return <span className="badge badge-warning">未通过</span>;
+  if (status === "pending") return <span className="badge badge-muted">待人工验收</span>;
+  return <span className="badge badge-muted">未验证</span>;
+}
+
+function verificationKindLabel(kind: string) {
+  return kind === "sensitive" ? "敏感文件" : "可执行文件";
+}
+
+function verificationLoadText(verification: LibraryRevisionVerification): string | null {
+  if (verification.load.reason) return verification.load.reason;
+  if (verification.load.status === "recognized") {
+    return `已识别 ${verification.load.skills.join("、") || verification.targetName}`;
+  }
+  if (verification.load.status === "notRecognized") return "未识别";
+  return null;
+}
+
+function RevisionVerificationBlock({
+  revision,
+  skillName,
+  customAgents,
+  onDetailReloaded,
+}: {
+  revision: LibraryRevisionEntry;
+  skillName: string;
+  customAgents: AgentProfile[];
+  onDetailReloaded: (skill: LibrarySkillEntry) => void;
+}) {
+  const [target, setTarget] = useState("codex");
+  const [running, setRunning] = useState(false);
+  const [outcome, setOutcome] = useState<LibraryVerificationOutcome | null>(null);
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const verifications = revision.verifications ?? [];
+
+  async function runVerification(manualResult?: "passed" | "failed", verificationTarget = target) {
+    setRunning(true);
+    setError(null);
+    try {
+      const result = await api.verifyLibraryRevision(
+        revision.revision,
+        verificationTarget,
+        manualResult,
+        manualResult && note.trim() ? note.trim() : undefined,
+      );
+      setOutcome(result);
+      const refreshed = await api.getLibrarySkill(skillName);
+      onDetailReloaded(refreshed);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <div className="library-verification">
+      <div className="library-verification-title">验证</div>
+      {verifications.map((verification) => {
+        const loadText = verificationLoadText(verification);
+        return (
+          <div className="library-verification-entry" key={verification.target}>
+            <div className="library-verification-line">
+              {verificationStatusBadge(verification.status)}
+              <span>{verification.targetName}</span>
+              <span className="library-muted">{verification.target}</span>
+              <span className="badge badge-muted">{verification.method === "manual" ? "人工" : "自动"}</span>
+              {!verification.targetConfigured && <span className="badge badge-warning">本机未配置</span>}
+              <span className="library-muted">{new Date(verification.recordedAt).toLocaleString()}</span>
+            </div>
+            {!verification.structure.ok && (
+              <ul className="library-verification-list">
+                {verification.structure.reasons.map((reason) => <li key={reason}>{reason}</li>)}
+              </ul>
+            )}
+            {verification.content.flags.length > 0 && (
+              <ul className="library-verification-list">
+                {verification.content.flags.map((flag) => (
+                  <li key={`${flag.path}-${flag.change}`}>
+                    [{flag.change === "added" ? "新增" : "变化"}] {flag.path} · {flag.kinds.map(verificationKindLabel).join("、")}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {loadText && <div className="library-muted">{loadText}</div>}
+            {verification.note && <div className="library-muted">备注：{verification.note}</div>}
+          </div>
+        );
+      })}
+      {!verifications.length && <div className="library-muted">还没有验证记录</div>}
+      <div className="library-verification-controls">
+        <select
+          aria-label="验证目标"
+          className="library-verification-select"
+          disabled={running}
+          onChange={(event) => setTarget(event.target.value)}
+          value={target}
+        >
+          <option value="codex">Codex</option>
+          <option value="claudeCode">Claude Code</option>
+          {customAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+        </select>
+        <button
+          className="btn btn-secondary btn-sm"
+          disabled={running}
+          onClick={() => void runVerification()}
+          type="button"
+        >
+          {running ? "验证中…" : "发起验证"}
+        </button>
+      </div>
+      {error && <div className="library-error">{error}</div>}
+      {outcome && (
+        <div className="library-verification-outcome">
+          <div className="library-verification-line">
+            <span className="library-muted">本次结果</span>
+            {verificationStatusBadge(outcome.status)}
+            <span>{outcome.targetName}</span>
+            {outcome.recorded && <span className="badge badge-muted">已记录</span>}
+          </div>
+          {outcome.status === "pending" && outcome.steps && (
+            <div className="library-verification-manual">
+              <ol className="library-verification-steps">
+                {outcome.steps.map((step) => <li key={step}>{step}</li>)}
+              </ol>
+              <input
+                aria-label="人工验证备注"
+                className="library-verification-note"
+                disabled={running}
+                onChange={(event) => setNote(event.target.value)}
+                placeholder="备注（可选）"
+                type="text"
+                value={note}
+              />
+              <div className="library-verification-controls">
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={running}
+                  onClick={() => void runVerification("passed", outcome.target)}
+                  type="button"
+                >
+                  记录人工通过
+                </button>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={running}
+                  onClick={() => void runVerification("failed", outcome.target)}
+                  type="button"
+                >
+                  记录人工未通过
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
@@ -61,12 +228,27 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailCollapsed, setDetailCollapsedState] = useState(readDetailCollapsed);
   const [filePreviews, setFilePreviews] = useState<Record<string, FilePreviewState>>({});
+  const [agents, setAgents] = useState<AgentProfile[]>([]);
 
   const filteredSkills = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     if (!query) return listing.skills;
     return listing.skills.filter((skill) => skill.name.toLowerCase().includes(query));
   }, [listing.skills, searchQuery]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.listAgents()
+      .then((profiles) => {
+        if (!cancelled) setAgents(profiles);
+      })
+      .catch(() => {
+        if (!cancelled) setAgents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!selectedName) return;
@@ -92,6 +274,10 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
 
   function selectSkill(name: string) {
     setSelectedName(name);
+  }
+
+  function replaceDetail(skill: LibrarySkillEntry) {
+    if (selectedName === skill.name) setDetail(skill);
   }
 
   function setDetailCollapsed(collapsed: boolean) {
@@ -219,6 +405,12 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
                                 <div key={`${originLabel(origin)}-${index}`}>{originLabel(origin)}</div>
                               ))}
                             </div>
+                            <RevisionVerificationBlock
+                              customAgents={agents.filter((agent) => agent.type === "custom")}
+                              onDetailReloaded={replaceDetail}
+                              revision={revision}
+                              skillName={detail.name}
+                            />
                             {revision.files && revision.files.length > 0 && (
                               <div className="library-files">
                                 {revision.files.map((file) => {

@@ -2009,3 +2009,55 @@ select.input:focus {
     padding: 0 16px;
   }
 }
+
+.library-verification {
+  margin: 8px 0 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.library-verification-title {
+  font-weight: 600;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.library-verification-entry {
+  margin-bottom: 8px;
+}
+.library-verification-line,
+.library-verification-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.library-verification-line {
+  margin-bottom: 4px;
+}
+.library-verification-controls {
+  margin-top: 7px;
+}
+.library-verification-list,
+.library-verification-steps {
+  margin: 4px 0;
+  padding-left: 20px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.library-verification-select,
+.library-verification-note {
+  min-height: 30px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  padding: 0 8px;
+}
+.library-verification-note {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 7px;
+}
+.library-verification-outcome {
+  margin-top: 8px;
+}
