@@ -641,7 +641,8 @@ fn mcp_payload(response: &Value, label: &str) -> Value {
     let text = result["content"][0]["text"]
         .as_str()
         .unwrap_or_else(|| panic!("{label} 缺少文本：{result}"));
-    serde_json::from_str(text).unwrap_or_else(|error| panic!("{label} 文本不是 JSON：{error}\n{text}"))
+    serde_json::from_str(text)
+        .unwrap_or_else(|error| panic!("{label} 文本不是 JSON：{error}\n{text}"))
 }
 
 /// MCP 只读冲突工具（#29）：list/get 与 CLI 输出一致；不提供任何解决入口；未知 id 报错。
@@ -651,7 +652,13 @@ fn mcp_lists_conflicts_read_only_and_matches_cli() {
     let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
 
     let skill = "sm26-mcpconf";
-    add_skill(&iso_a, "sm26-mcpconf-r1", skill, "1.0.0", &token("sm26-mcpconf-r1"));
+    add_skill(
+        &iso_a,
+        "sm26-mcpconf-r1",
+        skill,
+        "1.0.0",
+        &token("sm26-mcpconf-r1"),
+    );
     let r2 = add_skill_with_override(
         &iso_a,
         "sm26-mcpconf-r2",
@@ -681,7 +688,10 @@ fn mcp_lists_conflicts_read_only_and_matches_cli() {
     let recommended_id = format!("variant/{}/general/recommended", skill);
     let cli_list = conflicts_json(&iso_a, "A CLI 冲突列表");
     assert_eq!(cli_list["conflictCount"], 1, "{cli_list}");
-    let output = run(&["library-sync-conflict", &recommended_id, "--json"], &iso_a);
+    let output = run(
+        &["library-sync-conflict", &recommended_id, "--json"],
+        &iso_a,
+    );
     let cli_detail = json_stdout(&output, "A CLI 冲突详情");
 
     let mut session = mcp_start(&iso_a);
@@ -702,10 +712,7 @@ fn mcp_lists_conflicts_read_only_and_matches_cli() {
         "tools/list 应包含 get_library_sync_conflict：{names:?}"
     );
     for name in &names {
-        assert!(
-            !name.contains("resolve"),
-            "MCP 不得提供解决入口：{names:?}"
-        );
+        assert!(!name.contains("resolve"), "MCP 不得提供解决入口：{names:?}");
     }
     let conflict_tools: Vec<&&str> = names
         .iter()
@@ -729,7 +736,8 @@ fn mcp_lists_conflicts_read_only_and_matches_cli() {
     assert_eq!(mcp_detail, cli_detail, "MCP 详情应与 CLI 一致");
 
     let missing_args = session.call_tool("get_library_sync_conflict", serde_json::json!({}));
-    let missing_error = missing_args["result"]["isError"] == true || !missing_args["error"].is_null();
+    let missing_error =
+        missing_args["result"]["isError"] == true || !missing_args["error"].is_null();
     assert!(missing_error, "缺失 id 应报错：{missing_args}");
 
     let unknown = session.call_tool(
@@ -740,4 +748,139 @@ fn mcp_lists_conflicts_read_only_and_matches_cli() {
     assert!(unknown_error, "未知 id 应报错：{unknown}");
 
     session.finish();
+}
+
+fn prepare_three_synced_instances(temp: &Path) -> (LocalS3, PathBuf, PathBuf, PathBuf) {
+    let s3 = LocalS3::start(
+        &temp.join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp, "iso-a");
+    let iso_b = isolated_instance(temp, "iso-b");
+    let iso_c = isolated_instance(temp, "iso-c");
+    for iso in [&iso_a, &iso_b, &iso_c] {
+        initialize_library(iso);
+        configure_ok(iso, &s3.endpoint, "nas-skills");
+    }
+    (s3, iso_a, iso_b, iso_c)
+}
+
+/// 三台设备各改同一项（#29 验收 7）：每端都能看到另外两端的值，任何冲突处理都不静默丢弃一方；
+/// 多端候选必须指定设备解决，解决后三端收敛。
+#[test]
+fn three_concurrent_edits_keep_every_value_visible_until_resolved() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b, iso_c) = prepare_three_synced_instances(temp.path());
+
+    let skill = "sm26-tri";
+    let r1 = add_skill(&iso_a, "sm26-tri-r1", skill, "1.0.0", &token("sm26-tri-r1"));
+    let r2 = add_skill_with_override(
+        &iso_a,
+        "sm26-tri-r2",
+        skill,
+        "1.1.0",
+        &token("sm26-tri-r2"),
+        Some(skill),
+    );
+    let r3 = add_skill_with_override(
+        &iso_a,
+        "sm26-tri-r3",
+        skill,
+        "1.2.0",
+        &token("sm26-tri-r3"),
+        Some(skill),
+    );
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+    sync_json(&iso_c, "C 初始同步");
+
+    // 直接推荐当前修订是不变操作；先改选 r2 再改回 r1，得到手动模式的 r1 推荐（用户改动）。
+    recommend(&iso_a, skill, "general", &r2);
+    recommend(&iso_a, skill, "general", &r1);
+    recommend(&iso_b, skill, "general", &r2);
+    recommend(&iso_c, skill, "general", &r3);
+    for (iso, label) in [
+        (&iso_a, "A1"),
+        (&iso_b, "B1"),
+        (&iso_c, "C1"),
+        (&iso_a, "A2"),
+        (&iso_b, "B2"),
+        (&iso_c, "C2"),
+    ] {
+        sync_json(iso, &format!("{label} 同步"));
+    }
+
+    let device_a = sync_status(&iso_a, "A 状态")["deviceId"]
+        .as_str()
+        .expect("A deviceId")
+        .to_string();
+    let device_b = sync_status(&iso_b, "B 状态")["deviceId"]
+        .as_str()
+        .expect("B deviceId")
+        .to_string();
+    let device_c = sync_status(&iso_c, "C 状态")["deviceId"]
+        .as_str()
+        .expect("C deviceId")
+        .to_string();
+    let id = format!("variant/{}/general/recommended", skill);
+
+    for (iso, own_revision, others, label) in [
+        (&iso_a, &r1, [(&device_b, &r2), (&device_c, &r3)], "A"),
+        (&iso_b, &r2, [(&device_a, &r1), (&device_c, &r3)], "B"),
+        (&iso_c, &r3, [(&device_a, &r1), (&device_b, &r2)], "C"),
+    ] {
+        let output = run(&["library-sync-conflict", &id, "--json"], iso);
+        let detail = json_stdout(&output, &format!("{label} 冲突详情"));
+        assert_eq!(
+            detail["local"]["value"]["revision"],
+            json!(own_revision),
+            "{label} 本机值：{detail}"
+        );
+        let remote = detail["remote"].as_array().expect("remote 数组");
+        assert_eq!(remote.len(), 2, "{label} 应看到两个远端候选：{detail}");
+        for (device, revision) in others {
+            assert!(
+                remote.iter().any(|side| side["device"] == json!(device)
+                    && side["value"]["revision"] == json!(revision)),
+                "{label} 应看到 {device} 的值 {revision}：{detail}"
+            );
+        }
+    }
+
+    let no_device = run_owned(&resolve_args(&id, "--remote", None), &iso_c);
+    assert!(
+        !no_device.status.success(),
+        "候选值不同时不指定设备应失败：{}",
+        String::from_utf8_lossy(&no_device.stdout)
+    );
+    let prefix = &device_a[..8];
+    let with_device = run_owned(&resolve_args(&id, "--remote", Some(prefix)), &iso_c);
+    json_stdout(&with_device, "C 指定设备解决");
+
+    for (iso, label) in [
+        (&iso_c, "C1"),
+        (&iso_a, "A1"),
+        (&iso_b, "B1"),
+        (&iso_c, "C2"),
+        (&iso_a, "A2"),
+        (&iso_b, "B2"),
+    ] {
+        sync_json(iso, &format!("{label} 解决后同步"));
+    }
+
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B"), (&iso_c, "C")] {
+        let show = show_json(iso, skill, &format!("{label} 最终 library-show"));
+        assert_eq!(
+            variant(&show, "general")["recommended"]["revision"],
+            r1,
+            "{label} 应收敛到 r1：{show}"
+        );
+        assert_eq!(
+            conflicts_json(iso, &format!("{label} 最终冲突列表"))["conflictCount"],
+            0,
+            "{label} 冲突应清零"
+        );
+    }
 }
