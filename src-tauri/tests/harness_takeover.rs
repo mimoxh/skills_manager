@@ -886,3 +886,157 @@ fn scan_and_takeover_never_delete_move_or_rewrite_harness_files() {
         "扫描、全部失败路径与成功接管后 home 必须完全相等"
     );
 }
+
+#[cfg(unix)]
+fn symlink_dir(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
+fn symlink_dir(target: &Path, link: &Path) {
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
+
+#[cfg(unix)]
+fn symlink_file(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
+fn symlink_file(target: &Path, link: &Path) {
+    std::os::windows::fs::symlink_file(target, link).unwrap();
+}
+
+#[test]
+fn links_outside_library_are_read_but_never_written_through() {
+    let (temp, iso) = fixture();
+    let elsewhere = iso.join("home/elsewhere");
+    let ext_target = elsewhere.join("ext-skill");
+    write_skill(&ext_target, "ext-skill", "外部技能", "外部正文。");
+    fs::write(ext_target.join("notes.md"), "外部笔记\n").unwrap();
+    fs::write(elsewhere.join("shared.md"), "共享文件\n").unwrap();
+
+    let codex_skills = iso.join("home/.codex/skills");
+    fs::create_dir_all(&codex_skills).unwrap();
+    let ext_link = codex_skills.join("ext");
+    symlink_dir(&ext_target, &ext_link);
+    let inner = codex_skills.join("inner");
+    write_skill(&inner, "inner", "内部技能", "内部正文。");
+    symlink_file(&elsewhere.join("shared.md"), &inner.join("ref.md"));
+
+    let hub_skill = iso.join("hub/x");
+    write_skill(&hub_skill, "hub-skill", "中枢技能", "中枢正文。");
+    let cursor_skills = iso.join("home/.cursor/skills");
+    fs::create_dir_all(&cursor_skills).unwrap();
+    let hub_link = cursor_skills.join("hub-link");
+    symlink_dir(&hub_skill, &hub_link);
+
+    let outside_target = temp.path().join("outside-skill");
+    write_skill(&outside_target, "outside-skill", "隔离外技能", "隔离外正文。");
+    let trae_skills = iso.join("home/.trae/skills");
+    fs::create_dir_all(&trae_skills).unwrap();
+    let outside_link = trae_skills.join("outside");
+    symlink_dir(&outside_target, &outside_link);
+
+    let ext_mtime = fs::metadata(ext_target.join("SKILL.md")).unwrap().modified().unwrap();
+    let notes_mtime = fs::metadata(ext_target.join("notes.md")).unwrap().modified().unwrap();
+    let shared_mtime = fs::metadata(elsewhere.join("shared.md")).unwrap().modified().unwrap();
+    let home_before = full_snapshot(&iso.join("home"), &[]);
+
+    let scan = scan_json(&iso);
+    let ext = scanned_skill_with_copy(&scan, &ext_link);
+    assert_eq!(
+        ext["copies"][0]["link"],
+        ext_target.to_string_lossy().to_string(),
+        "ext 应列出链接原文：{scan}"
+    );
+    scanned_skill_with_copy(&scan, &inner);
+    assert!(
+        !scan["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|skill| skill["copies"].as_array().unwrap().iter().any(|copy| {
+                copy["path"] == hub_link.to_string_lossy().to_string()
+                    || copy["path"] == outside_link.to_string_lossy().to_string()
+            })),
+        "hub-link 与隔离外 outside 都不应列出：{scan}"
+    );
+    assert!(
+        scan_harness_entry(&scan, "Cursor")["managed"].as_u64().unwrap() >= 1,
+        "hub-link 应计入 Cursor managed：{scan}"
+    );
+    let warnings = scan["warnings"].as_array().expect("warnings 应为数组");
+    assert!(
+        warnings.iter().any(|warning| warning
+            .as_str()
+            .is_some_and(|text| text.contains(&outside_link.to_string_lossy().to_string()))),
+        "warnings 应含 outside 路径：{scan}"
+    );
+
+    let ext_id = ext["id"].as_str().unwrap().to_string();
+    let inner_id = scanned_skill_with_copy(&scan, &inner)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let output = run(
+        &[
+            "harness-takeover",
+            "--select",
+            &ext_id,
+            "--select",
+            &inner_id,
+            "--json",
+        ],
+        &iso,
+    );
+    let outcome = json_stdout(&output, "接管 ext 与 inner");
+    assert_eq!(outcome["imported"].as_array().unwrap().len(), 2);
+    let ext_imported = outcome["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == ext_id)
+        .expect("应有 ext 接管结果");
+    let hex = ext_imported["revision"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("sha256:")
+        .expect("revision 应有 sha256 前缀");
+    let stored_skill = iso
+        .join("data/library/revisions")
+        .join(hex)
+        .join("content/SKILL.md");
+    let stored_meta = fs::symlink_metadata(&stored_skill)
+        .expect("入库后的 ext SKILL.md 应存在");
+    assert!(
+        stored_meta.is_file() && !stored_meta.file_type().is_symlink(),
+        "资源库中 ext 的 SKILL.md 必须是普通文件"
+    );
+
+    assert_eq!(
+        home_before,
+        full_snapshot(&iso.join("home"), &[]),
+        "扫描与接管后 home（含链接目标原文）必须完全相等"
+    );
+    assert_eq!(fs::metadata(ext_target.join("SKILL.md")).unwrap().modified().unwrap(), ext_mtime);
+    assert_eq!(fs::metadata(ext_target.join("notes.md")).unwrap().modified().unwrap(), notes_mtime);
+    assert_eq!(fs::metadata(elsewhere.join("shared.md")).unwrap().modified().unwrap(), shared_mtime);
+
+    let lib_link = cursor_skills.join("lib-link");
+    symlink_dir(
+        &iso.join("data/library/revisions").join(hex).join("content"),
+        &lib_link,
+    );
+    let scan = scan_json(&iso);
+    assert!(
+        !scan["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|skill| skill["copies"].as_array().unwrap().iter().any(|copy| {
+                copy["path"] == lib_link.to_string_lossy().to_string()
+            })),
+        "指向资源库修订内容的 lib-link 不应列出：{scan}"
+    );
+}
