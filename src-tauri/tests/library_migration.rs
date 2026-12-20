@@ -770,10 +770,13 @@ fn each_non_anchor_member_is_decided_individually() {
         ),
         [r_v.clone()]
     );
-    assert_eq!(
-        revision_list(version_by_number(&variant_by_name(pdf, "pdf-tools-alt"), "1.2.0")),
-        [r_a.clone()]
-    );
+    let alt_version = variant_by_name(pdf, "pdf-tools-alt")["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|version| version["version"] == "1.2.0")
+        .expect("pdf-tools-alt 1.2.0");
+    assert_eq!(revision_list(alt_version), [r_a.clone()]);
 
     let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
     assert_eq!(json_stdout(&output, "混合 B 回退")["status"], "rolledBack");
@@ -826,7 +829,7 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
             "--decide",
             "unknown=history",
             "--decide",
-            "pdf-tools=history",
+            "pdf-tools-alt=history",
         ],
         &fix.iso,
     );
@@ -862,14 +865,17 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
         let r_p = revision_of(&preview, "pdf-tools");
         let r_a = revision_of(&preview, "pdf-tools-alt");
         let r_v = revision_of(&preview, "pdf-tools-v2");
-        let decide = format!("pdf-tools={choice}");
+        let decide_alt = format!("pdf-tools-alt={choice}");
+        let decide_v2 = format!("pdf-tools-v2={choice}");
         let output = run(
             &[
                 "migration-confirm",
                 "--preview-id",
                 &preview_id,
                 "--decide",
-                &decide,
+                &decide_alt,
+                "--decide",
+                &decide_v2,
                 "--json",
             ],
             &fix.iso,
@@ -879,7 +885,7 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
         let library = library_json(&fix.iso);
         assert_eq!(
             library["migration"]["decisions"],
-            json!({ "pdf-tools": choice }),
+            json!({ "pdf-tools-alt": choice, "pdf-tools-v2": choice }),
             "{choice} decisions"
         );
         assert_eq!(
@@ -1745,7 +1751,7 @@ fn reconfirm_after_rollback_yields_the_same_library() {
             "--preview-id",
             &id1,
             "--decide",
-            "pdf-tools=variant",
+            "pdf-tools-alt=variant",
             "--json",
         ],
         &fix.iso,
@@ -1770,7 +1776,7 @@ fn reconfirm_after_rollback_yields_the_same_library() {
             "--preview-id",
             &id2,
             "--decide",
-            "pdf-tools=variant",
+            "pdf-tools-alt=variant",
             "--json",
         ],
         &fix.iso,
