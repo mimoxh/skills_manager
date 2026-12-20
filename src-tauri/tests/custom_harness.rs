@@ -623,3 +623,87 @@ fn custom_harness_mcp_settings_must_be_complete_and_supported() {
         &baseline,
     );
 }
+
+fn operation_results(text: &str) -> Vec<Value> {
+    let start = text.find('[').unwrap_or_else(|| panic!("MCP 结果文本缺少 JSON 数组：\n{text}"));
+    serde_json::from_str(&text[start..])
+        .unwrap_or_else(|e| panic!("MCP 结果 JSON 无法解析：{e}\n{text}"))
+}
+
+fn assert_file_unchanged(path: &Path, bytes: &[u8], modified: std::time::SystemTime) {
+    assert_eq!(fs::read(path).unwrap(), bytes, "{} 的字节不应变化", path.display());
+    assert_eq!(
+        fs::metadata(path).unwrap().modified().unwrap(),
+        modified,
+        "{} 的修改时间不应变化",
+        path.display()
+    );
+}
+
+#[test]
+fn mcp_write_is_refused_when_file_content_does_not_match_custom_format() {
+    let sb = sandbox();
+
+    let shaped_dir = sb.home.join("tools").join("shaped");
+    let shaped_config = shaped_dir.join("mcp.json");
+    let shaped_content = "{\"mcp\":{\"x\":{\"type\":\"local\",\"command\":[\"a\"]}}}\n";
+    write_file(&shaped_config, shaped_content);
+    let shaped_config_text = text(&shaped_config);
+    let shaped_id = add_custom(
+        &sb.root,
+        "Shaped MCP",
+        &shaped_dir.join("skills"),
+        &["--mcp-config", &shaped_config_text, "--mcp-format", "generic"],
+    );
+    let shaped_bytes = fs::read(&shaped_config).unwrap();
+    let shaped_modified = fs::metadata(&shaped_config).unwrap().modified().unwrap();
+
+    let toml_dir = sb.home.join("tools").join("toml-in-json");
+    let toml_config = toml_dir.join("mcp.json");
+    write_file(&toml_config, "[mcp_servers.demo]\ncommand = \"echo\"\n");
+    let toml_config_text = text(&toml_config);
+    let toml_id = add_custom(
+        &sb.root,
+        "Toml In Json",
+        &toml_dir.join("skills"),
+        &["--mcp-config", &toml_config_text, "--mcp-format", "generic"],
+    );
+    let toml_bytes = fs::read(&toml_config).unwrap();
+    let toml_modified = fs::metadata(&toml_config).unwrap().modified().unwrap();
+
+    let results = mcp_results(
+        &sb.root,
+        &[
+            ("install_mcp_server", json!({"name":"demo","command":"echo","agent_ids":[shaped_id]})),
+            ("remove_mcp_server", json!({"name":"demo","agent_ids":[shaped_id]})),
+            ("install_mcp_server", json!({"name":"demo","command":"echo","agent_ids":[toml_id]})),
+        ],
+    );
+
+    let install_ops = operation_results(result_text(&results[0]));
+    assert_eq!(install_ops[0]["action"], "error", "格式不符时应记 error：{install_ops:#?}");
+    let install_message = install_ops[0]["message"].as_str().unwrap_or_default();
+    assert!(
+        install_message.contains("格式") && install_message.contains("未写入"),
+        "错误应说明格式不符且未写入：{install_message}"
+    );
+    assert_file_unchanged(&shaped_config, &shaped_bytes, shaped_modified);
+
+    let remove_ops = operation_results(result_text(&results[1]));
+    assert_eq!(remove_ops[0]["action"], "error", "删除也应先做格式检查：{remove_ops:#?}");
+    let remove_message = remove_ops[0]["message"].as_str().unwrap_or_default();
+    assert!(
+        remove_message.contains("格式") && remove_message.contains("未写入"),
+        "删除错误应说明格式不符且未写入：{remove_message}"
+    );
+    assert_file_unchanged(&shaped_config, &shaped_bytes, shaped_modified);
+
+    let toml_ops = operation_results(result_text(&results[2]));
+    assert_eq!(toml_ops[0]["action"], "error", "JSON 文件中的 TOML 文本应被拒绝：{toml_ops:#?}");
+    let toml_message = toml_ops[0]["message"].as_str().unwrap_or_default();
+    assert!(
+        toml_message.contains("不是有效的 JSON") && toml_message.contains("未写入"),
+        "错误应说明 JSON 语法不符且未写入：{toml_message}"
+    );
+    assert_file_unchanged(&toml_config, &toml_bytes, toml_modified);
+}
