@@ -869,6 +869,11 @@ pub fn print_help() {
     println!("  skills-manager library-add <文件夹> 将文件夹作为新修订入库");
     println!("    --skill <已有 Skill 名>        归入指定 Skill");
     println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager library-recommend <名称> 手动改选变体的推荐版本（只改资源库，不动 Harness）");
+    println!("    --variant <变体>               指定变体（默认 general）");
+    println!("    --version <版本>               设为推荐的版本");
+    println!("    --revision <修订>              设为推荐的修订（可为唯一前缀）");
+    println!("    --json                        以 JSON 输出结果");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -1014,6 +1019,18 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
     println!("{}  分类：{}", detail.name, categories);
     for variant in &detail.variants {
         println!("  变体 {}", variant.name);
+        if let Some(recommended) = &variant.recommended {
+            let mode_text = match recommended.mode {
+                crate::library::RecommendationMode::Auto => "首个版本自动推荐".to_string(),
+                crate::library::RecommendationMode::Manual => {
+                    format!("手动改选于 {}", recommended.set_at)
+                }
+            };
+            println!(
+                "    推荐 {} {}（{}）",
+                recommended.version, recommended.revision, mode_text
+            );
+        }
         for version in &variant.versions {
             let inferred = if version.version_inferred {
                 "（推断）"
@@ -1022,12 +1039,22 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
             };
             println!("    版本 {}{}", version.version, inferred);
             for revision in &version.revisions {
+                let recommended_marker = if variant
+                    .recommended
+                    .as_ref()
+                    .is_some_and(|entry| entry.revision == revision.revision)
+                {
+                    "（推荐）"
+                } else {
+                    ""
+                };
                 println!(
-                    "      修订 {}  入库 {}  来源 {}{}",
+                    "      修订 {}  入库 {}  来源 {}{}{}",
                     revision.revision,
                     revision.imported_at,
                     library_origin_text(&revision.origins),
-                    library_integrity_marker(revision)
+                    library_integrity_marker(revision),
+                    recommended_marker
                 );
                 if let Some(files) = &revision.files {
                     for file in files {
@@ -1088,6 +1115,82 @@ pub fn library_add(args: &[String]) -> AppResult<()> {
         println!("内容相同，已有修订 {}，未新增", outcome.revision);
     } else {
         println!("已入库新修订 {}", outcome.revision);
+    }
+    Ok(())
+}
+
+/// 手动改选一个变体的推荐版本：只写资源库索引，不动 Harness、state.json 或中枢。
+pub fn library_recommend(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-recommend"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut name: Option<String> = None;
+    let mut variant: Option<String> = None;
+    let mut version: Option<String> = None;
+    let mut revision: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--variant" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --variant 的值".into()));
+                };
+                variant = Some(value.clone());
+            }
+            "--version" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --version 的值".into()));
+                };
+                version = Some(value.clone());
+            }
+            "--revision" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --revision 的值".into()));
+                };
+                revision = Some(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if name.is_some() {
+                    return Err(AppError::Message(format!("多余的名称参数：{value}")));
+                }
+                name = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(name) = name else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-recommend <名称> [--variant <变体>] [--version <版本>] [--revision <修订>] [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_recommend::set_recommended(
+        &locations,
+        &crate::library_recommend::RecommendRequest {
+            skill: name,
+            variant,
+            version,
+            revision,
+        },
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else if outcome.status == "unchanged" {
+        println!(
+            "推荐已是 {} {}，未做任何改动",
+            outcome.recommended.version, outcome.recommended.revision
+        );
+    } else {
+        println!(
+            "已改选推荐为 {} {}（手动改选）",
+            outcome.recommended.version, outcome.recommended.revision
+        );
     }
     Ok(())
 }

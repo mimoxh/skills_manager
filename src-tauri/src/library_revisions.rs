@@ -53,6 +53,7 @@ pub struct LibraryCategoryEntry {
 pub struct LibraryVariantEntry {
     pub(crate) name: String,
     pub(crate) targets: Vec<String>,
+    pub(crate) recommended: Option<crate::library_recommend::RecommendationEntry>,
     pub(crate) versions: Vec<LibraryVersionEntry>,
 }
 
@@ -118,7 +119,7 @@ fn revision_hex(revision: &str) -> Option<&str> {
     (hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit())).then_some(hex)
 }
 
-fn read_index(loc: &LegacyLocations) -> AppResult<LibraryIndex> {
+pub(crate) fn read_index(loc: &LegacyLocations) -> AppResult<LibraryIndex> {
     let path = library_path(loc).join("library.json");
     let text = fs::read_to_string(&path)
         .map_err(|error| AppError::Message(format!("资源库索引不可读：{error}")))?;
@@ -185,6 +186,7 @@ fn skill_entry(
             .map(|variant| LibraryVariantEntry {
                 name: variant.name.clone(),
                 targets: variant.targets.clone(),
+                recommended: crate::library_recommend::effective_recommendation(variant),
                 versions: variant
                     .versions
                     .iter()
@@ -371,7 +373,7 @@ fn write_index_file(index: &LibraryIndex, path: &std::path::Path) -> AppResult<(
 }
 
 /// 在资源库目录内写临时文件并 rename 覆盖索引，避免留下半个 JSON。
-fn write_index_atomic(library: &std::path::Path, index: &LibraryIndex) -> AppResult<()> {
+pub(crate) fn write_index_atomic(library: &std::path::Path, index: &LibraryIndex) -> AppResult<()> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let temporary = library.join(format!(".library.json.tmp-{}", &id[..8]));
     let result = write_index_file(index, &temporary)
@@ -448,6 +450,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
     }
 
     let mut index = read_index(loc)?;
+    crate::library_recommend::fill_missing_recommendations(&mut index);
     let (title, detected_version, _, _) =
         crate::skill_scan::read_agent_skill_info(&request.source, false);
     let version_inferred = detected_version.is_none();
@@ -488,6 +491,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
             variants: vec![LibraryVariant {
                 name: "general".to_string(),
                 targets: Vec::new(),
+                recommended: None,
                 versions: Vec::new(),
             }],
         });
@@ -507,6 +511,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
             skill.variants.push(LibraryVariant {
                 name: "general".to_string(),
                 targets: Vec::new(),
+                recommended: None,
                 versions: Vec::new(),
             });
         }
@@ -551,6 +556,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
                 existing.origins.push(origin.clone());
                 sort_origins(&mut existing.origins);
                 sort_index(&mut index);
+                crate::library_recommend::fill_missing_recommendations(&mut index);
                 write_index_atomic(&library, &index)?;
             }
         }
@@ -595,6 +601,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
             origins: vec![origin],
         });
         sort_index(&mut index);
+        crate::library_recommend::fill_missing_recommendations(&mut index);
         write_index_atomic(&library, &index)?;
         return Ok(AddOutcome {
             status: "added".to_string(),
@@ -643,6 +650,7 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
             origins: vec![origin],
         });
         sort_index(&mut index);
+        crate::library_recommend::fill_missing_recommendations(&mut index);
         write_index_file(&index, &staging_root.join("library.json")).map_err(add_failure)?;
         fail_point("library-add:index").map_err(add_failure)?;
         fs::rename(

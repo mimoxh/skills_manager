@@ -110,11 +110,30 @@ pub(crate) struct LibraryCategory {
     pub(crate) locked: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RecommendationMode {
+    Auto,
+    Manual,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LibraryRecommendation {
+    pub(crate) version: String,
+    pub(crate) revision: String,
+    pub(crate) mode: RecommendationMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) set_at: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryVariant {
     pub(crate) name: String,
     pub(crate) targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recommended: Option<LibraryRecommendation>,
     pub(crate) versions: Vec<LibraryVersion>,
 }
 
@@ -521,6 +540,7 @@ fn build_library_index(
                 .map(|(name, versions)| LibraryVariant {
                     name,
                     targets: Vec::new(),
+                    recommended: None,
                     versions: versions
                         .into_iter()
                         .map(|(version, (version_inferred, revisions))| LibraryVersion {
@@ -564,7 +584,7 @@ fn build_library_index(
         .map(|category| category.category.clone())
         .collect();
 
-    LibraryIndex {
+    let mut index = LibraryIndex {
         format_version: 1,
         created_at: created_at.to_string(),
         migration: Some(LibraryMigrationRecord {
@@ -575,7 +595,9 @@ fn build_library_index(
         }),
         categories: categories.into_iter().collect(),
         skills,
-    }
+    };
+    crate::library_recommend::fill_missing_recommendations(&mut index);
+    index
 }
 
 /// 复制一个修订内容（跳过 .git）并写 revision.json；返回文件数。

@@ -147,7 +147,11 @@ fn fixture() -> Fixture {
     write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
 
     write_skill(&iso.join("home/.codex/skills/pdf-tools"), PDF_SKILL_MD, &[]);
-    write_skill(&iso.join("home/.claude/skills/note-taker"), NOTE_SKILL_MD, &[]);
+    write_skill(
+        &iso.join("home/.claude/skills/note-taker"),
+        NOTE_SKILL_MD,
+        &[],
+    );
 
     let codex_skills = iso.join("home/.codex/skills");
     let codex_id = format!("codex:{}", codex_skills.display());
@@ -192,12 +196,13 @@ fn general_variant<'a>(show: &'a Value, skill: &str) -> &'a Value {
 }
 
 #[test]
-fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leaves_harness_untouched()
- {
+fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leaves_harness_untouched(
+) {
     let fix = fixture();
     migrate(&fix.iso);
 
-    let fmt_v1_md = "---\nname: fmt-helper\ndescription: 格式化\nversion: \"1.0.0\"\n---\n\n格式化 1.0\n";
+    let fmt_v1_md =
+        "---\nname: fmt-helper\ndescription: 格式化\nversion: \"1.0.0\"\n---\n\n格式化 1.0\n";
     let fmt_v1 = fix.iso.join("inbox/fmt-v1");
     write_skill(&fmt_v1, fmt_v1_md, &[]);
     let fmt_v1_revision = spec_fingerprint(&[("SKILL.md", fmt_v1_md.as_bytes())]);
@@ -207,13 +212,20 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
     assert_eq!(added["status"], "added");
     assert_eq!(added["newSkill"], true);
 
-    let fmt_v09_md = "---\nname: fmt-helper\ndescription: 格式化\nversion: \"0.9.0\"\n---\n\n格式化 0.9\n";
+    let fmt_v09_md =
+        "---\nname: fmt-helper\ndescription: 格式化\nversion: \"0.9.0\"\n---\n\n格式化 0.9\n";
     let fmt_v09 = fix.iso.join("inbox/fmt-v09");
     write_skill(&fmt_v09, fmt_v09_md, &[]);
     let fmt_v09_revision = spec_fingerprint(&[("SKILL.md", fmt_v09_md.as_bytes())]);
     let fmt_v09_arg = fmt_v09.to_string_lossy().to_string();
     let output = run(
-        &["library-add", &fmt_v09_arg, "--skill", "fmt-helper", "--json"],
+        &[
+            "library-add",
+            &fmt_v09_arg,
+            "--skill",
+            "fmt-helper",
+            "--json",
+        ],
         &fix.iso,
     );
     let added = json_stdout(&output, "library-add fmt-v09");
@@ -233,7 +245,13 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
     let t0 = chrono::Utc::now();
 
     let output = run(
-        &["library-recommend", "fmt-helper", "--version", "0.9.0", "--json"],
+        &[
+            "library-recommend",
+            "fmt-helper",
+            "--version",
+            "0.9.0",
+            "--json",
+        ],
         &fix.iso,
     );
     let outcome = json_stdout(&output, "library-recommend fmt-helper");
