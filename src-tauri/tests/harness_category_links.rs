@@ -1132,3 +1132,96 @@ fn uncategorized_skills_never_trigger_linked_installs() {
     assert_eq!(items[0]["action"], "remove");
     assert_eq!(items[0]["defaultSelected"], false);
 }
+
+#[test]
+fn category_delete_reports_linked_harness_and_rename_follows_links() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let output = run(
+        &["harness-category-link", "codex", "设计", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "link codex 设计");
+
+    let output = run(&["library-category-delete", "设计", "--json"], &fix.iso);
+    let delete = json_stdout(&output, "library-category-delete");
+    assert_eq!(delete["status"], "confirmationRequired");
+    assert_eq!(
+        delete["impact"]["linkedHarnesses"],
+        json!(["codex"]),
+        "删除影响应列出关联 Harness：{delete}"
+    );
+
+    let human = run(&["library-category-delete", "设计"], &fix.iso);
+    assert!(human.status.success());
+    let human_text = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        human_text.contains("codex"),
+        "人类可读输出应列出关联 Harness codex：\n{human_text}"
+    );
+
+    let output = run(
+        &["library-category-delete", "设计", "--yes", "--json"],
+        &fix.iso,
+    );
+    let deleted = json_stdout(&output, "library-category-delete --yes");
+    assert_eq!(deleted["status"], "deleted");
+
+    let output = run(&["harness-category-links", "--json"], &fix.iso);
+    let links = json_stdout(&output, "harness-category-links after delete");
+    let codex = links["links"]
+        .as_array()
+        .expect("links")
+        .iter()
+        .find(|link| link["target"] == "codex")
+        .expect("codex 关联应保留");
+    assert_eq!(
+        codex["categories"],
+        json!([{"name": "设计", "exists": false}]),
+        "删除后关联保留但标记不存在：{links}"
+    );
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "preview after delete");
+    assert_eq!(
+        preview["items"].as_array().expect("items").len(),
+        0,
+        "已删除分类不得匹配任何内容：{preview}"
+    );
+
+    let output = run(
+        &["harness-category-link", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "link opencode 开发");
+    let revision = add_skill(&fix, "rename-skill");
+    set_categories(&fix.iso, "rename-skill", &["开发"]);
+    verify_revision(&fix.iso, &revision, "opencode");
+
+    let output = run(
+        &["library-category-rename", "开发", "研发", "--json"],
+        &fix.iso,
+    );
+    let renamed = json_stdout(&output, "library-category-rename");
+    assert_eq!(renamed["status"], "renamed");
+
+    let output = run(&["harness-category-links", "--json"], &fix.iso);
+    let links = json_stdout(&output, "harness-category-links after rename");
+    let opencode = links["links"]
+        .as_array()
+        .expect("links")
+        .iter()
+        .find(|link| link["target"] == "opencode")
+        .expect("opencode 关联");
+    assert_eq!(
+        opencode["categories"],
+        json!([{"name": "研发", "exists": true}]),
+        "重命名后关联应跟随新名称：{links}"
+    );
+
+    let output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&output, "preview after rename");
+    let items = preview["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "重命名后 Skill 仍应被建议：{preview}");
+    assert_eq!(items[0]["skill"], "rename-skill");
+    assert_eq!(items[0]["linkedBy"], json!(["研发"]));
+}
