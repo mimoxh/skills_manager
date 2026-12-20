@@ -1156,3 +1156,73 @@ fn links_outside_library_are_read_but_never_written_through() {
         "指向资源库修订内容的 lib-link 不应列出：{scan}"
     );
 }
+
+#[test]
+fn decide_given_twice_for_one_item_via_short_and_full_id_is_rejected() {
+    let (_temp, iso) = fixture();
+    let library_alpha = iso.join("inbox/alpha");
+    write_skill(&library_alpha, "alpha", "资源库甲", "甲正文。");
+    let library_alpha_text = library_alpha.to_string_lossy().to_string();
+    let output = run(
+        &[
+            "library-import",
+            &library_alpha_text,
+            "--select",
+            ".",
+            "--json",
+        ],
+        &iso,
+    );
+    json_stdout(&output, "预先入库 alpha 甲");
+
+    write_codex_skill(&iso, "alpha", "alpha", "Codex 乙", "乙正文。");
+    let scan = scan_json(&iso);
+    let skill = scanned_skill(&scan, "alpha");
+    let id = skill["id"].as_str().expect("id 应为字符串").to_string();
+    let revision = skill["revision"]
+        .as_str()
+        .expect("revision 应为字符串")
+        .to_string();
+    let library_before = full_snapshot(&iso.join("data/library"), &[]);
+    let output = run(&["library-show", "alpha", "--json"], &iso);
+    let show_before = String::from_utf8_lossy(&output.stdout).to_string();
+
+    let decide_short = format!("{id}=variant");
+    let decide_full = format!("{revision}=separate");
+    let output = run(
+        &[
+            "harness-takeover",
+            "--select",
+            &id,
+            "--decide",
+            &decide_short,
+            "--decide",
+            &decide_full,
+            "--json",
+        ],
+        &iso,
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "同一项用短 id 与 revision 各指定一次应退出 1：stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("重复指定处理方式"),
+        "stderr 应含 重复指定处理方式：{stderr}"
+    );
+    assert_eq!(
+        library_before,
+        full_snapshot(&iso.join("data/library"), &[]),
+        "重复 decide 被拒绝前不得写资源库"
+    );
+    let output = run(&["library-show", "alpha", "--json"], &iso);
+    assert_eq!(
+        show_before,
+        String::from_utf8_lossy(&output.stdout),
+        "library-show alpha 不应变化"
+    );
+}
