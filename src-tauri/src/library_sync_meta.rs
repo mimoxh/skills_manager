@@ -864,23 +864,45 @@ pub(crate) fn non_user_local_value(key: &str, value: &Value, has_baseline: bool)
     value.is_null() && !has_baseline && metadata_kind(key) != Some("category")
 }
 
-fn scan_outgoing_mcp(key: &str, value: &Value, report: &mut SyncReport) -> bool {
+/// 本机存储服务的可分享值（与 collect_local_items 一致），供 --mcp 决定计算内容哈希。
+pub(crate) fn shareable_mcp_value(server: &crate::mcp_library::StoredServer) -> Value {
+    ShareableMcpServer::from_stored(server).value()
+}
+
+fn scan_outgoing_mcp(
+    key: &str,
+    value: &Value,
+    report: &mut SyncReport,
+    mcp_decisions: &BTreeMap<String, crate::library_sync::McpDecision>,
+) -> bool {
     if metadata_kind(key) != Some("mcpServer") {
         return false;
     }
-    let findings = crate::library_sync_scan::scan_mcp_server(value);
-    if findings.is_empty() {
+    let (hard, soft) = crate::library_sync_scan::scan_mcp_server_split(value);
+    if hard.is_empty() && soft.is_empty() {
         return false;
+    }
+    // 已确认非敏感（绑定配置内容哈希）且没有硬规则命中 → 放行。
+    if hard.is_empty() && !soft.is_empty() {
+        let name = key.strip_prefix("mcp/").unwrap_or(key).to_string();
+        let hash =
+            crate::sync::sha256_hex(serde_json::to_string(value).unwrap_or_default().as_bytes());
+        if mcp_decisions
+            .get(&name)
+            .is_some_and(|decision| decision.value_hash == hash)
+        {
+            return false;
+        }
     }
     let server = value
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_else(|| key.strip_prefix("mcp/").unwrap_or(key))
         .to_string();
-    report.mcp_blocked.push(SyncMcpBlockedItem {
-        server,
-        findings: findings.iter().map(sync_finding).collect(),
-    });
+    let findings: Vec<_> = hard.iter().chain(soft.iter()).map(sync_finding).collect();
+    report
+        .mcp_blocked
+        .push(SyncMcpBlockedItem { server, findings });
     true
 }
 
@@ -907,6 +929,7 @@ fn merge_keys(
     now: &str,
     publish: &mut BTreeMap<String, MetaItem>,
     report: &mut SyncReport,
+    mcp_decisions: &BTreeMap<String, crate::library_sync::McpDecision>,
 ) -> AppResult<bool> {
     let mut index_changed = false;
     for key in keys {
@@ -957,9 +980,9 @@ fn merge_keys(
         };
 
         // 第 5 步：MCP 上传前扫描命中 → Li 不发布，发布 base（同 #27）。
-        let scan_blocked = li
-            .as_ref()
-            .is_some_and(|item| local_changed && scan_outgoing_mcp(&key, &item.value, report));
+        let scan_blocked = li.as_ref().is_some_and(|item| {
+            local_changed && scan_outgoing_mcp(&key, &item.value, report, mcp_decisions)
+        });
 
         // 第 2 步：候选 = Li ∪ 其他设备同 key 条目；去掉被支配的，clock 与值都相同的去重。
         let mut candidates: Vec<(MetaItem, bool)> = Vec::new();
@@ -1016,7 +1039,7 @@ fn merge_keys(
                 }
             } else if let Some(base) = baseline {
                 let value = local_value.cloned().unwrap_or_else(|| base.value.clone());
-                scan_outgoing_mcp(&key, &value, report);
+                scan_outgoing_mcp(&key, &value, report, mcp_decisions);
                 publish.insert(
                     key.clone(),
                     MetaItem {
@@ -1247,6 +1270,7 @@ pub(crate) fn merge_structural_items(
         &now,
         publish,
         report,
+        &BTreeMap::new(),
     )
 }
 
@@ -1304,6 +1328,7 @@ pub(crate) fn sync_metadata(
         &now,
         publish,
         report,
+        &state.mcp_decisions,
     )?;
 
     if index_changed {

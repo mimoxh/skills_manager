@@ -2904,18 +2904,55 @@ pub fn library_sync_decide(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-sync-decide"));
     let json = args.iter().any(|arg| arg == "--json");
     let mut revision: Option<String> = None;
+    let mut mcp: Option<String> = None;
     let mut exclude = false;
     let mut not_sensitive = false;
-    for arg in args {
-        match arg.as_str() {
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
             "--json" => {}
             "--exclude" => exclude = true,
             "--not-sensitive" => not_sensitive = true,
+            "--mcp" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("--mcp 需要服务名".into()));
+                };
+                mcp = Some(value.clone());
+            }
             value if revision.is_none() && !value.starts_with('-') => {
                 revision = Some(value.to_string())
             }
             other => return Err(AppError::Message(format!("未知参数：{other}"))),
         }
+        index += 1;
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    if let Some(server) = mcp {
+        if exclude {
+            return Err(AppError::Message(
+                "MCP 服务只支持 --not-sensitive，不支持 --exclude".into(),
+            ));
+        }
+        if !not_sensitive {
+            return Err(AppError::Message(
+                "用法: skills-manager library-sync-decide --mcp <服务> --not-sensitive [--json]"
+                    .into(),
+            ));
+        }
+        if revision.is_some() {
+            return Err(AppError::Message("--mcp 与修订参数互斥".into()));
+        }
+        let decision = crate::library_sync::decide_mcp_not_sensitive(&locations, &server)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&decision)?);
+        } else {
+            println!(
+                "已记录新版同步决定：MCP {} → {}",
+                decision.server, decision.decision
+            );
+        }
+        return Ok(());
     }
     let Some(revision) = revision else {
         return Err(AppError::Message(
@@ -2923,7 +2960,6 @@ pub fn library_sync_decide(args: &[String]) -> AppResult<()> {
                 .into(),
         ));
     };
-    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let decision =
         crate::library_sync::decide_library_sync(&locations, &revision, exclude, not_sensitive)?;
     if json {

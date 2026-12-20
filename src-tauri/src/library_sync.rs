@@ -54,6 +54,8 @@ pub(crate) struct LibrarySyncState {
     #[serde(default)]
     pub(crate) decisions: BTreeMap<String, SyncDecision>,
     #[serde(default)]
+    pub(crate) mcp_decisions: BTreeMap<String, McpDecision>,
+    #[serde(default)]
     pub(crate) same_name_conflicts: Vec<SameNameConflict>,
     #[serde(default)]
     pub(crate) meta_base: BTreeMap<String, MetaItem>,
@@ -80,11 +82,19 @@ impl Default for LibrarySyncState {
             last_result: None,
             remote_revisions: Vec::new(),
             decisions: BTreeMap::new(),
+            mcp_decisions: BTreeMap::new(),
             same_name_conflicts: Vec::new(),
             meta_base: BTreeMap::new(),
             metadata_conflicts: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct McpDecision {
+    pub(crate) decision: String,
+    pub(crate) value_hash: String,
+    pub(crate) decided_at: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -252,6 +262,8 @@ pub struct SyncStatusView {
     pub pending_review: Vec<SyncBlockedItem>,
     pub excluded_revisions: Vec<SyncExcludedItem>,
     pub decisions: Vec<SyncDecisionView>,
+    #[serde(default)]
+    pub mcp_decisions: Vec<McpDecisionView>,
     pub pending_upload_count: usize,
     pub pending_uploads: Vec<PendingUploadItem>,
     pub same_name_conflict_count: usize,
@@ -2075,6 +2087,15 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
         metadata_conflict_count: state.metadata_conflicts.len(),
         metadata_conflicts: state.metadata_conflicts.clone(),
         library_deletions: crate::library_deletions::library_deletions_view(loc),
+        mcp_decisions: state
+            .mcp_decisions
+            .iter()
+            .map(|(server, decision)| McpDecisionView {
+                server: server.clone(),
+                decision: decision.decision.clone(),
+                decided_at: decision.decided_at.clone(),
+            })
+            .collect(),
     })
 }
 
@@ -2160,6 +2181,56 @@ pub(crate) fn decide_library_sync(
         decision: decision.to_string(),
         decided_at,
     })
+}
+
+/// library-sync-decide --mcp：仅支持 --not-sensitive；私钥硬规则不可确认；确认绑定配置内容哈希。
+pub(crate) fn decide_mcp_not_sensitive(
+    loc: &LegacyLocations,
+    server: &str,
+) -> AppResult<McpDecisionView> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let stored = crate::mcp_library::list_stored_servers(&loc.data_dir)?
+        .into_iter()
+        .find(|item| item.name.eq_ignore_ascii_case(server))
+        .ok_or_else(|| AppError::Message(format!("资源库中没有 MCP 服务 {server}")))?;
+    let value = crate::library_sync_meta::shareable_mcp_value(&stored);
+    let (hard, _soft) = crate::library_sync_scan::scan_mcp_server_split(&value);
+    if !hard.is_empty() {
+        return Err(AppError::Message(
+            "该服务配置含私钥块，不能确认为非敏感；请移除私钥后重新添加入库".to_string(),
+        ));
+    }
+    let hash =
+        crate::sync::sha256_hex(serde_json::to_string(&value).unwrap_or_default().as_bytes());
+    let mut state = load_state(loc)?.unwrap_or_default();
+    let decided_at = chrono::Utc::now().to_rfc3339();
+    state.mcp_decisions.insert(
+        stored.name.to_lowercase(),
+        McpDecision {
+            decision: "notSensitive".to_string(),
+            value_hash: hash,
+            decided_at: decided_at.clone(),
+        },
+    );
+    save_state(loc, &state)?;
+    Ok(McpDecisionView {
+        server: stored.name,
+        decision: "notSensitive".to_string(),
+        decided_at,
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpDecisionView {
+    pub server: String,
+    pub decision: String,
+    pub decided_at: String,
 }
 
 pub(crate) struct PendingPlacement {
