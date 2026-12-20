@@ -799,6 +799,11 @@ pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResu
         Vec::new()
     } else if let Some(existing) = existing_variant_targets(&index, &skill, &variant) {
         if !targets.is_empty() {
+            if existing.is_empty() {
+                return Err(AppError::Message(format!(
+                    "变体「{variant}」没有目标，按通用变体对待，不能用 --target 把它改成专用变体（目前没有命令可以修改变体目标）；请去掉 --target 归入这个通用变体，或用新的变体名加 --target 新建专用变体，未做任何改动"
+                )));
+            }
             let left: std::collections::BTreeSet<_> = targets.iter().collect();
             let right: std::collections::BTreeSet<_> = existing.iter().collect();
             if left != right {

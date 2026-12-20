@@ -699,6 +699,11 @@ pub(crate) fn add_prepared_to_library_at(
             .find(|variant| variant.name == variant_name)
         {
             if variant_name != "general" {
+                if !targets.is_empty() && existing_variant.targets.is_empty() {
+                    return Err(AppError::Message(format!(
+                        "变体「{variant_name}」没有目标，按通用变体对待，不能用 --target 把它改成专用变体（目前没有命令可以修改变体目标）；请去掉 --target 归入这个通用变体，或用新的变体名加 --target 新建专用变体，未做任何改动"
+                    )));
+                }
                 if !targets.is_empty() && !same_targets(&targets, &existing_variant.targets) {
                     return Err(AppError::Message(format!(
                         "专用变体「{variant_name}」已有目标 [{}]，--target 必须完全相同，未做任何改动",
