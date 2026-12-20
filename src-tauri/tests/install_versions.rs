@@ -1054,3 +1054,263 @@ fn unpin_restores_follow_and_update_suggestion() {
         String::from_utf8_lossy(&version_output.stdout)
     );
 }
+
+#[test]
+fn pin_to_any_verified_version_and_refuse_unverified() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae", "cursor"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    let installed = install_confirmed(&fix.iso, &["opencode", "trae", "cursor"]);
+    assert_eq!(installed["executed"], true);
+    let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
+    let recommend_output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--revision",
+            &r2,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&recommend_output, "library-recommend R2");
+    let updated = update_confirmed(&fix.iso, &["opencode", "trae"]);
+    for target in ["opencode", "trae"] {
+        let entry = item(&updated, &format!("pdf-tools@{target}"));
+        assert_eq!(entry["result"], "succeeded");
+        assert_eq!(entry["status"], "updated");
+    }
+
+    let pin_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--version".to_string(),
+        "1.2.0".to_string(),
+        "--json".to_string(),
+    ];
+    let before_pin_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let pin_preview_output = run_owned(&pin_args, &fix.iso);
+    let pin_preview = json_stdout(&pin_preview_output, "pin to 1.2.0 preview");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_pin_preview,
+        "固定预览不得写入"
+    );
+    let pin_item = item(&pin_preview, "pdf-tools@trae");
+    assert_eq!(pin_item["action"], "pin");
+    assert_eq!(pin_item["status"], "ready");
+    assert_eq!(pin_item["fromRevision"], json!(r2));
+    assert_eq!(pin_item["revision"], json!(r1));
+    assert_eq!(pin_item["method"], "link");
+    assert!(
+        pin_item["diff"]["added"]
+            .as_array()
+            .expect("diff.added")
+            .len()
+            + pin_item["diff"]["removed"]
+                .as_array()
+                .expect("diff.removed")
+                .len()
+            + pin_item["diff"]["modified"]
+                .as_array()
+                .expect("diff.modified")
+                .len()
+            > 0,
+        "固定切换版本应有非空 diff：{pin_item}"
+    );
+    let pin_preview_id = pin_preview["previewId"]
+        .as_str()
+        .expect("pin to 1.2.0 previewId");
+    let pin_confirm_output = run_owned(&confirm_args(pin_args, pin_preview_id), &fix.iso);
+    let pin_confirmed = json_stdout(&pin_confirm_output, "pin to 1.2.0 confirm");
+    assert_eq!(item(&pin_confirmed, "pdf-tools@trae")["status"], "pinned");
+    let trae_path = fix.iso.join("home/.trae/skills/pdf-tools");
+    assert_points_to_revision(&fix.iso, &trae_path, &r1);
+    let listing_after_pin = list_installs(&fix.iso);
+    let trae_record = install_record(&listing_after_pin, "trae");
+    assert_eq!(trae_record["revision"], json!(r1));
+    assert_eq!(trae_record["version"], "1.2.0");
+    assert_eq!(trae_record["mode"], "pinned");
+
+    let cursor_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--version".to_string(),
+        "1.3.0".to_string(),
+        "--json".to_string(),
+    ];
+    let before_cursor = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let cursor_output = run_owned(&cursor_args, &fix.iso);
+    let cursor_preview = json_stdout(&cursor_output, "pin unverified cursor preview");
+    let cursor_item = item(&cursor_preview, "pdf-tools@cursor");
+    assert_eq!(cursor_item["status"], "blocked");
+    assert_eq!(cursor_item["selectable"], false);
+    let cursor_reason = cursor_item["reason"].as_str().expect("cursor 固定原因");
+    assert!(
+        cursor_reason.contains("未通过"),
+        "未验证固定原因应说明未通过：{cursor_item}"
+    );
+    assert!(
+        cursor_reason.contains("不能固定"),
+        "未验证固定原因应说明不能固定：{cursor_item}"
+    );
+    let cursor_preview_id = cursor_preview["previewId"]
+        .as_str()
+        .expect("cursor pin previewId");
+    let mut cursor_confirm_args = confirm_args(cursor_args, cursor_preview_id);
+    let json_position = cursor_confirm_args.len() - 1;
+    cursor_confirm_args.insert(json_position, "--select".to_string());
+    cursor_confirm_args.insert(json_position + 1, "pdf-tools@cursor".to_string());
+    let cursor_confirm_output = run_owned(&cursor_confirm_args, &fix.iso);
+    assert!(
+        !cursor_confirm_output.status.success(),
+        "选择未验证固定项应失败：{}",
+        String::from_utf8_lossy(&cursor_confirm_output.stdout)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_cursor,
+        "未验证固定确认不得写入"
+    );
+    let listing_after_cursor = list_installs(&fix.iso);
+    let cursor_record = install_record(&listing_after_cursor, "cursor");
+    assert_eq!(cursor_record["revision"], json!(r1));
+    assert_eq!(cursor_record["mode"], "follow");
+
+    let create_output = run(&["draft-create", "--from", &r1, "--json"], &fix.iso);
+    let created = json_stdout(&create_output, "draft-create same-version");
+    let draft_id = created["id"].as_str().expect("draft id").to_string();
+    let draft_path = PathBuf::from(created["path"].as_str().expect("draft path"));
+    let skill_md = draft_path.join("SKILL.md");
+    let text = fs::read_to_string(&skill_md).unwrap() + "\n同版本另一修订\n";
+    fs::write(&skill_md, text).unwrap();
+    let verify_output = run(
+        &[
+            "draft-verify",
+            &draft_id,
+            "--target",
+            "opencode",
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(
+        json_stdout(&verify_output, "draft-verify same-version")["status"],
+        "passed"
+    );
+    let promote_output = run(
+        &["draft-promote", &draft_id, "--variant", "general", "--json"],
+        &fix.iso,
+    );
+    let promoted = json_stdout(&promote_output, "draft-promote same-version");
+    let r1b = promoted["revision"]
+        .as_str()
+        .expect("same-version revision")
+        .to_string();
+    assert_ne!(r1b, r1, "同版本第二修订应有不同指纹");
+
+    let multi_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "opencode".to_string(),
+        "--version".to_string(),
+        "1.2.0".to_string(),
+        "--json".to_string(),
+    ];
+    let multi_output = run_owned(&multi_args, &fix.iso);
+    let multi_preview = json_stdout(&multi_output, "pin multi-revision preview");
+    let multi_item = item(&multi_preview, "pdf-tools@opencode");
+    assert_eq!(multi_item["status"], "blocked");
+    assert!(
+        multi_item["reason"]
+            .as_str()
+            .expect("多个修订原因")
+            .contains("多个修订"),
+        "多个修订项：{multi_item}"
+    );
+
+    let revision_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "opencode".to_string(),
+        "--revision".to_string(),
+        r1b.clone(),
+        "--json".to_string(),
+    ];
+    let revision_output = run_owned(&revision_args, &fix.iso);
+    let revision_preview = json_stdout(&revision_output, "pin explicit revision preview");
+    let revision_item = item(&revision_preview, "pdf-tools@opencode");
+    assert_eq!(revision_item["status"], "ready");
+    assert_eq!(revision_item["revision"], json!(r1b));
+
+    let missing_version_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "opencode".to_string(),
+        "--version".to_string(),
+        "9.9.9".to_string(),
+        "--json".to_string(),
+    ];
+    let missing_version_output = run_owned(&missing_version_args, &fix.iso);
+    let missing_version_preview =
+        json_stdout(&missing_version_output, "pin missing version preview");
+    assert_eq!(
+        item(&missing_version_preview, "pdf-tools@opencode")["status"],
+        "blocked"
+    );
+
+    let zero_revision = format!("sha256:{}", "0".repeat(64));
+    let missing_revision_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "opencode".to_string(),
+        "--revision".to_string(),
+        zero_revision,
+        "--json".to_string(),
+    ];
+    let missing_revision_output = run_owned(&missing_revision_args, &fix.iso);
+    let missing_revision_preview =
+        json_stdout(&missing_revision_output, "pin missing revision preview");
+    let missing_revision_item = item(&missing_revision_preview, "pdf-tools@opencode");
+    assert_eq!(missing_revision_item["status"], "blocked");
+    assert!(
+        missing_revision_item["reason"]
+            .as_str()
+            .expect("缺失修订原因")
+            .contains("没有修订"),
+        "缺失修订项：{missing_revision_item}"
+    );
+
+    let both_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "opencode".to_string(),
+        "--version".to_string(),
+        "1.2.0".to_string(),
+        "--revision".to_string(),
+        r1.clone(),
+        "--json".to_string(),
+    ];
+    let both_output = run_owned(&both_args, &fix.iso);
+    assert!(
+        !both_output.status.success(),
+        "--version 与 --revision 同给应失败：{}",
+        String::from_utf8_lossy(&both_output.stdout)
+    );
+}
