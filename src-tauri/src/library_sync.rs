@@ -40,6 +40,8 @@ pub(crate) struct LibrarySyncState {
     pub(crate) region: String,
     pub(crate) encrypt: bool,
     pub(crate) device_id: String,
+    #[serde(default = "default_interval_minutes")]
+    pub(crate) interval_minutes: u32,
     #[serde(default)]
     pub(crate) last_run_at: Option<String>,
     #[serde(default)]
@@ -52,6 +54,10 @@ pub(crate) struct LibrarySyncState {
     pub(crate) decisions: BTreeMap<String, SyncDecision>,
 }
 
+fn default_interval_minutes() -> u32 {
+    15
+}
+
 impl Default for LibrarySyncState {
     fn default() -> Self {
         Self {
@@ -61,6 +67,7 @@ impl Default for LibrarySyncState {
             region: "us-east-1".to_string(),
             encrypt: false,
             device_id: uuid::Uuid::new_v4().to_string(),
+            interval_minutes: 15,
             last_run_at: None,
             last_error: None,
             last_result: None,
@@ -85,6 +92,7 @@ pub(crate) struct SyncConfigView {
     pub(crate) region: String,
     pub(crate) encrypt: bool,
     pub(crate) prefix: String,
+    pub(crate) interval_minutes: u32,
     pub(crate) has_access_key_id: bool,
     pub(crate) has_secret_access_key: bool,
     pub(crate) has_password: bool,
@@ -100,6 +108,7 @@ pub(crate) struct SyncConfigOptions {
     pub(crate) encrypt: Option<bool>,
     pub(crate) password_env: Option<String>,
     pub(crate) clear_password: bool,
+    pub(crate) interval_minutes: Option<u32>,
 }
 
 impl SyncConfigOptions {
@@ -112,6 +121,7 @@ impl SyncConfigOptions {
             || self.encrypt.is_some()
             || self.password_env.is_some()
             || self.clear_password
+            || self.interval_minutes.is_some()
     }
 }
 
@@ -196,6 +206,7 @@ pub struct SyncStatusView {
     pub has_secret_access_key: bool,
     pub has_password: bool,
     pub device_id: String,
+    pub interval_minutes: u32,
     pub last_run_at: Option<String>,
     pub last_error: Option<String>,
     pub last_result: Option<serde_json::Value>,
@@ -330,6 +341,7 @@ fn config_view(
         region: state.region.clone(),
         encrypt: state.encrypt,
         prefix: PREFIX.to_string(),
+        interval_minutes: state.interval_minutes,
         has_access_key_id: secret_present(store, ACCESS_KEY_ID_KEY)?,
         has_secret_access_key: secret_present(store, SECRET_ACCESS_KEY_KEY)?,
         has_password: secret_present(store, PASSWORD_KEY)?,
@@ -343,6 +355,7 @@ pub struct LibrarySyncConfigInput {
     pub bucket: Option<String>,
     pub region: Option<String>,
     pub encrypt: Option<bool>,
+    pub interval_minutes: Option<u32>,
     pub access_key_id: Option<String>,
     pub secret_access_key: Option<String>,
     pub password: Option<String>,
@@ -359,6 +372,7 @@ struct DirectSyncConfigOptions {
     encrypt: Option<bool>,
     password: Option<String>,
     clear_password: bool,
+    interval_minutes: Option<u32>,
 }
 
 impl DirectSyncConfigOptions {
@@ -371,6 +385,7 @@ impl DirectSyncConfigOptions {
             || self.encrypt.is_some()
             || self.password.is_some()
             || self.clear_password
+            || self.interval_minutes.is_some()
     }
 }
 
@@ -413,6 +428,13 @@ fn configure_library_sync_values(
         if region.trim().is_empty() {
             return Err(AppError::Message(
                 "region 不能为空，未做任何改动".to_string(),
+            ));
+        }
+    }
+    if let Some(interval) = options.interval_minutes {
+        if interval > 1440 {
+            return Err(AppError::Message(
+                "intervalMinutes 只接受 0..=1440（0 为关闭），未做任何改动".to_string(),
             ));
         }
     }
@@ -467,6 +489,9 @@ fn configure_library_sync_values(
         region.trim().to_string()
     };
     state.encrypt = encrypt;
+    if let Some(interval) = options.interval_minutes {
+        state.interval_minutes = interval;
+    }
     save_state(loc, &state)?;
     config_view(&state, store.as_ref())
 }
@@ -493,6 +518,7 @@ pub(crate) fn save_library_sync_config(
             encrypt: input.encrypt,
             password: nonempty_input(input.password),
             clear_password: input.clear_password.unwrap_or(false),
+            interval_minutes: input.interval_minutes,
         },
     )
 }
@@ -531,6 +557,7 @@ pub(crate) fn configure_library_sync(
             encrypt: options.encrypt,
             password,
             clear_password: options.clear_password,
+            interval_minutes: options.interval_minutes,
         },
     )
 }
@@ -1648,6 +1675,7 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
         has_secret_access_key,
         has_password,
         device_id: state.device_id.clone(),
+        interval_minutes: state.interval_minutes,
         last_run_at: state.last_run_at.clone(),
         last_error: state.last_error.clone(),
         last_result: state.last_result.clone(),
@@ -1793,6 +1821,15 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             Err(AppError::Message(message))
         }
     }
+}
+
+/// 当前配置的定时间隔（分钟）；未配置或缺失时按默认 15。
+pub(crate) fn sync_interval_minutes(loc: &LegacyLocations) -> u32 {
+    load_state(loc)
+        .ok()
+        .flatten()
+        .map(|state| state.interval_minutes)
+        .unwrap_or(15)
 }
 
 /// 新版同步是否已配置 endpoint 与 bucket（不校验凭据；凭据问题在同步时报错）。

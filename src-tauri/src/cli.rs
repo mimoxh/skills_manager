@@ -1428,6 +1428,21 @@ pub fn library_sync_config(args: &[String]) -> AppResult<()> {
                 options.password_env = Some(value("--password-env", &mut index)?)
             }
             "--clear-password" => options.clear_password = true,
+            "--interval" => {
+                let value = value("--interval", &mut index)?;
+                options.interval_minutes = Some(if value == "off" {
+                    0
+                } else {
+                    match value.parse::<u32>() {
+                        Ok(minutes) if (1..=1440).contains(&minutes) => minutes,
+                        _ => {
+                            return Err(AppError::Message(
+                                "--interval 只接受 1 到 1440 的分钟数或 off，未做任何改动".into(),
+                            ))
+                        }
+                    }
+                });
+            }
             other => return Err(AppError::Message(format!("未知参数：{other}"))),
         }
         index += 1;

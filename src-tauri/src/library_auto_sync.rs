@@ -118,13 +118,15 @@ pub fn run_loop(
     stop: &AtomicBool,
     mut emit: impl FnMut(&Value),
 ) -> AppResult<()> {
-    emit(&json!({"event": "started", "intervalMinutes": 15}));
+    let interval_at_start = crate::library_sync::sync_interval_minutes(loc);
+    emit(&json!({"event": "started", "intervalMinutes": interval_at_start}));
     let mut idle_emitted = false;
     let mut startup_pending = true;
     let mut consecutive_failures: u32 = 0;
     let mut retry_at: Option<Instant> = None;
     let mut baseline = library_fingerprint(loc);
     let mut change_window_start: Option<Instant> = None;
+    let mut last_sync_end: Option<Instant> = None;
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(());
@@ -144,25 +146,32 @@ pub fn run_loop(
         }
         let change_due = change_window_start
             .is_some_and(|start| start.elapsed() >= timing.debounce);
+        let interval_minutes = crate::library_sync::sync_interval_minutes(loc);
+        let schedule_due = interval_minutes > 0
+            && last_sync_end.is_some_and(|end| {
+                end.elapsed() >= timing.minute.saturating_mul(interval_minutes)
+            });
         let trigger = if startup_pending {
             Some("startup")
         } else if retry_at.is_some_and(|at| Instant::now() >= at) {
             Some("retry")
         } else if change_due {
             Some("change")
+        } else if schedule_due {
+            Some("schedule")
         } else {
             None
         };
         if let Some(trigger) = trigger {
             startup_pending = false;
             retry_at = None;
-            change_window_start = None;
             emit(&json!({"event": "syncStarted", "trigger": trigger}));
             match crate::library_sync::run_library_sync(loc) {
                 Ok(report) => {
                     consecutive_failures = 0;
                     baseline = library_fingerprint(loc);
                     change_window_start = None;
+                    last_sync_end = Some(Instant::now());
                     emit(&json!({
                         "event": "syncFinished",
                         "trigger": trigger,
@@ -176,6 +185,7 @@ pub fn run_loop(
                     consecutive_failures += 1;
                     baseline = library_fingerprint(loc);
                     change_window_start = None;
+                    last_sync_end = Some(Instant::now());
                     let backoff = timing
                         .retry_base
                         .saturating_mul(2u32.saturating_pow(consecutive_failures - 1))
