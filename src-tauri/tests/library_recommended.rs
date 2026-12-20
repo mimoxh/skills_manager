@@ -422,3 +422,102 @@ fn first_version_of_each_new_variant_is_recommended_automatically() {
         }
     }
 }
+
+#[test]
+fn manual_reselect_is_visible_in_list_detail_and_human_output_with_time() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    let old_md =
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.0.0\"\n---\n\n早期版本\n";
+    let old_dir = fix.iso.join("inbox/pdf-1-0-0");
+    write_skill(&old_dir, old_md, &[]);
+    let old_revision = spec_fingerprint(&[("SKILL.md", old_md.as_bytes())]);
+    let old_arg = old_dir.to_string_lossy().to_string();
+    let output = run(
+        &["library-add", &old_arg, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&output, "library-add 1.0.0")["status"], "added");
+
+    // 用修订 hex 前 12 位作为唯一前缀改选。
+    let prefix12 = &old_revision.strip_prefix("sha256:").expect("hex")[..12];
+    let output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            prefix12,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let outcome = json_stdout(&output, "library-recommend pdf-tools");
+    assert_eq!(outcome["status"], "changed");
+    assert_eq!(outcome["recommended"]["version"], "1.0.0");
+    assert_eq!(outcome["recommended"]["revision"], json!(old_revision));
+    assert_eq!(outcome["recommended"]["mode"], "manual");
+    let set_at = outcome["recommended"]["setAt"]
+        .as_str()
+        .expect("setAt")
+        .to_string();
+
+    let show = show_skill(&fix.iso, "pdf-tools");
+    let recommended = &variant_by_name(&show, "general")["recommended"];
+    assert_eq!(recommended["version"], "1.0.0");
+    assert_eq!(recommended["mode"], "manual");
+    assert_eq!(recommended["setAt"], json!(set_at));
+
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "library-list");
+    let listed = list["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .find(|skill| skill["name"] == "pdf-tools")
+        .expect("pdf-tools");
+    assert_eq!(
+        variant_by_name(listed, "general")["recommended"],
+        *recommended,
+        "list 与 show 的 recommended 应一致"
+    );
+
+    let human_output = run(&["library-show", "pdf-tools"], &fix.iso);
+    assert!(
+        human_output.status.success(),
+        "人类输出应成功：{}",
+        String::from_utf8_lossy(&human_output.stderr)
+    );
+    let human = String::from_utf8_lossy(&human_output.stdout);
+    assert!(human.contains("推荐 1.0.0"), "应含推荐行：\n{human}");
+    assert!(
+        human.contains(&format!("手动改选于 {set_at}")),
+        "应含手动改选时间：\n{human}"
+    );
+    assert!(
+        human
+            .lines()
+            .any(|line| line.contains(&old_revision) && line.contains("（推荐）")),
+        "该修订行应有（推荐）标记：\n{human}"
+    );
+
+    // 重复同样改选 → unchanged，library.json 字节不变。
+    let library_before = fs::read(fix.iso.join("data/library/library.json")).expect("library.json");
+    let output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            prefix12,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let outcome = json_stdout(&output, "再次 library-recommend");
+    assert_eq!(outcome["status"], "unchanged");
+    assert_eq!(
+        fs::read(fix.iso.join("data/library/library.json")).expect("library.json"),
+        library_before,
+        "unchanged 不得改写 library.json"
+    );
+}
