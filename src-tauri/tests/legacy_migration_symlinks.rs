@@ -372,3 +372,143 @@ fn preview_does_not_reuse_a_backup_missing_skill_links() {
         .expect("linked-skill 预览项");
     assert_eq!(skill["revision"], expected);
 }
+
+const INNER_MD: &str =
+    "---\nname: inner-manifest\ndescription: 内部清单链接\nversion: \"2.0.0\"\n---\n\n正文。\n";
+const CHAINED_MD: &str =
+    "---\nname: chained-manifest\ndescription: 链式内部链接\nversion: \"3.0.0\"\n---\n";
+
+fn revision_content_path(iso: &Path, revision: &str) -> PathBuf {
+    let hex = revision.strip_prefix("sha256:").expect("sha256 前缀");
+    iso.join("data/library/revisions").join(hex).join("content")
+}
+
+#[test]
+fn manifest_symlink_inside_the_skill_is_followed_and_migrated() {
+    let fixture = empty_fixture();
+    fs::write(fixture.iso.join("data/state.json"), "{}").unwrap();
+    let outside = fixture.iso.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let outside_skill_bytes = "---\nname: outside-title\ndescription: 外部\n---\n";
+    fs::write(outside.join("SKILL.md"), outside_skill_bytes).unwrap();
+
+    let inner = fixture.iso.join("hub/inner-manifest");
+    fs::create_dir_all(inner.join("docs")).unwrap();
+    fs::write(inner.join("docs/SKILL.md"), INNER_MD).unwrap();
+    symlink("docs/SKILL.md", inner.join("SKILL.md")).unwrap();
+
+    let chained = fixture.iso.join("hub/chained-manifest");
+    fs::create_dir_all(chained.join("real")).unwrap();
+    fs::write(chained.join("real/SKILL.md"), CHAINED_MD).unwrap();
+    symlink("real", chained.join("alias")).unwrap();
+    symlink("alias/SKILL.md", chained.join("SKILL.md")).unwrap();
+
+    let sneaky = fixture.iso.join("hub/sneaky-manifest");
+    fs::create_dir_all(&sneaky).unwrap();
+    symlink(&outside, sneaky.join("sub")).unwrap();
+    symlink("sub/SKILL.md", sneaky.join("SKILL.md")).unwrap();
+
+    let before_hub = full_snapshot(&fixture.iso.join("hub"));
+    let before_outside = full_snapshot(&outside);
+
+    let inner_expected = spec_fingerprint(&[
+        ("SKILL.md", b"link:docs/SKILL.md"),
+        ("docs/SKILL.md", INNER_MD.as_bytes()),
+    ]);
+    let chained_expected = spec_fingerprint(&[
+        ("SKILL.md", b"link:alias/SKILL.md"),
+        ("alias", b"link:real"),
+        ("real/SKILL.md", CHAINED_MD.as_bytes()),
+    ]);
+
+    let preview = migration_preview(&fixture.iso);
+    let skills = preview["skills"].as_array().expect("skills");
+    let inner_preview = skills
+        .iter()
+        .find(|item| item["legacyDir"] == "inner-manifest")
+        .expect("inner-manifest 预览项");
+    assert_eq!(inner_preview["skill"], "inner-manifest");
+    assert_eq!(inner_preview["version"], "2.0.0");
+    assert_eq!(inner_preview["revision"], inner_expected);
+    let chained_preview = skills
+        .iter()
+        .find(|item| item["legacyDir"] == "chained-manifest")
+        .expect("chained-manifest 预览项");
+    assert_eq!(chained_preview["skill"], "chained-manifest");
+    assert_eq!(chained_preview["version"], "3.0.0");
+    assert_eq!(chained_preview["revision"], chained_expected);
+    assert!(
+        skills.iter().all(|item| item["skill"] != "outside-title"),
+        "不得跟随读取外部清单：{skills:?}"
+    );
+    let unrecognized = preview["unrecognized"].as_array().expect("unrecognized");
+    assert!(
+        unrecognized
+            .iter()
+            .any(|item| item["item"] == "hub/sneaky-manifest"),
+        "sneaky-manifest 应列入 unrecognized：{unrecognized:?}"
+    );
+    assert!(
+        unrecognized
+            .iter()
+            .all(|item| item["item"] != "hub/inner-manifest"),
+        "inner-manifest 不应列入 unrecognized：{unrecognized:?}"
+    );
+    assert!(
+        unrecognized
+            .iter()
+            .all(|item| item["item"] != "hub/chained-manifest"),
+        "chained-manifest 不应列入 unrecognized：{unrecognized:?}"
+    );
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+
+    let confirm = confirm_migration(&fixture.iso, preview_id);
+    assert_eq!(confirm["status"], "migrated");
+
+    let detail = library_show(&fixture.iso, "inner-manifest");
+    let revision = only_revision(&detail);
+    assert_eq!(revision["integrity"], "ok");
+    assert_eq!(revision["distributable"], true);
+    assert_eq!(revision["revision"], inner_expected);
+    assert_symlink(
+        &revision_content_path(&fixture.iso, &inner_expected).join("SKILL.md"),
+        "docs/SKILL.md",
+    );
+
+    let detail = library_show(&fixture.iso, "chained-manifest");
+    let revision = only_revision(&detail);
+    assert_eq!(revision["integrity"], "ok");
+    assert_eq!(revision["distributable"], true);
+    assert_eq!(revision["revision"], chained_expected);
+    let chained_content = revision_content_path(&fixture.iso, &chained_expected);
+    assert_symlink(&chained_content.join("SKILL.md"), "alias/SKILL.md");
+    assert_symlink(&chained_content.join("alias"), "real");
+
+    let other = empty_fixture();
+    let inbox_inner = other.iso.join("inbox/inner-manifest");
+    fs::create_dir_all(inbox_inner.join("docs")).unwrap();
+    fs::write(inbox_inner.join("docs/SKILL.md"), INNER_MD).unwrap();
+    symlink("docs/SKILL.md", inbox_inner.join("SKILL.md")).unwrap();
+    let inbox_arg = inbox_inner.to_string_lossy().to_string();
+    let output = run(&["library-add", &inbox_arg, "--json"], &other.iso);
+    let added = json_stdout(&output, "library-add inner-manifest");
+    assert_eq!(added["status"], "added");
+    assert_eq!(added["skill"], "inner-manifest");
+    assert_eq!(added["revision"], inner_expected);
+
+    for (rel, entry) in full_snapshot(&fixture.iso.join("data")) {
+        if let SnapEntry::File(bytes) = entry {
+            assert_ne!(
+                bytes,
+                outside_skill_bytes.as_bytes(),
+                "data/{rel} 不得包含外部清单内容"
+            );
+        }
+    }
+    assert_eq!(full_snapshot(&outside), before_outside);
+
+    let output = run(&["migration-rollback", "--yes", "--json"], &fixture.iso);
+    let rolled = json_stdout(&output, "migration-rollback");
+    assert_eq!(rolled["status"], "rolledBack");
+    assert_eq!(full_snapshot(&fixture.iso.join("hub")), before_hub);
+}
