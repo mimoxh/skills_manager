@@ -92,6 +92,65 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
     out
 }
 
+fn bytes_contain(bytes: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    bytes
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// 远端对象与其 ZIP 内容的明文视图，用于确认本机记录绝不随同步传播。
+fn plaintext_parts(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut parts = Vec::new();
+    for (path, entry) in full_snapshot(root, &[]) {
+        let SnapEntry::File(bytes) = entry else {
+            continue;
+        };
+        parts.push((format!("{path}#object"), bytes.clone()));
+        if bytes.starts_with(b"PK") {
+            if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+                for index in 0..archive.len() {
+                    if let Ok(mut file) = archive.by_index(index) {
+                        let mut decoded = Vec::new();
+                        if file.read_to_end(&mut decoded).is_ok() {
+                            parts.push((format!("{path}#zip:{}", file.name()), decoded));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    parts
+}
+
+fn copy_dir_recursive(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let path = entry.unwrap().path();
+        let target = destination.join(path.file_name().unwrap());
+        let meta = fs::symlink_metadata(&path).unwrap();
+        if meta.file_type().is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&path).unwrap(), &target).unwrap();
+        } else if meta.is_dir() {
+            copy_dir_recursive(&path, &target);
+        } else {
+            fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+fn empty_isolation() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    (temp, iso)
+}
+
 fn write_hub_skill(iso: &Path, dir_name: &str, skill_md: &str, extra: &[(&str, &str)]) {
     let dir = iso.join("hub").join(dir_name);
     fs::create_dir_all(&dir).unwrap();
@@ -1142,5 +1201,155 @@ fn variant_choice_for_target_not_requested_is_rejected() {
         full_snapshot(&fix.iso.join("data/library"), &[]),
         library_before,
         "参数拒绝不得改资源库"
+    );
+}
+
+
+#[test]
+fn new_install_follows_recommendation_and_record_stays_local() {
+    let fix = fixture();
+    let cursor_skills = fix.iso.join("home/.cursor/skills");
+    fs::create_dir_all(&cursor_skills).unwrap();
+    let state = json!({
+        "agents": [{
+            "id": format!("cursor:{}", cursor_skills.display()),
+            "name": "Cursor",
+            "type": "cursor",
+            "skillsPath": cursor_skills.to_string_lossy(),
+        }],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "syncConfig": {
+            "enabled": true,
+            "endpoint": format!("local://{}", fix.iso.join("remote").display()),
+            "bucket": "",
+            "region": "us-east-1",
+            "pathStyle": true,
+            "accessKeyId": "",
+            "pollSecs": 5,
+            "encrypt": false,
+        },
+    });
+    fs::write(
+        fix.iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    migrate(&fix.iso);
+    let general = general_revision(&fix.iso, "pdf-tools");
+    let verify_args = vec![
+        "library-verify".to_string(),
+        general.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    json_stdout(&verify_output, "library-verify cursor");
+
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "library-show recommended");
+    let recommended = show["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .find(|variant| variant["name"] == "general")
+        .expect("general 变体")["recommended"]["revision"]
+        .as_str()
+        .expect("recommended revision")
+        .to_string();
+    assert_eq!(recommended, general);
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+
+    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let installed = json_stdout(&output, "library-install sync fixture");
+    let item = &installed["items"][0];
+    assert_eq!(item["status"], "installed");
+    assert_eq!(item["mode"], "follow");
+    assert_eq!(item["revision"], json!(recommended));
+
+    let list_output = run(&["library-installs", "--json"], &fix.iso);
+    let listing = json_stdout(&list_output, "library-installs sync fixture");
+    let record = listing["installs"][0].clone();
+    assert_eq!(record["mode"], "follow");
+    let installed_at = record["installedAt"]
+        .as_str()
+        .expect("installedAt")
+        .to_string();
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before,
+        "安装不得修改可同步资源库"
+    );
+    let installs_path = fix.iso.join("data/library-installs.json");
+    assert!(installs_path.exists(), "本机安装记录应存在");
+    assert!(
+        !fix.iso.join("data/library/library-installs.json").exists(),
+        "安装记录不得位于 data/library 内"
+    );
+
+    let install_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let installed_snapshot = full_snapshot(&install_dir, &[]);
+    let sync_output = run(&["sync"], &fix.iso);
+    assert!(
+        sync_output.status.success(),
+        "sync 应成功：{}",
+        String::from_utf8_lossy(&sync_output.stderr)
+    );
+    let remote_parts = plaintext_parts(&fix.iso.join("remote"));
+    assert!(
+        !remote_parts
+            .iter()
+            .any(|(path, _)| path.contains("library-installs")),
+        "远端同步对象路径不得含 library-installs：{remote_parts:?}"
+    );
+    assert!(
+        !remote_parts
+            .iter()
+            .any(|(_, bytes)| bytes_contain(bytes, installed_at.as_bytes())),
+        "远端同步明文不得含本机 installedAt"
+    );
+    assert_eq!(
+        full_snapshot(&install_dir, &[]),
+        installed_snapshot,
+        "sync 不得改动已安装目录"
+    );
+
+    let record_bytes = fs::read(&installs_path).expect("install record bytes before rollback");
+    let rollback_output = run(&["migration-rollback", "--yes"], &fix.iso);
+    assert!(
+        rollback_output.status.success(),
+        "migration-rollback 应成功：{}",
+        String::from_utf8_lossy(&rollback_output.stderr)
+    );
+    // 回退会把整个新版 data 收进 rollback 归档；这里重新放入同一份本机记录，
+    // 等价于旧版数据树中又出现这个仅本机使用的新文件，用来验证迁移指纹排除规则。
+    fs::write(&installs_path, record_bytes).unwrap();
+    assert!(
+        installs_path.exists(),
+        "用于迁移指纹验证的本机安装记录应存在"
+    );
+    let preview_output = run(&["migration-preview", "--json"], &fix.iso);
+    let preview = json_stdout(&preview_output, "migration-preview after rollback");
+    assert_eq!(
+        preview["backup"]["reused"],
+        json!(true),
+        "library-installs.json 不得改变 legacyFingerprint，备份应复用：{preview}"
+    );
+    let backup = PathBuf::from(preview["backup"]["path"].as_str().expect("backup path"));
+    assert!(
+        !backup.join("data/library-installs.json").exists(),
+        "备份不得包含本机安装记录"
+    );
+    let manifest_text = fs::read_to_string(backup.join("manifest.json")).unwrap();
+    let manifest: Value = serde_json::from_str(&manifest_text).unwrap();
+    assert!(
+        manifest["excluded"]
+            .as_array()
+            .expect("excluded")
+            .iter()
+            .any(|entry| entry.as_str() == Some("library-installs.json")),
+        "manifest excluded 应列出 library-installs.json：{manifest_text}"
     );
 }
