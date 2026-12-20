@@ -182,7 +182,7 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 
 - `library-verify` verifies one immutable revision for a target: it first checks `SKILL.md` and the frontmatter `name` / `description`, then compares content with the previously imported revision of the same variant and flags added or changed sensitive and executable files.
 - For Codex and Claude Code, the revision is copied into a one-shot isolated HOME and the real Harness runs an offline load probe. Verification only reads the skill list or initialization event; it does not execute inline commands in `SKILL.md` or scripts bundled in the revision. On macOS, `sandbox-exec` denies networking and only allows writes inside the run directory, which is deleted afterwards. A missing executable, unavailable isolation environment, load timeout, or unrecognized output is recorded as "unverified"; an unverified result never overwrites an existing passed/failed result.
-- Other preset targets do not support automatic isolated loading yet and are recorded as "unverified". A custom Harness returns manual acceptance steps; after copying the skill yourself and confirming it, record the result with `--manual passed|failed [--note <note>]`. A manual pass cannot be recorded when the structure check failed.
+- The other six presets — Claude, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio — show manual acceptance steps and record manual pass/fail results like custom Harnesses; after copying the skill yourself and confirming it, record the result with `--manual passed|failed [--note <note>]`. MCP only returns the pending outcome and steps for these targets, without writing a record. A manual pass cannot be recorded when the structure check failed. Codex and Claude Code remain automatic-only and do not offer manual acceptance.
 - Results are stored per revision × target in `<data directory>\library\verifications.json` and shown in CLI, MCP, and desktop details. If a custom Harness is removed, its history remains and is marked "not configured on this machine".
 
 ## External Agent Integration (MCP Server & CLI)
@@ -264,7 +264,7 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-show <name> [--json]
 .\SkillsManager.exe library-add <folder> [--skill <existing Skill name>] [--json]
 
-# Verify isolated loading for Codex; record manual acceptance for a custom Harness
+# Verify isolated loading for Codex; record manual acceptance for a preset or custom Harness
 .\SkillsManager.exe library-verify <revision> --target codex --json
 .\SkillsManager.exe library-verify <revision> --target <custom Harness id> --manual passed --note "Confirmed in the target"
 ```
