@@ -3,6 +3,7 @@
 use crate::{
     error::{AppError, AppResult},
     legacy_migration::{library_initialized, revision_fingerprint, LegacyLocations},
+    library::RevisionIndex,
     library_install::{
         contained_in_isolation, local_harnesses, plan_item, read_store, record_matches_disk,
         revision_content_dir, target_display_name, unsupported_harness, write_store, InstallItem,
@@ -52,12 +53,22 @@ pub struct DistributionItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<RevisionDiff>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
     pub observed: String,
     pub selectable: bool,
     pub default_selected: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionDiff {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub modified: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -133,7 +144,6 @@ fn empty_install_item(target: &str) -> InstallItem {
 }
 
 fn remove_item(
-    loc: &LegacyLocations,
     skill_name: &str,
     harnesses: &[crate::library_install::LocalHarness],
     store: &crate::library_install::InstallStore,
@@ -195,19 +205,105 @@ fn remove_item(
         return item;
     }
     item.status = "ready".to_string();
-    let _ = loc;
     item
 }
 
+fn revision_file_hashes(
+    loc: &LegacyLocations,
+    revision: &str,
+) -> AppResult<BTreeMap<String, String>> {
+    let path = revision_content_dir(loc, revision)
+        .parent()
+        .ok_or_else(|| AppError::Message("修订目录没有父目录".to_string()))?
+        .join("revision.json");
+    let text = fs::read_to_string(&path).map_err(|error| {
+        AppError::Message(format!("修订清单不可读 {}：{error}", path.display()))
+    })?;
+    let index: RevisionIndex = serde_json::from_str(&text).map_err(|error| {
+        AppError::Message(format!("修订清单无法解析 {}：{error}", path.display()))
+    })?;
+    Ok(index
+        .files
+        .into_iter()
+        .map(|file| (file.path, file.sha256))
+        .collect())
+}
+
+fn revision_diff(
+    loc: &LegacyLocations,
+    action: &str,
+    from_revision: Option<&str>,
+    to_revision: Option<&str>,
+) -> AppResult<Option<RevisionDiff>> {
+    let diff = match action {
+        "install" => {
+            let Some(to) = to_revision else {
+                return Ok(None);
+            };
+            RevisionDiff {
+                added: revision_file_hashes(loc, to)?.keys().cloned().collect(),
+                removed: Vec::new(),
+                modified: Vec::new(),
+            }
+        }
+        "update" => {
+            let (Some(from), Some(to)) = (from_revision, to_revision) else {
+                return Ok(None);
+            };
+            let from = revision_file_hashes(loc, from)?;
+            let to = revision_file_hashes(loc, to)?;
+            let mut added = Vec::new();
+            let mut removed = Vec::new();
+            let mut modified = Vec::new();
+            for (path, sha) in &to {
+                match from.get(path) {
+                    None => added.push(path.clone()),
+                    Some(old) if old != sha => modified.push(path.clone()),
+                    _ => {}
+                }
+            }
+            for path in from.keys() {
+                if !to.contains_key(path) {
+                    removed.push(path.clone());
+                }
+            }
+            RevisionDiff {
+                added,
+                removed,
+                modified,
+            }
+        }
+        "remove" => {
+            let Some(from) = from_revision else {
+                return Ok(None);
+            };
+            RevisionDiff {
+                added: Vec::new(),
+                removed: revision_file_hashes(loc, from)?.keys().cloned().collect(),
+                modified: Vec::new(),
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(diff))
+}
+
 fn wrap_item(
+    loc: &LegacyLocations,
     skill_name: &str,
     install: InstallItem,
     action: &str,
     cause: String,
     from_revision: Option<String>,
-) -> DistributionItem {
+) -> AppResult<DistributionItem> {
     let selectable = install.status == "ready";
-    DistributionItem {
+    let diff = revision_diff(
+        loc,
+        action,
+        from_revision.as_deref(),
+        install.revision.as_deref(),
+    )?;
+    Ok(DistributionItem {
         id: format!("{skill_name}@{}", install.target),
         action: action.to_string(),
         cause,
@@ -224,9 +320,10 @@ fn wrap_item(
             None
         },
         from_revision,
+        diff,
         install,
         result: None,
-    }
+    })
 }
 
 /// 接管登记占位（#15 confirm_registration 接入前没有接管项）。
@@ -461,10 +558,17 @@ pub fn preview_distribution(
                 None,
             )
         };
-        items.push(wrap_item(&req.skill, install, action, cause, from_revision));
+        items.push(wrap_item(
+            loc,
+            &req.skill,
+            install,
+            action,
+            cause,
+            from_revision,
+        )?);
     }
     for target in &normalized.removes {
-        let install = remove_item(loc, &req.skill, &harnesses, &store, target);
+        let install = remove_item(&req.skill, &harnesses, &store, target);
         let from_revision = install
             .agent_id
             .as_ref()
@@ -476,12 +580,13 @@ pub fn preview_distribution(
             })
             .map(|record| record.revision.clone());
         items.push(wrap_item(
+            loc,
             &req.skill,
             install.clone(),
             "remove",
             format!("移除：请求从 {} 移除 {}", install.target_name, req.skill),
             from_revision,
-        ));
+        )?);
     }
     items.extend(takeover_registration_items());
     finish_preview(&req.skill, &normalized, items)

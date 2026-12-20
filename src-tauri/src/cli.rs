@@ -914,10 +914,10 @@ pub fn print_help() {
     println!("    --preview-id <编号>            确认执行预览中的勾选项");
     println!("    --select/--deselect <项>       调整勾选项（可重复）");
     println!("    --json                        以 JSON 输出预览或结果");
-    println!("  skills-manager library-distribute <Skill> [--target <目标>]... [--remove <目标>]... 统一预览安装、更新与移除");
-    println!("    参数与 library-install 相同；确认也使用 --preview-id");
     println!("  skills-manager library-installs [--skill <名>] 列出本机 Harness 与安装记录");
     println!("    --json                        以 JSON 输出列表");
+    println!("  skills-manager library-distribute <Skill> [--target <目标>]... [--remove <目标>]... 统一预览安装、更新与移除");
+    println!("    参数与 library-install 相同；确认也使用 --preview-id");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -2432,50 +2432,87 @@ fn parse_distribution_cli(
     })
 }
 
+fn distribution_action_text(action: &str) -> &str {
+    match action {
+        "install" => "新安装",
+        "update" => "更新",
+        "remove" => "移除",
+        "keep" => "保持",
+        other => other,
+    }
+}
+
+fn print_distribution_diff(item: &crate::distribution::DistributionItem) {
+    let Some(diff) = &item.diff else {
+        return;
+    };
+    println!(
+        "    差异：新增 {}，删除 {}，修改 {}",
+        diff.added.len(),
+        diff.removed.len(),
+        diff.modified.len()
+    );
+    for path in &diff.added {
+        println!("      + {path}");
+    }
+    for path in &diff.removed {
+        println!("      - {path}");
+    }
+    for path in &diff.modified {
+        println!("      ~ {path}");
+    }
+}
+
 fn print_distribution_preview(preview: &crate::distribution::DistributionPreview) {
     if preview.executed {
         println!("{} 的分发结果：", preview.skill);
     } else {
-        println!(
-            "{} 的分发预览（未写入；确认请加 --preview-id {}）：",
-            preview.skill, preview.preview_id
-        );
+        println!("{} 的分发预览（未写入）：", preview.skill);
     }
     for group in &preview.groups {
-        println!("  {}（{}）：", group.target_name, group.target);
+        println!("{}（{}）：", group.target_name, group.target);
         for id in &group.items {
             let Some(item) = preview.items.iter().find(|item| &item.id == id) else {
                 continue;
             };
+            let checkbox = if item.default_selected { "[x]" } else { "[ ]" };
             println!(
-                "    {}：{}（{}）{}",
+                "  {} {} — {}",
+                checkbox,
                 item.id,
-                install_status_text(&item.install.status),
-                item.action,
-                if item.default_selected {
-                    "，默认勾选"
-                } else {
-                    "，默认不勾选"
-                }
+                distribution_action_text(&item.action)
             );
-            println!("      {}", item.cause);
+            println!("    原因：{}", item.cause);
+            println!("    状态：{}", install_status_text(&item.install.status));
+            if let Some(reason) = &item.install.reason {
+                println!("    说明：{reason}");
+            }
+            let from = item.from_revision.as_deref().unwrap_or("（无）");
+            let to = item.install.revision.as_deref().unwrap_or("（移除）");
+            println!("    修订：{from} → {to}");
             if let Some(variant) = &item.install.variant {
                 println!(
-                    "      变体 {variant}  版本 {}  修订 {}",
-                    item.install.version.as_deref().unwrap_or(""),
-                    item.install.revision.as_deref().unwrap_or("")
+                    "    变体：{variant}（版本 {}）",
+                    item.install.version.as_deref().unwrap_or("")
                 );
             }
+            print_distribution_diff(item);
+            if let Some(method) = &item.method {
+                println!("    方式：{method}");
+            }
             if let Some(path) = &item.install.path {
-                println!("      目录 {path}");
+                println!("    目录：{path}");
             }
             if !item.install.candidates.is_empty() {
-                println!("      可选变体：{}", item.install.candidates.join("、"));
-            }
-            if let Some(reason) = &item.install.reason {
-                println!("      {reason}");
+                println!("    可选变体：{}", item.install.candidates.join("、"));
             }
         }
+    }
+    if !preview.executed {
+        println!(
+            "确认：重新运行同一命令并加 --preview-id {}；可用 --select <项> 勾选，--deselect <项> 取消勾选。",
+            preview.preview_id
+        );
     }
     if let Some(summary) = &preview.summary {
         println!(

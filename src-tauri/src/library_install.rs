@@ -9,20 +9,13 @@ use crate::{
     library_recommend::effective_recommendation,
     library_revisions::{read_index, revision_distributable_to},
     models::{AgentProfile, AgentType},
-    variant_verification::canonical_target,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
-
-pub struct InstallRequest {
-    pub skill: String,
-    pub targets: Vec<String>,
-    pub choices: Vec<(String, String)>,
-}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,14 +53,6 @@ pub struct InstallItem {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<InstallHint>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstallPlan {
-    pub skill: String,
-    pub executed: bool,
-    pub items: Vec<InstallItem>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -552,70 +537,6 @@ pub(crate) fn plan_item(
 
     item.status = "ready".to_string();
     item
-}
-
-/// 只读安装计划：不改资源库、Harness 或安装记录。
-pub fn plan_install(loc: &LegacyLocations, req: &InstallRequest) -> AppResult<InstallPlan> {
-    if !library_initialized(loc) {
-        return Err(uninitialized_error());
-    }
-    let index = read_index(loc)?;
-    let skill = index
-        .skills
-        .iter()
-        .find(|skill| skill.name == req.skill)
-        .ok_or_else(|| AppError::Message(format!("资源库中不存在 Skill：{}", req.skill)))?;
-
-    let mut targets = Vec::new();
-    let mut seen = BTreeSet::new();
-    for target in &req.targets {
-        let canonical = canonical_target(loc, target)?;
-        if seen.insert(canonical.clone()) {
-            targets.push(canonical);
-        }
-    }
-    if targets.is_empty() {
-        return Err(AppError::Message(
-            "用法: skills-manager library-install <Skill> --target <目标>... [--variant <目标>=<变体>]... [--yes] [--json]".to_string(),
-        ));
-    }
-
-    let mut choices = BTreeMap::new();
-    for (target, variant) in &req.choices {
-        let canonical = canonical_target(loc, target)?;
-        if !targets.contains(&canonical) {
-            return Err(AppError::Message(format!(
-                "--variant 指定的目标 {canonical} 不在 --target 中"
-            )));
-        }
-        if !skill.variants.iter().any(|entry| &entry.name == variant) {
-            return Err(AppError::Message(format!(
-                "Skill {} 没有变体：{variant}",
-                req.skill
-            )));
-        }
-        if choices.insert(canonical, variant.clone()).is_some() {
-            return Err(AppError::Message(format!("重复指定目标变体：{target}")));
-        }
-    }
-
-    let harnesses = local_harnesses(loc);
-    let store = read_store(loc)?;
-    if store.format_version != 1 {
-        return Err(AppError::Message(format!(
-            "安装记录格式版本不受支持：{}",
-            store.format_version
-        )));
-    }
-    let items = targets
-        .iter()
-        .map(|target| plan_item(loc, skill, &harnesses, &store, target, &choices))
-        .collect();
-    Ok(InstallPlan {
-        skill: req.skill.clone(),
-        executed: false,
-        items,
-    })
 }
 
 fn harness_view(harness: &LocalHarness) -> InstallHarness {
