@@ -9,9 +9,10 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
+    ffi::OsString,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::SystemTime,
 };
 use walkdir::WalkDir;
@@ -368,7 +369,30 @@ fn find_reusable_backup(backups_root: &Path, fingerprint: &str) -> Option<PathBu
                 .map(|bytes| sha256_bytes(&bytes) == expected)
                 .unwrap_or(false)
         });
-        if intact {
+        let links_intact = match manifest.get("links") {
+            None => true,
+            Some(links) => links.as_array().is_some_and(|links| {
+                links.iter().all(|link| {
+                    let Some(rel) = link.get("path").and_then(|v| v.as_str()) else {
+                        return false;
+                    };
+                    let Some(target) = link.get("target").and_then(|v| v.as_str()) else {
+                        return false;
+                    };
+                    if !skill_internal_link(rel) {
+                        return true;
+                    }
+                    let backup_link = path.join(rel);
+                    fs::symlink_metadata(&backup_link)
+                        .map(|meta| meta.file_type().is_symlink())
+                        .unwrap_or(false)
+                        && fs::read_link(&backup_link)
+                            .map(|actual| actual.to_string_lossy().as_ref() == target)
+                            .unwrap_or(false)
+                })
+            }),
+        };
+        if intact && links_intact {
             return Some(path);
         }
     }
@@ -436,6 +460,12 @@ pub(crate) fn check_isolation_containment(loc: &LegacyLocations) -> AppResult<()
     isolation::ensure_saved_paths_contained(&saved)
 }
 
+/// 技能目录内的条目（hub/<技能>/…）：其中的符号链接要原样重建到备份里，从备份构建的修订才与原件指纹一致。
+fn skill_internal_link(rel: &str) -> bool {
+    rel.strip_prefix("hub/")
+        .is_some_and(|rest| rest.split('/').count() >= 2)
+}
+
 /// 先写入 `.partial-<id>`，全部成功后 rename 为最终目录；失败删除 partial。
 /// 复制由扫描条目驱动：每个文件先校验源 sha256 仍等于扫描值（源中途变化即失败），写入后校验副本一致。
 fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf> {
@@ -464,6 +494,25 @@ fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf>
                         path: rel.clone(),
                         target: target.clone(),
                     });
+                    if skill_internal_link(rel) {
+                        if let Some(parent) = dest.parent() {
+                            fs::create_dir_all(parent).map_err(|e| backup_error(e))?;
+                        }
+                        #[cfg(unix)]
+                        {
+                            std::os::unix::fs::symlink(target, &dest)
+                                .map_err(|e| backup_error(e))?;
+                            let copied_target =
+                                fs::read_link(&dest).map_err(|e| backup_error(e))?;
+                            if copied_target.to_string_lossy() != target.as_str() {
+                                return Err(backup_error(format!("副本校验不一致：{rel}")));
+                            }
+                        }
+                        #[cfg(not(unix))]
+                        return Err(backup_error(format!(
+                            "此平台暂不支持备份技能内的符号链接 {rel} → {target}，请把它换成普通文件后重新预览"
+                        )));
+                    }
                 }
                 ScanEntry::File { abs, sha256, size } => {
                     if let Some(parent) = dest.parent() {
@@ -1104,6 +1153,68 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
     preview_from_backup(loc, &backup, reused)
 }
 
+/// 在技能目录内逐段解析清单路径：遇到符号链接就按相对目标继续，绝对目标、`..` 越出技能目录或链接层数过多都视为越界；
+/// 只做 symlink_metadata / read_link，绝不访问技能目录之外。返回 true 表示解析始终留在技能目录内。
+fn manifest_stays_inside(root: &Path, name: &str) -> bool {
+    let mut pending: VecDeque<OsString> = VecDeque::new();
+    for component in Path::new(name).components() {
+        pending.push_back(component.as_os_str().to_os_string());
+    }
+    let mut current: Vec<OsString> = Vec::new();
+    let mut hops = 0usize;
+
+    while let Some(part) = pending.pop_front() {
+        let Some(component) = Path::new(&part).components().next() else {
+            continue;
+        };
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if current.pop().is_none() {
+                    return false;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+            Component::Normal(part) => {
+                current.push(part.to_os_string());
+                let mut candidate = root.to_path_buf();
+                for segment in &current {
+                    candidate.push(segment);
+                }
+                let Ok(meta) = fs::symlink_metadata(&candidate) else {
+                    return true;
+                };
+                if !meta.file_type().is_symlink() {
+                    continue;
+                }
+                hops += 1;
+                if hops > 40 {
+                    return false;
+                }
+                let Ok(target) = fs::read_link(&candidate) else {
+                    return false;
+                };
+                if target.is_absolute()
+                    || target.components().any(|component| {
+                        matches!(component, Component::RootDir | Component::Prefix(_))
+                    })
+                {
+                    return false;
+                }
+                current.pop();
+                let target_parts: Vec<OsString> = target
+                    .components()
+                    .map(|component| component.as_os_str().to_os_string())
+                    .collect();
+                for part in target_parts.into_iter().rev() {
+                    pending.push_front(part);
+                }
+            }
+        }
+    }
+    true
+}
+
 /// 从一份完整备份重建预览；prepare_preview 与确认迁移共用。
 pub(crate) fn preview_from_backup(
     loc: &LegacyLocations,
@@ -1116,6 +1227,10 @@ pub(crate) fn preview_from_backup(
 
     let mut skills = Vec::new();
     let mut unrecognized = Vec::new();
+    let manifest_value = fs::read_to_string(backup.join("manifest.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
     let backup_hub = backup.join("hub");
     if backup_hub.is_dir() {
         let mut entries: Vec<PathBuf> = fs::read_dir(&backup_hub)?
@@ -1138,6 +1253,21 @@ pub(crate) fn preview_from_backup(
                     item: format!("hub/{name}"),
                     path: original,
                     reason: "不是技能目录".to_string(),
+                });
+                continue;
+            }
+            if let Some(manifest) = ["SKILL.md", "skill.json", "skill.yaml", "skill.yml"]
+                .iter()
+                .find(|manifest| {
+                    fs::symlink_metadata(entry.join(manifest))
+                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                        && !manifest_stays_inside(&entry, manifest)
+                })
+            {
+                unrecognized.push(PreviewUnrecognized {
+                    item: format!("hub/{name}"),
+                    path: original,
+                    reason: format!("{manifest} 是指向技能目录之外的符号链接，迁移不跟随读取"),
                 });
                 continue;
             }
@@ -1178,6 +1308,33 @@ pub(crate) fn preview_from_backup(
                     .and_then(|v| v.as_object())
                     .and_then(|map| map.get(&legacy_dir))
                     .and_then(parse_source_record),
+            });
+        }
+    }
+
+    if let Some(links) = manifest_value
+        .get("links")
+        .and_then(|value| value.as_array())
+    {
+        for link in links {
+            let Some(path) = link.get("path").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let Some(target) = link.get("target").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let Some(name) = path.strip_prefix("hub/") else {
+                continue;
+            };
+            if name.is_empty() || name.contains('/') || name.starts_with('.') {
+                continue;
+            }
+            unrecognized.push(PreviewUnrecognized {
+                item: format!("hub/{name}"),
+                path: loc.hub_dir.join(name).to_string_lossy().to_string(),
+                reason: format!(
+                    "链接技能，未迁移：链接指向 {target}；如需入库，可先用 library-scan {target} 查看，再用 library-import 从链接目标导入"
+                ),
             });
         }
     }
@@ -1304,10 +1461,6 @@ pub(crate) fn preview_from_backup(
         .sort_by(|a, b| (&a.legacy_skill, &a.legacy_tag).cmp(&(&b.legacy_skill, &b.legacy_tag)));
     harness_tags.sort_by(|a, b| a.harness.cmp(&b.harness));
 
-    let manifest_value = fs::read_to_string(backup.join("manifest.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
     let backup_name = backup
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
