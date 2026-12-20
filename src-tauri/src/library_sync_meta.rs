@@ -4,7 +4,9 @@ use crate::{
     error::AppResult,
     legacy_migration::LegacyLocations,
     library::{LibraryCategory, LibraryIndex, LibraryRecommendation},
-    library_sync::{LibrarySyncState, SameNameConflict, SyncReport},
+    library_sync::{
+        sync_finding, LibrarySyncState, SameNameConflict, SyncMcpBlockedItem, SyncReport,
+    },
     sync::{Crypto, S3Transport, SyncTransport},
     variant_verification::VerificationRecord,
 };
@@ -627,6 +629,26 @@ fn non_user_local_value(key: &str, value: &Value, has_baseline: bool) -> bool {
     value.is_null() && !has_baseline && metadata_kind(key) != Some("category")
 }
 
+fn scan_outgoing_mcp(key: &str, value: &Value, report: &mut SyncReport) -> bool {
+    if metadata_kind(key) != Some("mcpServer") {
+        return false;
+    }
+    let findings = crate::library_sync_scan::scan_mcp_server(value);
+    if findings.is_empty() {
+        return false;
+    }
+    let server = value
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| key.strip_prefix("mcp/").unwrap_or(key))
+        .to_string();
+    report.mcp_blocked.push(SyncMcpBlockedItem {
+        server,
+        findings: findings.iter().map(sync_finding).collect(),
+    });
+    true
+}
+
 fn report_item(kind: &str, key: &str, reason: Option<String>) -> MetadataReportItem {
     MetadataReportItem {
         kind: kind.to_string(),
@@ -691,6 +713,7 @@ pub(crate) fn sync_metadata(
             (false, false) => {
                 if let Some(base) = baseline {
                     let value = local_value.cloned().unwrap_or_else(|| base.value.clone());
+                    scan_outgoing_mcp(&key, &value, report);
                     publish.insert(
                         key.clone(),
                         MetaItem {
@@ -704,6 +727,12 @@ pub(crate) fn sync_metadata(
                 let Some(value) = local_value.cloned() else {
                     continue;
                 };
+                if scan_outgoing_mcp(&key, &value, report) {
+                    if let Some(base) = baseline {
+                        publish.insert(key.clone(), base.clone());
+                    }
+                    continue;
+                }
                 let item = MetaItem {
                     value,
                     stamp: MetaStamp {

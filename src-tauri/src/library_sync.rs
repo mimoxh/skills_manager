@@ -163,6 +163,13 @@ pub struct SyncBlockedItem {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SyncMcpBlockedItem {
+    pub server: String,
+    pub findings: Vec<SyncFinding>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncExcludedItem {
     pub revision: String,
     pub skill: String,
@@ -206,6 +213,7 @@ pub struct SyncReport {
     pub uploaded: Vec<SyncPlacement>,
     pub downloaded: Vec<SyncPlacement>,
     pub blocked: Vec<SyncBlockedItem>,
+    pub mcp_blocked: Vec<SyncMcpBlockedItem>,
     pub excluded: Vec<SyncExcludedItem>,
     pub skipped: Vec<SyncSkippedItem>,
     pub metadata_applied: Vec<MetadataReportItem>,
@@ -1379,7 +1387,7 @@ fn pull_remote_entries(
     Ok((changed, same_name_conflicts))
 }
 
-fn sync_finding(finding: &crate::library_sync_scan::ScanFinding) -> SyncFinding {
+pub(crate) fn sync_finding(finding: &crate::library_sync_scan::ScanFinding) -> SyncFinding {
     SyncFinding {
         rule: finding.rule.clone(),
         path: finding.path.clone(),
@@ -1707,6 +1715,7 @@ fn sync_inner(
         uploaded: Vec::new(),
         downloaded: Vec::new(),
         blocked: Vec::new(),
+        mcp_blocked: Vec::new(),
         excluded: Vec::new(),
         skipped: Vec::new(),
         metadata_applied: Vec::new(),
@@ -1734,7 +1743,7 @@ fn sync_inner(
     )?;
     write_device_manifest(&transport, state, manifest_entries, crypto.as_ref())?;
     state.meta_base = meta_base;
-    if !report.blocked.is_empty() {
+    if !report.blocked.is_empty() || !report.mcp_blocked.is_empty() {
         report.status = "needsReview".to_string();
     }
     Ok((report, remote_revisions, same_name_conflicts))
