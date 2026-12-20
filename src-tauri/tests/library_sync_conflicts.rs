@@ -515,13 +515,17 @@ fn resolving_metadata_conflicts_converges_both_instances() {
         1
     );
 
-    let resolved = run_owned(&resolve_args(&recommended_id, "--local", None), &iso_a);
-    json_stdout(&resolved, "A 解决推荐冲突");
     let resolved = run_owned(&resolve_args(&categories_id, "--local", None), &iso_a);
     json_stdout(&resolved, "A 解决分类冲突");
+    let list_a = conflicts_json(&iso_a, "A 解决后冲突列表");
     assert_eq!(
-        conflicts_json(&iso_a, "A 解决后冲突列表")["conflictCount"],
-        0
+        list_a["conflictCount"], 1,
+        "A 只解决分类冲突，推荐冲突仍在：{list_a}"
+    );
+    assert_eq!(
+        list_a["conflicts"][0]["id"],
+        json!(recommended_id),
+        "{list_a}"
     );
 
     sync_json(&iso_b, "B 解决后同步");
