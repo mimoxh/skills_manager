@@ -801,3 +801,436 @@ fn wrong_password_or_encryption_mismatch_never_touches_remote() {
         "正控 B 应看到 A 的修订：{report_b}"
     );
 }
+
+fn write_zip_file(path: &Path, entries: &[(&str, &[u8])]) {
+    let file = fs::File::create(path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in entries {
+        writer.start_file(name, options).unwrap();
+        use std::io::Write as _;
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+fn git_output_for_fixture(args: &[&str], git_home: &Path) -> Output {
+    fs::create_dir_all(git_home).unwrap();
+    let gitconfig = git_home.join(".gitconfig");
+    if !gitconfig.exists() {
+        fs::write(&gitconfig, "").unwrap();
+    }
+    Command::new("git")
+        .args(args)
+        .env("HOME", git_home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &gitconfig)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .expect("启动 git 失败")
+}
+
+fn git_ok_for_fixture(args: &[&str], git_home: &Path) -> String {
+    let output = git_output_for_fixture(args, git_home);
+    assert!(
+        output.status.success(),
+        "git {:?} 应成功：{}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn file_url_for_fixture(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) && !text.starts_with('/') {
+        format!("file:///{text}")
+    } else {
+        format!("file://{text}")
+    }
+}
+
+fn create_git_skill_repo(iso: &Path, marker: &str) -> String {
+    let git_home = iso.join("githome");
+    let repo = iso.join("inbox/repo");
+    fs::create_dir_all(&repo).unwrap();
+    let repo_arg = repo.to_string_lossy().to_string();
+    git_ok_for_fixture(
+        &["-c", "init.defaultBranch=main", "init", &repo_arg],
+        &git_home,
+    );
+    let skill = repo.join("skills/git-skill");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        format!(
+            "---\nname: git-skill\ndescription: Git skill\nversion: \"1.0.0\"\n---\n\nBody {marker}\n"
+        ),
+    )
+    .unwrap();
+    git_ok_for_fixture(&["-C", &repo_arg, "add", "."], &git_home);
+    git_ok_for_fixture(
+        &[
+            "-C",
+            &repo_arg,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+        &git_home,
+    );
+    file_url_for_fixture(&repo)
+}
+
+fn revision_origins<'a>(value: &'a Value, revision: &str) -> Option<&'a Value> {
+    if value["revision"] == revision {
+        return Some(&value["origins"]);
+    }
+    if let Some(items) = value.as_array() {
+        return items
+            .iter()
+            .find_map(|item| revision_origins(item, revision));
+    }
+    if let Some(object) = value.as_object() {
+        return object
+            .values()
+            .find_map(|item| revision_origins(item, revision));
+    }
+    None
+}
+
+fn corpus_contains(corpus: &[u8], needle: &str) -> bool {
+    corpus
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+fn assert_corpus_lacks(corpus: &[u8], needle: &str) {
+    assert!(
+        needle.is_empty() || !corpus_contains(corpus, needle),
+        "同步明文语料不得包含 {needle:?}"
+    );
+}
+
+#[test]
+fn synced_content_excludes_env_files_secrets_local_paths_and_harness_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    let output = run(&["library-list", "--json"], &iso_a);
+    json_stdout(&output, "A 首次 library-list 初始化");
+    let output = run(&["library-list", "--json"], &iso_b);
+    json_stdout(&output, "B 首次 library-list 初始化");
+    configure_ok(
+        &iso_a,
+        &s3.endpoint,
+        "nas-skills",
+        &["--encrypt", "off"],
+        &[],
+    );
+    configure_ok(
+        &iso_b,
+        &s3.endpoint,
+        "nas-skills",
+        &["--encrypt", "off"],
+        &[],
+    );
+
+    let custom_mcp = iso_a.join("home/sm23-custom-mcp.json");
+    fs::write(&custom_mcp, "{}\n").unwrap();
+    let custom_skills = iso_a.join("home/sm23-custom-skills");
+    let custom_mcp_arg = custom_mcp.to_string_lossy().to_string();
+    let custom_skills_arg = custom_skills.to_string_lossy().to_string();
+    let output = run(
+        &[
+            "add-agent",
+            "custom",
+            "--name",
+            "sm23-harness-marker",
+            "--path",
+            &custom_skills_arg,
+            "--mcp-config",
+            &custom_mcp_arg,
+            "--mcp-format",
+            "generic",
+        ],
+        &iso_a,
+    );
+    assert!(
+        output.status.success(),
+        "add-agent custom 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::write(
+        iso_a.join("data/harness-tags.json"),
+        br#"{"sm23-harness-tag-marker":["demo"]}"#,
+    )
+    .unwrap();
+    let mcp_command = iso_a.join("home/bin/sm23-mcp-server");
+    let mcp_config = serde_json::json!({
+        "mcpServers": {
+            "sm23-mcp-marker": {
+                "command": mcp_command.to_string_lossy(),
+                "env": {"GITHUB_TOKEN": "fake-mcp-secret-sm23-marker"}
+            }
+        }
+    })
+    .to_string();
+    let output = run(&["add-library-mcp", "--config", &mcp_config], &iso_a);
+    assert!(
+        output.status.success(),
+        "add-library-mcp 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let m1 = format!("sm23-folder-marker-{}", uuid::Uuid::new_v4());
+    let m2 = format!("sm23-zip-marker-{}", uuid::Uuid::new_v4());
+    let m3 = format!("sm23-git-marker-{}", uuid::Uuid::new_v4());
+    let r1 = add_skill(&iso_a, "folder-skill", "folder-skill", "1.0.0", &m1);
+
+    let zip_path = iso_a.join("inbox/pack.zip");
+    let zip_skill = format!(
+        "---\nname: zip-skill\ndescription: Zip skill\nversion: \"1.0.0\"\n---\n\nBody {m2}\n"
+    );
+    write_zip_file(
+        &zip_path,
+        &[
+            ("pack/zip-skill/SKILL.md", zip_skill.as_bytes()),
+            (
+                "pack/zip-skill/reference.md",
+                format!("reference {m2}\n").as_bytes(),
+            ),
+        ],
+    );
+    let zip_arg = zip_path.to_string_lossy().to_string();
+    let output = run(&["library-scan", &zip_arg, "--json"], &iso_a);
+    json_stdout(&output, "ZIP library-scan");
+    let output = run(
+        &[
+            "library-import",
+            &zip_arg,
+            "--select",
+            "pack/zip-skill",
+            "--json",
+        ],
+        &iso_a,
+    );
+    let zip_import = json_stdout(&output, "ZIP library-import");
+    let r2 = zip_import["imported"][0]["revision"]
+        .as_str()
+        .expect("ZIP 导入应返回 revision")
+        .to_string();
+
+    let repo_url = create_git_skill_repo(&iso_a, &m3);
+    let tree_url = format!("{repo_url}/tree/main/skills");
+    let gitconfig = iso_a.join("githome/.gitconfig");
+    let gitconfig_arg = gitconfig.to_string_lossy().to_string();
+    let git_envs = [
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", gitconfig_arg.as_str()),
+        ("GIT_TERMINAL_PROMPT", "0"),
+    ];
+    let output = run_with_env(&["library-scan", &tree_url, "--json"], &iso_a, &git_envs);
+    json_stdout(&output, "Git library-scan");
+    let output = run_with_env(
+        &[
+            "library-import",
+            &tree_url,
+            "--select",
+            "git-skill",
+            "--json",
+        ],
+        &iso_a,
+        &git_envs,
+    );
+    let git_import = json_stdout(&output, "Git library-import");
+    let r3 = git_import["imported"][0]["revision"]
+        .as_str()
+        .expect("Git 导入应返回 revision")
+        .to_string();
+
+    let env_source = iso_a.join("inbox/env-skill");
+    fs::create_dir_all(&env_source).unwrap();
+    fs::write(
+        env_source.join("SKILL.md"),
+        "---\nname: env-skill\ndescription: Env skill\nversion: \"1.0.0\"\n---\n\nEnv body\n",
+    )
+    .unwrap();
+    fs::write(env_source.join(".env"), "API_TOKEN=sm23-env-marker-value\n").unwrap();
+    let env_arg = env_source.to_string_lossy().to_string();
+    let output = run(&["library-add", &env_arg, "--json"], &iso_a);
+    let env_added = json_stdout(&output, "env-skill library-add");
+    let r4 = env_added["revision"].as_str().unwrap().to_string();
+
+    let key_source = iso_a.join("inbox/key-skill");
+    fs::create_dir_all(&key_source).unwrap();
+    fs::write(
+        key_source.join("SKILL.md"),
+        "---\nname: key-skill\ndescription: Key skill\nversion: \"1.0.0\"\n---\n\nKey body\n",
+    )
+    .unwrap();
+    fs::write(
+        key_source.join("key.txt"),
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nsm23-private-key-marker\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    let key_arg = key_source.to_string_lossy().to_string();
+    let output = run(&["library-add", &key_arg, "--json"], &iso_a);
+    let key_added = json_stdout(&output, "key-skill library-add");
+    let r5 = key_added["revision"].as_str().unwrap().to_string();
+
+    let report_a = sync_json(&iso_a, "A 敏感内容同步");
+    for revision in [&r1, &r2, &r3] {
+        assert!(
+            report_a["uploaded"]
+                .as_array()
+                .expect("uploaded")
+                .iter()
+                .any(|item| { item["revision"] == *revision }),
+            "普通修订 {revision} 应上传：{report_a}"
+        );
+    }
+    assert!(
+        report_a["excluded"]
+            .as_array()
+            .expect("excluded")
+            .iter()
+            .any(|item| { item["revision"] == r4 && item["reason"] == "envFile" }),
+        "env-skill 应以 envFile 排除：{report_a}"
+    );
+    assert!(
+        report_a["excluded"]
+            .as_array()
+            .expect("excluded")
+            .iter()
+            .any(|item| { item["revision"] == r5 && item["reason"] == "privateKey" }),
+        "key-skill 应以 privateKey 排除：{report_a}"
+    );
+
+    let report_b = sync_json(&iso_b, "B 敏感内容同步");
+    assert_eq!(report_b["status"], "ok", "B 同步报告：{report_b}");
+    let output = run(&["library-list", "--json"], &iso_b);
+    let list_b = json_stdout(&output, "B library-list");
+    let names: Vec<&str> = list_b["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    for name in ["folder-skill", "zip-skill", "git-skill"] {
+        assert!(names.contains(&name), "B 应看到 {name}：{list_b}");
+    }
+    for name in ["env-skill", "key-skill"] {
+        assert!(!names.contains(&name), "B 不得看到 {name}：{list_b}");
+    }
+
+    for (skill, revision) in [
+        ("folder-skill", &r1),
+        ("zip-skill", &r2),
+        ("git-skill", &r3),
+    ] {
+        let output = run(&["library-show", skill, "--json"], &iso_b);
+        let show = json_stdout(&output, "B library-show");
+        let origins = revision_origins(&show, revision)
+            .unwrap_or_else(|| panic!("show 应包含 {revision}：{show}"));
+        for origin in origins.as_array().expect("origins 应为数组") {
+            assert!(
+                origin.get("folder").is_none(),
+                "origin 不得有 folder：{origin}"
+            );
+            assert!(
+                origin.get("archive").is_none(),
+                "origin 不得有 archive：{origin}"
+            );
+            if let Some(source) = origin.get("source").filter(|source| !source.is_null()) {
+                assert!(
+                    !source["sourceUrl"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .starts_with("file://"),
+                    "origin 不得保留 file:// source：{origin}"
+                );
+            }
+        }
+    }
+
+    let prefix_dir = s3.bucket_dir("nas-skills").join("skills-manager-v2");
+    let mut corpus = Vec::new();
+    for path in files_under(&prefix_dir) {
+        let bytes = fs::read(&path).unwrap();
+        if path.extension().is_some_and(|extension| extension == "zip") {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            for index in 0..archive.len() {
+                use std::io::Read as _;
+                let mut file = archive.by_index(index).unwrap();
+                let mut content = Vec::new();
+                file.read_to_end(&mut content).unwrap();
+                corpus.extend_from_slice(&content);
+                corpus.push(0);
+            }
+        } else {
+            corpus.extend_from_slice(&bytes);
+            corpus.push(0);
+        }
+    }
+    for marker in [&m1, &m2, &m3] {
+        assert!(
+            corpus_contains(&corpus, marker),
+            "正控：同步明文语料应包含 {marker}"
+        );
+    }
+    let iso_text = iso_a.to_string_lossy().to_string();
+    let iso_canonical = fs::canonicalize(&iso_a)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let iso_home = iso_a.join("home").to_string_lossy().to_string();
+    for forbidden in [
+        iso_text.as_str(),
+        iso_canonical.as_str(),
+        iso_home.as_str(),
+        ".env",
+        "sm23-env-marker-value",
+        "sm23-private-key-marker",
+        "fake-mcp-secret-sm23-marker",
+        "sm23-mcp-marker",
+        "sm23-mcp-server",
+        "sm23-harness-tag-marker",
+        "sm23-harness-marker",
+        "file://",
+        ACCESS_KEY,
+        SECRET_KEY,
+        "skillsPath",
+        "adapterConfig",
+        "pluginRoot",
+        "manifestPath",
+        "mcpConfigPath",
+        "inMainList",
+        "notDetected",
+        "harnessTags",
+        "localOnly",
+        "linkedCategories",
+    ] {
+        assert_corpus_lacks(&corpus, forbidden);
+    }
+    let b_index = fs::read(iso_b.join("data/library/library.json")).unwrap();
+    assert!(
+        !b_index
+            .windows(iso_text.len())
+            .any(|window| window == iso_text.as_bytes()),
+        "B 的 library.json 不得包含 A 的隔离路径"
+    );
+}
