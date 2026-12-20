@@ -181,6 +181,13 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 - 修订在磁盘上被篡改时标为「指纹不符」且不可分发。
 - Skills 页（资源库已初始化时）提供「资源库 / 本机安装」切换：资源库视图中间是紧凑列表，右侧是可收起详情；收起状态只保存在本机，不进资源库、不同步。
 
+### 变体隔离加载验证
+
+- `library-verify` 按目标验证一个不可变修订：先检查 `SKILL.md` 与 frontmatter 中的 `name` / `description`，再与同一版本的上一修订比较内容，标出新增或变化的敏感文件与可执行文件。
+- Codex 与 Claude Code 目标会把修订复制到一次性隔离 HOME 中，运行真实 Harness 的离线加载探测；验证只读取技能清单或初始化事件，不执行 `SKILL.md` 内联命令或修订附带脚本。macOS 上使用 `sandbox-exec` 禁止网络并只允许写运行目录，运行目录在结束后删除。缺少可执行文件、隔离环境不可用、加载超时或输出无法识别时记为「未验证」；未验证不会覆盖已有的「通过 / 未通过」结果。
+- 其他预设目标暂不支持自动隔离加载，会记为「未验证」。自定义 Harness 返回人工验收步骤；人工放入技能目录并确认后，再用 `--manual passed|failed [--note <说明>]` 记录结果。结构检查未通过时不能记录人工通过。
+- 验证结果按「修订 × 目标」保存在 `<数据目录>\library\verifications.json`，并显示在 CLI / MCP / 桌面详情中。自定义 Harness 被移除后历史记录仍保留，并标注「本机未配置」。
+
 ## 外部 Agent 接入 (MCP Server & CLI)
 
 SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台 CLI 接口，方便外部 Coding Agent（如 Claude Code, Claude Desktop, Cursor, Windsurf 等）自动化管理技能和 MCP 服务。
@@ -215,6 +222,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `sync_skills`: 触发多设备云同步。
 - `list_library_skills`: 查询新版资源库中的 Skill、变体、版本、修订、来源与完整性；结果与 CLI `library-list --json` 一致。
 - `get_library_skill`: 按参数 `name` 查询一个资源库 Skill 的详情与文件清单；结果与 CLI `library-show <名称> --json` 一致。
+- `verify_library_revision`: 按必填参数 `revision` 与 `target` 验证资源库修订；结果与 CLI `library-verify <修订> --target <目标> --json` 一致。
 
 ### 2. 命令行 CLI 用法
 
@@ -258,6 +266,10 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-list [--json]
 .\SkillsManager.exe library-show <名称> [--json]
 .\SkillsManager.exe library-add <文件夹> [--skill <已有 Skill 名>] [--json]
+
+# 按 Codex 目标隔离加载验证；自定义 Harness 记录人工验收
+.\SkillsManager.exe library-verify <修订> --target codex --json
+.\SkillsManager.exe library-verify <修订> --target <自定义 Harness id> --manual passed --note "已在目标中确认"
 ```
 
 资源库命令说明：同名文件夹不带 `--skill` 会被拒绝，不会自动合并同名 Skill；资源库未初始化时这些命令拒绝并提示先完成迁移。

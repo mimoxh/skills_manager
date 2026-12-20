@@ -178,6 +178,13 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 - If a revision is tampered with on disk, it is marked "fingerprint mismatch" and is not distributable.
 - Once the library is initialized, the Skills page offers a "Library / Local installs" toggle: the library view has a compact list in the middle and collapsible details on the right. The collapsed state is stored only on this machine, never in the library or synchronized.
 
+### Variant isolated load verification
+
+- `library-verify` verifies one immutable revision for a target: it first checks `SKILL.md` and the frontmatter `name` / `description`, then compares content with the previous revision of the same version and flags added or changed sensitive and executable files.
+- For Codex and Claude Code, the revision is copied into a one-shot isolated HOME and the real Harness runs an offline load probe. Verification only reads the skill list or initialization event; it does not execute inline commands in `SKILL.md` or scripts bundled in the revision. On macOS, `sandbox-exec` denies networking and only allows writes inside the run directory, which is deleted afterwards. A missing executable, unavailable isolation environment, load timeout, or unrecognized output is recorded as "unverified"; an unverified result never overwrites an existing passed/failed result.
+- Other preset targets do not support automatic isolated loading yet and are recorded as "unverified". A custom Harness returns manual acceptance steps; after copying the skill yourself and confirming it, record the result with `--manual passed|failed [--note <note>]`. A manual pass cannot be recorded when the structure check failed.
+- Results are stored per revision × target in `<data directory>\library\verifications.json` and shown in CLI, MCP, and desktop details. If a custom Harness is removed, its history remains and is marked "not configured on this machine".
+
 ## External Agent Integration (MCP Server & CLI)
 
 SkillsManager comes with a built-in standard stdio JSON-RPC 2.0 MCP server and Windows console CLI for AI coding agents (such as Claude Code, Claude Desktop, Cursor, Windsurf, etc.) to manage skills and MCP servers programmatically.
@@ -212,6 +219,7 @@ Add to your agent's MCP configuration file:
 - `sync_skills`: trigger multi-device skills sync.
 - `list_library_skills`: list Skills, variants, versions, revisions, origins, and integrity in the new library; the result matches CLI `library-list --json`.
 - `get_library_skill`: show one library Skill's detail and file list using the required `name` parameter; the result matches CLI `library-show <name> --json`.
+- `verify_library_revision`: verify a library revision using the required `revision` and `target` parameters; the result matches CLI `library-verify <revision> --target <target> --json`.
 
 ### 2. CLI Usage
 
@@ -255,6 +263,10 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-list [--json]
 .\SkillsManager.exe library-show <name> [--json]
 .\SkillsManager.exe library-add <folder> [--skill <existing Skill name>] [--json]
+
+# Verify isolated loading for Codex; record manual acceptance for a custom Harness
+.\SkillsManager.exe library-verify <revision> --target codex --json
+.\SkillsManager.exe library-verify <revision> --target <custom Harness id> --manual passed --note "Confirmed in the target"
 ```
 
 Library command notes: a same-named folder without `--skill` is refused instead of being merged automatically; before the library is initialized, these commands refuse and ask you to complete migration first.
