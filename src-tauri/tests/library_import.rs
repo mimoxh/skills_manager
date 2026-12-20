@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -405,4 +406,142 @@ fn scan_lists_name_description_location_unselected_and_writes_nothing() {
         full_snapshot(&fix.iso, &[]),
         "未知路径应整体拒绝，alpha 也不得入库"
     );
+}
+
+fn write_zip_file(path: &Path, entries: &[(&str, &[u8])]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let file = fs::File::create(path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+#[test]
+fn zip_import_scans_like_folder_and_keeps_archive_bytes() {
+    let fix = three_skill_fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+
+    let zip_path = fix.iso.join("inbox/pack.zip");
+    let alpha_md =
+        "---\nname: zalpha\ndescription: Z Alpha\nversion: \"2.0.0\"\n---\n\nZ Alpha 正文。\n";
+    let beta_md = "---\nname: zbeta\n---\n\nZ Beta 正文。\n";
+    write_zip_file(
+        &zip_path,
+        &[
+            ("pack/alpha/SKILL.md", alpha_md.as_bytes()),
+            ("pack/alpha/notes.txt", b"notes\n"),
+            ("pack/beta/SKILL.md", beta_md.as_bytes()),
+            ("pack/README.md", b"readme\n"),
+        ],
+    );
+    let zip_bytes = fs::read(&zip_path).unwrap();
+    let before = full_snapshot(&fix.iso, &[]);
+    let zip_arg = zip_path.to_string_lossy().to_string();
+
+    let output = run(&["library-scan", &zip_arg, "--json"], &fix.iso);
+    let scan = json_stdout(&output, "library-scan zip");
+    assert_eq!(
+        scan["source"],
+        json!({
+            "kind": "zip",
+            "input": zip_arg,
+            "location": zip_path.to_string_lossy(),
+            "ref": null,
+            "subpath": null,
+            "commit": null,
+        })
+    );
+    let zip_location = zip_path.to_string_lossy().to_string();
+    assert_eq!(
+        scan["skills"],
+        json!([
+            {
+                "path": "pack/alpha",
+                "name": "zalpha",
+                "description": "Z Alpha",
+                "version": "2.0.0",
+                "location": format!("{zip_location}!/pack/alpha"),
+                "selected": false,
+                "existingSkill": null,
+            },
+            {
+                "path": "pack/beta",
+                "name": "zbeta",
+                "description": null,
+                "version": null,
+                "location": format!("{zip_location}!/pack/beta"),
+                "selected": false,
+                "existingSkill": null,
+            },
+        ])
+    );
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &[]),
+        "ZIP 扫描不得写入任何内容"
+    );
+
+    let output = run(
+        &[
+            "library-import",
+            &zip_arg,
+            "--select",
+            "pack/alpha",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let outcome = json_stdout(&output, "library-import zip alpha");
+    let imported = outcome["imported"].as_array().expect("imported");
+    assert_eq!(imported.len(), 1, "应恰好导入一项：{outcome}");
+    assert_eq!(imported[0]["path"], "pack/alpha");
+    assert_eq!(imported[0]["status"], "added");
+    assert_eq!(imported[0]["newSkill"], true);
+
+    assert_eq!(fs::read(&zip_path).unwrap(), zip_bytes, "ZIP 字节不得变化");
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &["data/library"]),
+        "除 data/library 外不得有变化或 tmp 残留"
+    );
+
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "ZIP 导入后 library-list");
+    let names: Vec<&str> = list["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["zalpha"]);
+
+    let output = run(&["library-show", "zalpha", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show zalpha");
+    let revision = assert_single_revision_show(&show, "2.0.0", false);
+    assert_eq!(
+        revision["origins"],
+        json!([{ "source": null, "archive": {"path": zip_location, "entry": "pack/alpha"} }])
+    );
+    let file_paths: Vec<&str> = revision["files"]
+        .as_array()
+        .expect("修订文件清单")
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert!(file_paths.contains(&"SKILL.md"), "文件清单：{file_paths:?}");
+    assert!(
+        file_paths.contains(&"notes.txt"),
+        "文件清单：{file_paths:?}"
+    );
+    let recommended = &general_variant(&show)["recommended"];
+    assert_eq!(recommended["version"], "2.0.0");
+    assert_eq!(recommended["revision"], revision["revision"]);
+    assert_eq!(recommended["mode"], "auto");
 }
