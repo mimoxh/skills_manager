@@ -408,12 +408,20 @@ pub(crate) fn content_check_from_files(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
+        let full = content_dir.join(&file.path);
+        let outside_link = fs::symlink_metadata(&full)
+            .map(|metadata| metadata.file_type().is_symlink())
+            .unwrap_or(false)
+            && !crate::library::symlink_stays_inside(content_dir, &file.path);
         let mut kinds = Vec::new();
         if sensitive_file(file_name) {
             kinds.push("sensitive".to_string());
         }
-        if executable_extension(file_name) || executable_content(&content_dir.join(&file.path)) {
+        if executable_extension(file_name) || (!outside_link && executable_content(&full)) {
             kinds.push("executable".to_string());
+        }
+        if outside_link {
+            kinds.push("outsideLink".to_string());
         }
         if !kinds.is_empty() {
             flags.push(ContentFlag {

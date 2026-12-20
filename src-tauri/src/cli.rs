@@ -1386,7 +1386,9 @@ pub fn library_verify(args: &[String]) -> AppResult<()> {
     }
     let previous = record.content.previous_revision.as_deref().unwrap_or("无");
     if record.content.flags.is_empty() {
-        println!("内容检查（上一修订 {previous}）：无敏感或可执行文件变化");
+        println!(
+            "内容检查（上一修订 {previous}）：无敏感文件、可执行文件或越界符号链接变化"
+        );
     } else {
         println!("内容检查（上一修订 {previous}）：");
         for flag in &record.content.flags {
@@ -1401,6 +1403,8 @@ pub fn library_verify(args: &[String]) -> AppResult<()> {
                 .map(|kind| {
                     if kind == "sensitive" {
                         "敏感文件"
+                    } else if kind == "outsideLink" {
+                        "越界符号链接"
                     } else {
                         "可执行文件"
                     }

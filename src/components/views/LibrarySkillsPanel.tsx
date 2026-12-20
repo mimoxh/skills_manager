@@ -106,7 +106,9 @@ function verificationStatusBadge(status: string) {
 }
 
 function verificationKindLabel(kind: string) {
-  return kind === "sensitive" ? "敏感文件" : "可执行文件";
+  if (kind === "sensitive") return "敏感文件";
+  if (kind === "outsideLink") return "越界符号链接";
+  return "可执行文件";
 }
 
 function verificationLoadText(verification: LibraryRevisionVerification): string | null {
