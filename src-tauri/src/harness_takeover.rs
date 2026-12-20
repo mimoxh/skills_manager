@@ -248,7 +248,9 @@ fn excluded_harness(loc: &LegacyLocations, agent: &AgentProfile) -> bool {
         || same_path(Path::new(&agent.skills_path), &loc.hub_dir)
 }
 
-fn collect_harnesses(loc: &LegacyLocations) -> AppResult<(Vec<AgentProfile>, Vec<HarnessScanEntry>)> {
+fn collect_harnesses(
+    loc: &LegacyLocations,
+) -> AppResult<(Vec<AgentProfile>, Vec<HarnessScanEntry>)> {
     let store = crate::store::AppStore::with_data_dir(loc.data_dir.clone())?;
     let mut by_id: BTreeMap<String, AgentProfile> = BTreeMap::new();
     for agent in store.list_agents()? {
@@ -369,10 +371,7 @@ fn scan_harness_copies(
             if let Some(root) = crate::isolation::root() {
                 let isolation_root = fs::canonicalize(root)?;
                 if !canonical.starts_with(isolation_root) {
-                    warnings.push(format!(
-                        "{} 指向隔离根目录之外，未读取",
-                        path.display()
-                    ));
+                    warnings.push(format!("{} 指向隔离根目录之外，未读取", path.display()));
                     continue;
                 }
             }
@@ -397,7 +396,8 @@ fn scan_harness_copies(
             continue;
         }
 
-        let (name, version, description, _) = crate::skill_scan::read_agent_skill_info(&path, false);
+        let (name, version, description, _) =
+            crate::skill_scan::read_agent_skill_info(&path, false);
         let status = if registry.iter().any(|record| {
             record.harness == agent.id
                 && same_path(Path::new(&record.path), &path)
@@ -474,15 +474,17 @@ pub fn scan_harness(loc: &LegacyLocations) -> AppResult<HarnessScan> {
                 Vec::new(),
                 0,
             ),
-            Ok(_) => match scan_harness_copies(loc, &agent, &registry, &managed_targets, &mut warnings) {
-                Ok((copies, managed)) => ("ok", None, copies, managed),
-                Err(error) => (
-                    "unreadable",
-                    Some(format!("无法读取技能目录 {}: {}", root.display(), error)),
-                    Vec::new(),
-                    0,
-                ),
-            },
+            Ok(_) => {
+                match scan_harness_copies(loc, &agent, &registry, &managed_targets, &mut warnings) {
+                    Ok((copies, managed)) => ("ok", None, copies, managed),
+                    Err(error) => (
+                        "unreadable",
+                        Some(format!("无法读取技能目录 {}: {}", root.display(), error)),
+                        Vec::new(),
+                        0,
+                    ),
+                }
+            }
         };
         let unmanaged = copies.len();
         facts.extend(copies);
@@ -500,7 +502,10 @@ pub fn scan_harness(loc: &LegacyLocations) -> AppResult<HarnessScan> {
 
     let mut groups: BTreeMap<String, Vec<CopyFact>> = BTreeMap::new();
     for fact in facts {
-        groups.entry(fact.fingerprint.clone()).or_default().push(fact);
+        groups
+            .entry(fact.fingerprint.clone())
+            .or_default()
+            .push(fact);
     }
     let mut skills = Vec::new();
     for (revision, mut copies) in groups {
@@ -587,11 +592,7 @@ fn resolve_selected<'a>(
     let mut unknown = Vec::new();
     let mut seen = BTreeSet::new();
     for id in selected {
-        if let Some(skill) = scan
-            .skills
-            .iter()
-            .find(|skill| matches_skill_id(skill, id))
-        {
+        if let Some(skill) = scan.skills.iter().find(|skill| matches_skill_id(skill, id)) {
             if seen.insert(skill.revision.clone()) {
                 resolved.push(skill);
             }
@@ -627,10 +628,20 @@ fn validate_takeover(
     chosen: &[&HarnessSkill],
     decisions: &[ImportDecision],
 ) -> AppResult<BTreeMap<String, ImportDecision>> {
-    let mut by_id = BTreeMap::new();
+    let mut keyed = BTreeMap::new();
     for decision in decisions {
-        if by_id
-            .insert(decision.path.clone(), decision.clone())
+        let Some(skill) = scan
+            .skills
+            .iter()
+            .find(|skill| matches_skill_id(skill, &decision.path))
+        else {
+            return Err(decision_error(format!(
+                "id {} 不在扫描结果中",
+                decision.path
+            )));
+        };
+        if keyed
+            .insert(skill.revision.clone(), decision.clone())
             .is_some()
         {
             return Err(decision_error(format!(
@@ -638,15 +649,6 @@ fn validate_takeover(
                 decision.path
             )));
         }
-    }
-    for decision in decisions {
-        let Some(skill) = scan
-            .skills
-            .iter()
-            .find(|skill| matches_skill_id(skill, &decision.path))
-        else {
-            return Err(decision_error(format!("id {} 不在扫描结果中", decision.path)));
-        };
         if !chosen
             .iter()
             .any(|selected| selected.revision == skill.revision)
@@ -680,16 +682,6 @@ fn validate_takeover(
                 "勾选项之间存在规范化同名 Skill「{}」（{}、{}），未做任何改动；请分两次接管",
                 skill.name, previous, skill.id
             )));
-        }
-    }
-    let mut keyed = BTreeMap::new();
-    for decision in decisions {
-        if let Some(skill) = scan
-            .skills
-            .iter()
-            .find(|item| matches_skill_id(item, &decision.path))
-        {
-            keyed.insert(skill.revision.clone(), decision.clone());
         }
     }
     Ok(keyed)
@@ -757,11 +749,13 @@ pub fn take_over(
         let Some(first_copy) = skill.copies.first() else {
             continue;
         };
-        let decision = decisions.get(&skill.revision).map(|decision| ImportDecision {
-            path: ".".to_string(),
-            choice: decision.choice,
-            name: decision.name.clone(),
-        });
+        let decision = decisions
+            .get(&skill.revision)
+            .map(|decision| ImportDecision {
+                path: ".".to_string(),
+                choice: decision.choice,
+                name: decision.name.clone(),
+            });
         let decision_slice: &[ImportDecision] = decision.as_slice();
         let outcome = crate::library_import::import_selected(
             loc,
