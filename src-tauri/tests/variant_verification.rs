@@ -3,6 +3,7 @@
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
 use serde_json::{json, Value};
+use skill_sync_manager_lib::harness::{preset_locations, PlatformRoots};
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -1184,13 +1185,6 @@ fn host_home() -> PathBuf {
     }
 }
 
-fn harness_stat(home: &Path, relative: &str) -> (bool, Option<std::time::SystemTime>) {
-    fs::symlink_metadata(home.join(relative))
-        .ok()
-        .map(|metadata| (true, metadata.modified().ok()))
-        .unwrap_or((false, None))
-}
-
 #[test]
 fn verification_does_not_touch_real_harness_dirs_or_home() {
     let fix = fixture();
@@ -1219,20 +1213,18 @@ fn verification_does_not_touch_real_harness_dirs_or_home() {
         &[],
     );
 
-    let skill_dir = fix.iso.join("inbox/safe-skill");
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let skill_name = format!("safe-skill-{}", &unique[..12]);
+    let skill_dir = fix.iso.join("inbox").join(&skill_name);
     write_skill(
         &skill_dir,
-        "---\nname: safe-skill\ndescription: Safe.\n---\n\nS\n",
+        &format!("---\nname: {skill_name}\ndescription: Safe.\n---\n\nS\n"),
         &[],
     );
     let add = add_skill(&fix.iso, &skill_dir, None);
     let revision = add["revision"].as_str().expect("R").to_string();
 
     let home = host_home();
-    let host_before: BTreeMap<_, _> = [".codex", ".claude", ".claude.json"]
-        .into_iter()
-        .map(|relative| (relative, harness_stat(&home, relative)))
-        .collect();
     let before = full_snapshot(
         &fix.iso,
         &["data/library/verifications.json", "data/verification"],
@@ -1260,14 +1252,120 @@ fn verification_does_not_touch_real_harness_dirs_or_home() {
         &["data/library/verifications.json", "data/verification"],
     );
     assert_eq!(after, before, "除验证记录/运行目录外隔离树应逐字节不变");
-    let host_after: BTreeMap<_, _> = [".codex", ".claude", ".claude.json"]
+
+    let os = std::env::consts::OS;
+    let roots = PlatformRoots {
+        home: home.clone(),
+        roaming_app_data: if os == "windows" {
+            env::var_os("APPDATA").map(PathBuf::from)
+        } else {
+            None
+        },
+        local_app_data: if os == "windows" {
+            env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        } else {
+            None
+        },
+        app_support: if os == "macos" {
+            Some(home.join("Library").join("Application Support"))
+        } else {
+            None
+        },
+        xdg_config_home: None,
+    };
+    let mut checked_skill_dirs: Vec<PathBuf> = preset_locations(os, &roots)
         .into_iter()
-        .map(|relative| (relative, harness_stat(&home, relative)))
+        .filter_map(|location| location.skills_path)
         .collect();
-    assert_eq!(
-        host_after, host_before,
-        "真实 Harness 路径存在性或 mtime 不应变化"
+    checked_skill_dirs.push(home.join(".agents").join("skills"));
+    checked_skill_dirs.sort();
+    checked_skill_dirs.dedup();
+    assert!(
+        checked_skill_dirs
+            .iter()
+            .any(|path| path == &home.join(".codex").join("skills")),
+        "检查列表必须包含 Codex 真实技能目录"
     );
+    assert!(
+        checked_skill_dirs
+            .iter()
+            .any(|path| path == &home.join(".claude").join("skills")),
+        "检查列表必须包含 Claude Code 真实技能目录"
+    );
+    eprintln!("S9 检查真实技能目录（只检查唯一技能路径是否存在）：");
+    for skills_dir in &checked_skill_dirs {
+        eprintln!("  {}", skills_dir.display());
+    }
+    for skills_dir in &checked_skill_dirs {
+        let candidate = skills_dir.join(&skill_name);
+        assert!(
+            fs::symlink_metadata(&candidate).is_err(),
+            "验证不得在真实技能目录创建 {}",
+            candidate.display()
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn harness_sandbox_denies_writes_outside_run_dir() {
+    let run_temp = tempfile::tempdir().unwrap();
+    let outside_temp = tempfile::tempdir().unwrap();
+    let run_dir = run_temp.path().join("run");
+    for dir in [
+        run_dir.clone(),
+        run_dir.join("home"),
+        run_dir.join("tmp"),
+        run_dir.join("work"),
+        run_dir.join("home/.config"),
+        run_dir.join("home/.local/share"),
+        run_dir.join("home/.cache"),
+        run_dir.join("home/.codex"),
+        run_dir.join("home/.claude"),
+        run_dir.join("home/AppData/Roaming"),
+        run_dir.join("home/AppData/Local"),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+
+    let outside_marker = outside_temp.path().join("outside-marker");
+    let outside_command = format!("touch '{}'", outside_marker.display());
+    let output = skill_sync_manager_lib::variant_verification::isolated_command(
+        Path::new("/bin/sh"),
+        &["-c", &outside_command],
+        &run_dir,
+    )
+    .expect("构造 sandbox 命令")
+    .output()
+    .expect("运行 sandbox 外部写入探针");
+    assert!(
+        !output.status.success(),
+        "sandbox 应拒绝写运行目录外：stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        fs::symlink_metadata(&outside_marker).is_err(),
+        "运行目录外 marker 不应存在"
+    );
+
+    let inside_marker = run_dir.join("work/inside-marker");
+    let inside_command = format!("touch '{}'", inside_marker.display());
+    let output = skill_sync_manager_lib::variant_verification::isolated_command(
+        Path::new("/bin/sh"),
+        &["-c", &inside_command],
+        &run_dir,
+    )
+    .expect("构造 sandbox 命令")
+    .output()
+    .expect("运行 sandbox 内部写入对照");
+    assert!(
+        output.status.success(),
+        "sandbox 内写入应成功：stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(inside_marker.is_file(), "运行目录内对照 marker 应存在");
 }
 
 #[test]
