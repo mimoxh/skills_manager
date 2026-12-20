@@ -956,3 +956,82 @@ fn queue_is_drained_after_connectivity_returns() {
         "B downloaded 应包含修订 {revision}：{report_b}"
     );
 }
+
+#[test]
+fn failed_upload_stays_queued_and_is_retried_until_it_succeeds() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        configure_ok(iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    }
+
+    let mut watcher = Watcher::spawn(&iso_a);
+    watcher.wait_event(
+        |event| event["event"] == "syncFinished" && event["trigger"] == "startup",
+        Duration::from_secs(20),
+    );
+
+    s3.set_read_only("nas-skills", true);
+    let revision = add_skill(&iso_a, "readonly-skill", "readonly-skill", "1.2.0", "sm25-readonly");
+
+    for ordinal in 1..=2 {
+        watcher.wait_event(
+            |event| event["event"] == "syncFailed" && event["pendingUploads"].as_u64() == Some(1),
+            Duration::from_secs(20),
+        );
+        eprintln!("observed syncFailed #{ordinal}");
+    }
+
+    let status = status_json(&iso_a, "只读期间状态");
+    let items = status["pendingUploads"]
+        .as_array()
+        .expect("pendingUploads 应为数组");
+    assert_eq!(items.len(), 1, "只读期间队列应保留 1 项：{status}");
+    let item = &items[0];
+    assert_eq!(item["revision"], revision, "队列项应为新修订：{item}");
+    assert!(
+        item["attempts"].as_u64().expect("attempts 应为数字") >= 2,
+        "两次失败后 attempts 应至少 2：{item}"
+    );
+    assert!(
+        item["lastError"].as_str().is_some_and(|error| !error.is_empty()),
+        "lastError 应非空：{item}"
+    );
+
+    s3.set_read_only("nas-skills", false);
+    let finished = watcher.wait_event(
+        |event| {
+            event["event"] == "syncFinished"
+                && event["pendingUploads"].as_u64() == Some(0)
+                && event["uploaded"].as_u64().unwrap_or(0) >= 1
+        },
+        Duration::from_secs(30),
+    );
+    assert_eq!(finished["status"], "ok", "解除只读后同步应成功：{finished}");
+    drop(watcher);
+
+    let status = status_json(&iso_a, "解除只读后状态");
+    assert_eq!(
+        status["pendingUploadCount"].as_u64(),
+        Some(0),
+        "成功后待补传应为 0：{status}"
+    );
+
+    let output = run(&["library-sync", "--json"], &iso_b);
+    let report_b = json_stdout(&output, "B library-sync");
+    assert!(
+        report_b["downloaded"]
+            .as_array()
+            .expect("downloaded 应为数组")
+            .iter()
+            .any(|item| placement_matches(item, "readonly-skill", "general", "1.2.0", &revision)),
+        "B downloaded 应包含修订 {revision}：{report_b}"
+    );
+}
