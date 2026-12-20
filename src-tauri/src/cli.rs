@@ -344,4 +344,56 @@ fn print_help() {
     println!("    --non-interactive, -y         非交互模式");
     println!("  skills-manager uninstall <name> 从 Agent 中卸载指定技能");
     println!("  skills-manager sync             立即触发多设备技能云同步");
+    println!("  skills-manager migration-preview 备份旧版数据并显示迁移预览（不做任何改动）");
+    println!("    --json                        以 JSON 输出预览");
+}
+
+/// 迁移预览：备份旧版数据并输出预览，绝不构造 AppService、不改动任何 Harness。
+pub fn migration_preview(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("migration-preview"));
+    let json = args.iter().any(|a| a == "--json");
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let preview = crate::legacy_migration::prepare_preview(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&preview)?);
+        return Ok(());
+    }
+    println!("已备份旧版数据：{}", preview.backup.path);
+    println!("迁移预览（尚未做任何改动；预览阶段不上传任何内容、不改动任何 Harness）：");
+    println!("技能映射：");
+    if preview.skills.is_empty() {
+        println!("  （无）");
+    }
+    for s in &preview.skills {
+        println!(
+            "  {} → Skill {} / 变体 通用 / 版本 {} / 修订 {}",
+            s.legacy_dir,
+            s.skill,
+            s.version,
+            s.revision.chars().take(19).collect::<String>()
+        );
+    }
+    println!("分类映射（锁定）：");
+    if preview.categories.is_empty() {
+        println!("  （无）");
+    }
+    for c in &preview.categories {
+        println!("  {}：{} → 分类 {}（锁定）", c.legacy_skill, c.legacy_tag, c.category);
+    }
+    println!("本机 Harness 标签（保留在本机，不关联分类）：");
+    if preview.harness_tags.is_empty() {
+        println!("  （无）");
+    }
+    for h in &preview.harness_tags {
+        println!("  {}：{}", h.harness, h.tags.join(", "));
+    }
+    println!("无法识别的项（原样保留在备份中）：");
+    if preview.unrecognized.is_empty() {
+        println!("  （无）");
+    }
+    for u in &preview.unrecognized {
+        println!("  {}（{}）：{}", u.item, u.path, u.reason);
+    }
+    println!("未确认迁移：旧版数据、旧中枢与 Harness 均未改动。确认迁移由后续版本提供。");
+    Ok(())
 }
