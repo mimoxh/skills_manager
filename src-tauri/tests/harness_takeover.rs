@@ -4,8 +4,10 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -324,4 +326,91 @@ fn scan_lists_unmanaged_skills_per_harness_with_name_description_and_harness() {
         full_snapshot(&iso.join("home"), &[]),
         "扫描后 home 必须逐字节不变"
     );
+}
+
+fn mcp_tools_and_scan(iso: &Path) -> (Value, Value) {
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut request = |value: Value| -> Value {
+        writeln!(stdin, "{value}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}\n{line}"))
+    };
+    request(serde_json::json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"harness-takeover-test","version":"0"}}
+    }));
+    let tools = request(serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/list","params":{}
+    }));
+    let scan = request(serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"scan_harness_skills","arguments":{}}
+    }));
+    drop(request);
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "MCP 进程退出状态失败：{status}");
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("stdin 关闭后 MCP 进程未退出");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (tools["result"].clone(), scan["result"].clone())
+}
+
+#[test]
+fn mcp_scan_harness_skills_matches_cli_and_offers_no_takeover_tool() {
+    let (_temp, iso) = fixture();
+    write_codex_skill(&iso, "alpha", "alpha", "Alpha 技能", "Alpha 正文。");
+    write_harness_skill(
+        &iso,
+        "home/.claude/skills",
+        "beta",
+        "beta",
+        "Beta 技能",
+        "Beta 正文。",
+    );
+
+    let (tools, result) = mcp_tools_and_scan(&iso);
+    let tool_names: Vec<&str> = tools["tools"]
+        .as_array()
+        .expect("tools/list 应含 tools 数组")
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap_or_default())
+        .collect();
+    assert!(
+        tool_names.contains(&"scan_harness_skills"),
+        "tools/list 缺少 scan_harness_skills：{tool_names:?}"
+    );
+    assert!(
+        !tool_names
+            .iter()
+            .any(|name| name.contains("takeover") || name.contains("take_over")),
+        "MCP 不应提供接管工具：{tool_names:?}"
+    );
+    assert_ne!(result["isError"], true, "scan_harness_skills 不应报错：{result}");
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("MCP 结果缺少文本：{result}"));
+    let mcp_scan: Value = serde_json::from_str(text)
+        .unwrap_or_else(|error| panic!("MCP 文本不是 JSON：{error}\n{text}"));
+    assert_eq!(mcp_scan, scan_json(&iso), "MCP 文本 JSON 应与 CLI JSON 相同");
 }
