@@ -784,11 +784,96 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 for server in &servers {
                     println!(
                         "  {} [{}] 密钥字段 {} 个，本机路径字段 {} 个",
-                        server.name,
-                        server.transport,
-                        server.secrets.len(),
-                        server.local_paths.len()
+                        server.server.name,
+                        server.server.transport,
+                        server.server.secrets.len(),
+                        server.server.local_paths.len()
                     );
+                    let pending =
+                        server.missing_secrets.len() + server.missing_local_paths.len();
+                    if pending > 0 {
+                        println!("    待填写 {pending} 项");
+                    }
+                }
+            }
+        }
+        "library-mcp-fill" => {
+            let json_output = rest.iter().any(|arg| arg == "--json");
+            let Some(name) = rest.first().filter(|arg| !arg.starts_with("--")) else {
+                return Err(AppError::Message(
+                    "用法: skills-manager library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]... [--json]".into(),
+                ));
+            };
+            let mut secrets = std::collections::BTreeMap::new();
+            let mut local_paths = std::collections::BTreeMap::new();
+            let mut idx = 1;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--secret" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message(
+                                "--secret 需要提供 <字段>=<环境变量名>".into(),
+                            ));
+                        }
+                        let Some((field, env_name)) = rest[idx].split_once('=') else {
+                            return Err(AppError::Message(
+                                "--secret 需要 <字段>=<环境变量名> 形式".into(),
+                            ));
+                        };
+                        if field.is_empty() || env_name.is_empty() {
+                            return Err(AppError::Message(
+                                "--secret 的字段与环境变量名不能为空".into(),
+                            ));
+                        }
+                        let value = std::env::var(env_name)
+                            .ok()
+                            .filter(|value| !value.is_empty())
+                            .ok_or_else(|| {
+                                AppError::Message(format!("环境变量 {env_name} 不存在或为空"))
+                            })?;
+                        secrets.insert(field.to_string(), value);
+                    }
+                    "--local" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message(
+                                "--local 需要提供 <字段>=<值>".into(),
+                            ));
+                        }
+                        let Some((field, value)) = rest[idx].split_once('=') else {
+                            return Err(AppError::Message(
+                                "--local 需要 <字段>=<值> 形式".into(),
+                            ));
+                        };
+                        if field.is_empty() {
+                            return Err(AppError::Message("--local 的字段不能为空".into()));
+                        }
+                        local_paths.insert(field.to_string(), value.to_string());
+                    }
+                    "--json" => {}
+                    other => return Err(AppError::Message(format!("未知参数: {other}"))),
+                }
+                idx += 1;
+            }
+            if secrets.is_empty() && local_paths.is_empty() {
+                return Err(AppError::Message(
+                    "至少需要提供一个 --secret 或 --local 填写项".into(),
+                ));
+            }
+            let outcome = service.fill_library_mcp_server(name, secrets, local_paths)?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!(
+                    "✓ 已填写 MCP 服务 '{}' 的 {} 项本机配置",
+                    outcome.name,
+                    outcome.filled.len()
+                );
+                let pending =
+                    outcome.missing_secrets.len() + outcome.missing_local_paths.len();
+                if pending > 0 {
+                    println!("  待填写 {pending} 项");
                 }
             }
         }
@@ -930,6 +1015,7 @@ pub fn print_help() {
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
     println!("  skills-manager list-library-mcp 列出 MCP 资源库中的服务（支持 --json）");
+    println!("  skills-manager library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]... 填写 MCP 本机密钥与路径（支持 --json）");
 }
 
 fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {

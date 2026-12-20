@@ -462,7 +462,7 @@ pub fn remove_mcp_server_from_agents(
 #[tauri::command]
 pub fn list_library_mcp_servers(
     service: State<AppService>,
-) -> AppResult<Vec<crate::mcp_library::StoredServer>> {
+) -> AppResult<Vec<crate::mcp_library::StoredServerView>> {
     service.list_library_mcp_servers()
 }
 

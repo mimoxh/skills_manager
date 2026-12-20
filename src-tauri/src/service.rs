@@ -2565,8 +2565,21 @@ impl AppService {
     }
 
     /// 列出资源库中的 MCP 服务（按名称排序；#24）。
-    pub fn list_library_mcp_servers(&self) -> AppResult<Vec<crate::mcp_library::StoredServer>> {
+    pub fn list_library_mcp_servers(
+        &self,
+    ) -> AppResult<Vec<crate::mcp_library::StoredServerView>> {
         crate::mcp_library::list_library_servers(self)
+    }
+
+    /// 填写 MCP 资源库服务在本机的密钥与本机路径（#27）。
+    pub fn fill_library_mcp_server(
+        &self,
+        name: &str,
+        secrets: std::collections::BTreeMap<String, String>,
+        local_paths: std::collections::BTreeMap<String, String>,
+    ) -> AppResult<crate::mcp_library::FillOutcome> {
+        crate::mcp_library::require_library(self)?;
+        crate::mcp_library::fill_library_server(self, name, secrets, local_paths)
     }
 
     /// 扫描各 Harness 已配置 MCP 服务并按同名同配置合并候选（只读；#24）。
