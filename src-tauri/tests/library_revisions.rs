@@ -103,13 +103,21 @@ fn write_hub_skill(iso: &Path, dir_name: &str, skill_md: &str, extra: &[(&str, &
     write_skill(&iso.join("hub").join(dir_name), skill_md, extra);
 }
 
-fn run(args: &[&str], iso: &Path) -> Output {
-    Command::new(BIN)
+fn run_with_env(args: &[&str], iso: &Path, extra_env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(BIN);
+    command
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .output()
-        .expect("启动程序失败")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT");
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    command.output().expect("启动程序失败")
+}
+
+fn run(args: &[&str], iso: &Path) -> Output {
+    run_with_env(args, iso, &[])
 }
 
 fn json_stdout(output: &Output, label: &str) -> Value {
@@ -857,5 +865,130 @@ fn tampered_revision_is_flagged_and_not_distributable() {
             .lines()
             .any(|line| line.contains(&b_revision) && line.contains("指纹不符，不可分发")),
         "B 行应含指纹不符与不可分发：\n{human}"
+    );
+}
+
+fn write_pdf_b(iso: &Path) -> (PathBuf, String) {
+    let pdf_b = iso.join("inbox/pdf-b");
+    write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    let arg = pdf_b.to_string_lossy().to_string();
+    (pdf_b, arg)
+}
+
+#[test]
+fn interrupted_add_leaves_no_partial_revision() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let (_pdf_b, pdf_b_arg) = write_pdf_b(&fix.iso);
+    let library = fix.iso.join("data/library");
+
+    for point in [
+        "library-add:staging",
+        "library-add:revision",
+        "library-add:index",
+    ] {
+        let before = full_snapshot(&library, &[]);
+        let output = run_with_env(
+            &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+            &fix.iso,
+            &[("SKILLS_MANAGER_TEST_FAIL_POINT", point)],
+        );
+        assert!(!output.status.success(), "{point} 应失败");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("入库失败"), "{point} stderr：{stderr}");
+        assert!(
+            stderr.contains("未留下不完整的修订"),
+            "{point} stderr：{stderr}"
+        );
+        assert_eq!(
+            full_snapshot(&library, &[]),
+            before,
+            "{point} 失败后资源库应逐字节不变"
+        );
+    }
+
+    let output = run(
+        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    let added = json_stdout(&output, "无注入 library-add");
+    assert_eq!(added["status"], "added");
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "library-list");
+    let b = revision_by_id(pdf_tools(&list), &pdf_b_revision());
+    assert_eq!(b["integrity"], "ok");
+}
+
+#[cfg(unix)]
+struct PermissionsGuard {
+    path: PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl PermissionsGuard {
+    fn set_readonly(path: PathBuf) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).unwrap();
+        Self { path, mode }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PermissionsGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn add_fails_cleanly_when_revisions_dir_is_not_writable() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let (_pdf_b, pdf_b_arg) = write_pdf_b(&fix.iso);
+    let library = fix.iso.join("data/library");
+    let revisions = library.join("revisions");
+    let _guard = PermissionsGuard::set_readonly(revisions);
+
+    let before = full_snapshot(&library, &[]);
+    let output = run(
+        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "revisions 只读时入库应失败");
+    assert_eq!(
+        full_snapshot(&library, &[]),
+        before,
+        "权限失败后资源库结构不应变化"
+    );
+}
+
+#[test]
+fn leftover_staging_from_killed_process_is_ignored_and_cleaned() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let library = fix.iso.join("data/library");
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let before_list = json_stdout(&output, "放遗留 staging 前 library-list");
+
+    let leftover = library.join(".staging/deadbeef/rev/content");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(leftover.join("half-file.txt"), "半截").unwrap();
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let after_list = json_stdout(&output, "放遗留 staging 后 library-list");
+    assert_eq!(after_list, before_list, "library-list 应忽略遗留 staging");
+
+    let (_pdf_b, pdf_b_arg) = write_pdf_b(&fix.iso);
+    let output = run(
+        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&output, "library-add")["status"], "added");
+    assert!(
+        !library.join(".staging").exists(),
+        "成功入库后应清理 .staging"
     );
 }
