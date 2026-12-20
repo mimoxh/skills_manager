@@ -1270,3 +1270,70 @@ fn pending_record_matches_only_the_exact_copy_path_not_another_link_to_the_same_
         "link-b 只是指向同一目标的另一个链接，不得继承 link-a 的登记：{scan}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn links_outside_isolation_root_are_reported_before_any_other_check() {
+    let (temp, iso) = fixture();
+    let no_manifest = temp.path().join("outside-no-manifest");
+    fs::create_dir_all(&no_manifest).unwrap();
+    fs::write(no_manifest.join("notes.md"), "没有清单的目录\n").unwrap();
+    let plain_file = temp.path().join("outside-file.md");
+    fs::write(&plain_file, "纯文件\n").unwrap();
+
+    let trae_skills = iso.join("home/.trae/skills");
+    fs::create_dir_all(&trae_skills).unwrap();
+    let dir_link = trae_skills.join("dir-link");
+    symlink_dir(&no_manifest, &dir_link);
+    let file_link = trae_skills.join("file-link");
+    symlink_file(&plain_file, &file_link);
+
+    let scan = scan_json(&iso);
+    let warnings = scan["warnings"].as_array().expect("warnings 应为数组");
+    for (link, label) in [(&dir_link, "dir-link"), (&file_link, "file-link")] {
+        let path = link.to_string_lossy().to_string();
+        assert!(
+            warnings.iter().any(|warning| warning
+                .as_str()
+                .is_some_and(|text| text.contains(&path) && text.contains("指向隔离根目录之外"))),
+            "warnings 应含 {label} 路径与 指向隔离根目录之外：{scan}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn one_unreadable_copy_is_skipped_with_a_warning_and_the_harness_stays_readable() {
+    let (_temp, iso) = fixture();
+    write_codex_skill(&iso, "alpha", "alpha", "Alpha 技能", "Alpha 正文。");
+    let broken = write_codex_skill(&iso, "broken", "broken", "破碎技能", "破碎正文。");
+    let secret = broken.join("secret.md");
+    fs::write(&secret, "机密\n").unwrap();
+
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+    struct PermGuard(PathBuf);
+    impl Drop for PermGuard {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+        }
+    }
+    let _guard = PermGuard(secret);
+
+    let scan = scan_json(&iso);
+    assert_eq!(
+        scan_harness_entry(&scan, "Codex")["status"],
+        "ok",
+        "单个副本不可读不得让整个 Harness 变 unreadable：{scan}"
+    );
+    scanned_skill(&scan, "alpha");
+    let warnings = scan["warnings"].as_array().expect("warnings 应为数组");
+    let broken_path = broken.to_string_lossy().to_string();
+    assert!(
+        warnings.iter().any(|warning| warning
+            .as_str()
+            .is_some_and(|text| text.contains(&broken_path) && text.contains("无法读取，已跳过"))),
+        "warnings 应含 broken 路径与 无法读取，已跳过：{scan}"
+    );
+}
