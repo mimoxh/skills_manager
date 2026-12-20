@@ -355,7 +355,10 @@ fn upsert_sync_record(
             }
         }
         existing.parked_meta.extend(parked_meta);
-        existing.source = "sync".to_string();
+        // 本机先删除的记录来源保持 local（验收：来源不被对端收敛覆盖）。
+        if existing.source != "local" {
+            existing.source = "sync".to_string();
+        }
         existing.recorded_at = now;
     } else {
         records.push(DeletionRecord {
