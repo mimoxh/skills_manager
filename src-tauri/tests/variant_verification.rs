@@ -540,3 +540,87 @@ fn content_check_flags_new_or_changed_sensitive_and_executable_files() {
         "stdout: {stdout}"
     );
 }
+
+fn write_exec_skill_with_script(iso: &Path) -> PathBuf {
+    let skill_dir = iso.join("inbox/exec-skill");
+    write_skill(&skill_dir, EXEC_SKILL_MD, &[]);
+    let script = skill_dir.join("scripts/run.sh");
+    fs::create_dir_all(script.parent().unwrap()).unwrap();
+    fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\n", iso.join("SCRIPT_RAN").display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    skill_dir
+}
+
+#[test]
+fn claude_code_verification_recognizes_skill_without_running_scripts() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let skill_dir = write_exec_skill_with_script(&fix.iso);
+
+    let add = add_skill(&fix.iso, &skill_dir, None);
+    assert_eq!(add["status"], "added");
+    let revision = add["revision"].as_str().expect("revision").to_string();
+    let out = verify_revision(&fix.iso, &revision, "claudeCode");
+
+    assert!(!fix.iso.join("SCRIPT_RAN").exists(), "附带脚本不应执行");
+    assert_eq!(out["revision"], json!(revision));
+    assert_eq!(out["target"], "claudeCode");
+    assert_eq!(out["targetName"], "Claude Code");
+    assert_eq!(out["method"], "automatic");
+    assert_eq!(out["recorded"], true);
+    assert_eq!(out["structure"], json!({"ok":true,"reasons":[]}));
+    assert!(out["content"]["previousRevision"].is_null());
+    assert_eq!(
+        out["content"]["flags"],
+        json!([{"path":"scripts/run.sh","kinds":["executable"],"change":"added"}])
+    );
+
+    if on_path("claude") {
+        assert_eq!(out["status"], "passed");
+        assert_eq!(out["load"]["status"], "recognized");
+        assert_eq!(out["load"]["harness"], "claudeCode");
+        assert_eq!(out["load"]["skills"], json!(["exec-skill"]));
+        let version = out["load"]["harnessVersion"]
+            .as_str()
+            .expect("Claude Code harnessVersion");
+        assert!(
+            !version.is_empty() && version.contains("Claude Code"),
+            "Claude Code 版本应为非空且含 Claude Code：{version}"
+        );
+    } else {
+        eprintln!("T4 未验证：本机没有 claude");
+        assert_eq!(out["status"], "unverified");
+        assert_eq!(out["load"]["status"], "unverified");
+    }
+
+    let show_output = run(&["library-show", "exec-skill", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "library-show exec-skill");
+    let revisions = show["variants"][0]["versions"][0]["revisions"]
+        .as_array()
+        .expect("revisions");
+    let entry = revisions
+        .iter()
+        .find(|entry| entry["revision"] == json!(revision))
+        .expect("详情应含验证过的修订");
+    let verifications = entry["verifications"].as_array().expect("verifications");
+    assert!(verifications
+        .iter()
+        .any(|verification| verification["target"] == "claudeCode"
+            && verification["status"] == out["status"]));
+
+    let runs = fix.iso.join("data/verification/runs");
+    assert!(
+        !runs.exists() || fs::read_dir(&runs).unwrap().next().is_none(),
+        "运行目录应删除或为空：{}",
+        runs.display()
+    );
+    assert!(!fix.iso.join("SCRIPT_RAN").exists(), "结束时附带脚本也不应执行");
+}
