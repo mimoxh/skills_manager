@@ -800,3 +800,90 @@ fn manual_sync_during_auto_sync_waits_and_does_not_interleave() {
 
     assert_no_interleaving(&s3.requests());
 }
+
+fn status_json(iso: &Path, label: &str) -> Value {
+    let output = run(&["library-sync-status", "--json"], iso);
+    json_stdout(&output, label)
+}
+
+#[test]
+fn offline_change_is_queued_persistently_across_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    configure_ok(&iso_a, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+
+    s3.stop();
+    let mut watcher = Watcher::spawn(&iso_a);
+    watcher.wait_event(
+        |event| event["event"] == "syncFailed",
+        Duration::from_secs(20),
+    );
+
+    let revision = add_skill(&iso_a, "queued-skill", "queued-skill", "1.2.0", "sm25-queued");
+    watcher.wait_event(
+        |event| event["event"] == "syncFailed" && event["pendingUploads"].as_u64() == Some(1),
+        Duration::from_secs(20),
+    );
+    drop(watcher);
+
+    let status = status_json(&iso_a, "离线状态（首次）");
+    assert_eq!(
+        status["pendingUploadCount"].as_u64(),
+        Some(1),
+        "待补传应为 1：{status}"
+    );
+    let items = status["pendingUploads"]
+        .as_array()
+        .expect("pendingUploads 应为数组");
+    assert_eq!(items.len(), 1, "待补传数组应有 1 项：{status}");
+    let item = &items[0];
+    assert_eq!(item["revision"], revision, "队列项修订：{item}");
+    assert_eq!(item["skill"], "queued-skill", "队列项技能：{item}");
+    assert_eq!(item["variant"], "general", "队列项变体：{item}");
+    assert_eq!(item["version"], "1.2.0", "队列项版本：{item}");
+    let attempts_n1 = item["attempts"]
+        .as_u64()
+        .expect("attempts 应为数字");
+    assert!(attempts_n1 >= 1, "attempts 应至少 1：{item}");
+    let enqueued_e1 = item["enqueuedAt"]
+        .as_str()
+        .expect("enqueuedAt 应非空")
+        .to_string();
+    assert!(
+        item["lastError"].as_str().is_some_and(|error| !error.is_empty()),
+        "lastError 应非空：{item}"
+    );
+    assert!(
+        item["lastAttemptAt"].as_str().is_some(),
+        "lastAttemptAt 应非空：{item}"
+    );
+
+    let mut watcher = Watcher::spawn(&iso_a);
+    watcher.wait_event(
+        |event| event["event"] == "syncFailed",
+        Duration::from_secs(20),
+    );
+    drop(watcher);
+
+    let status = status_json(&iso_a, "离线状态（重启后）");
+    let items = status["pendingUploads"]
+        .as_array()
+        .expect("pendingUploads 应为数组");
+    assert_eq!(items.len(), 1, "重启后队列仍应只有 1 项：{status}");
+    let item = &items[0];
+    assert!(
+        item["attempts"].as_u64().expect("attempts 应为数字") > attempts_n1,
+        "重启重试后 attempts 应递增（此前 {attempts_n1}）：{item}"
+    );
+    assert_eq!(
+        item["enqueuedAt"].as_str(),
+        Some(enqueued_e1.as_str()),
+        "enqueuedAt 应跨重启保留：{item}"
+    );
+}
