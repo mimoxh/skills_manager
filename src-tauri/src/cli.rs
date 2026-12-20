@@ -1423,6 +1423,7 @@ pub fn library_compare(args: &[String]) -> AppResult<()> {
     }
     for item in &outcome.items {
         println!("{} → 同名 Skill {}", item.path, item.existing_skill);
+        println!("  候选来源 {}", item.location);
         if let Some(identical) = &item.identical {
             println!(
                 "  内容已与变体 {} 的 {} {} 相同",
@@ -1431,14 +1432,32 @@ pub fn library_compare(args: &[String]) -> AppResult<()> {
         }
         for comparison in &item.comparisons {
             println!(
-                "  变体 {} 最新 {} {}：新增 {} 个、删除 {} 个、修改 {} 个文件",
+                "  变体 {} 最新 {} {}（{}）：新增 {} 个、删除 {} 个、修改 {} 个文件",
                 comparison.variant,
                 comparison.version,
                 comparison.revision,
+                comparison.imported_at,
                 comparison.added.len(),
                 comparison.removed.len(),
                 comparison.modified.len()
             );
+            for origin in &comparison.origins {
+                println!("    已有来源 {}", library_origin_text(std::slice::from_ref(origin)));
+            }
+            for path in &comparison.added {
+                println!("    新增 {path}");
+            }
+            for path in &comparison.removed {
+                println!("    删除 {path}");
+            }
+            for modified in &comparison.modified {
+                println!("    修改 {}（{}）", modified.path, modified.summary);
+                if let Some(line_diff) = &modified.line_diff {
+                    for line in line_diff.lines() {
+                        println!("      {line}");
+                    }
+                }
+            }
         }
         println!("  可用 --decide {}=<history|variant|separate>", item.path);
     }
