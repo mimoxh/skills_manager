@@ -829,3 +829,80 @@ fn multiple_dedicated_variants_for_one_harness_require_a_choice() {
         .expect("installed SKILL.md");
     assert!(skill_md.contains(&cursor_b_marker));
 }
+
+#[test]
+fn harness_without_matching_variant_is_skipped_with_reason() {
+    let fix = cursor_trae_fixture();
+    migrate(&fix.iso);
+
+    let external = fix.iso.join("inbox/ext-tool");
+    write_skill(
+        &external,
+        "---\nname: ext-tool\ndescription: 外部工具\nversion: \"0.1.0\"\n---\n\n外部正文。\n",
+    );
+    let source = external.to_string_lossy().to_string();
+    let import_output = run(&["draft-import", &source, "--json"], &fix.iso);
+    let imported = json_stdout(&import_output, "draft-import ext-tool");
+    let draft_id = imported["id"].as_str().expect("draft id").to_string();
+
+    let verify_args = vec![
+        "draft-verify".to_string(),
+        draft_id.clone(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verified = json_stdout(&verify_output, "draft-verify trae manual passed");
+    assert_eq!(verified["status"], "passed");
+
+    let promote_args = vec![
+        "draft-promote".to_string(),
+        draft_id,
+        "--variant".to_string(),
+        "trae-only".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--json".to_string(),
+    ];
+    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promoted = json_stdout(&promote_output, "draft-promote trae-only");
+    assert_eq!(promoted["status"], "added");
+    assert_eq!(promoted["variant"], "trae-only");
+    let skill = promoted["skill"].as_str().expect("skill").to_string();
+    assert_eq!(skill, "ext-tool");
+
+    let output = run_owned(&install_args(&skill, &["cursor", "trae"], true), &fix.iso);
+    let result = json_stdout(&output, "library-install noMatch plus install");
+    let items = result["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2);
+    let cursor = items
+        .iter()
+        .find(|item| item["target"] == "cursor")
+        .expect("cursor item");
+    assert_eq!(cursor["status"], "noMatch");
+    let reason = cursor["reason"].as_str().expect("noMatch reason");
+    assert!(
+        reason.contains("没有面向 Cursor 的专用变体，也没有通用变体"),
+        "noMatch reason 不符合：{reason}"
+    );
+    let trae = items
+        .iter()
+        .find(|item| item["target"] == "trae")
+        .expect("trae item");
+    assert_eq!(trae["status"], "installed");
+    assert_eq!(trae["variant"], "trae-only");
+
+    assert!(
+        !fix.iso.join("home/.cursor/skills").exists(),
+        "无匹配目标不得创建 Cursor skills 目录"
+    );
+    let list_output = run(&["library-installs", "--json"], &fix.iso);
+    let listing = json_stdout(&list_output, "library-installs noMatch");
+    let installs = listing["installs"].as_array().expect("installs");
+    assert_eq!(installs.len(), 1);
+    assert_eq!(installs[0]["target"], "trae");
+    assert_eq!(installs[0]["variant"], "trae-only");
+}
