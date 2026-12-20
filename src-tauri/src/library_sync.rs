@@ -377,7 +377,7 @@ fn state_path(loc: &LegacyLocations) -> PathBuf {
     loc.data_dir.join("library-sync.json")
 }
 
-fn load_state(loc: &LegacyLocations) -> AppResult<Option<LibrarySyncState>> {
+pub(crate) fn load_state(loc: &LegacyLocations) -> AppResult<Option<LibrarySyncState>> {
     let path = state_path(loc);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -395,7 +395,7 @@ fn load_state(loc: &LegacyLocations) -> AppResult<Option<LibrarySyncState>> {
     Ok(Some(state))
 }
 
-fn save_state(loc: &LegacyLocations, state: &LibrarySyncState) -> AppResult<()> {
+pub(crate) fn save_state(loc: &LegacyLocations, state: &LibrarySyncState) -> AppResult<()> {
     fs::create_dir_all(&loc.data_dir)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let temporary = loc
@@ -2175,11 +2175,10 @@ fn merge_metadata_conflicts(
     current
         .into_iter()
         .map(|mut conflict| {
-            if let Some(existing) = previous.iter().find(|existing| {
-                existing.key == conflict.key
-                    && existing.remote_device == conflict.remote_device
-                    && existing.remote_stamp_at == conflict.remote_stamp_at
-            }) {
+            if let Some(existing) = previous
+                .iter()
+                .find(|existing| existing.key == conflict.key)
+            {
                 conflict.detected_at = existing.detected_at.clone();
             }
             conflict
@@ -2195,6 +2194,18 @@ fn saved_secret_values() -> Vec<String> {
         .collect()
 }
 
+/// 跨进程互斥锁：手动同步与冲突解决等待进行中的同步结束后串行执行；进程退出由系统释放锁。
+pub(crate) fn lock_library_sync(loc: &LegacyLocations) -> AppResult<fs::File> {
+    fs::create_dir_all(&loc.data_dir)?;
+    let lock_file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(loc.data_dir.join("library-sync.lock"))?;
+    lock_file.lock()?;
+    Ok(lock_file)
+}
+
 pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {
@@ -2203,13 +2214,7 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
         ));
     }
     // 跨进程互斥：手动同步等待进行中的自动同步结束后串行执行；进程退出由系统释放锁。
-    fs::create_dir_all(&loc.data_dir)?;
-    let lock_file = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(loc.data_dir.join("library-sync.lock"))?;
-    lock_file.lock()?;
+    let _lock_file = lock_library_sync(loc)?;
     let mut state = load_state(loc)?.ok_or_else(|| {
         AppError::Message(
             "新版同步未配置：缺少 endpoint、bucket、访问密钥、私有访问密钥".to_string(),

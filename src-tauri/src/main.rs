@@ -313,6 +313,30 @@ fn main() {
         return;
     }
 
+    if command == Some("library-sync-conflicts") {
+        if let Err(e) = cli::library_sync_conflicts(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-sync-conflict") {
+        if let Err(e) = cli::library_sync_conflict(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-sync-resolve") {
+        if let Err(e) = cli::library_sync_resolve(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if !args.is_empty() {
         let service = match skill_sync_manager_lib::service::AppService::new() {
             Ok(s) => s,

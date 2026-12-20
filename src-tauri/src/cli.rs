@@ -1005,6 +1005,9 @@ pub fn print_help() {
     println!("  skills-manager library-sync-status  查看新版同步状态与待确认敏感内容（支持 --json）");
     println!("  skills-manager library-sync-decide <修订> (--exclude | --not-sensitive) 记录敏感内容决定（支持 --json）");
     println!("  skills-manager library-sync-watch   前台运行新版自动同步（长期运行直到进程结束，支持 --json）");
+    println!("  skills-manager library-sync-conflicts 列出同步冲突（支持 --json）");
+    println!("  skills-manager library-sync-conflict <id> 查看单个同步冲突详情（支持 --json）");
+    println!("  skills-manager library-sync-resolve <id> (--local | --remote [<设备>] | --keep | --delete | --decide <选择>) 解决同步冲突（支持 --json）");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -2869,6 +2872,131 @@ pub fn library_sync_decide(args: &[String]) -> AppResult<()> {
             "已记录新版同步决定：{} → {}",
             decision.revision, decision.decision
         );
+    }
+    Ok(())
+}
+
+/// 列出同步冲突；离线计算，不连接远端。
+pub fn library_sync_conflicts(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-conflicts"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let list = crate::library_sync_conflicts::list_conflicts(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+    } else {
+        println!("同步冲突 {} 项", list.conflict_count);
+        for conflict in &list.conflicts {
+            let remote_devices = conflict
+                .remote
+                .iter()
+                .map(|side| side.device.as_str())
+                .collect::<Vec<_>>()
+                .join("、");
+            println!(
+                "  {}（{}）：本机 {} vs 远端 {}",
+                conflict.id, conflict.kind, conflict.local.device, remote_devices
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 查看单个同步冲突详情；离线计算，不连接远端。
+pub fn library_sync_conflict(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-conflict"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut id: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            value if id.is_none() && !value.starts_with('-') => id = Some(value.to_string()),
+            other => return Err(AppError::Message(format!("未知参数：{other}"))),
+        }
+    }
+    let Some(id) = id else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-sync-conflict <id> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let view = crate::library_sync_conflicts::conflict_detail(&locations, &id)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+    } else {
+        println!(
+            "冲突 {}（{}，{}）：本机 {} vs 远端 {}，可选项 {}",
+            view.id,
+            view.category,
+            view.kind,
+            view.local.device,
+            view.remote
+                .iter()
+                .map(|side| side.device.as_str())
+                .collect::<Vec<_>>()
+                .join("、"),
+            view.resolutions.join(" / ")
+        );
+    }
+    Ok(())
+}
+
+/// 解决一个同步冲突：离线可用；选项与类别不符时整条拒绝、零写入。
+pub fn library_sync_resolve(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-resolve"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut positionals: Vec<String> = Vec::new();
+    let mut local = false;
+    let mut remote = false;
+    let mut keep = false;
+    let mut delete = false;
+    let mut decide = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            "--local" => local = true,
+            "--remote" => remote = true,
+            "--keep" => keep = true,
+            "--delete" => delete = true,
+            "--decide" => decide = true,
+            value if !value.starts_with('-') => positionals.push(value.to_string()),
+            other => return Err(AppError::Message(format!("未知参数：{other}"))),
+        }
+    }
+    let usage = "用法: skills-manager library-sync-resolve <id> (--local | --remote [<设备>] | --keep | --delete | --decide <选择>) [--json]";
+    let option_count = [local, remote, keep, delete, decide]
+        .iter()
+        .filter(|flag| **flag)
+        .count();
+    if option_count != 1 || positionals.is_empty() {
+        return Err(AppError::Message(usage.into()));
+    }
+    let id = positionals[0].clone();
+    let resolution = if local {
+        crate::library_sync_conflicts::ConflictResolution::Local
+    } else if remote {
+        crate::library_sync_conflicts::ConflictResolution::Remote(positionals.get(1).cloned())
+    } else if keep {
+        crate::library_sync_conflicts::ConflictResolution::Keep
+    } else if delete {
+        crate::library_sync_conflicts::ConflictResolution::Delete
+    } else {
+        let Some(choice) = positionals.get(1) else {
+            return Err(AppError::Message(usage.into()));
+        };
+        crate::library_sync_conflicts::ConflictResolution::Decide(choice.clone())
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let resolved = crate::library_sync_conflicts::resolve_conflict(&locations, &id, resolution)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&resolved)?);
+    } else {
+        println!("已解决冲突 {}：采用 {}", resolved.id, resolved.resolution);
     }
     Ok(())
 }

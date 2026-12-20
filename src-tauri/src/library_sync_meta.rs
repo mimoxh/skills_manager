@@ -57,6 +57,12 @@ pub struct MetadataConflict {
     pub candidates: Vec<ConflictCandidate>,
     #[serde(default)]
     pub local_clock: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub resolutions: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,7 +200,9 @@ fn clock_dominates(a: &BTreeMap<String, u64>, b: &BTreeMap<String, u64>) -> bool
             .all(|(device, component)| a.get(device).copied().unwrap_or(0) >= *component)
 }
 
-fn clock_join<'a>(items: impl Iterator<Item = &'a BTreeMap<String, u64>>) -> BTreeMap<String, u64> {
+pub(crate) fn clock_join<'a>(
+    items: impl Iterator<Item = &'a BTreeMap<String, u64>>,
+) -> BTreeMap<String, u64> {
     let mut joined = BTreeMap::new();
     for clock in items {
         for (device, component) in clock {
@@ -692,7 +700,7 @@ fn apply_mcp_server(loc: &LegacyLocations, key: &str, value: &Value) -> Result<b
     Ok(false)
 }
 
-fn apply_remote_item(
+pub(crate) fn apply_remote_item(
     loc: &LegacyLocations,
     index: &mut LibraryIndex,
     key: &str,
@@ -961,13 +969,17 @@ pub(crate) fn sync_metadata(
             .iter()
             .max_by(|a, b| (&a.stamp.at, &a.stamp.device).cmp(&(&b.stamp.at, &b.stamp.device)))
             .expect("远端候选非空");
+        let local_conflict_value = local_value
+            .cloned()
+            .or_else(|| baseline.map(|base| base.value.clone()))
+            .unwrap_or(Value::Null);
+        let local_null = local_conflict_value.is_null();
+        let remote_null = remote_remaining.iter().all(|item| item.value.is_null());
+        let delete_modify = local_null != remote_null;
         report.metadata_conflicts.push(MetadataConflict {
             kind: kind.to_string(),
             key: key.clone(),
-            local_value: local_value
-                .cloned()
-                .or_else(|| baseline.map(|base| base.value.clone()))
-                .unwrap_or(Value::Null),
+            local_value: local_conflict_value,
             remote_value: remote_max.value.clone(),
             remote_device: remote_max.stamp.device.clone(),
             remote_stamp_at: remote_max.stamp.at.clone(),
@@ -985,6 +997,17 @@ pub(crate) fn sync_metadata(
                 .as_ref()
                 .map(|item| item.clock.clone())
                 .unwrap_or_default(),
+            id: key.clone(),
+            category: if delete_modify {
+                "deleteModify".to_string()
+            } else {
+                "modify".to_string()
+            },
+            resolutions: if delete_modify {
+                vec!["keep".to_string(), "delete".to_string()]
+            } else {
+                vec!["local".to_string(), "remote".to_string()]
+            },
         });
     }
 
