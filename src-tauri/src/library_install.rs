@@ -428,7 +428,8 @@ pub(crate) fn plan_item(
                         if !record_matches_disk(record) {
                             item.status = "blocked".to_string();
                             item.reason = Some(
-                                "已安装目录与安装记录不一致（可能被本机修改），暂不更新".to_string(),
+                                "已安装目录与安装记录不一致（可能被本机修改），暂不更新"
+                                    .to_string(),
                             );
                             return item;
                         }

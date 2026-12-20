@@ -1502,7 +1502,10 @@ fn revision_not_verified_for_target_is_not_installed() {
     let verify_output = run_owned(&verify_args, &fix.iso);
     json_stdout(&verify_output, "library-verify pdf trae");
 
-    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor", "trae"], true), &fix.iso);
+    let output = run_install_confirmed(
+        &install_args("pdf-tools", &["cursor", "trae"], true),
+        &fix.iso,
+    );
     let installed = json_stdout(&output, "library-install unverified cursor");
     let items = installed["items"].as_array().expect("items");
     let cursor = items
