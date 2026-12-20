@@ -68,6 +68,8 @@ import type {
   LibrarySyncReport,
   LibrarySyncStatusView,
   InstallListing,
+  HarnessCategoryLinkListing,
+  LinkDistributionPreview,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -649,5 +651,45 @@ export const api = {
   },
   restartApp() {
     return command<void>("restart_app", {}, () => undefined);
+  },
+  // ── Harness 分类关联 API ──
+  listHarnessCategoryLinks(target?: string) {
+    return command<HarnessCategoryLinkListing>("list_harness_category_links", { target: target ?? null }, () => ({
+      links: [],
+    }));
+  },
+  linkHarnessCategories(target: string, categories: string[]) {
+    return command<Record<string, unknown>>("link_harness_categories", { target, categories }, () => {
+      throw new Error("Harness category links are available in the desktop app");
+    });
+  },
+  unlinkHarnessCategories(target: string, categories: string[]) {
+    return command<Record<string, unknown>>("unlink_harness_categories", { target, categories }, () => {
+      throw new Error("Harness category links are available in the desktop app");
+    });
+  },
+  keepLibraryInstall(skill: string, target: string) {
+    return command<Record<string, unknown>>("keep_library_install", { skill, target }, () => {
+      throw new Error("Keeping an install is available in the desktop app");
+    });
+  },
+  unkeepLibraryInstall(skill: string, target: string) {
+    return command<Record<string, unknown>>("unkeep_library_install", { skill, target }, () => {
+      throw new Error("Unkeeping an install is available in the desktop app");
+    });
+  },
+  previewLinkDistribution(targets: string[]) {
+    return command<LinkDistributionPreview>("preview_link_distribution", { targets }, () => {
+      throw new Error("Link distribution preview is available in the desktop app");
+    });
+  },
+  confirmLinkDistribution(targets: string[], previewId: string, select: string[], deselect: string[]) {
+    return command<LinkDistributionPreview>(
+      "confirm_link_distribution",
+      { targets, previewId, select, deselect },
+      () => {
+        throw new Error("Link distribution confirmation is available in the desktop app");
+      },
+    );
   },
 };

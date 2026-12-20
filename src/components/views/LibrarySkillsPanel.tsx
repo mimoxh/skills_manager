@@ -4,6 +4,7 @@ import { handleCardActivation } from "../../lib/utils";
 import { verificationTargetOptions } from "../../lib/verificationTargets";
 import { LibraryDraftsPanel } from "./LibraryDraftsPanel";
 import { LibraryInstallPanel } from "./LibraryInstallPanel";
+import { HarnessCategoryLinksPanel } from "./HarnessCategoryLinksPanel";
 import type { LibraryDraftsHandle } from "./LibraryDraftsPanel";
 import type {
   AgentProfile,
@@ -379,6 +380,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
   const [recommending, setRecommending] = useState<string | null>(null);
   const [detailReloadToken, setDetailReloadToken] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
+  const [linksOpen, setLinksOpen] = useState(false);
   const [importSource, setImportSource] = useState("");
   const [importScan, setImportScan] = useState<ImportScan | null>(null);
   const [selectedImportPaths, setSelectedImportPaths] = useState<string[]>([]);
@@ -874,6 +876,9 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
         <button className="btn btn-secondary" onClick={() => setTakeoverOpen((open) => !open)} type="button">
           发现已有技能
         </button>
+        <button className="btn btn-secondary" onClick={() => setLinksOpen((open) => !open)} type="button">
+          分类关联
+        </button>
         <input
           aria-label="搜索资源库 Skill"
           className="library-search"
@@ -1087,6 +1092,11 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
               )}
             </div>
           )}
+        </section>
+      )}
+      {linksOpen && (
+        <section className="library-import" aria-label="Harness 分类关联">
+          <HarnessCategoryLinksPanel />
         </section>
       )}
       <LibraryDraftsPanel

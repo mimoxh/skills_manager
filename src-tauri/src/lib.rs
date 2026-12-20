@@ -250,6 +250,13 @@ pub fn run() {
             test_library_sync_connection,
             run_library_sync,
             decide_library_sync_revision,
+            list_harness_category_links,
+            link_harness_categories,
+            unlink_harness_categories,
+            keep_library_install,
+            unkeep_library_install,
+            preview_link_distribution,
+            confirm_link_distribution,
             request_migration_rollback
         ])
         .run(context)

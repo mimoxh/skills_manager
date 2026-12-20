@@ -1285,3 +1285,36 @@ export interface DistributionPreview {
   conflicts: DistributionConflict[];
   summary?: DistributionSummary;
 }
+
+export interface HarnessLinkedCategory {
+  name: string;
+  exists: boolean;
+}
+
+export interface HarnessCategoryLink {
+  target: string;
+  targetName: string;
+  categories: HarnessLinkedCategory[];
+  linkedInstalls: string[];
+  keptInstalls: string[];
+}
+
+export interface HarnessCategoryLinkListing {
+  links: HarnessCategoryLink[];
+}
+
+export interface LinkDistributionItem extends DistributionItem {
+  skill: string;
+  linkedBy: string[];
+  kept: boolean;
+}
+
+export interface LinkDistributionPreview {
+  executed: boolean;
+  previewId: string;
+  links: HarnessCategoryLink[];
+  groups: DistributionGroup[];
+  items: LinkDistributionItem[];
+  conflicts: DistributionConflict[];
+  summary?: DistributionSummary;
+}
