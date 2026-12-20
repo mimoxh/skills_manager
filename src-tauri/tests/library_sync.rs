@@ -1531,3 +1531,206 @@ fn suspected_sensitive_revisions_are_held_back_until_excluded_or_confirmed() {
     );
     assert_eq!(output.status.code(), Some(1), "未知前缀应失败");
 }
+
+fn connection_report(output: &Output, label: &str) -> Value {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    serde_json::from_str(&stdout).unwrap_or_else(|error| {
+        panic!("{label} stdout 应为 JSON：{error}\nstdout={stdout}\nstderr={stderr}")
+    })
+}
+
+fn assert_connection_check(report: &Value, name: &str, status: &str, label: &str) -> String {
+    let check = &report["checks"][name];
+    assert_eq!(
+        check["status"], status,
+        "{label} checks.{name}.status 不符：{report}"
+    );
+    let message = check["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{label} checks.{name}.message 应为字符串：{report}"));
+    assert!(
+        !message.is_empty() && message.chars().any(|ch| !ch.is_ascii()),
+        "{label} checks.{name}.message 应为非空中文：{report}"
+    );
+    message.to_string()
+}
+
+fn assert_no_test_secret(outputs: &[Output]) {
+    for output in outputs {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for secret in [SECRET_KEY, "fake-secret-sm23-wrong-test"] {
+            assert!(
+                !stdout.contains(secret) && !stderr.contains(secret),
+                "连接测试输出不得泄露 secret {secret}：stdout={stdout} stderr={stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn connection_test_reports_address_credentials_and_bucket_problems_separately() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills", "locked-bucket", "readonly-bucket"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy {
+            deny_all: vec!["locked-bucket".to_string()],
+            read_only: vec!["readonly-bucket".to_string()],
+        },
+    );
+    let iso = isolated_instance(temp.path(), "iso-a");
+    let mut outputs = Vec::new();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let closed_endpoint = format!("http://127.0.0.1:{closed_port}");
+    configure_ok(&iso, &closed_endpoint, "nas-skills", &[], &[]);
+    let output = run(&["library-sync-test", "--json"], &iso);
+    assert_eq!(output.status.code(), Some(1), "关闭端口应退出 1");
+    let report = connection_report(&output, "关闭端口连接测试");
+    assert_connection_check(&report, "address", "failed", "关闭端口");
+    assert_connection_check(&report, "credentials", "skipped", "关闭端口");
+    assert_connection_check(&report, "bucket", "skipped", "关闭端口");
+    outputs.push(output);
+
+    configure_ok(
+        &iso,
+        &s3.endpoint,
+        "nas-skills",
+        &[],
+        &[("SM23_AK", "FAKEAKIDUNKNOWN")],
+    );
+    let output = run(&["library-sync-test", "--json"], &iso);
+    assert_eq!(output.status.code(), Some(1), "未知访问密钥应退出 1");
+    let report = connection_report(&output, "未知访问密钥连接测试");
+    assert_connection_check(&report, "address", "ok", "未知访问密钥");
+    let message = assert_connection_check(&report, "credentials", "failed", "未知访问密钥");
+    assert!(
+        [
+            "InvalidAccessKeyId",
+            "SignatureDoesNotMatch",
+            "AuthorizationHeaderMalformed",
+            "InvalidToken",
+        ]
+        .iter()
+        .any(|code| message.contains(code)),
+        "未知访问密钥 message 应提到 S3 Code：{message}"
+    );
+    assert_connection_check(&report, "bucket", "skipped", "未知访问密钥");
+    outputs.push(output);
+
+    configure_ok(
+        &iso,
+        &s3.endpoint,
+        "nas-skills",
+        &[],
+        &[
+            ("SM23_AK", ACCESS_KEY),
+            ("SM23_SK", "fake-secret-sm23-wrong-test"),
+        ],
+    );
+    let output = run(&["library-sync-test", "--json"], &iso);
+    assert_eq!(output.status.code(), Some(1), "错误私有密钥应退出 1");
+    let report = connection_report(&output, "错误私有密钥连接测试");
+    assert_connection_check(&report, "address", "ok", "错误私有密钥");
+    let message = assert_connection_check(&report, "credentials", "failed", "错误私有密钥");
+    assert!(
+        [
+            "SignatureDoesNotMatch",
+            "InvalidAccessKeyId",
+            "AuthorizationHeaderMalformed",
+        ]
+        .iter()
+        .any(|code| message.contains(code)),
+        "错误私有密钥 message 应提到 S3 Code：{message}"
+    );
+    assert_connection_check(&report, "bucket", "skipped", "错误私有密钥");
+    outputs.push(output);
+
+    for (bucket, expected, label) in [
+        ("missing-bucket", "不存在", "缺失桶"),
+        ("locked-bucket", "无权访问", "拒绝访问桶"),
+        ("readonly-bucket", "写入权限", "只读桶"),
+    ] {
+        configure_ok(&iso, &s3.endpoint, bucket, &[], &[]);
+        let output = run(&["library-sync-test", "--json"], &iso);
+        assert_eq!(output.status.code(), Some(1), "{label} 应退出 1");
+        let report = connection_report(&output, label);
+        assert_connection_check(&report, "address", "ok", label);
+        assert_connection_check(&report, "credentials", "ok", label);
+        let message = assert_connection_check(&report, "bucket", "failed", label);
+        assert!(
+            message.contains(expected),
+            "{label} bucket message 应包含 {expected}：{message}"
+        );
+        assert!(
+            files_under(&s3.bucket_dir(bucket).join("skills-manager-v2/.probe")).is_empty(),
+            "{label} 探针不得留下对象"
+        );
+        outputs.push(output);
+    }
+
+    configure_ok(&iso, &s3.endpoint, "nas-skills", &[], &[]);
+    let output = run(&["library-sync-test", "--json"], &iso);
+    assert_eq!(output.status.code(), Some(0), "正常桶应退出 0");
+    let report = connection_report(&output, "正常连接测试");
+    assert_eq!(report["ok"], true, "正常连接测试报告：{report}");
+    assert_connection_check(&report, "address", "ok", "正常连接");
+    assert_connection_check(&report, "credentials", "ok", "正常连接");
+    assert_connection_check(&report, "bucket", "ok", "正常连接");
+    assert!(
+        files_under(&s3.bucket_dir("nas-skills").join("skills-manager-v2/.probe")).is_empty(),
+        "成功探针不得留下对象"
+    );
+    outputs.push(output);
+
+    let iso_no_credentials = isolated_instance(temp.path(), "iso-no-credentials");
+    let output = run(
+        &[
+            "library-sync-config",
+            "--endpoint",
+            &s3.endpoint,
+            "--bucket",
+            "nas-skills",
+            "--encrypt",
+            "off",
+            "--json",
+        ],
+        &iso_no_credentials,
+    );
+    json_stdout(&output, "无凭据实例 library-sync-config");
+    let before_requests = s3.requests().len();
+    let output = run(&["library-sync-test", "--json"], &iso_no_credentials);
+    assert_eq!(output.status.code(), Some(1), "缺少凭据应退出 1");
+    let report = connection_report(&output, "缺少凭据连接测试");
+    assert_connection_check(&report, "address", "skipped", "缺少凭据");
+    let message = assert_connection_check(&report, "credentials", "failed", "缺少凭据");
+    assert!(
+        message.contains("未保存"),
+        "缺少凭据 message 应包含 未保存：{message}"
+    );
+    assert_connection_check(&report, "bucket", "skipped", "缺少凭据");
+    assert_eq!(
+        s3.requests().len(),
+        before_requests,
+        "缺少凭据时不得向服务器发请求"
+    );
+    outputs.push(output);
+
+    assert_no_test_secret(&outputs);
+    for request in s3.requests() {
+        if let Some(key) = &request.key {
+            assert!(key.starts_with(PREFIX), "对象请求越出新版前缀：{request:?}");
+        } else {
+            let prefix = query_param(&request.query, "prefix").unwrap_or_default();
+            assert!(
+                prefix.starts_with(PREFIX),
+                "列表请求 prefix 越出新版前缀：{request:?}"
+            );
+        }
+    }
+}
