@@ -605,3 +605,100 @@ fn recommendation_and_reselection_record_match_on_both_instances() {
     }
     assert_eq!(variant_summary(&show_a), variant_summary(&show_b));
 }
+
+fn category_names(iso: &Path, label: &str) -> BTreeSet<String> {
+    let output = run(&["library-categories", "--json"], iso);
+    let listing = json_stdout(&output, label);
+    listing["categories"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label} categories 应为数组：{listing}"))
+        .iter()
+        .map(|category| category["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn category_command(iso: &Path, args: &[&str], label: &str) -> Value {
+    let mut full = args.to_vec();
+    full.push("--json");
+    let output = run(&full, iso);
+    json_stdout(&output, label)
+}
+
+/// 分类清单（含预设的重命名、删除与新增）在两端一致，双向编辑都不被回退。
+#[test]
+fn category_list_and_preset_edits_match_on_both_instances() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let presets_b = category_names(&iso_b, "B 初始分类");
+    assert!(
+        presets_b.contains("开发") && presets_b.contains("文档"),
+        "{presets_b:?}"
+    );
+
+    let skill = "sm24-categories";
+    add_skill(
+        &iso_a,
+        "cat-skill",
+        skill,
+        "1.0.0",
+        &token("sm24-cat-skill"),
+    );
+    let extra = token("sm24-extra");
+    category_command(
+        &iso_a,
+        &["library-category-rename", "开发", "开发工具"],
+        "A 重命名预设",
+    );
+    category_command(
+        &iso_a,
+        &["library-category-delete", "文档", "--yes"],
+        "A 删除预设",
+    );
+    category_command(&iso_a, &["library-category-add", &extra], "A 新增分类");
+    category_command(
+        &iso_a,
+        &["library-category-set", skill, "--category", "开发工具"],
+        "A 设置分类",
+    );
+
+    sync_json(&iso_a, "A 第一次同步");
+    sync_json(&iso_b, "B 第一次同步");
+    let names_a = category_names(&iso_a, "A 分类");
+    let names_b = category_names(&iso_b, "B 分类");
+    assert!(
+        names_b.contains("开发工具") && names_b.contains(&extra),
+        "{names_b:?}"
+    );
+    assert!(
+        !names_b.contains("开发") && !names_b.contains("文档"),
+        "{names_b:?}"
+    );
+    assert_eq!(names_b, names_a, "两端分类清单应一致");
+    let show_b = show_json(&iso_b, skill, "B library-show");
+    assert_eq!(
+        show_b["categories"],
+        json!([{"name": "开发工具", "locked": true}])
+    );
+
+    let b_only = token("sm24-b-only");
+    category_command(&iso_b, &["library-category-add", &b_only], "B 新增分类");
+    category_command(
+        &iso_b,
+        &["library-category-delete", "效率", "--yes"],
+        "B 删除预设",
+    );
+    sync_json(&iso_b, "B 第二次同步");
+    sync_json(&iso_a, "A 第二次同步");
+    let names_a = category_names(&iso_a, "A 第二次分类");
+    let names_b = category_names(&iso_b, "B 第二次分类");
+    assert!(
+        names_a.contains(&b_only) && !names_a.contains("效率"),
+        "{names_a:?}"
+    );
+    assert!(
+        names_a.contains("开发工具") && !names_a.contains("文档"),
+        "{names_a:?}"
+    );
+    assert_eq!(names_a, names_b, "双向编辑后两端分类清单应一致");
+}
