@@ -685,3 +685,49 @@ fn cli_and_mcp_list_the_same_library_servers() {
         .collect();
     assert_eq!(names, vec!["alpha", "beta"], "应按名称排序：{names:?}");
 }
+
+/// 无法判断是否为密钥的环境变量默认按密钥处理（S7 / AC7）。
+#[test]
+fn undecidable_env_vars_default_to_secret() {
+    let sb = sandbox();
+    init_library(&sb.root);
+
+    let config = r#"{"mcpServers":{"mystery":{"command":"mystery-mcp","env":{"MYSTERY_VALUE":"abc123xyz","WORKSPACE_NAME":"team-alpha","LOG_LEVEL":"debug","ENABLE_CACHE":"true","MAX_ITEMS":"50","API_BASE_URL":"https://api.example.invalid","UPSTREAM":"https://u:p@x.invalid","REF":"${HOME_TOKEN}"}}}}"#;
+    let (ok, stdout, stderr) = cli(&sb.root, &["add-library-mcp", "--config", config]);
+    assert!(ok, "add-library-mcp 失败：\n{stdout}{stderr}");
+
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(sb.root.join("data/library/mcp/servers/mystery.json")).unwrap(),
+    )
+    .unwrap();
+    let env = &file["env"];
+    // 应判为密钥（占位符）。
+    for key in ["MYSTERY_VALUE", "WORKSPACE_NAME", "UPSTREAM"] {
+        assert_eq!(
+            env[key],
+            json!(format!("<secret:env.{key}>")),
+            "{key} 应为密钥占位符：{file}"
+        );
+    }
+    // 应保持原样。
+    for (key, value) in [
+        ("LOG_LEVEL", "debug"),
+        ("ENABLE_CACHE", "true"),
+        ("MAX_ITEMS", "50"),
+        ("API_BASE_URL", "https://api.example.invalid"),
+        ("REF", "${HOME_TOKEN}"),
+    ] {
+        assert_eq!(env[key], json!(value), "{key} 应保持原值：{file}");
+    }
+    let secrets: Vec<&str> = file["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        secrets,
+        vec!["env.MYSTERY_VALUE", "env.UPSTREAM", "env.WORKSPACE_NAME"],
+        "secrets 应只含三个且按字段路径排序：{secrets:?}"
+    );
+}
