@@ -12,9 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -899,7 +900,6 @@ fn unsupported_load(reason: &str) -> LoadResult {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy)]
 enum HarnessKind {
     Codex,
@@ -1023,8 +1023,123 @@ fn codex_probe(
     with_harness_details(HarnessKind::Codex, version.clone(), outcome)
 }
 
-fn claude_code_probe() -> LoadResult {
-    unsupported_load("该目标暂不支持自动隔离加载")
+struct ClaudeCapture {
+    init: Option<serde_json::Value>,
+    stderr: String,
+    timed_out: bool,
+}
+
+fn claude_init_line(line: &str) -> Option<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    (value.get("type").and_then(|type_| type_.as_str()) == Some("system")
+        && value.get("subtype").and_then(|subtype| subtype.as_str()) == Some("init"))
+    .then_some(value)
+}
+
+fn capture_claude_init(mut command: Command, timeout: Duration) -> std::io::Result<ClaudeCapture> {
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take().expect("stdout pipe");
+    let mut stderr = child.stderr.take().expect("stderr pipe");
+    let (sender, receiver) = mpsc::channel();
+    let stdout_reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+
+    let started = Instant::now();
+    let mut init = None;
+    let mut timed_out = false;
+    loop {
+        while let Ok(line) = receiver.try_recv() {
+            if let Some(value) = claude_init_line(&line) {
+                init = Some(value);
+                break;
+            }
+        }
+        if init.is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if started.elapsed() >= timeout {
+            timed_out = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = stdout_reader.join();
+    while init.is_none() {
+        match receiver.try_recv() {
+            Ok(line) => init = claude_init_line(&line),
+            Err(_) => break,
+        }
+    }
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok(ClaudeCapture {
+        init,
+        stderr: String::from_utf8_lossy(&stderr).to_string(),
+        timed_out,
+    })
+}
+
+fn claude_code_probe(
+    binary: &Path,
+    run_dir: &Path,
+    skill_name: &str,
+    version: &Option<String>,
+) -> LoadResult {
+    let outcome = match isolated_command(binary, HarnessKind::ClaudeCode.args(), run_dir).and_then(
+        |command| capture_claude_init(command, Duration::from_secs(90)).map_err(Into::into),
+    ) {
+        Ok(output) if output.timed_out => unsupported_load("加载超时"),
+        Ok(output) => match output.init {
+            Some(init) => {
+                let recognized = init
+                    .get("skills")
+                    .and_then(|skills| skills.as_array())
+                    .is_some_and(|skills| {
+                        skills
+                            .iter()
+                            .any(|skill| skill.as_str() == Some(skill_name))
+                    });
+                LoadResult {
+                    status: if recognized {
+                        "recognized".to_string()
+                    } else {
+                        "notRecognized".to_string()
+                    },
+                    harness: Some("claudeCode".to_string()),
+                    harness_version: version.clone(),
+                    skills: recognized
+                        .then(|| vec![skill_name.to_string()])
+                        .unwrap_or_default(),
+                    reason: None,
+                }
+            }
+            None => unsupported_load(&format!(
+                "Claude Code 未输出初始化信息：{}",
+                stderr_tail(&output.stderr)
+            )),
+        },
+        Err(error) => unsupported_load(&format!("Claude Code 运行失败：{error}")),
+    };
+    with_harness_details(HarnessKind::ClaudeCode, version.clone(), outcome)
 }
 
 fn harness_load(
@@ -1074,7 +1189,7 @@ fn harness_load(
         HarnessKind::Codex => {
             codex_probe(&binary, &run_dir.path, &skills_root, &skill_dir, &version)
         }
-        HarnessKind::ClaudeCode => with_harness_details(kind, version, claude_code_probe()),
+        HarnessKind::ClaudeCode => claude_code_probe(&binary, &run_dir.path, skill_name, &version),
     }
 }
 
@@ -1202,14 +1317,16 @@ pub fn verify_revision(
             base_load("skipped", None, None),
             None,
         )
-    } else if target.preset.as_ref() == Some(&AgentType::Codex) {
-        let load = harness_load(
-            loc,
-            &revision_text,
-            &content_dir,
-            &skill_name,
-            HarnessKind::Codex,
-        );
+    } else if matches!(
+        target.preset,
+        Some(AgentType::Codex) | Some(AgentType::ClaudeCode)
+    ) {
+        let kind = if target.preset == Some(AgentType::Codex) {
+            HarnessKind::Codex
+        } else {
+            HarnessKind::ClaudeCode
+        };
+        let load = harness_load(loc, &revision_text, &content_dir, &skill_name, kind);
         let status = match load.status.as_str() {
             "recognized" => "passed",
             "notRecognized" => "failed",
