@@ -1314,3 +1314,182 @@ fn pin_to_any_verified_version_and_refuse_unverified() {
         String::from_utf8_lossy(&both_output.stdout)
     );
 }
+
+#[cfg(unix)]
+fn run_owned_with_fail_point(args: &[String], iso: &Path, fail_point: &str) -> Output {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut command = Command::new(BIN);
+    command
+        .args(&refs)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env("SKILLS_MANAGER_TEST_FAIL_POINT", fail_point)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_NOW");
+    command.output().expect("启动程序失败")
+}
+
+#[cfg(unix)]
+fn install_confirmed_with_fail_point(iso: &Path, targets: &[&str], fail_point: &str) -> Value {
+    let mut args = vec!["library-install".to_string(), "pdf-tools".to_string()];
+    for target in targets {
+        args.push("--target".to_string());
+        args.push((*target).to_string());
+    }
+    args.push("--json".to_string());
+    let preview_output = run_owned_with_fail_point(&args, iso, fail_point);
+    let preview = json_stdout(&preview_output, "library-install fail-point preview");
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("library-install 预览应含 previewId")
+        .to_string();
+    let confirm_args = confirm_args(args, &preview_id);
+    let confirm_output = run_owned_with_fail_point(&confirm_args, iso, fail_point);
+    json_stdout(&confirm_output, "library-install fail-point confirm")
+}
+
+#[cfg(unix)]
+fn assert_no_manager_temp_entries(root: &Path) {
+    fn walk(dir: &Path, leftovers: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(".skills-manager-") {
+                leftovers.push(entry.path().display().to_string());
+            }
+            let meta = fs::symlink_metadata(entry.path()).unwrap();
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                walk(&entry.path(), leftovers);
+            }
+        }
+    }
+    let mut leftovers = Vec::new();
+    walk(root, &mut leftovers);
+    assert!(leftovers.is_empty(), "不应留下临时项：{leftovers:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn update_failure_restores_previous_link_and_copy_installs() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    let copy_installed =
+        install_confirmed_with_fail_point(&fix.iso, &["opencode"], "distribution:link");
+    assert_eq!(
+        item(&copy_installed, "pdf-tools@opencode")["method"],
+        "copy"
+    );
+    let link_installed = install_confirmed(&fix.iso, &["trae"]);
+    assert_eq!(item(&link_installed, "pdf-tools@trae")["method"], "link");
+
+    let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
+    let recommend_output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--revision",
+            &r2,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&recommend_output, "library-recommend R2");
+    let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+
+    let update_args = vec!["library-update".to_string(), "--json".to_string()];
+    let update_preview_output = run_owned(&update_args, &fix.iso);
+    let update_preview = json_stdout(
+        &update_preview_output,
+        "library-update preview before swap failure",
+    );
+    let update_preview_id = update_preview["previewId"]
+        .as_str()
+        .expect("update previewId")
+        .to_string();
+    let swap_confirm_args = confirm_args(update_args.clone(), &update_preview_id);
+    let swap_output =
+        run_owned_with_fail_point(&swap_confirm_args, &fix.iso, "distribution:update-swap");
+    assert!(
+        swap_output.status.success(),
+        "交换失败也应退出 0 并逐项报告：{}",
+        String::from_utf8_lossy(&swap_output.stderr)
+    );
+    let swap_result = json_stdout(&swap_output, "update swap-failure confirm");
+    for target in ["opencode", "trae"] {
+        let entry = item(&swap_result, &format!("pdf-tools@{target}"));
+        assert_eq!(entry["result"], "failed");
+        assert_eq!(entry["status"], "failed");
+        assert!(
+            entry["reason"]
+                .as_str()
+                .expect("交换失败原因")
+                .contains("更新失败"),
+            "交换失败项：{entry}"
+        );
+    }
+    assert_eq!(swap_result["summary"]["failed"], 2);
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "交换失败后应恢复到操作前"
+    );
+    assert_no_manager_temp_entries(&fix.iso.join("home"));
+
+    let second_preview_output = run_owned(&update_args, &fix.iso);
+    let second_preview = json_stdout(
+        &second_preview_output,
+        "library-update preview before write failure",
+    );
+    assert_eq!(
+        second_preview["previewId"].as_str(),
+        Some(update_preview_id.as_str()),
+        "失败恢复后重新预览编号应相同"
+    );
+    let write_confirm_args = confirm_args(update_args.clone(), &update_preview_id);
+    let write_output =
+        run_owned_with_fail_point(&write_confirm_args, &fix.iso, "library-installs:write");
+    assert!(
+        write_output.status.success(),
+        "记录写入失败也应退出 0 并逐项报告：{}",
+        String::from_utf8_lossy(&write_output.stderr)
+    );
+    let write_result = json_stdout(&write_output, "update write-failure confirm");
+    for target in ["opencode", "trae"] {
+        let entry = item(&write_result, &format!("pdf-tools@{target}"));
+        assert_eq!(entry["result"], "failed");
+        assert_eq!(entry["status"], "failed");
+        assert!(
+            entry["reason"]
+                .as_str()
+                .expect("记录写入失败原因")
+                .contains("已恢复"),
+            "记录写入失败项：{entry}"
+        );
+    }
+    assert_eq!(write_result["summary"]["failed"], 2);
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "记录写入失败后应恢复到操作前"
+    );
+    assert_no_manager_temp_entries(&fix.iso.join("home"));
+
+    let final_update = update_confirmed(&fix.iso, &[]);
+    for target in ["opencode", "trae"] {
+        let entry = item(&final_update, &format!("pdf-tools@{target}"));
+        assert_eq!(entry["result"], "succeeded");
+        assert_eq!(entry["status"], "updated");
+    }
+    let opencode_path = fix.iso.join("home/.config/opencode/skills/pdf-tools");
+    let trae_path = fix.iso.join("home/.trae/skills/pdf-tools");
+    assert_points_to_revision(&fix.iso, &opencode_path, &r2);
+    assert_points_to_revision(&fix.iso, &trae_path, &r2);
+    let listing = list_installs(&fix.iso);
+    for target in ["opencode", "trae"] {
+        assert_eq!(install_record(&listing, target)["revision"], json!(r2));
+    }
+}
