@@ -187,6 +187,16 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 - `library-history <name> [--variant <variant>]` lists version history in reverse import order (newest first) with version, revision, origins, integrity, and verification status; verification currently always shows "unverified" (until the verification feature lands).
 - The desktop library detail shows each variant's recommended version and history list, and non-recommended revisions offer a one-click "Set as recommended"; MCP only exposes queries (`get_library_skill` includes the recommendation, `get_library_skill_history`), not reselection.
 
+### Unified skill import
+
+- The desktop library view's "Import skills" area and the CLI `library-scan` / `library-import` commands share one entry point for folders, ZIP files, and Git URLs (`file://`, `https://`, `http://`, `ssh://`, `git://`, and scp-style `user@host:path`). Git subdirectory links support `/tree/<ref>/<subdir>`, `/blob/<ref>/<subdir>/SKILL.md`, GitLab `/-/tree/…`, and Gitea/Forgejo `/src/branch/…`.
+- Import always scans first and then imports only the selected entries; scan results are all unselected by default. A directory is recognized as a skill when it contains `SKILL.md`, `skill.json`, `skill.yaml`, or `skill.yml`; scanning descends at most 4 levels, skips dot-directories, `node_modules`, `target`, and `dist`, never follows symlinks, and does not descend below a recognized skill.
+- The original folder, ZIP, and repository remain byte-identical. Each selected entry becomes a new Skill (one general variant, one version, one revision, with the first version recommended automatically) and records its origin: the folder path, the ZIP and entry path, or the Git URL, repository-relative path, ref, and commit.
+- A scanned skill whose name already exists in the library is refused instead of merged automatically; unknown selected paths or normalized name collisions within the selection also reject the whole import with zero writes.
+- A ZIP is checked completely before any file is written; if it contains path traversal or absolute-path entries, the whole ZIP is refused without writing files. Git clone failures, missing repository subdirectories, or sources with no skills leave the library unchanged and explain why.
+- Import writes only the new library and never modifies any Harness, `state.json`, or the legacy hub. In isolated mode, local folder, ZIP, and `file://` Git sources must be inside the isolation root.
+- MCP only exposes `scan_library_import` (the result matches `library-scan --json`) and no import tool; use the CLI or desktop app to import. `library-add` remains the low-level command for adding one folder to the library (optionally with `--skill` to place it under an existing Skill).
+
 ### MCP library
 
 - The MCP library stores shareable MCP server definitions (one file per server under `<data directory>\library\mcp\servers\`). It requires the new library to be initialized through the migration preview and `migration-confirm` first; before that, `scan-mcp`, `import-mcp`, `add-library-mcp`, `list-library-mcp` and the MCP tool `list_library_mcp_servers` all refuse and write nothing.
@@ -231,6 +241,7 @@ Add to your agent's MCP configuration file:
 - `list_library_skills`: list Skills, variants, versions, revisions, origins, and integrity in the new library; the result matches CLI `library-list --json`.
 - `get_library_skill`: show one library Skill's detail and file list using the required `name` parameter; the result matches CLI `library-show <name> --json`.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
+- `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
 
 ### 2. CLI Usage
 
@@ -274,6 +285,8 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-list [--json]
 .\SkillsManager.exe library-show <name> [--json]
 .\SkillsManager.exe library-add <folder> [--skill <existing Skill name>] [--json]
+.\SkillsManager.exe library-scan <source> [--json]
+.\SkillsManager.exe library-import <source> --select <path> [--select <path>] [--json]
 .\SkillsManager.exe library-history pdf-tools --json
 .\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
 
