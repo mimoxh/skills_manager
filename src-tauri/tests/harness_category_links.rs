@@ -330,7 +330,11 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
     let preview = json_stdout(&output, "unlink library-link-distribute");
     let items = preview["items"].as_array().expect("items");
-    assert_eq!(items.len(), 1, "只有 linkedInstalls 中失去关联的 Skill 应建议卸载：{preview}");
+    assert_eq!(
+        items.len(),
+        1,
+        "只有 linkedInstalls 中失去关联的 Skill 应建议卸载：{preview}"
+    );
     assert_eq!(items[0]["id"], "alpha-skill@opencode");
     assert_eq!(items[0]["skill"], "alpha-skill");
     assert_eq!(items[0]["target"], "opencode");
@@ -354,11 +358,17 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
         String::from_utf8_lossy(&human_output.stderr)
     );
     let human = String::from_utf8_lossy(&human_output.stdout);
-    assert!(human.contains("OpenCode（opencode）:"), "human 缺少 Harness 分组标题：\n{human}");
+    assert!(
+        human.contains("OpenCode（opencode）:"),
+        "human 缺少 Harness 分组标题：\n{human}"
+    );
     assert!(human.contains("[ ]"), "human 卸载项应标记未勾选：\n{human}");
     assert!(human.contains("alpha-skill"), "human 缺少 Skill：\n{human}");
     assert!(human.contains("remove"), "human 缺少 action：\n{human}");
-    assert!(human.contains("卸载建议"), "human 缺少卸载建议原因：\n{human}");
+    assert!(
+        human.contains("卸载建议"),
+        "human 缺少卸载建议原因：\n{human}"
+    );
 
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let skipped = link_confirm(&fix.iso, preview_id, &[]);
@@ -373,7 +383,10 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
         opencode_skill_dir(&fix.iso, "alpha-skill").exists(),
         "默认未勾选的卸载不得执行"
     );
-    assert_eq!(linked_installs(&fix.iso, "opencode"), json!(["alpha-skill"]));
+    assert_eq!(
+        linked_installs(&fix.iso, "opencode"),
+        json!(["alpha-skill"])
+    );
 
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
     let second = json_stdout(&output, "second unlink preview");
@@ -430,17 +443,19 @@ fn changing_skill_away_from_linked_category_causes_uninstall_suggestion() {
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
     let preview = json_stdout(&output, "category-change library-link-distribute");
     let items = preview["items"].as_array().expect("items");
-    assert_eq!(items.len(), 1, "改到未关联分类后应有唯一卸载建议：{preview}");
+    assert_eq!(
+        items.len(),
+        1,
+        "改到未关联分类后应有唯一卸载建议：{preview}"
+    );
     assert_eq!(items[0]["id"], "moving-skill@opencode");
     assert_eq!(items[0]["action"], "remove");
     assert_eq!(items[0]["defaultSelected"], false);
     assert_eq!(items[0]["linkedBy"], json!([]));
-    assert!(
-        items[0]["cause"]
-            .as_str()
-            .expect("cause")
-            .starts_with("卸载建议：")
-    );
+    assert!(items[0]["cause"]
+        .as_str()
+        .expect("cause")
+        .starts_with("卸载建议："));
 }
 
 #[test]
@@ -917,7 +932,10 @@ fn preview_and_invalid_confirmations_write_nothing() {
         ],
         &fix.iso,
     );
-    assert!(!output.status.success(), "缺少 --preview-id 的 --select 应失败");
+    assert!(
+        !output.status.success(),
+        "缺少 --preview-id 的 --select 应失败"
+    );
     assert_eq!(
         full_snapshot(&fix.iso, &CACHE_EXCLUDES),
         before,
@@ -933,7 +951,10 @@ fn stale_preview_id_is_rejected_with_new_id() {
 
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
     let preview = json_stdout(&output, "first preview");
-    let stale_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let stale_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
 
     let output = run(
         &["harness-category-link", "opencode", "设计", "--json"],
@@ -1040,8 +1061,8 @@ fn per_skill_confirm_failure_does_not_abort_whole_confirmation() {
         "单个 Skill 失败不应使整个确认失败：{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let confirmed: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
-        .expect("确认输出应为 JSON");
+    let confirmed: Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("确认输出应为 JSON");
     let items = confirmed["items"].as_array().expect("items");
     let item_a = items
         .iter()

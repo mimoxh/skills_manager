@@ -232,9 +232,10 @@ pub fn keep_install(
     }
     let target = canonical_target(loc, target)?;
     let records = install_records(loc)?;
-    let Some(record) = records.iter().find(|record| {
-        normalize(&record.skill) == normalize(skill) && record.target == target
-    }) else {
+    let Some(record) = records
+        .iter()
+        .find(|record| normalize(&record.skill) == normalize(skill) && record.target == target)
+    else {
         return Err(AppError::Message(format!(
             "{skill} 未安装到 {target}，无法手动保留"
         )));
@@ -281,11 +282,7 @@ pub fn unkeep_install(
 }
 
 /// 分类重命名后同步改写 linkedCategories；只写 data/harness-tags.json，文件缺失或无匹配时无操作。
-pub(crate) fn rename_linked_category(
-    loc: &LegacyLocations,
-    from: &str,
-    to: &str,
-) -> AppResult<()> {
+pub(crate) fn rename_linked_category(loc: &LegacyLocations, from: &str, to: &str) -> AppResult<()> {
     if !path(loc).exists() {
         return Ok(());
     }
@@ -552,9 +549,9 @@ pub fn preview_link_distribution(
                 targets.push(link.target.clone());
                 linked_by.insert(link.target.clone(), matched);
             } else {
-                let install_record = installs.iter().find(|record| {
-                    record.skill == skill.name && record.target == link.target
-                });
+                let install_record = installs
+                    .iter()
+                    .find(|record| record.skill == skill.name && record.target == link.target);
                 let is_kept = link
                     .kept_installs
                     .iter()
