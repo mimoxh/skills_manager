@@ -485,3 +485,301 @@ fn confirm_requires_the_shown_preview_and_refuses_after_legacy_data_changes() {
     let confirm = json_stdout(&output, "新编号 migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
+
+
+// ---------- C3：同名待决定组的选择与资源库结构 ----------
+
+struct C3Fixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+}
+
+fn c3_fixture() -> C3Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文 A\n",
+        &[],
+    );
+    write_hub_skill(
+        &iso,
+        "pdf-tools-alt",
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n不同的正文\n",
+        &[],
+    );
+    write_hub_skill(
+        &iso,
+        "pdf-tools-v2",
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"2.0.0\"\n---\n\n第二版\n",
+        &[],
+    );
+    write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
+    let state = json!({
+        "skillTags": { "pdf-tools": ["文档"] },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    C3Fixture { iso, _temp: temp }
+}
+
+fn preview_for(iso: &Path) -> Value {
+    let output = run(&["migration-preview", "--json"], iso);
+    json_stdout(&output, "migration-preview")
+}
+
+fn revision_of(preview: &Value, legacy_dir: &str) -> String {
+    preview["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["legacyDir"] == legacy_dir)
+        .unwrap_or_else(|| panic!("应有 {legacy_dir}"))
+        ["revision"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn library_json(iso: &Path) -> Value {
+    serde_json::from_str(
+        &fs::read_to_string(iso.join("data/library/library.json")).expect("library.json"),
+    )
+    .unwrap()
+}
+
+fn revision_list(version: &Value) -> Vec<String> {
+    version["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|revision| revision["revision"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn skill_by_name<'a>(library: &'a Value, name: &str) -> &'a Value {
+    library["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == name)
+        .unwrap_or_else(|| panic!("library 应有 Skill {name}"))
+}
+
+fn version_by_number<'a>(skill: &'a Value, version: &str) -> &'a Value {
+    skill["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|variant| variant["versions"].as_array().unwrap().iter())
+        .find(|entry| entry["version"] == version)
+        .unwrap_or_else(|| panic!("应有版本 {version}"))
+}
+
+fn variant_by_name<'a>(skill: &'a Value, name: &str) -> &'a Value {
+    skill["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|variant| variant["name"] == name)
+        .unwrap_or_else(|| panic!("应有变体 {name}"))
+}
+
+#[test]
+fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure() {
+    // (a) 未选择、未知组与非法选择都在第一次写入前拒绝。
+    let fix = c3_fixture();
+    let preview = preview_for(&fix.iso);
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(&["migration-confirm", "--preview-id", &preview_id], &fix.iso);
+    assert!(!output.status.success(), "未选择时应非零退出");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("还有同名待决定的技能组未选择"),
+        "stderr：{stderr}"
+    );
+    assert!(stderr.contains("pdf-tools"), "stderr：{stderr}");
+    assert_eq!(full_snapshot(&fix.iso, &[]), before);
+    assert!(!fix.iso.join("data/library").exists());
+
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(
+        &[
+            "migration-confirm",
+            "--preview-id",
+            &preview_id,
+            "--decide",
+            "unknown=history",
+            "--decide",
+            "pdf-tools=history",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "未知组时应非零退出");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("未知的同名组"),
+        "stderr：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(full_snapshot(&fix.iso, &[]), before);
+    assert!(!fix.iso.join("data/library").exists());
+
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(
+        &[
+            "migration-confirm",
+            "--preview-id",
+            &preview_id,
+            "--decide",
+            "pdf-tools=merge",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "非法选择时应非零退出");
+    assert_eq!(full_snapshot(&fix.iso, &[]), before);
+    assert!(!fix.iso.join("data/library").exists());
+
+    // (b) 三种选择各自产生预期资源库结构。
+    for choice in ["history", "variant", "separate"] {
+        let fix = c3_fixture();
+        let preview = preview_for(&fix.iso);
+        let preview_id = preview["previewId"].as_str().unwrap().to_string();
+        let r_p = revision_of(&preview, "pdf-tools");
+        let r_a = revision_of(&preview, "pdf-tools-alt");
+        let r_v = revision_of(&preview, "pdf-tools-v2");
+        let decide = format!("pdf-tools={choice}");
+        let output = run(
+            &[
+                "migration-confirm",
+                "--preview-id",
+                &preview_id,
+                "--decide",
+                &decide,
+                "--json",
+            ],
+            &fix.iso,
+        );
+        let confirm = json_stdout(&output, "migration-confirm");
+        assert_eq!(confirm["status"], "migrated", "{choice}");
+        let library = library_json(&fix.iso);
+        assert_eq!(
+            library["migration"]["decisions"],
+            json!({ "pdf-tools": choice }),
+            "{choice} decisions"
+        );
+        assert_eq!(
+            fs::read_dir(fix.iso.join("data/library/revisions"))
+                .unwrap()
+                .count(),
+            4,
+            "{choice} 应有 4 个修订目录"
+        );
+        let names: Vec<&str> = library["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|skill| skill["name"].as_str().unwrap())
+            .collect();
+
+        match choice {
+            "history" => {
+                assert_eq!(names, ["note-taker", "pdf-tools"]);
+                let pdf = skill_by_name(&library, "pdf-tools");
+                assert_eq!(pdf["variants"].as_array().unwrap().len(), 1);
+                assert_eq!(pdf["variants"][0]["name"], "general");
+                let mut expected12 = vec![r_p.clone(), r_a.clone()];
+                expected12.sort();
+                assert_eq!(revision_list(version_by_number(pdf, "1.2.0")), expected12);
+                assert_eq!(revision_list(version_by_number(pdf, "2.0.0")), [r_v.clone()]);
+                assert_eq!(
+                    pdf["categories"],
+                    json!([{ "name": "文档", "locked": true }])
+                );
+            }
+            "variant" => {
+                assert_eq!(names, ["note-taker", "pdf-tools"]);
+                let pdf = skill_by_name(&library, "pdf-tools");
+                let variant_names: Vec<&str> = pdf["variants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|variant| variant["name"].as_str().unwrap())
+                    .collect();
+                assert_eq!(variant_names, ["general", "pdf-tools-alt", "pdf-tools-v2"]);
+                for variant in pdf["variants"].as_array().unwrap() {
+                    assert_eq!(variant["targets"], json!([]));
+                }
+                assert_eq!(
+                    revision_list(&variant_by_name(pdf, "general")["versions"][0]),
+                    [r_p.clone()]
+                );
+                assert_eq!(
+                    revision_list(&variant_by_name(pdf, "pdf-tools-alt")["versions"][0]),
+                    [r_a.clone()]
+                );
+                assert_eq!(
+                    revision_list(&variant_by_name(pdf, "pdf-tools-v2")["versions"][0]),
+                    [r_v.clone()]
+                );
+                assert_eq!(variant_by_name(pdf, "pdf-tools-v2")["versions"][0]["version"], "2.0.0");
+            }
+            "separate" => {
+                assert_eq!(names, ["note-taker", "pdf-tools", "pdf-tools-alt", "pdf-tools-v2"]);
+                for (name, revision) in [
+                    ("pdf-tools", r_p.clone()),
+                    ("pdf-tools-alt", r_a.clone()),
+                    ("pdf-tools-v2", r_v.clone()),
+                ] {
+                    let skill = skill_by_name(&library, name);
+                    assert_eq!(skill["variants"].as_array().unwrap().len(), 1, "{name}");
+                    assert_eq!(skill["variants"][0]["name"], "general");
+                    assert_eq!(revision_list(&skill["variants"][0]["versions"][0]), [revision]);
+                    assert_eq!(
+                        skill["categories"],
+                        json!([{ "name": "文档", "locked": true }]),
+                        "{name} categories"
+                    );
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // (c) 决定也绑定到预览：旧版数据变化后编号与选择一起作废。
+    let fix = c3_fixture();
+    let preview = preview_for(&fix.iso);
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    fs::write(
+        fix.iso.join("hub/pdf-tools-alt/extra.txt"),
+        "changed after preview\n",
+    )
+    .unwrap();
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(
+        &[
+            "migration-confirm",
+            "--preview-id",
+            &preview_id,
+            "--decide",
+            "pdf-tools=history",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "旧编号应非零退出");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("预览编号已失效"),
+        "stderr：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(full_snapshot(&fix.iso, &[]), before);
+    assert!(!fix.iso.join("data/library").exists());
+}
