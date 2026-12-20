@@ -8,6 +8,7 @@ use crate::{
 use chrono::SecondsFormat;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +49,12 @@ pub struct SyncConflictResolved {
     pub resolution: String,
     pub value: Value,
     pub applied_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,11 +149,80 @@ pub(crate) fn list_conflicts(loc: &LegacyLocations) -> AppResult<SyncConflictLis
             conflicts: Vec::new(),
         });
     };
-    let conflicts = state
+    let mut conflicts = state
         .metadata_conflicts
         .iter()
         .map(|conflict| metadata_view(conflict, &state.device_id))
         .collect::<Vec<_>>();
+    // 同名冲突：按 id 归并（同一修订集合可能来自多台设备）。
+    let mut by_id: BTreeMap<String, SyncConflictView> = BTreeMap::new();
+    for conflict in &state.same_name_conflicts {
+        let id = if conflict.id.is_empty() {
+            continue;
+        } else {
+            conflict.id.clone()
+        };
+        let revisions: Vec<Value> = conflict
+            .revisions
+            .iter()
+            .map(|revision| {
+                serde_json::json!({
+                    "revision": revision.revision,
+                    "variant": revision.variant,
+                    "version": revision.version,
+                })
+            })
+            .collect();
+        by_id
+            .entry(id.clone())
+            .and_modify(|view| {
+                if !view
+                    .remote
+                    .iter()
+                    .any(|side| side.device == conflict.device_id)
+                {
+                    view.remote.push(ConflictSideView {
+                        device: conflict.device_id.clone(),
+                        value: serde_json::json!({
+                            "skill": conflict.skill,
+                            "revisions": revisions,
+                        }),
+                        stamp_at: None,
+                    });
+                }
+            })
+            .or_insert_with(|| SyncConflictView {
+                id: id.clone(),
+                category: "sameName".to_string(),
+                kind: "sameName".to_string(),
+                key: None,
+                skill: Some(conflict.local_skill.clone()),
+                local: ConflictSideView {
+                    device: state.device_id.clone(),
+                    value: serde_json::json!({"skill": conflict.local_skill}),
+                    stamp_at: None,
+                },
+                remote: vec![ConflictSideView {
+                    device: conflict.device_id.clone(),
+                    value: serde_json::json!({
+                        "skill": conflict.skill,
+                        "revisions": revisions,
+                    }),
+                    stamp_at: None,
+                }],
+                detected_at: conflict.detected_at.clone(),
+                resolutions: if conflict.resolutions.is_empty() {
+                    vec![
+                        "history".to_string(),
+                        "variant".to_string(),
+                        "separate".to_string(),
+                    ]
+                } else {
+                    conflict.resolutions.clone()
+                },
+            });
+    }
+    conflicts.extend(by_id.into_values());
     Ok(SyncConflictList {
         conflict_count: conflicts.len(),
         conflicts,
@@ -175,6 +251,14 @@ pub(crate) fn resolve_conflict(
             "新版同步未配置：缺少 endpoint、bucket、访问密钥、私有访问密钥".to_string(),
         )
     })?;
+    // 同名冲突只能用 --decide；决定写入 meta_base，下次同步两端执行。
+    if let Some(sn_position) = state
+        .same_name_conflicts
+        .iter()
+        .position(|conflict| conflict.id == id && !id.is_empty())
+    {
+        return resolve_same_name(loc, state, sn_position, id, resolution);
+    }
     let Some(position) = state
         .metadata_conflicts
         .iter()
@@ -226,6 +310,9 @@ pub(crate) fn resolve_conflict(
             resolution: if keep { "keep" } else { "delete" }.to_string(),
             value,
             applied_at: now,
+            choice: None,
+            name: None,
+            effective: None,
         });
     }
 
@@ -354,5 +441,70 @@ pub(crate) fn resolve_conflict(
         resolution: resolution_name.to_string(),
         value,
         applied_at: now,
+        choice: None,
+        name: None,
+        effective: None,
+    })
+}
+
+/// 同名冲突的 --decide 解决：校验零写入；决定写入 meta_base，冲突移除，下次同步生效。
+fn resolve_same_name(
+    loc: &LegacyLocations,
+    mut state: crate::library_sync::LibrarySyncState,
+    position: usize,
+    id: &str,
+    resolution: ConflictResolution,
+) -> AppResult<SyncConflictResolved> {
+    let ConflictResolution::Decide(decision) = &resolution else {
+        return Err(AppError::Message(
+            "同名冲突只能用 --decide <history|variant|separate>[:<名称>]".to_string(),
+        ));
+    };
+    let (choice, explicit) = match decision.split_once(':') {
+        Some((choice, name)) => (choice, Some(name)),
+        None => (decision.as_str(), None),
+    };
+    let conflict = state.same_name_conflicts[position].clone();
+    let index = crate::library_revisions::read_index(loc)?;
+    let (choice, name) =
+        crate::library_samename::validate_decision(&index, &conflict, choice, explicit)?;
+    let mut revisions: Vec<String> = conflict
+        .revisions
+        .iter()
+        .map(|revision| revision.revision.clone())
+        .collect();
+    revisions.sort();
+    let value = serde_json::json!({
+        "skill": conflict.skill,
+        "revisions": revisions,
+        "choice": choice,
+        "name": name,
+    });
+    let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut clock = BTreeMap::new();
+    clock.insert(state.device_id.clone(), 1u64);
+    state.meta_base.insert(
+        id.to_string(),
+        MetaItem {
+            value: value.clone(),
+            stamp: MetaStamp {
+                at: now.clone(),
+                device: state.device_id.clone(),
+            },
+            clock,
+        },
+    );
+    state
+        .same_name_conflicts
+        .retain(|conflict| conflict.id != id);
+    crate::library_sync::save_state(loc, &state)?;
+    Ok(SyncConflictResolved {
+        id: id.to_string(),
+        resolution: "decide".to_string(),
+        value,
+        applied_at: now,
+        choice: Some(choice),
+        name: Some(name),
+        effective: Some("nextSync".to_string()),
     })
 }

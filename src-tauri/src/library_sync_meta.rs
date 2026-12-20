@@ -121,6 +121,8 @@ impl ShareableMcpServer {
 pub(crate) fn metadata_kind(key: &str) -> Option<&'static str> {
     if key.starts_with("tombstone/skill/") {
         Some("skillTombstone")
+    } else if key.starts_with("samename/") {
+        Some("sameNameDecision")
     } else if key.starts_with("variant/") && key.ends_with("/targets") {
         Some("variantTargets")
     } else if key.starts_with("variant/") && key.ends_with("/recommended") {
@@ -312,6 +314,9 @@ fn merge_remote_items(
     conflicts: &[SameNameConflict],
     active: &[crate::library_deletions::ActiveTombstone],
     mut scratch: Option<&mut crate::library_deletions::TombstoneScratch>,
+    decisions: &[crate::library_samename::Decision],
+    decision_base: &BTreeMap<String, MetaItem>,
+    decision_scratch: Option<&crate::library_samename::DecisionScratch>,
 ) -> BTreeMap<String, Vec<MetaItem>> {
     let mut merged = BTreeMap::<String, Vec<MetaItem>>::new();
     for document in documents {
@@ -320,6 +325,33 @@ fn merge_remote_items(
                 || conflicted_remote_item(key, &document.device_id, conflicts)
             {
                 continue;
+            }
+            // 确认前忽略（DESIGN §4）：设备还没确认决定且其同名条目与决定有交集时，
+            // 忽略该 Skill 的 skill/variant 条目，防止拥有方改名前的旧键造成假冲突。
+            if let Some(scratch) = decision_scratch {
+                let ignored = decisions.iter().any(|decision| {
+                    if !crate::library_deletions::key_scoped_to(key, &decision.normalized) {
+                        return false;
+                    }
+                    let base_clock = decision_base
+                        .get(&decision.key)
+                        .map(normalized_clock)
+                        .unwrap_or_default();
+                    // 未确认：没有该决定 key，或其 clock 被本机 base 支配（相等算已确认）。
+                    let acknowledged = document.items.get(&decision.key).is_some_and(|doc_item| {
+                        let doc_clock = normalized_clock(doc_item);
+                        !(clock_covers(&base_clock, &doc_clock) && base_clock != doc_clock)
+                    });
+                    if acknowledged {
+                        return false;
+                    }
+                    scratch
+                        .intersecting_decisions(&decision.normalized, &document.device_id)
+                        .is_some_and(|keys| keys.contains(&decision.key))
+                });
+                if ignored {
+                    continue;
+                }
             }
             match tombstone_verdict(key, item, document, active, scratch.as_deref()) {
                 TombstoneVerdict::Keep => {}
@@ -1033,7 +1065,9 @@ fn merge_keys(
                 // Li 不在剩余中（被支配）或没有 Li → 应用远端值（受 #27 守卫约束）。
                 // 墓碑应用可能产生删改冲突：不应用、base 不变，但记录冲突而不是暂缓。
                 let mut tombstone_conflict: Option<Value> = None;
-                let applied = if kind == "skillTombstone" {
+                let applied = if kind == "sameNameDecision" {
+                    crate::library_samename::apply_decision(index, next_base, &converged.value)
+                } else if kind == "skillTombstone" {
                     match crate::library_deletions::apply_tombstone(
                         loc,
                         index,
@@ -1180,12 +1214,25 @@ pub(crate) fn merge_structural_items(
             record.value.clone(),
         );
     }
-    let remote = merge_remote_items(remote_documents, &[], &[], None);
+    let remote = merge_remote_items(
+        remote_documents,
+        &[],
+        &[],
+        None,
+        &[],
+        &BTreeMap::new(),
+        None,
+    );
     let mut keys = BTreeSet::new();
     keys.extend(local.keys().cloned());
     keys.extend(remote.keys().cloned());
     keys.extend(meta_base.keys().cloned());
-    keys.retain(|key| metadata_kind(key) == Some("skillTombstone"));
+    keys.retain(|key| {
+        matches!(
+            metadata_kind(key),
+            Some("skillTombstone" | "sameNameDecision")
+        )
+    });
     let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     merge_keys(
         loc,
@@ -1217,10 +1264,20 @@ pub(crate) fn sync_metadata(
     next_base: &mut BTreeMap<String, MetaItem>,
     publish: &mut BTreeMap<String, MetaItem>,
     scratch: Option<&mut crate::library_deletions::TombstoneScratch>,
+    decision_scratch: &crate::library_samename::DecisionScratch,
 ) -> AppResult<()> {
     let (local, implicit_presets) = collect_local_items(loc, index, &state.meta_base)?;
     let active = crate::library_deletions::active_tombstones(loc, &state.meta_base, index);
-    let remote = merge_remote_items(remote_documents, same_name_conflicts, &active, scratch);
+    let decisions = crate::library_samename::decisions_in_base(next_base);
+    let remote = merge_remote_items(
+        remote_documents,
+        same_name_conflicts,
+        &active,
+        scratch,
+        &decisions,
+        next_base,
+        Some(decision_scratch),
+    );
     let mut keys = BTreeSet::new();
     keys.extend(local.keys().cloned());
     keys.extend(remote.keys().cloned());

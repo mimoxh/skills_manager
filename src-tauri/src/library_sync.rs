@@ -205,6 +205,10 @@ pub struct SameNameConflict {
     pub device_id: String,
     pub revisions: Vec<SameNameConflictRevision>,
     pub detected_at: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub resolutions: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1292,6 +1296,8 @@ fn pull_remote_entries(
     meta_base: &BTreeMap<String, crate::library_sync_meta::MetaItem>,
     remote_documents: &[crate::library_sync_meta::MetaDocument],
     scratch: &mut crate::library_deletions::TombstoneScratch,
+    next_base: &BTreeMap<String, crate::library_sync_meta::MetaItem>,
+    decision_scratch: &mut crate::library_samename::DecisionScratch,
 ) -> AppResult<(bool, Vec<SameNameConflict>)> {
     let mut changed = false;
     let mut same_name_conflicts: Vec<SameNameConflict> = Vec::new();
@@ -1356,9 +1362,56 @@ fn pull_remote_entries(
                 scratch.note_lineage(normalized, &manifest.device_id, &manifest.updated_at);
             }
         }
+        // 决定重新映射（DESIGN §4）：与决定 revisions 有交集的组整体映射到决定的位置。
+        let decisions = crate::library_samename::decisions_in_base(next_base);
+        let mut decision_coverage: Vec<(bool, BTreeSet<String>)> = Vec::new();
+        for decision in &decisions {
+            let mut skill_wide = false;
+            let mut variants_covered = BTreeSet::new();
+            for entry in &manifest.entries {
+                if crate::util::normalize_title(&entry.skill) != decision.normalized {
+                    continue;
+                }
+                if decision.revisions.contains(&entry.revision) {
+                    skill_wide = true;
+                    variants_covered.insert(entry.variant.clone());
+                    decision_scratch.note_intersect(
+                        &decision.normalized,
+                        &manifest.device_id,
+                        &decision.key,
+                    );
+                }
+            }
+            decision_coverage.push((skill_wide, variants_covered));
+        }
         for mut entry in manifest.entries {
             entry.origins = entry.origins.iter().filter_map(sanitize_origin).collect();
             let normalized = crate::util::normalize_title(&entry.skill);
+            // 决定映射的条目不受同名阻挡，照常安装。
+            let mut remapped = false;
+            for (position, decision) in decisions.iter().enumerate() {
+                if decision.normalized != normalized {
+                    continue;
+                }
+                let (skill_wide, variants_covered) = &decision_coverage[position];
+                let covered = match decision.choice.as_str() {
+                    "separate" => *skill_wide,
+                    _ => variants_covered.contains(&entry.variant),
+                };
+                if !covered {
+                    continue;
+                }
+                match decision.choice.as_str() {
+                    "separate" => {
+                        entry.skill = decision.name.clone();
+                    }
+                    _ => {
+                        entry.variant = decision.name.clone();
+                    }
+                }
+                remapped = true;
+                break;
+            }
             // 墓碑生效期间：已删除的修订静默跳过，不回灌；同源未确认设备的新增修订记入 addedEntries。
             if let Some(tombstone) = actives
                 .iter()
@@ -1388,7 +1441,12 @@ fn pull_remote_entries(
                     continue;
                 }
             }
-            if let Some(local_name) = blocked_names.get(&normalized) {
+            let blocked_name = if remapped {
+                None
+            } else {
+                blocked_names.get(&normalized)
+            };
+            if let Some(local_name) = blocked_name {
                 report.skipped.push(SyncSkippedItem {
                     revision: entry.revision.clone(),
                     skill: entry.skill.clone(),
@@ -1413,6 +1471,12 @@ fn pull_remote_entries(
                         device_id: manifest.device_id.clone(),
                         revisions: vec![conflict_revision],
                         detected_at: chrono::Utc::now().to_rfc3339(),
+                        id: String::new(),
+                        resolutions: vec![
+                            "history".to_string(),
+                            "variant".to_string(),
+                            "separate".to_string(),
+                        ],
                     });
                 }
                 continue;
@@ -1438,6 +1502,21 @@ fn pull_remote_entries(
                 }),
             }
         }
+    }
+    for conflict in same_name_conflicts.iter_mut() {
+        conflict.revisions.sort_by(|a, b| {
+            (&a.revision, &a.variant, &a.version).cmp(&(&b.revision, &b.variant, &b.version))
+        });
+        conflict.revisions.dedup_by(|a, b| {
+            a.revision == b.revision && a.variant == b.variant && a.version == b.version
+        });
+        let normalized = crate::util::normalize_title(&conflict.skill);
+        let revisions: BTreeSet<String> = conflict
+            .revisions
+            .iter()
+            .map(|revision| revision.revision.clone())
+            .collect();
+        conflict.id = crate::library_samename::conflict_id(&normalized, &revisions);
     }
     Ok((changed, same_name_conflicts))
 }
@@ -1801,6 +1880,7 @@ fn sync_inner(
         crate::library_revisions::write_index_atomic(&library, &index)?;
     }
     let mut tombstone_scratch = crate::library_deletions::TombstoneScratch::default();
+    let mut decision_scratch = crate::library_samename::DecisionScratch::default();
     let (changed, same_name_conflicts) = pull_remote_entries(
         loc,
         &transport,
@@ -1810,6 +1890,8 @@ fn sync_inner(
         &state.meta_base,
         &remote_documents,
         &mut tombstone_scratch,
+        &next_base,
+        &mut decision_scratch,
     )?;
     if changed {
         crate::library_revisions::sort_index(&mut index);
@@ -1830,6 +1912,7 @@ fn sync_inner(
         &mut next_base,
         &mut publish,
         Some(&mut tombstone_scratch),
+        &decision_scratch,
     )?;
     crate::library_deletions::synthesize_deleter_conflicts(
         loc,
@@ -2228,20 +2311,6 @@ pub(crate) fn persisted_pending_upload_count(loc: &LegacyLocations) -> usize {
         .unwrap_or(0)
 }
 
-fn conflict_revision_set(conflict: &SameNameConflict) -> BTreeSet<(&str, &str, &str)> {
-    conflict
-        .revisions
-        .iter()
-        .map(|revision| {
-            (
-                revision.revision.as_str(),
-                revision.variant.as_str(),
-                revision.version.as_str(),
-            )
-        })
-        .collect()
-}
-
 fn merge_same_name_conflicts(
     previous: &[SameNameConflict],
     current: Vec<SameNameConflict>,
@@ -2249,11 +2318,10 @@ fn merge_same_name_conflicts(
     current
         .into_iter()
         .map(|mut conflict| {
-            if let Some(existing) = previous.iter().find(|existing| {
-                existing.device_id == conflict.device_id
-                    && existing.skill == conflict.skill
-                    && conflict_revision_set(existing) == conflict_revision_set(&conflict)
-            }) {
+            if let Some(existing) = previous
+                .iter()
+                .find(|existing| existing.id == conflict.id && !conflict.id.is_empty())
+            {
                 conflict.detected_at = existing.detected_at.clone();
             }
             conflict
