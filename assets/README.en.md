@@ -112,6 +112,14 @@ $env:SKILLS_MANAGER_ISOLATION_ROOT="$env:TEMP\sm-iso-a"
 pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop isolation smoke
 ```
 
+### Legacy data backup and migration preview
+
+- When the desktop app starts with legacy data (a `state.json` in the data directory or skills in the hub) and the new library is not initialized yet, it first creates a complete backup in `<data directory>\migration\backups\<timestamp>-<id>\` (`data/`, `hub/` and `manifest.json` with per-file sha256 checksums and MCP config references; MCP configs are referenced by path and digest, never copied), then shows a **read-only** migration preview.
+- The preview maps legacy skills to Skill / variant / version / revision (byte-identical legacy copies merge into one revision by fingerprint), legacy skill tags to locked categories, keeps agent tags as local-only Harness tags (not linked to categories), and lists unrecognized items (kept as-is in the backup, never silently dropped).
+- Unchanged legacy data reuses the existing complete backup instead of backing up again; if the backup fails, no preview is produced and the reason is shown.
+- "Cancel and quit" leaves legacy data, the old hub and every Harness directory and config byte-identical; nothing is uploaded during preview. Confirming the migration will arrive in a later version.
+- CLI equivalent: `migration-preview` (`--json` for machine-readable output), see CLI Usage below.
+
 ## External Agent Integration (MCP Server & CLI)
 
 SkillsManager comes with a built-in standard stdio JSON-RPC 2.0 MCP server and Windows console CLI for AI coding agents (such as Claude Code, Claude Desktop, Cursor, Windsurf, etc.) to manage skills and MCP servers programmatically.
@@ -164,6 +172,9 @@ Add to your agent's MCP configuration file:
 
 # Launch stdio MCP server (invoked by external agents)
 .\SkillsManager.exe mcp
+
+# Back up legacy data and view the migration preview (read-only; --json prints machine-readable output)
+.\SkillsManager.exe migration-preview
 ```
 
 ## Portable Release

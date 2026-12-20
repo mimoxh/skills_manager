@@ -115,6 +115,14 @@ $env:SKILLS_MANAGER_ISOLATION_ROOT="$env:TEMP\sm-iso-a"
 pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离冒烟
 ```
 
+### 旧版数据备份与迁移预览
+
+- 桌面启动时若检测到旧版数据（数据目录的 `state.json` 或中枢技能）且新版资源库尚未初始化，会先把旧版数据完整备份到 `<数据目录>\migration\backups\<时间>-<id>\`（`data/`、`hub/` 与 `manifest.json`：逐文件 sha256 校验与 MCP 配置引用；MCP 配置只引用路径与摘要，不复制本体），然后展示**只读**迁移预览。
+- 预览内容：旧技能到 Skill / 变体 / 版本 / 修订的映射（内容相同的旧副本按指纹合并为同一修订）、技能标签 → 锁定分类、Agent 标签保留为本机 Harness 标签（不关联分类），以及无法识别的项（原样保留在备份中，不静默丢弃）。
+- 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。
+- 「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览阶段不上传任何内容。确认迁移将在后续版本提供。
+- 命令行等价物：`migration-preview`（`--json` 输出机器可读结果），见下方 CLI 用法。
+
 ## 外部 Agent 接入 (MCP Server & CLI)
 
 SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台 CLI 接口，方便外部 Coding Agent（如 Claude Code, Claude Desktop, Cursor, Windsurf 等）自动化管理技能和 MCP 服务。
@@ -167,6 +175,9 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 
 # 启动 MCP 服务端（通常由外部 Agent 进程唤起）
 .\SkillsManager.exe mcp
+
+# 备份旧版数据并查看迁移预览（不做任何改动；--json 输出机器可读结果）
+.\SkillsManager.exe migration-preview
 ```
 
 ## 便携版发布包
