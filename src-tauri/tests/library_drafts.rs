@@ -243,6 +243,215 @@ fn plaintext_parts(root: &Path) -> Vec<(String, Vec<u8>)> {
     parts
 }
 
+struct CopyFixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+}
+
+fn copy_fixture() -> CopyFixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+
+    let pdf_skill_md =
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n";
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        pdf_skill_md,
+        &[
+            ("scripts/run.txt", PDF_RUN_TXT),
+            ("docs/a/b.md", "嵌套文档\n"),
+        ],
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("docs/a/b.md", iso.join("hub/pdf-tools/link.md")).unwrap();
+    write_hub_skill(
+        &iso,
+        "note-taker",
+        "---\nname: note-taker\ndescription: 笔记\n---\n\n# Note\n",
+        &[],
+    );
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let state = json!({
+        "agents": [{
+            "id": codex_id,
+            "name": "Codex",
+            "type": "codex",
+            "skillsPath": codex_skills.to_string_lossy(),
+        }],
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    CopyFixture { iso, _temp: temp }
+}
+
+fn general_revision(iso: &Path, skill: &str) -> String {
+    let output = run(&["library-show", skill, "--json"], iso);
+    let show = json_stdout(&output, "library-show");
+    show["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .find(|variant| variant["name"] == "general")
+        .expect("general 变体")["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .next()
+        .expect("general 修订")["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string()
+}
+
+fn revision_hex(revision: &str) -> &str {
+    revision.strip_prefix("sha256:").expect("sha256 修订指纹")
+}
+
+fn create_draft(iso: &Path, revision: &str) -> Value {
+    let output = run(&["draft-create", "--from", revision, "--json"], iso);
+    json_stdout(&output, "draft-create")
+}
+
+fn draft_dir_names(iso: &Path) -> std::collections::BTreeSet<String> {
+    let root = iso.join("data/drafts");
+    if !root.exists() {
+        return std::collections::BTreeSet::new();
+    }
+    fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect()
+}
+
+#[test]
+fn draft_copy_matches_any_revision_and_editing_it_leaves_revision_untouched() {
+    let fix = copy_fixture();
+    migrate(&fix.iso);
+
+    // 迁移备份当前只把符号链接记入 manifest、不把链接本身放进备份；用公开的 library-add
+    // 从仍含链接的旧中枢目录建立带符号链接的 pdf-tools 修订。若迁移日后保留链接，这会变成 duplicate，
+    // 但 revision 仍是同一个内容寻址指纹。
+    let hub_pdf = fix.iso.join("hub/pdf-tools").to_string_lossy().to_string();
+    let add_output = run(
+        &["library-add", &hub_pdf, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    let added = json_stdout(&add_output, "library-add pdf-tools symlink");
+    assert!(matches!(
+        added["status"].as_str(),
+        Some("added" | "duplicate")
+    ));
+    let pdf_revision = added["revision"]
+        .as_str()
+        .expect("pdf-tools symlink revision")
+        .to_string();
+    let note_revision = general_revision(&fix.iso, "note-taker");
+    assert_ne!(pdf_revision, note_revision);
+
+    let pdf_created = create_draft(&fix.iso, &pdf_revision);
+    assert_eq!(pdf_created["fingerprint"], json!(pdf_revision));
+    let pdf_draft = PathBuf::from(pdf_created["path"].as_str().expect("pdf draft path"));
+    let pdf_revision_dir = fix
+        .iso
+        .join("data/library/revisions")
+        .join(revision_hex(&pdf_revision));
+    #[cfg(unix)]
+    assert_eq!(
+        fs::read_link(pdf_revision_dir.join("content/link.md")).unwrap(),
+        PathBuf::from("docs/a/b.md"),
+        "带链接修订中的 link.md 应仍是相对符号链接"
+    );
+    assert_eq!(
+        full_snapshot(&pdf_draft, &[]),
+        full_snapshot(&pdf_revision_dir.join("content"), &[]),
+        "pdf-tools 草稿应与源修订内容逐字节一致（含符号链接）"
+    );
+
+    let note_created = create_draft(&fix.iso, &note_revision);
+    assert_eq!(note_created["fingerprint"], json!(note_revision));
+    let note_draft = PathBuf::from(note_created["path"].as_str().expect("note draft path"));
+    let note_revision_dir = fix
+        .iso
+        .join("data/library/revisions")
+        .join(revision_hex(&note_revision));
+    assert_eq!(
+        full_snapshot(&note_draft, &[]),
+        full_snapshot(&note_revision_dir.join("content"), &[]),
+        "note-taker 草稿应与源修订内容逐字节一致"
+    );
+
+    let pdf_revision_snapshot = full_snapshot(&pdf_revision_dir, &[]);
+    let library_json_before = fs::read(fix.iso.join("data/library/library.json")).unwrap();
+
+    let mut skill_md = fs::read_to_string(pdf_draft.join("SKILL.md")).unwrap();
+    skill_md.push_str("\n草稿本地修改。\n");
+    fs::write(pdf_draft.join("SKILL.md"), skill_md).unwrap();
+    fs::write(pdf_draft.join("added.txt"), "草稿新增文件\n").unwrap();
+    fs::remove_file(pdf_draft.join("scripts/run.txt")).unwrap();
+    #[cfg(unix)]
+    {
+        fs::remove_file(pdf_draft.join("link.md")).unwrap();
+        fs::write(pdf_draft.join("link.md"), "符号链接已替换为普通文件\n").unwrap();
+    }
+
+    assert_eq!(
+        full_snapshot(&pdf_revision_dir, &[]),
+        pdf_revision_snapshot,
+        "编辑草稿不得改变源修订目录"
+    );
+    assert_eq!(
+        fs::read(fix.iso.join("data/library/library.json")).unwrap(),
+        library_json_before,
+        "编辑草稿不得改变资源库索引"
+    );
+    let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show_output, "library-show pdf-tools");
+    let entry = show["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .flat_map(|variant| variant["versions"].as_array().expect("versions").iter())
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .find(|entry| entry["revision"] == pdf_revision)
+        .expect("pdf-tools 修订");
+    assert_eq!(entry["integrity"], "ok");
+    assert_eq!(entry["distributable"], true);
+    assert_eq!(
+        full_snapshot(&note_draft, &[]),
+        full_snapshot(&note_revision_dir.join("content"), &[]),
+        "编辑另一个草稿不得影响 note-taker 草稿与其修订的一致性"
+    );
+
+    fs::write(
+        note_revision_dir.join("content/SKILL.md"),
+        "---\nname: note-taker\ndescription: 笔记\n---\n\n# Tampered\n",
+    )
+    .unwrap();
+    let before = draft_dir_names(&fix.iso);
+    let refused = run(
+        &["draft-create", "--from", &note_revision, "--json"],
+        &fix.iso,
+    );
+    assert_eq!(refused.status.code(), Some(1), "被篡改修订创建草稿应退出 1");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("完整性"), "stderr 应提到完整性：{stderr}");
+    assert_eq!(
+        draft_dir_names(&fix.iso),
+        before,
+        "拒绝创建草稿时不得新增 drafts 目录"
+    );
+}
+
 #[test]
 fn draft_from_revision_verified_for_claude_code_promotes_as_dedicated_variant() {
     let fix = fixture();
