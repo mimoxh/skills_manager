@@ -1470,3 +1470,82 @@ fn rollback_restores_legacy_data_and_hub_and_marks_library_uninitialized() {
         "回退不得产生网络连接"
     );
 }
+
+
+fn strip_timestamp_keys(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.remove("createdAt");
+            map.remove("importedAt");
+            for child in map.values_mut() {
+                strip_timestamp_keys(child);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                strip_timestamp_keys(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn reconfirm_after_rollback_yields_the_same_library() {
+    let (port, _connections) = counting_listener();
+    let fix = rollback_fixture(port);
+    write_hub_skill(
+        &fix.iso,
+        "pdf-tools-alt",
+        &PDF_SKILL_MD.replace("正文。", "不同的正文"),
+        &[],
+    );
+
+    let preview1 = preview_for(&fix.iso);
+    let id1 = preview1["previewId"].as_str().unwrap().to_string();
+    let output = run(
+        &[
+            "migration-confirm",
+            "--preview-id",
+            &id1,
+            "--decide",
+            "pdf-tools=variant",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&output, "第一次确认")["status"], "migrated");
+    let library_path = fix.iso.join("data/library/library.json");
+    let mut l1: Value = serde_json::from_slice(&fs::read(&library_path).unwrap()).unwrap();
+    strip_timestamp_keys(&mut l1);
+    let revisions1 = full_snapshot(&fix.iso.join("data/library/revisions"), &[]);
+
+    simulate_new_version_activity(&fix.iso);
+    let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    assert_eq!(json_stdout(&output, "rollback")["status"], "rolledBack");
+
+    let preview2 = preview_for(&fix.iso);
+    let id2 = preview2["previewId"].as_str().unwrap().to_string();
+    assert_eq!(id2, id1, "恢复到同一旧版状态后预览编号应相同");
+    assert_eq!(preview2["backup"]["reused"], true, "应复用原完整备份");
+    let output = run(
+        &[
+            "migration-confirm",
+            "--preview-id",
+            &id2,
+            "--decide",
+            "pdf-tools=variant",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&output, "第二次确认")["status"], "migrated");
+    let mut l2: Value = serde_json::from_slice(&fs::read(&library_path).unwrap()).unwrap();
+    strip_timestamp_keys(&mut l2);
+    assert_eq!(l2, l1, "除时间戳外 library.json 应完全一致");
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library/revisions"), &[]),
+        revisions1,
+        "revisions 应逐字节一致"
+    );
+}
