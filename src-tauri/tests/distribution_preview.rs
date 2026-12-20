@@ -1804,3 +1804,195 @@ fn distribution_preview_and_mcp_preview_are_refused_before_migration() {
         "迁移前 CLI/MCP 分发预览不得写入任何内容"
     );
 }
+
+#[cfg(unix)]
+struct ReadonlyScriptsGuard {
+    skills_dir: PathBuf,
+    install_path: PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl Drop for ReadonlyScriptsGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let restore = |path: &Path| {
+            if path.is_dir() {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(self.mode));
+            }
+        };
+        if fs::symlink_metadata(&self.install_path)
+            .map(|meta| !meta.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            restore(&self.install_path.join("scripts"));
+        }
+        if let Ok(entries) = fs::read_dir(&self.skills_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with(".skills-manager-old-")
+                    || name.starts_with(".skills-manager-remove-")
+                {
+                    restore(&entry.path().join("scripts"));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn make_scripts_read_only_with_cleanup_guard(
+    skills_dir: &Path,
+    install_path: &Path,
+) -> ReadonlyScriptsGuard {
+    use std::os::unix::fs::PermissionsExt;
+    let scripts = install_path.join("scripts");
+    let mode = fs::metadata(&scripts).unwrap().permissions().mode();
+    fs::set_permissions(&scripts, fs::Permissions::from_mode(0o555)).unwrap();
+    ReadonlyScriptsGuard {
+        skills_dir: skills_dir.to_path_buf(),
+        install_path: install_path.to_path_buf(),
+        mode,
+    }
+}
+
+#[cfg(unix)]
+fn prepare_copy_install_with_readonly_scripts(
+    target: &str,
+) -> (Fixture, String, PathBuf, PathBuf, ReadonlyScriptsGuard) {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    verify_revision(&fix.iso, &r1, target);
+    let installed =
+        install_confirmed_with_fail_point(&fix.iso, &[target], Some("distribution:link"));
+    assert_eq!(
+        item(&installed, &format!("pdf-tools@{target}"))["method"],
+        "copy"
+    );
+    let (skills_dir, install_path) = match target {
+        "trae" => (
+            fix.iso.join("home/.trae/skills"),
+            fix.iso.join("home/.trae/skills/pdf-tools"),
+        ),
+        "opencode" => (
+            fix.iso.join("home/.config/opencode/skills"),
+            fix.iso.join("home/.config/opencode/skills/pdf-tools"),
+        ),
+        other => panic!("未配置的 F1 目标 {other}"),
+    };
+    let guard = make_scripts_read_only_with_cleanup_guard(&skills_dir, &install_path);
+    (fix, r1, skills_dir, install_path, guard)
+}
+
+#[cfg(unix)]
+fn confirm_distribution_preview(fix: &Fixture, args: Vec<String>) -> Value {
+    let preview_output = run_owned(&args, &fix.iso);
+    let preview = json_stdout(&preview_output, "F1 preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let confirm = confirm_args(args, preview_id, &[]);
+    let output = run_owned(&confirm, &fix.iso);
+    json_stdout(&output, "F1 confirm")
+}
+
+#[test]
+#[cfg(unix)]
+fn cleanup_failure_after_update_or_remove_keeps_new_state_and_reports_leftover() {
+    let (fix, r1, skills_dir, install_path, _guard) =
+        prepare_copy_install_with_readonly_scripts("trae");
+    let r2 = make_r2(&fix.iso, &r1);
+    let recommend_output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--revision",
+            &r2,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&recommend_output, "F1 library-recommend R2");
+    verify_revision(&fix.iso, &r2, "trae");
+    let result = confirm_distribution_preview(
+        &fix,
+        vec![
+            "library-distribute".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "trae".to_string(),
+            "--json".to_string(),
+        ],
+    );
+    let update = item(&result, "pdf-tools@trae");
+    assert_eq!(update["result"], "succeeded", "更新应成功：{result}");
+    assert_eq!(update["status"], "updated", "更新状态：{result}");
+    let reason = update["reason"].as_str().expect("清理残留原因");
+    assert!(
+        reason.contains("未能清理") && reason.contains(".skills-manager-old-"),
+        "原因应说明更新残留目录：{reason}"
+    );
+    assert!(
+        fs::read_dir(&skills_dir)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".skills-manager-old-")),
+        "更新失败清理后应留下 old 目录"
+    );
+    let content = revision_content_dir(&fix.iso, &r2);
+    assert_eq!(
+        fs::canonicalize(&install_path).expect("更新后链接 canonical"),
+        fs::canonicalize(content).expect("R2 canonical")
+    );
+    let record = install_record(&fix.iso, "trae");
+    assert_eq!(record["revision"], json!(r2));
+    assert_eq!(record["method"], "link");
+
+    let (fix, _r1, skills_dir, install_path, _guard) =
+        prepare_copy_install_with_readonly_scripts("trae");
+    let result = confirm_distribution_preview(
+        &fix,
+        vec![
+            "library-distribute".to_string(),
+            "pdf-tools".to_string(),
+            "--remove".to_string(),
+            "trae".to_string(),
+            "--json".to_string(),
+        ],
+    );
+    let remove = item(&result, "pdf-tools@trae");
+    assert_eq!(remove["result"], "succeeded", "移除应成功：{result}");
+    assert_eq!(remove["status"], "removed", "移除状态：{result}");
+    let reason = remove["reason"].as_str().expect("清理残留原因");
+    assert!(
+        reason.contains("未能清理") && reason.contains(".skills-manager-remove-"),
+        "原因应说明移除残留目录：{reason}"
+    );
+    assert!(
+        fs::read_dir(&skills_dir)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".skills-manager-remove-")),
+        "移除失败清理后应留下 remove 目录"
+    );
+    assert!(!install_path.exists(), "移除后目标路径不应存在");
+    let installs = json_stdout(
+        &run(&["library-installs", "--json"], &fix.iso),
+        "F1 remove installs",
+    );
+    assert!(
+        !installs["installs"]
+            .as_array()
+            .expect("installs")
+            .iter()
+            .any(|record| record["target"] == "trae"),
+        "移除后不应有 trae 记录：{installs}"
+    );
+}
