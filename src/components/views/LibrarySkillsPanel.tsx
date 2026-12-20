@@ -3,6 +3,7 @@ import { api } from "../../api";
 import { handleCardActivation } from "../../lib/utils";
 import { verificationTargetOptions } from "../../lib/verificationTargets";
 import { LibraryDraftsPanel } from "./LibraryDraftsPanel";
+import { LibraryInstallPanel } from "./LibraryInstallPanel";
 import type { LibraryDraftsHandle } from "./LibraryDraftsPanel";
 import type {
   AgentProfile,
@@ -1361,6 +1362,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                     })()}
                   </section>
                 ))}
+                <LibraryInstallPanel skillName={detail.name} variants={detail.variants} />
               </div>
             )}
           </aside>

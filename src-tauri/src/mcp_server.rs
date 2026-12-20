@@ -552,6 +552,43 @@ fn get_tool_definitions() -> Vec<Value> {
                 "properties": {}
             }
         }),
+        json!({
+            "name": "list_library_installs",
+            "description": "只读列出本机 Harness 与资源库独立安装记录；不安装、不修改任何文件",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "skill": {
+                        "type": "string",
+                        "description": "只列出该 Skill 的安装记录（可选）"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "match_library_variants",
+            "description": "只读计算资源库 Skill 对指定 Harness 目标的变体匹配安装计划；绝不执行安装或写入",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "资源库 Skill 名称"
+                    },
+                    "targets": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Harness 目标数组"
+                    },
+                    "choices": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" },
+                        "description": "目标到变体名的选择（可选）"
+                    }
+                },
+                "required": ["name", "targets"]
+            }
+        }),
     ]
 }
 
@@ -971,6 +1008,53 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             .map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&json!({ "drafts": drafts })).unwrap_or_default(),
+            ))
+        }
+        "list_library_installs" => {
+            let skill = args.get("skill").and_then(|value| value.as_str());
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let listing =
+                crate::library_install::list_installs(&locations, skill).map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&listing).unwrap_or_default(),
+            ))
+        }
+        "match_library_variants" => {
+            let name = args
+                .get("name")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'name'"))?;
+            let targets_value = args
+                .get("targets")
+                .ok_or_else(|| invalid_params("缺失必填参数 'targets'"))?;
+            let targets = Vec::<String>::deserialize(targets_value)
+                .map_err(|_| invalid_params("参数 'targets' 必须是字符串数组"))?;
+            let mut choices = Vec::new();
+            if let Some(value) = args.get("choices") {
+                let object = value
+                    .as_object()
+                    .ok_or_else(|| invalid_params("参数 'choices' 必须是对象"))?;
+                for (target, variant) in object {
+                    let variant = variant
+                        .as_str()
+                        .ok_or_else(|| invalid_params("参数 'choices' 的值必须是变体名字符串"))?;
+                    choices.push((target.clone(), variant.to_string()));
+                }
+            }
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let plan = crate::library_install::plan_install(
+                &locations,
+                &crate::library_install::InstallRequest {
+                    skill: name.to_string(),
+                    targets,
+                    choices,
+                },
+            )
+            .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&plan).unwrap_or_default(),
             ))
         }
         "verify_library_revision" => {

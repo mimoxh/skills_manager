@@ -7,6 +7,7 @@ use crate::{
         DraftDetail, DraftListOutcome, DraftShow, PromoteOutcome, PromoteRequest, SweepReport,
     },
     library_import::{CompareOutcome, ImportDecision, ImportOutcome, ImportScan},
+    library_install::{InstallListing, InstallPlan, InstallRequest},
     library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
@@ -876,6 +877,60 @@ pub async fn promote_draft(
                 skill,
                 variant,
                 targets,
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下列出本机 Harness 与资源库独立安装记录。
+#[tauri::command]
+pub async fn list_library_installs(
+    skill: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<InstallListing> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || crate::library_install::list_installs(&locations, skill.as_deref())).await
+}
+
+/// 正常模式下只读计算资源库 Skill 到本机 Harness 的安装计划。
+#[tauri::command]
+pub async fn plan_library_install(
+    skill: String,
+    targets: Vec<String>,
+    choices: std::collections::BTreeMap<String, String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<InstallPlan> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::library_install::plan_install(
+            &locations,
+            &InstallRequest {
+                skill,
+                targets,
+                choices: choices.into_iter().collect(),
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下执行资源库 Skill 到本机 Harness 的独立安装。
+#[tauri::command]
+pub async fn install_library_skill(
+    skill: String,
+    targets: Vec<String>,
+    choices: std::collections::BTreeMap<String, String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<InstallPlan> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::library_install::execute_install(
+            &locations,
+            &InstallRequest {
+                skill,
+                targets,
+                choices: choices.into_iter().collect(),
             },
         )
     })

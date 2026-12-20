@@ -22,6 +22,7 @@ pub mod library_drafts;
 pub mod library_sync;
 pub mod library_auto_sync;
 pub mod library_sync_scan;
+pub mod library_install;
 pub mod library_recommend;
 pub mod manifest;
 pub mod mcp_adapter;
@@ -224,6 +225,9 @@ pub fn run() {
             import_draft,
             verify_draft,
             promote_draft,
+            list_library_installs,
+            plan_library_install,
+            install_library_skill,
             read_library_revision_file,
             get_library_skill_history,
             set_library_recommended,

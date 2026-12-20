@@ -176,7 +176,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 确认迁移是一次性初始化：桌面点击「确认迁移」，或运行 `migration-confirm --preview-id <id> [--decide <旧目录名>=<history|variant|separate>] [--json]`。成功后新版资源库位于 `<数据目录>\library\`，本机 Harness 标签位于 `<数据目录>\harness-tags.json`；迁移只执行一次，重复确认不会重复迁移。可用 `migration-status [--json]` 查看是否已初始化、是否需要预览及来源备份。
 - 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览和确认阶段都不上传任何内容。
 - 迁移前（有旧版数据且新版资源库尚未初始化）CLI 除 `migration-preview`、`migration-confirm`、`migration-status`、`migration-rollback`、`isolation-clean` 与帮助（`--help`/`-h`/`help`）之外的命令一律以非零退出码拒绝并提示先完成迁移，不做任何改动；stdio MCP 只响应 initialize 与 tools/list，每次工具调用都返回错误，完成迁移并重启 MCP 服务后恢复正常。
-- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/` 与变体验证运行目录 `verification/`。
+- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/`、本机安装记录 `library-installs.json` 与变体验证运行目录 `verification/`。
 - 回退：桌面「设置 → 数据与维护 → 旧版数据迁移」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
 
 ### 资源库多修订
@@ -202,6 +202,15 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 草稿创建 7 天过期；最后 24 小时会在后续草稿命令中提醒，过期后在后续草稿命令中清理。已入库的修订不受草稿清理影响。
 - `library-show` 的修订详情显示「待补验」（`pendingTargets`）和「可分发到」（`distributableTo`）。可用 `library-verify` 在其他目标或电脑上补充验证；结果写入 `<数据目录>\library\verifications.json`，该文件位于资源库内；新版同步（S3）目前不传验证结果，接入在后续工单中实现。未通过某目标的修订不会列入该目标的可分发集合。
 - MCP 只暴露只读工具 `list_drafts`；草稿创建、导入、验证与入库仍由 CLI 或桌面执行。
+
+### 变体匹配与本机安装
+
+- `library-install <Skill> --target <目标>...` 不带 `--yes` 时只输出安装计划，不写 Harness 或安装记录；确认时加 `--yes`（可加 `--json`）。
+- 匹配规则：优先使用该 Harness 的专用变体，否则使用通用变体 `general`；同一 Harness 有多个专用变体时必须用 `--variant <目标>=<变体>` 明确选择；没有匹配的专用或通用变体时该目标跳过并说明原因。试用其他变体也可用 `--variant` 指定，但必须先对该目标验证通过。安装后若出现更合适的专用变体，只在本机记录和再次计划中提示，现有安装不改动。
+- 新安装默认跟随推荐版本（`follow`）；只有推荐修订指纹完整且已通过该目标验证，才允许安装。
+- 安装以复制方式写入 `<Harness 技能目录>/<Skill 名称>`；目标目录已存在且不是本程序从资源库安装时绝不覆盖，会保留并跳过。
+- 安装记录保存在 `<数据目录>\library-installs.json`，包含目标、变体、版本、修订指纹、方式、路径与时间；该文件只属于本机，不同步，也不计入旧版备份与指纹。
+- MCP 只读：`list_library_installs` 查询本机安装记录，`match_library_variants` 返回与计划模式相同的匹配结果；执行安装仍由 CLI 或桌面进行。
 
 ### 推荐版本与历史版本
 
@@ -304,6 +313,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `get_library_skill`: 按参数 `name` 查询一个资源库 Skill 的详情与文件清单；结果与 CLI `library-show <名称> --json` 一致。
 - `verify_library_revision`: 按必填参数 `revision` 与 `target` 验证资源库修订；结果与 CLI `library-verify <修订> --target <目标> --json` 一致。
 - `list_drafts`: 只读列出当前草稿；`drafts` 条目与 CLI `draft-list --json` 一致，不清理过期草稿也不写入提醒标记。
+- `list_library_installs`: 只读列出本机 Harness 与资源库安装记录；结果与 CLI `library-installs --json` 一致。
+- `match_library_variants`: 只读计算变体匹配安装计划；结果与不带 `--yes` 的 CLI `library-install ... --json` 一致，绝不执行安装。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
 - `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
@@ -408,6 +419,12 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 对一个待确认修订记录排除或非敏感决定
 .\SkillsManager.exe library-sync-decide <修订> --exclude
 .\SkillsManager.exe library-sync-decide <修订> --not-sensitive
+
+# 查看资源库 Skill 到本机 Harness 的安装计划（不带 --yes 不写入），确认执行并查看本机记录
+.\SkillsManager.exe library-install pdf-tools --target codex --target claudeCode
+.\SkillsManager.exe library-install pdf-tools --target codex --target claudeCode --yes --json
+.\SkillsManager.exe library-install pdf-tools --target cursor --variant cursor=cursor-b --yes
+.\SkillsManager.exe library-installs --json
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json
