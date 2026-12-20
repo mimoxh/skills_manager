@@ -39,8 +39,8 @@ toml = "0.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-hyper = { version = "=1.13.0", features = ["server", "http1"] }
-hyper-util = { version = "=0.1.21", features = ["tokio"] }
+hyper = { version = "=1.10.1", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.20", features = ["tokio"] }
 s3s = "=0.17.0"
 s3s-fs = "=0.17.0"
 tempfile = "3"
