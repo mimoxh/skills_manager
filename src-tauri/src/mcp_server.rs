@@ -382,6 +382,28 @@ fn get_tool_definitions() -> Vec<Value> {
                 "properties": {}
             }
         }),
+        json!({
+            "name": "list_library_skills",
+            "description": "列出新版资源库中的 Skill、变体、版本、修订、来源与完整性",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "get_library_skill",
+            "description": "按名称查看新版资源库中一个 Skill 的分类、变体、版本、修订、来源、完整性与文件清单",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "资源库 Skill 名称"
+                    }
+                },
+                "required": ["name"]
+            }
+        }),
     ]
 }
 
@@ -727,6 +749,28 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 "多端同步触发完成。状态:\n{}",
                 serde_json::to_string_pretty(&status).unwrap_or_default()
             )))
+        }
+        "list_library_skills" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let listing =
+                crate::library_revisions::list_library(&locations).map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&listing).unwrap_or_default(),
+            ))
+        }
+        "get_library_skill" => {
+            let name = args
+                .get("name")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'name'"))?;
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let detail = crate::library_revisions::show_library_skill(&locations, name)
+                .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&detail).unwrap_or_default(),
+            ))
         }
         _ => Err(JsonRpcError {
             code: -32601,

@@ -36,6 +36,9 @@ import type {
   MigrationStartup,
   ConfirmOutcome,
   MigrationStatus,
+  LibraryListing,
+  LibrarySkillEntry,
+  RevisionFileText,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -86,6 +89,23 @@ export const api = {
   },
   requestMigrationRollback() {
     return command<void>("request_migration_rollback", {}, () => undefined);
+  },
+  listLibrarySkills() {
+    return command<LibraryListing>("list_library_skills", {}, () => ({
+      initialized: false,
+      path: null,
+      skills: [],
+    }));
+  },
+  getLibrarySkill(name: string) {
+    return command<LibrarySkillEntry>("get_library_skill", { name }, () => {
+      throw new Error("Library skill detail is available in the desktop app");
+    });
+  },
+  readLibraryRevisionFile(revision: string, path: string) {
+    return command<RevisionFileText>("read_library_revision_file", { revision, path }, () => {
+      throw new Error("Library revision file preview is available in the desktop app");
+    });
   },
   getInitialData() {
     return command<InitialData>("get_initial_data", {}, () => ({

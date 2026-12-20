@@ -591,6 +591,211 @@ fn variant_by_name<'a>(skill: &'a Value, name: &str) -> &'a Value {
 }
 
 #[test]
+fn each_non_anchor_member_is_decided_individually() {
+    let fix = c3_fixture();
+    let preview = preview_for(&fix.iso);
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    let r_p = revision_of(&preview, "pdf-tools");
+    let r_a = revision_of(&preview, "pdf-tools-alt");
+    let r_v = revision_of(&preview, "pdf-tools-v2");
+
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(
+        &[
+            "migration-confirm",
+            "--preview-id",
+            &preview_id,
+            "--decide",
+            "pdf-tools=history",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "旧的按组写法应非零退出");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("按份选择"), "stderr：{stderr}");
+    assert!(stderr.contains("--decide <旧目录名>="), "stderr：{stderr}");
+    assert_eq!(full_snapshot(&fix.iso, &[]), before);
+    assert!(!fix.iso.join("data/library").exists());
+
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(
+        &[
+            "migration-confirm",
+            "--preview-id",
+            &preview_id,
+            "--decide",
+            "pdf-tools-alt=history",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "缺一份选择时应非零退出");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("还有同名待决定的技能组未选择"),
+        "stderr：{stderr}"
+    );
+    assert!(stderr.contains("1 份"), "stderr：{stderr}");
+    assert!(stderr.contains("pdf-tools-v2"), "stderr：{stderr}");
+    assert_eq!(full_snapshot(&fix.iso, &[]), before);
+    assert!(!fix.iso.join("data/library").exists());
+
+    let output = run(
+        &[
+            "migration-confirm",
+            "--preview-id",
+            &preview_id,
+            "--decide",
+            "pdf-tools-alt=history",
+            "--decide",
+            "pdf-tools-v2=separate",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&output, "混合 A 确认")["status"], "migrated");
+    let library = library_json(&fix.iso);
+    assert_eq!(
+        library["migration"]["decisions"],
+        json!({ "pdf-tools-alt": "history", "pdf-tools-v2": "separate" })
+    );
+    let names: Vec<&str> = library["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["note-taker", "pdf-tools", "pdf-tools-v2"]);
+    let pdf = skill_by_name(&library, "pdf-tools");
+    let variant_names: Vec<&str> = pdf["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|variant| variant["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(variant_names, ["general"]);
+    let mut expected12 = vec![r_p.clone(), r_a.clone()];
+    expected12.sort();
+    assert_eq!(revision_list(version_by_number(pdf, "1.2.0")), expected12);
+    assert!(
+        pdf["variants"][0]["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|version| version["version"] != "2.0.0"),
+        "pdf-tools 不应有 2.0.0"
+    );
+    assert_eq!(
+        pdf["categories"],
+        json!([{ "name": "文档", "locked": true }])
+    );
+    let pdf_v2 = skill_by_name(&library, "pdf-tools-v2");
+    let variant_names: Vec<&str> = pdf_v2["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|variant| variant["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(variant_names, ["general"]);
+    assert_eq!(
+        revision_list(version_by_number(pdf_v2, "2.0.0")),
+        [r_v.clone()]
+    );
+    assert_eq!(
+        pdf_v2["categories"],
+        json!([{ "name": "文档", "locked": true }])
+    );
+
+    let fix = c3_fixture();
+    let preview = preview_for(&fix.iso);
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    let r_p = revision_of(&preview, "pdf-tools");
+    let r_a = revision_of(&preview, "pdf-tools-alt");
+    let r_v = revision_of(&preview, "pdf-tools-v2");
+    let mixed_b_args = [
+        "migration-confirm",
+        "--preview-id",
+        preview_id.as_str(),
+        "--decide",
+        "pdf-tools-alt=variant",
+        "--decide",
+        "pdf-tools-v2=history",
+        "--json",
+    ];
+    let output = run(&mixed_b_args, &fix.iso);
+    assert_eq!(json_stdout(&output, "混合 B 确认")["status"], "migrated");
+    let library_path = fix.iso.join("data/library/library.json");
+    let mut library1: Value = serde_json::from_slice(&fs::read(&library_path).unwrap()).unwrap();
+    strip_timestamp_keys(&mut library1);
+    let revisions1 = full_snapshot(&fix.iso.join("data/library/revisions"), &[]);
+
+    let library = library_json(&fix.iso);
+    let names: Vec<&str> = library["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["note-taker", "pdf-tools"]);
+    let pdf = skill_by_name(&library, "pdf-tools");
+    let variant_names: Vec<&str> = pdf["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|variant| variant["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(variant_names, ["general", "pdf-tools-alt"]);
+    let general = variant_by_name(pdf, "general");
+    assert_eq!(
+        revision_list(
+            general["versions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|version| version["version"] == "1.2.0")
+                .expect("general 1.2.0")
+        ),
+        [r_p.clone()]
+    );
+    assert_eq!(
+        revision_list(
+            general["versions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|version| version["version"] == "2.0.0")
+                .expect("general 2.0.0")
+        ),
+        [r_v.clone()]
+    );
+    let alt_version = variant_by_name(pdf, "pdf-tools-alt")["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|version| version["version"] == "1.2.0")
+        .expect("pdf-tools-alt 1.2.0");
+    assert_eq!(revision_list(alt_version), [r_a.clone()]);
+
+    let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    assert_eq!(json_stdout(&output, "混合 B 回退")["status"], "rolledBack");
+    let preview2 = preview_for(&fix.iso);
+    assert_eq!(
+        preview2["previewId"].as_str().unwrap(),
+        preview_id,
+        "回退后再预览编号应相同"
+    );
+    let output = run(&mixed_b_args, &fix.iso);
+    assert_eq!(json_stdout(&output, "混合 B 再确认")["status"], "migrated");
+    let mut library2: Value = serde_json::from_slice(&fs::read(&library_path).unwrap()).unwrap();
+    strip_timestamp_keys(&mut library2);
+    assert_eq!(library2, library1, "回退再确认后 library.json 应一致");
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library/revisions"), &[]),
+        revisions1,
+        "回退再确认后 revisions 应逐字节一致"
+    );
+}
+
+#[test]
 fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure() {
     // (a) 未选择、未知组与非法选择都在第一次写入前拒绝。
     let fix = c3_fixture();
@@ -621,7 +826,7 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
             "--decide",
             "unknown=history",
             "--decide",
-            "pdf-tools=history",
+            "pdf-tools-alt=history",
         ],
         &fix.iso,
     );
@@ -657,14 +862,17 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
         let r_p = revision_of(&preview, "pdf-tools");
         let r_a = revision_of(&preview, "pdf-tools-alt");
         let r_v = revision_of(&preview, "pdf-tools-v2");
-        let decide = format!("pdf-tools={choice}");
+        let decide_alt = format!("pdf-tools-alt={choice}");
+        let decide_v2 = format!("pdf-tools-v2={choice}");
         let output = run(
             &[
                 "migration-confirm",
                 "--preview-id",
                 &preview_id,
                 "--decide",
-                &decide,
+                &decide_alt,
+                "--decide",
+                &decide_v2,
                 "--json",
             ],
             &fix.iso,
@@ -674,7 +882,7 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
         let library = library_json(&fix.iso);
         assert_eq!(
             library["migration"]["decisions"],
-            json!({ "pdf-tools": choice }),
+            json!({ "pdf-tools-alt": choice, "pdf-tools-v2": choice }),
             "{choice} decisions"
         );
         assert_eq!(
@@ -1540,7 +1748,7 @@ fn reconfirm_after_rollback_yields_the_same_library() {
             "--preview-id",
             &id1,
             "--decide",
-            "pdf-tools=variant",
+            "pdf-tools-alt=variant",
             "--json",
         ],
         &fix.iso,
@@ -1565,7 +1773,7 @@ fn reconfirm_after_rollback_yields_the_same_library() {
             "--preview-id",
             &id2,
             "--decide",
-            "pdf-tools=variant",
+            "pdf-tools-alt=variant",
             "--json",
         ],
         &fix.iso,

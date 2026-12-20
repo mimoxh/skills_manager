@@ -14,6 +14,7 @@ pub mod harness;
 pub mod isolation;
 pub mod legacy_migration;
 pub mod library;
+pub mod library_revisions;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_claude;
@@ -187,6 +188,9 @@ pub fn run() {
             restart_app,
             get_migration_preview,
             get_migration_status,
+            list_library_skills,
+            get_library_skill,
+            read_library_revision_file,
             request_migration_rollback
         ])
         .run(context)

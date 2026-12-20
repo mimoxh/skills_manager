@@ -504,3 +504,61 @@ export interface MigrationStatus {
   needsPreview: boolean;
   library?: MigrationStatusLibrary | null;
 }
+
+export interface LibraryRevisionFile {
+  path: string;
+  sha256: string;
+  size: number;
+}
+
+export interface LibraryOrigin {
+  legacyDir?: string | null;
+  source?: PreviewSource | null;
+  folder?: string | null;
+}
+
+export interface LibraryRevisionEntry {
+  revision: string;
+  importedAt: string;
+  origins: LibraryOrigin[];
+  integrity: "ok" | "mismatch" | "missing";
+  distributable: boolean;
+  files?: LibraryRevisionFile[];
+}
+
+export interface LibraryVersionEntry {
+  version: string;
+  versionInferred: boolean;
+  revisions: LibraryRevisionEntry[];
+}
+
+export interface LibraryVariantEntry {
+  name: string;
+  targets: string[];
+  versions: LibraryVersionEntry[];
+}
+
+export interface LibraryCategoryEntry {
+  name: string;
+  locked: boolean;
+}
+
+export interface LibrarySkillEntry {
+  name: string;
+  categories: LibraryCategoryEntry[];
+  variants: LibraryVariantEntry[];
+}
+
+export interface LibraryListing {
+  initialized: boolean;
+  path: string | null;
+  skills: LibrarySkillEntry[];
+}
+
+export interface RevisionFileText {
+  revision: string;
+  path: string;
+  size: number;
+  text: string;
+  truncated: boolean;
+}

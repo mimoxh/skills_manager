@@ -677,12 +677,232 @@ fn print_help() {
     println!("  skills-manager migration-preview 备份旧版数据并显示迁移预览（不做任何改动）");
     println!("    --json                        以 JSON 输出预览");
     println!("  skills-manager migration-confirm --preview-id <id> 确认迁移并初始化新版资源库");
-    println!("    --decide <组>=<history|variant|separate>  指定同名待决定组的处理方式（可重复）");
+    println!("    --decide <旧目录名>=<history|variant|separate>  指定一份同名待决定技能的处理方式（可重复）");
     println!("    --json                        以 JSON 输出结果");
     println!("  skills-manager migration-status 显示新版资源库迁移状态");
     println!("    --json                        以 JSON 输出状态");
     println!("  skills-manager migration-rollback [--yes] 回退到迁移备份时的旧版数据与旧中枢");
     println!("    --json                        以 JSON 输出计划或结果");
+    println!("  skills-manager library-list     列出新版资源库的 Skill、版本与修订");
+    println!("    --json                        以 JSON 输出列表");
+    println!("  skills-manager library-show <名称> 显示一个资源库 Skill 的详情");
+    println!("    --json                        以 JSON 输出详情");
+    println!("  skills-manager library-add <文件夹> 将文件夹作为新修订入库");
+    println!("    --skill <已有 Skill 名>        归入指定 Skill");
+    println!("    --json                        以 JSON 输出结果");
+}
+
+fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {
+    let mut legacy_dirs: Vec<&str> = origins
+        .iter()
+        .filter_map(|origin| origin.legacy_dir.as_deref())
+        .collect();
+    legacy_dirs.sort();
+    let mut parts = Vec::new();
+    if !legacy_dirs.is_empty() {
+        parts.push(format!("旧版目录 {}", legacy_dirs.join("、")));
+    }
+    for folder in origins.iter().filter_map(|origin| origin.folder.as_deref()) {
+        parts.push(format!("文件夹 {folder}"));
+    }
+    if parts.is_empty() {
+        "来源未知".to_string()
+    } else {
+        parts.join("、")
+    }
+}
+
+fn library_integrity_marker(
+    revision: &crate::library_revisions::LibraryRevisionEntry,
+) -> &'static str {
+    match revision.integrity {
+        crate::library_revisions::RevisionIntegrity::Ok => "",
+        crate::library_revisions::RevisionIntegrity::Mismatch => "  [指纹不符，不可分发]",
+        crate::library_revisions::RevisionIntegrity::Missing => "  [修订缺失，不可分发]",
+    }
+}
+
+/// 只读列出新版资源库；未初始化也成功退出。
+pub fn library_list(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-list"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let listing = crate::library_revisions::list_library(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&listing)?);
+        return Ok(());
+    }
+    if !listing.initialized {
+        println!("新版资源库：未初始化");
+        return Ok(());
+    }
+    println!(
+        "新版资源库：{}（共 {} 个 Skill）",
+        listing.path.as_deref().unwrap_or(""),
+        listing.skills.len()
+    );
+    for skill in &listing.skills {
+        let categories = if skill.categories.is_empty() {
+            "无".to_string()
+        } else {
+            skill
+                .categories
+                .iter()
+                .map(|category| {
+                    if category.locked {
+                        format!("{}（锁定）", category.name)
+                    } else {
+                        category.name.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("、")
+        };
+        println!("{}  分类：{}", skill.name, categories);
+        for variant in &skill.variants {
+            println!("  变体 {}", variant.name);
+            for version in &variant.versions {
+                let inferred = if version.version_inferred { "（推断）" } else { "" };
+                println!("    版本 {}{}", version.version, inferred);
+                for revision in &version.revisions {
+                    println!(
+                        "      修订 {}  入库 {}  来源 {}{}",
+                        revision.revision,
+                        revision.imported_at,
+                        library_origin_text(&revision.origins),
+                        library_integrity_marker(revision)
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 只读显示一个资源库 Skill 的分类、变体、版本、修订与来源。
+pub fn library_show(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-show"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut name: Option<String> = None;
+    for arg in args {
+        if arg == "--json" {
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+        if name.is_some() {
+            return Err(AppError::Message(format!("多余的名称参数：{arg}")));
+        }
+        name = Some(arg.clone());
+    }
+    let Some(name) = name else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-show <名称> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let detail = crate::library_revisions::show_library_skill(&locations, &name)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&detail)?);
+        return Ok(());
+    }
+    let categories = if detail.categories.is_empty() {
+        "无".to_string()
+    } else {
+        detail
+            .categories
+            .iter()
+            .map(|category| {
+                if category.locked {
+                    format!("{}（锁定）", category.name)
+                } else {
+                    category.name.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    println!("{}  分类：{}", detail.name, categories);
+    for variant in &detail.variants {
+        println!("  变体 {}", variant.name);
+        for version in &variant.versions {
+            let inferred = if version.version_inferred { "（推断）" } else { "" };
+            println!("    版本 {}{}", version.version, inferred);
+            for revision in &version.revisions {
+                println!(
+                    "      修订 {}  入库 {}  来源 {}{}",
+                    revision.revision,
+                    revision.imported_at,
+                    library_origin_text(&revision.origins),
+                    library_integrity_marker(revision)
+                );
+                if let Some(files) = &revision.files {
+                    for file in files {
+                        println!("        文件 {}（{} 字节）", file.path, file.size);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 将一个本地文件夹入库为内容寻址修订。
+pub fn library_add(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-add"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut source: Option<String> = None;
+    let mut skill: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--skill" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --skill 的值".into()));
+                };
+                skill = Some(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if source.is_some() {
+                    return Err(AppError::Message(format!("多余的文件夹参数：{value}")));
+                }
+                source = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(source) = source else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-add <文件夹> [--skill <已有 Skill 名>] [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_revisions::add_to_library(
+        &locations,
+        &crate::library_revisions::AddRequest {
+            source: std::path::PathBuf::from(source),
+            skill,
+        },
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else if outcome.status == "duplicate" {
+        println!("内容相同，已有修订 {}，未新增", outcome.revision);
+    } else {
+        println!("已入库新修订 {}", outcome.revision);
+    }
+    Ok(())
 }
 
 /// 迁移预览：备份旧版数据并输出预览，绝不构造 AppService、不改动任何 Harness。
@@ -742,7 +962,7 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
     for h in &preview.harness_tags {
         println!("  {}：{}", h.harness, h.tags.join(", "));
     }
-    println!("同名待决定（确认迁移时需逐组选择 history / variant / separate）：");
+    println!("同名待决定（确认迁移时需对每份分别选择 history / variant / separate）：");
     if preview.name_conflicts.is_empty() {
         println!("  （无）");
     }
@@ -755,7 +975,11 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
                 member.legacy_dirs.join("、"),
                 member.version,
                 member.revision.chars().take(19).collect::<String>(),
-                if member.primary { "（主）" } else { "" }
+                if member.primary {
+                    "（锚点，固定为通用变体）"
+                } else {
+                    ""
+                }
             );
             for source in &member.sources {
                 println!(
@@ -795,11 +1019,13 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
     for u in &preview.unrecognized {
         println!("  {}（{}）：{}", u.item, u.path, u.reason);
     }
-    let decide_hint = if preview.name_conflicts.is_empty() {
-        String::new()
-    } else {
-        " --decide <组>=<history|variant|separate>".to_string()
-    };
+    let decide_hint = preview
+        .name_conflicts
+        .iter()
+        .flat_map(|conflict| conflict.members.iter().skip(1))
+        .filter_map(|member| member.legacy_dirs.first())
+        .map(|legacy_dir| format!(" --decide {legacy_dir}=<history|variant|separate>"))
+        .collect::<String>();
     println!(
         "未确认迁移：旧版数据、旧中枢与 Harness 均未改动。确认迁移：migration-confirm --preview-id {}{}",
         preview.preview_id, decide_hint
@@ -831,7 +1057,7 @@ pub fn migration_confirm(args: &[String]) -> AppResult<()> {
                 };
                 let Some((group, choice)) = value.rsplit_once('=') else {
                     return Err(AppError::Message(
-                        "--decide 应为 <组>=<history|variant|separate>".into(),
+                        "--decide 应为 <旧目录名>=<history|variant|separate>".into(),
                     ));
                 };
                 let Some(choice) = crate::library::ConflictChoice::parse(choice) else {

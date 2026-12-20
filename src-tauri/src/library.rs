@@ -16,7 +16,7 @@ use std::{
 };
 use walkdir::WalkDir;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConflictChoice {
     History,
@@ -75,85 +75,89 @@ pub struct MigrationStatusLibrary {
     pub backup: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryIndex {
-    format_version: u32,
-    created_at: String,
-    migration: LibraryMigrationRecord,
-    categories: Vec<String>,
-    skills: Vec<LibrarySkill>,
+pub(crate) struct LibraryIndex {
+    pub(crate) format_version: u32,
+    pub(crate) created_at: String,
+    pub(crate) migration: LibraryMigrationRecord,
+    pub(crate) categories: Vec<String>,
+    pub(crate) skills: Vec<LibrarySkill>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryMigrationRecord {
-    backup: String,
-    legacy_fingerprint: String,
-    preview_id: String,
-    decisions: BTreeMap<String, ConflictChoice>,
+pub(crate) struct LibraryMigrationRecord {
+    pub(crate) backup: String,
+    pub(crate) legacy_fingerprint: String,
+    pub(crate) preview_id: String,
+    pub(crate) decisions: BTreeMap<String, ConflictChoice>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibrarySkill {
-    name: String,
-    categories: Vec<LibraryCategory>,
-    variants: Vec<LibraryVariant>,
+pub(crate) struct LibrarySkill {
+    pub(crate) name: String,
+    pub(crate) categories: Vec<LibraryCategory>,
+    pub(crate) variants: Vec<LibraryVariant>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryCategory {
-    name: String,
-    locked: bool,
+pub(crate) struct LibraryCategory {
+    pub(crate) name: String,
+    pub(crate) locked: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryVariant {
-    name: String,
-    targets: Vec<String>,
-    versions: Vec<LibraryVersion>,
+pub(crate) struct LibraryVariant {
+    pub(crate) name: String,
+    pub(crate) targets: Vec<String>,
+    pub(crate) versions: Vec<LibraryVersion>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryVersion {
-    version: String,
-    version_inferred: bool,
-    revisions: Vec<LibraryRevision>,
+pub(crate) struct LibraryVersion {
+    pub(crate) version: String,
+    pub(crate) version_inferred: bool,
+    pub(crate) revisions: Vec<LibraryRevision>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryRevision {
-    revision: String,
-    imported_at: String,
-    origins: Vec<LibraryOrigin>,
+pub(crate) struct LibraryRevision {
+    pub(crate) revision: String,
+    pub(crate) imported_at: String,
+    pub(crate) origins: Vec<LibraryOrigin>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryOrigin {
-    legacy_dir: String,
-    source: Option<PreviewSource>,
+pub(crate) struct LibraryOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) legacy_dir: Option<String>,
+    #[serde(default)]
+    pub(crate) source: Option<PreviewSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) folder: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RevisionIndex {
-    format_version: u32,
-    revision: String,
-    files: Vec<RevisionFile>,
+pub(crate) struct RevisionIndex {
+    pub(crate) format_version: u32,
+    pub(crate) revision: String,
+    pub(crate) files: Vec<RevisionFile>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RevisionFile {
-    path: String,
-    sha256: String,
-    size: u64,
+pub(crate) struct RevisionFile {
+    pub(crate) path: String,
+    pub(crate) sha256: String,
+    pub(crate) size: u64,
 }
 
 fn parse_preview_id(preview_id: &str) -> AppResult<(String, String)> {
@@ -238,24 +242,84 @@ fn validate_decisions(
     preview: &MigrationPreview,
     decisions: &BTreeMap<String, ConflictChoice>,
 ) -> AppResult<()> {
-    let groups: BTreeSet<&str> = preview
+    for key in decisions.keys() {
+        let valid = preview.name_conflicts.iter().any(|conflict| {
+            conflict.members.iter().skip(1).any(|member| {
+                member
+                    .legacy_dirs
+                    .first()
+                    .is_some_and(|legacy_dir| legacy_dir == key)
+            })
+        });
+        if valid {
+            continue;
+        }
+
+        for conflict in &preview.name_conflicts {
+            let Some(anchor) = conflict.members.first() else {
+                continue;
+            };
+            if *key == conflict.group
+                || anchor
+                    .legacy_dirs
+                    .iter()
+                    .any(|legacy_dir| legacy_dir == key)
+            {
+                let choices = conflict
+                    .members
+                    .iter()
+                    .skip(1)
+                    .filter_map(|member| member.legacy_dirs.first())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("、");
+                return Err(AppError::Message(format!(
+                    "同名待决定已改为按份选择：组「{}」的锚点 {} 固定作为通用变体，请对其余每一份分别指定 --decide <旧目录名>=<history|variant|separate>（可选：{}），未做任何改动",
+                    conflict.group, anchor.legacy_dirs[0], choices
+                )));
+            }
+            if let Some(member) = conflict.members.iter().skip(1).find(|member| {
+                member
+                    .legacy_dirs
+                    .iter()
+                    .any(|legacy_dir| legacy_dir == key)
+            }) {
+                return Err(AppError::Message(format!(
+                    "同名待决定成员的旧目录 {key} 已合并为同一修订，请使用该份的最小旧目录名 {} 作为 --decide 键，未做任何改动",
+                    member.legacy_dirs[0]
+                )));
+            }
+        }
+        return Err(AppError::Message(format!(
+            "未知的同名组成员：{key}，未做任何改动"
+        )));
+    }
+
+    let missing: Vec<String> = preview
         .name_conflicts
         .iter()
-        .map(|conflict| conflict.group.as_str())
-        .collect();
-    for group in decisions.keys() {
-        if !groups.contains(group.as_str()) {
-            return Err(AppError::Message(format!("未知的同名组：{group}")));
-        }
-    }
-    let missing: Vec<&str> = groups
-        .into_iter()
-        .filter(|group| !decisions.contains_key(*group))
+        .filter_map(|conflict| {
+            let members: Vec<&str> = conflict
+                .members
+                .iter()
+                .skip(1)
+                .filter_map(|member| member.legacy_dirs.first().map(String::as_str))
+                .filter(|legacy_dir| !decisions.contains_key(*legacy_dir))
+                .collect();
+            (!members.is_empty()).then(|| {
+                format!(
+                    "{} 还有 {} 份未选择（{}）",
+                    conflict.group,
+                    members.len(),
+                    members.join("、")
+                )
+            })
+        })
         .collect();
     if !missing.is_empty() {
         return Err(AppError::Message(format!(
-            "还有同名待决定的技能组未选择：{}（每组可选 history、variant、separate），未做任何改动",
-            missing.join("、")
+            "还有同名待决定的技能组未选择：{}（每份可选 history、variant、separate），未做任何改动",
+            missing.join("；")
         )));
     }
     Ok(())
@@ -265,15 +329,16 @@ fn origins_for_dirs(preview: &MigrationPreview, legacy_dirs: &[String]) -> Vec<L
     let mut origins: Vec<LibraryOrigin> = legacy_dirs
         .iter()
         .map(|legacy_dir| LibraryOrigin {
-            legacy_dir: legacy_dir.clone(),
+            legacy_dir: Some(legacy_dir.clone()),
             source: preview
                 .skills
                 .iter()
                 .find(|skill| skill.legacy_dir == *legacy_dir)
                 .and_then(|skill| skill.source.clone()),
+            folder: None,
         })
         .collect();
-    origins.sort_by(|a, b| a.legacy_dir.cmp(&b.legacy_dir));
+    origins.sort_by(|a, b| (&a.legacy_dir, &a.folder).cmp(&(&b.legacy_dir, &b.folder)));
     origins
 }
 
@@ -388,18 +453,30 @@ fn build_library_index(
         builds.push(build);
     }
 
-    // 冲突组按用户决定映射；成员顺序沿用预览（primary 第一个）。
+    // 冲突组按份决定：锚点固定为 general，其余成员按各自决定归入或拆分。
     for conflict in &preview.name_conflicts {
-        let Some(choice) = decisions.get(&conflict.group).copied() else {
+        let Some(anchor) = conflict.members.first() else {
             continue;
         };
-        match choice {
-            ConflictChoice::History => {
-                let mut build =
-                    SkillBuild::new(allocate_skill_name(&conflict.title, &mut used_names));
-                apply_categories(&mut build, preview, &conflict.group);
-                for member in &conflict.members {
-                    build.add_revision(
+        let mut anchor_build =
+            SkillBuild::new(allocate_skill_name(&conflict.title, &mut used_names));
+        apply_categories(&mut anchor_build, preview, &conflict.group);
+        anchor_build.add_revision(
+            "general",
+            &anchor.version,
+            anchor.version_inferred,
+            &anchor.revision,
+            origins_for_dirs(preview, &anchor.legacy_dirs),
+        );
+
+        for member in conflict.members.iter().skip(1) {
+            let key = &member.legacy_dirs[0];
+            let Some(choice) = decisions.get(key).copied() else {
+                continue;
+            };
+            match choice {
+                ConflictChoice::History => {
+                    anchor_build.add_revision(
                         "general",
                         &member.version,
                         member.version_inferred,
@@ -407,36 +484,17 @@ fn build_library_index(
                         origins_for_dirs(preview, &member.legacy_dirs),
                     );
                 }
-                builds.push(build);
-            }
-            ConflictChoice::Variant => {
-                let mut build =
-                    SkillBuild::new(allocate_skill_name(&conflict.title, &mut used_names));
-                apply_categories(&mut build, preview, &conflict.group);
-                for (index, member) in conflict.members.iter().enumerate() {
-                    let variant = if index == 0 {
-                        "general".to_string()
-                    } else {
-                        member.legacy_dirs[0].clone()
-                    };
-                    build.add_revision(
-                        &variant,
+                ConflictChoice::Variant => {
+                    anchor_build.add_revision(
+                        key,
                         &member.version,
                         member.version_inferred,
                         &member.revision,
                         origins_for_dirs(preview, &member.legacy_dirs),
                     );
                 }
-                builds.push(build);
-            }
-            ConflictChoice::Separate => {
-                for (index, member) in conflict.members.iter().enumerate() {
-                    let desired = if index == 0 {
-                        conflict.title.clone()
-                    } else {
-                        member.legacy_dirs[0].clone()
-                    };
-                    let mut build = SkillBuild::new(allocate_skill_name(&desired, &mut used_names));
+                ConflictChoice::Separate => {
+                    let mut build = SkillBuild::new(allocate_skill_name(key, &mut used_names));
                     apply_categories(&mut build, preview, &conflict.group);
                     build.add_revision(
                         "general",
@@ -449,6 +507,7 @@ fn build_library_index(
                 }
             }
         }
+        builds.push(anchor_build);
     }
 
     builds.sort_by(|a, b| a.name.cmp(&b.name));
@@ -519,7 +578,11 @@ fn build_library_index(
 }
 
 /// 复制一个修订内容（跳过 .git）并写 revision.json；返回文件数。
-fn copy_revision(source: &Path, revision_dir: &Path, revision: &str) -> AppResult<usize> {
+pub(crate) fn copy_revision(
+    source: &Path,
+    revision_dir: &Path,
+    revision: &str,
+) -> AppResult<usize> {
     let content = revision_dir.join("content");
     fs::create_dir_all(&content)?;
     let mut files = Vec::new();
@@ -606,7 +669,7 @@ pub(crate) fn fail_point_from(active: bool, value: Option<&str>, name: &str) -> 
     active && value == Some(name)
 }
 
-fn fail_point(name: &str) -> AppResult<()> {
+pub(crate) fn fail_point(name: &str) -> AppResult<()> {
     let value = std::env::var("SKILLS_MANAGER_TEST_FAIL_POINT").ok();
     if fail_point_from(crate::isolation::is_active(), value.as_deref(), name) {
         return Err(AppError::Message(format!("测试注入的失败：{name}")));

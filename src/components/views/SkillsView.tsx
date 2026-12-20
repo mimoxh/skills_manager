@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
+import { api } from "../../api";
 import { handleCardActivation, matchesTags } from "../../lib/utils";
-import type { AgentProfile, AgentSkillCopy, ConflictPolicy, GroupedSkill, InstallResult, SkillsFilter, SkillUpdateInfo, SkillUpdateResult } from "../../types";
+import type { AgentProfile, AgentSkillCopy, ConflictPolicy, GroupedSkill, InstallResult, LibraryListing, SkillsFilter, SkillUpdateInfo, SkillUpdateResult } from "../../types";
+import { LibrarySkillsPanel } from "./LibrarySkillsPanel";
 import { SkillInstallDialog } from "./SkillInstallDialog";
 import { InstallUrlDialog } from "./InstallUrlDialog";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -53,6 +55,20 @@ export function SkillsView({ skills, agents, busy, noFullCoverageTitles, initial
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [showUrlDialog, setShowUrlDialog] = useState(false);
   const [updateTargets, setUpdateTargets] = useState<SkillUpdateInfo[] | null>(null);
+  const [libraryListing, setLibraryListing] = useState<LibraryListing | null>(null);
+  const [skillsSection, setSkillsSection] = useState<"library" | "installed">("library");
+
+  useEffect(() => {
+    let cancelled = false;
+    api.listLibrarySkills()
+      .then((listing) => {
+        if (!cancelled && listing.initialized) setLibraryListing(listing);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const updateByTitle = useMemo(() => {
     const map = new Map<string, SkillUpdateInfo>();
@@ -209,8 +225,42 @@ export function SkillsView({ skills, agents, busy, noFullCoverageTitles, initial
     }
   }
 
+  const libraryAvailable = libraryListing?.initialized === true;
+  const sourceToggle = libraryAvailable ? (
+    <div className="transport-tabs" role="tablist" aria-label="Skills 来源" style={{ flexShrink: 0 }}>
+      <button
+        aria-selected={skillsSection === "library"}
+        className={`transport-tab${skillsSection === "library" ? " active" : ""}`}
+        onClick={() => setSkillsSection("library")}
+        role="tab"
+        type="button"
+      >
+        资源库
+      </button>
+      <button
+        aria-selected={skillsSection === "installed"}
+        className={`transport-tab${skillsSection === "installed" ? " active" : ""}`}
+        onClick={() => setSkillsSection("installed")}
+        role="tab"
+        type="button"
+      >
+        本机安装
+      </button>
+    </div>
+  ) : null;
+
+  if (libraryAvailable && skillsSection === "library" && libraryListing) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: 16 }}>
+        {sourceToggle}
+        <LibrarySkillsPanel listing={libraryListing} />
+      </div>
+    );
+  }
+
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: 16 }}>
+      {sourceToggle}
       {/* Metrics */}
       <div className="metrics" style={{ flexShrink: 0, marginBottom: 0 }}>
         <div
