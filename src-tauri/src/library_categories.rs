@@ -256,6 +256,7 @@ pub fn rename_category(
             "skills": Vec::<String>::new(),
         }));
     }
+    materialize(&mut index);
     for name in &mut index.categories {
         if normalize(name) == wanted {
             *name = to.clone();
@@ -275,7 +276,7 @@ pub fn rename_category(
         }
     }
     affected.sort();
-    materialize(&mut index);
+    index.categories.sort();
     write_index_atomic(&library_path(loc), &index)?;
     Ok(serde_json::json!({
         "status": "renamed",
@@ -384,13 +385,13 @@ pub fn delete_category(
             "impact": impact,
         }));
     }
+    materialize(&mut index);
     index.categories.retain(|item| normalize(item) != wanted);
     for skill in &mut index.skills {
         skill
             .categories
             .retain(|entry| normalize(&entry.name) != wanted);
     }
-    materialize(&mut index);
     write_index_atomic(&library_path(loc), &index)?;
     Ok(serde_json::json!({
         "status": "deleted",
