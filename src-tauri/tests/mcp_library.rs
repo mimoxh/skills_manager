@@ -316,7 +316,12 @@ fn scan_and_import_from_codex_and_claude_code_keeps_only_placeholders_and_leaves
         );
     }
     for (rel, content) in files_text_under(&sb.root) {
-        if rel.starts_with("secrets/") || rel.starts_with("secrets\\") {
+        // 机密存储与 Harness 原始配置文件（密钥的合法来源）之外，任何地方不得出现真实值。
+        if rel.starts_with("secrets/")
+            || rel.starts_with("secrets\\")
+            || rel == "home/.codex/config.toml"
+            || rel == "home/.claude.json"
+        {
             continue;
         }
         assert!(
@@ -334,9 +339,10 @@ fn scan_and_import_from_codex_and_claude_code_keeps_only_placeholders_and_leaves
         secrets["mcp:github:env.GITHUB_PERSONAL_ACCESS_TOKEN"],
         json!(FAKE_CODEX_TOKEN)
     );
+    // 占位符替换整个键值，机密存储必须保存配置中的完整原始值（含 Bearer 前缀）。
     assert_eq!(
         secrets["mcp:search:headers.Authorization"],
-        json!(FAKE_CLAUDE_TOKEN)
+        json!(format!("Bearer {FAKE_CLAUDE_TOKEN}"))
     );
 
     // Harness 配置文件逐字节不变。
