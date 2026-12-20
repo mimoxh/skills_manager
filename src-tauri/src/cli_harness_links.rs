@@ -183,22 +183,57 @@ fn parse_distribution_args(
 
 fn print_distribution_human(preview: &serde_json::Value) {
     let items = preview["items"].as_array().cloned().unwrap_or_default();
+    let groups = preview["groups"].as_array().cloned().unwrap_or_default();
     println!("关联分发建议（共 {} 项）：", items.len());
-    for item in &items {
+    for group in groups {
         println!(
-            "  [{}] {} → {}：{}（{}）",
-            if item["defaultSelected"].as_bool().unwrap_or(false) {
-                "x"
-            } else {
-                " "
-            },
-            item["skill"].as_str().unwrap_or(""),
-            item["targetName"].as_str().unwrap_or(""),
-            item["action"].as_str().unwrap_or(""),
-            item["cause"].as_str().unwrap_or("")
+            "{}（{}）:",
+            group["targetName"].as_str().unwrap_or(""),
+            group["target"].as_str().unwrap_or("")
         );
+        for id in group["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str())
+        {
+            let Some(item) = items.iter().find(|item| item["id"].as_str() == Some(id)) else {
+                continue;
+            };
+            let mut line = format!(
+                "  [{}] {} {} {}：{}",
+                if item["defaultSelected"].as_bool().unwrap_or(false) {
+                    "x"
+                } else {
+                    " "
+                },
+                item["skill"].as_str().unwrap_or(""),
+                item["action"].as_str().unwrap_or(""),
+                item["status"].as_str().unwrap_or(""),
+                item["cause"].as_str().unwrap_or("")
+            );
+            if let Some(reason) = item["reason"].as_str() {
+                line.push_str(&format!("；原因：{reason}"));
+            }
+            if let Some(result) = item["result"].as_str() {
+                let result = match result {
+                    "succeeded" => "成功",
+                    "failed" => "失败",
+                    _ => "跳过",
+                };
+                line.push_str(&format!("；结果：{result}"));
+            }
+            println!("{line}");
+        }
     }
-    if preview["executed"].as_bool() != Some(true) {
+    if preview["executed"].as_bool() == Some(true) {
+        println!(
+            "汇总：成功 {}，跳过 {}，失败 {}",
+            preview["summary"]["succeeded"].as_u64().unwrap_or(0),
+            preview["summary"]["skipped"].as_u64().unwrap_or(0),
+            preview["summary"]["failed"].as_u64().unwrap_or(0)
+        );
+    } else {
         println!(
             "确认执行请使用 --preview-id {}",
             preview["previewId"].as_str().unwrap_or("")

@@ -3,7 +3,7 @@
 use crate::{
     error::{AppError, AppResult},
     legacy_migration::{check_isolation_containment, library_initialized, LegacyLocations},
-    library_install::{local_harnesses, target_display_name},
+    library_install::{install_records, local_harnesses, target_display_name},
     library_revisions::read_index,
     variant_verification::canonical_target,
 };
@@ -386,12 +386,14 @@ pub fn preview_link_distribution(
     let links = target_links(loc, &req.targets)?;
     let links_listing = list_links(loc, None)?["links"].clone();
     let index = read_index(loc)?;
+    let installs = install_records(loc)?;
     let mut items = Vec::new();
     let mut conflicts = Vec::new();
     let mut per_skill_preview_ids = BTreeMap::new();
 
     for skill in &index.skills {
         let mut targets = Vec::new();
+        let mut removes = Vec::new();
         let mut linked_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for link in &links {
             let mut matched = Vec::new();
@@ -409,9 +411,20 @@ pub fn preview_link_distribution(
                 matched.sort();
                 targets.push(link.target.clone());
                 linked_by.insert(link.target.clone(), matched);
+            } else {
+                let was_link_installed = link
+                    .linked_installs
+                    .iter()
+                    .any(|name| normalize(name) == normalize(&skill.name));
+                let has_install_record = installs.iter().any(|record| {
+                    record.skill == skill.name && record.target == link.target
+                });
+                if was_link_installed && has_install_record {
+                    removes.push(link.target.clone());
+                }
             }
         }
-        if targets.is_empty() {
+        if targets.is_empty() && removes.is_empty() {
             continue;
         }
         let preview = crate::distribution::preview_distribution(
@@ -419,7 +432,7 @@ pub fn preview_link_distribution(
             &crate::distribution::DistributionRequest {
                 skill: skill.name.clone(),
                 targets,
-                removes: Vec::new(),
+                removes,
                 choices: Vec::new(),
                 preview_id: None,
                 select: Vec::new(),
@@ -433,6 +446,8 @@ pub fn preview_link_distribution(
             .filter(|item| item.action != "register")
         {
             let target = item.install.target.clone();
+            let target_name = item.install.target_name.clone();
+            let action = item.action.clone();
             let mut value = serde_json::to_value(item)?;
             let object = value
                 .as_object_mut()
@@ -443,6 +458,15 @@ pub fn preview_link_distribution(
                 serde_json::json!(linked_by.get(&target).cloned().unwrap_or_default()),
             );
             object.insert("kept".to_string(), serde_json::json!(false));
+            if action == "remove" {
+                object.insert(
+                    "cause".to_string(),
+                    serde_json::json!(format!(
+                        "卸载建议：{} 已不属于 {} 关联的任何分类",
+                        skill.name, target_name
+                    )),
+                );
+            }
             items.push(value);
         }
         for conflict in preview.conflicts {
