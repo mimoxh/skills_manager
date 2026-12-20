@@ -1725,32 +1725,26 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
     let index = crate::library_revisions::read_index(loc)?;
     let (pending_review, excluded_revisions) = offline_review_items(loc, &state, &index)?;
     // 只读合并持久队列与当前待上传集合：不写文件；未持久化的新项 enqueuedAt 为 null、attempts 0。
-    let pending = pending_upload_placements(loc, &state, &index)?;
-    let persisted = load_queue(loc)?
-        .map(|queue| queue.items)
-        .unwrap_or_default();
-    let mut pending_uploads: Vec<PendingUploadItem> = persisted
-        .into_iter()
-        .filter(|item| pending.iter().any(|p| p.revision == item.revision))
-        .collect();
-    for placement in &pending {
-        if pending_uploads
-            .iter()
-            .any(|item| item.revision == placement.revision)
-        {
-            continue;
-        }
-        pending_uploads.push(PendingUploadItem {
-            revision: placement.revision.clone(),
-            skill: placement.skill.clone(),
-            variant: placement.variant.clone(),
-            version: placement.version.clone(),
-            enqueued_at: None,
-            attempts: 0,
-            last_attempt_at: None,
-            last_error: None,
-        });
-    }
+    // 未配置 endpoint/bucket 时不报告待补传（这些机器从未开启同步）。
+    let endpoints_configured = state
+        .endpoint
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+        && state
+            .bucket
+            .as_deref()
+            .is_some_and(|value| !value.is_empty());
+    let pending_uploads = if endpoints_configured {
+        let pending = pending_upload_placements(loc, &state, &index)?;
+        let persisted = load_queue(loc)?
+            .map(|queue| queue.items)
+            .unwrap_or_default();
+        merge_queue_items(persisted, &pending, |placement| {
+            pending_upload_item(placement, None)
+        })
+    } else {
+        Vec::new()
+    };
     let pending_upload_count = pending_uploads.len();
     Ok(SyncStatusView {
         configured,
@@ -1930,13 +1924,13 @@ pub(crate) fn pending_upload_placements(
     Ok(out)
 }
 
-/// 刷新队列：保留仍在待上传集合中的已有项（保留 attempts/enqueuedAt/lastError），
-/// 再按顺序追加新项。
-fn refresh_queue_items(
-    existing: Vec<PendingUploadItem>,
+/// 合并持久项与当前待上传集合：保留仍在集合中的已有项，再按顺序追加新项。
+fn merge_queue_items(
+    persisted: Vec<PendingUploadItem>,
     pending: &[PendingPlacement],
+    mut new_item: impl FnMut(&PendingPlacement) -> PendingUploadItem,
 ) -> Vec<PendingUploadItem> {
-    let mut items: Vec<PendingUploadItem> = existing
+    let mut items: Vec<PendingUploadItem> = persisted
         .into_iter()
         .filter(|item| pending.iter().any(|p| p.revision == item.revision))
         .collect();
@@ -1944,18 +1938,33 @@ fn refresh_queue_items(
         if items.iter().any(|item| item.revision == placement.revision) {
             continue;
         }
-        items.push(PendingUploadItem {
-            revision: placement.revision.clone(),
-            skill: placement.skill.clone(),
-            variant: placement.variant.clone(),
-            version: placement.version.clone(),
-            enqueued_at: Some(chrono::Utc::now().to_rfc3339()),
-            attempts: 0,
-            last_attempt_at: None,
-            last_error: None,
-        });
+        items.push(new_item(placement));
     }
     items
+}
+
+fn pending_upload_item(placement: &PendingPlacement, enqueued_at: Option<String>) -> PendingUploadItem {
+    PendingUploadItem {
+        revision: placement.revision.clone(),
+        skill: placement.skill.clone(),
+        variant: placement.variant.clone(),
+        version: placement.version.clone(),
+        enqueued_at,
+        attempts: 0,
+        last_attempt_at: None,
+        last_error: None,
+    }
+}
+
+/// 刷新队列：保留仍在待上传集合中的已有项（保留 attempts/enqueuedAt/lastError），
+/// 再按顺序追加新项。
+fn refresh_queue_items(
+    existing: Vec<PendingUploadItem>,
+    pending: &[PendingPlacement],
+) -> Vec<PendingUploadItem> {
+    merge_queue_items(existing, pending, |placement| {
+        pending_upload_item(placement, Some(chrono::Utc::now().to_rfc3339()))
+    })
 }
 
 /// 读取当前资源库与 state，刷新并保存持久队列。
