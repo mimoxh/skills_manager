@@ -2484,6 +2484,15 @@ fn print_distribution_preview(preview: &crate::distribution::DistributionPreview
             );
             println!("    原因：{}", item.cause);
             println!("    状态：{}", install_status_text(&item.install.status));
+            if let Some(result) = &item.result {
+                let text = match result.as_str() {
+                    "succeeded" => "成功",
+                    "skipped" => "跳过",
+                    "failed" => "失败",
+                    other => other,
+                };
+                println!("    结果：{text}");
+            }
             if let Some(reason) = &item.install.reason {
                 println!("    说明：{reason}");
             }
