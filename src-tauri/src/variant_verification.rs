@@ -1403,3 +1403,92 @@ pub fn revision_verifications(
     entries.sort_by(|a, b| a.record.target.cmp(&b.record.target));
     entries
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::legacy_migration::revision_fingerprint;
+
+    fn intact_revision_fixture() -> (tempfile::TempDir, LegacyLocations, String, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let loc = LegacyLocations {
+            data_dir: temp.path().join("data"),
+            hub_dir: temp.path().join("hub"),
+        };
+        let holder = loc
+            .data_dir
+            .join("library/revisions/content-holder/content");
+        fs::create_dir_all(&holder).unwrap();
+        fs::write(holder.join("note.txt"), b"intact\n").unwrap();
+        let revision = revision_fingerprint(&holder).unwrap();
+        let revision_dir = loc
+            .data_dir
+            .join("library/revisions")
+            .join(revision_hex(&revision));
+        fs::create_dir_all(&revision_dir).unwrap();
+        fs::rename(&holder, revision_dir.join("content")).unwrap();
+        fs::remove_dir_all(loc.data_dir.join("library/revisions/content-holder")).unwrap();
+        fs::write(
+            revision_dir.join("revision.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "formatVersion": 1,
+                "revision": revision,
+                "files": [],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        (temp, loc, revision, revision_dir)
+    }
+
+    fn record(revision: &str, target: &str, status: &str) -> VerificationRecord {
+        VerificationRecord {
+            revision: revision.to_string(),
+            target: target.to_string(),
+            target_name: target.to_string(),
+            status: status.to_string(),
+            method: "automatic".to_string(),
+            structure: StructureCheck {
+                ok: true,
+                reasons: Vec::new(),
+            },
+            content: ContentCheck {
+                previous_revision: None,
+                flags: Vec::new(),
+            },
+            load: LoadResult {
+                status: "recognized".to_string(),
+                harness: None,
+                harness_version: None,
+                skills: Vec::new(),
+                reason: None,
+            },
+            note: None,
+            recorded_at: "2026-01-01T00:00:00.000Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn revision_verified_for_requires_intact_revision_and_passed_record() {
+        let (_temp, loc, revision, revision_dir) = intact_revision_fixture();
+
+        assert!(!revision_verified_for(&loc, &revision, "codex"));
+        assert!(!revision_verified_for(&loc, "not-a-revision", "codex"));
+
+        assert!(record_verification(&loc, &record(&revision, "codex", "passed")).unwrap());
+        assert!(revision_verified_for(&loc, &revision, "codex"));
+        assert!(!revision_verified_for(&loc, &revision, "claudeCode"));
+
+        assert!(record_verification(&loc, &record(&revision, "cursor", "failed")).unwrap());
+        assert!(!revision_verified_for(&loc, &revision, "cursor"));
+
+        assert!(record_verification(&loc, &record(&revision, "trae", "unverified")).unwrap());
+        assert!(!revision_verified_for(&loc, &revision, "trae"));
+
+        assert!(record_verification(&loc, &record(&revision, "custom:abc", "passed")).unwrap());
+        assert!(revision_verified_for(&loc, &revision, "custom:abc"));
+
+        fs::write(revision_dir.join("content/note.txt"), b"tampered\n").unwrap();
+        assert!(!revision_verified_for(&loc, &revision, "codex"));
+    }
+}
