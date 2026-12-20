@@ -1941,3 +1941,141 @@ fn same_name_conflict_resolved_as_history_converges_both_ends() {
     let summary_b = structural_summary(&show_json(&iso_b, "sm26-hist", "B sm26-hist"));
     assert_eq!(summary_a, summary_b, "两端 sm26-hist 结构应一致");
 }
+
+/// MCP 上传前被拦下后可确认非敏感（#26）：裸令牌确认后上传并到达对端；
+/// 私钥属于硬规则不可确认；确认绑定配置内容，改动后再次被拦。
+#[test]
+fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let token_v1 = format!("ghp_{}", "FAKE".repeat(9));
+    let token_v2 = format!("ghp_{}", "EKAf".repeat(9));
+    let pem = "-----BEGIN PRIVATE KEY-----\nFAKEFAKE\n-----END PRIVATE KEY-----";
+    add_library_mcp(
+        &iso_a,
+        &json!({"mcpServers":{
+            "sm26-tok":{"command":"tok-mcp","args":["serve",token_v1.clone()]},
+            "sm26-pem":{"command":"pem-mcp","args":["serve",pem]}
+        }}),
+    );
+    let report_a = sync_json(&iso_a, "A 首次同步");
+    assert_eq!(report_a["status"], json!("needsReview"), "{report_a}");
+    let blocked_names: Vec<String> = report_a["mcpBlocked"]
+        .as_array()
+        .unwrap_or_else(|| panic!("报告应有 mcpBlocked：{report_a}"))
+        .iter()
+        .filter_map(|item| item["server"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        blocked_names.contains(&"sm26-tok".to_string()) && blocked_names.contains(&"sm26-pem".to_string()),
+        "两个服务都应被拦下：{report_a}"
+    );
+
+    let pem_decide = run(
+        &["library-sync-decide", "--mcp", "sm26-pem", "--not-sensitive", "--json"],
+        &iso_a,
+    );
+    assert!(
+        !pem_decide.status.success(),
+        "私钥不得可确认非敏感：{}",
+        String::from_utf8_lossy(&pem_decide.stderr)
+    );
+    let exclude_decide = run(
+        &["library-sync-decide", "--mcp", "sm26-tok", "--exclude", "--json"],
+        &iso_a,
+    );
+    assert!(
+        !exclude_decide.status.success(),
+        "MCP 只支持 --not-sensitive：{}",
+        String::from_utf8_lossy(&exclude_decide.stderr)
+    );
+    let missing_decide = run(
+        &["library-sync-decide", "--mcp", "no-such", "--not-sensitive", "--json"],
+        &iso_a,
+    );
+    assert!(
+        !missing_decide.status.success(),
+        "未知服务应被拒绝：{}",
+        String::from_utf8_lossy(&missing_decide.stderr)
+    );
+
+    let decide = run(
+        &["library-sync-decide", "--mcp", "sm26-tok", "--not-sensitive", "--json"],
+        &iso_a,
+    );
+    assert!(
+        decide.status.success(),
+        "确认非敏感应成功：{}",
+        String::from_utf8_lossy(&decide.stderr)
+    );
+    let status_a = sync_status(&iso_a, "A 状态");
+    assert!(
+        status_a["mcpDecisions"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| entry["server"] == json!("sm26-tok"))),
+        "mcpDecisions 应含 sm26-tok：{status_a}"
+    );
+
+    let report_a2 = sync_json(&iso_a, "A 确认后同步");
+    let blocked2: Vec<String> = report_a2["mcpBlocked"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["server"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(blocked2, vec!["sm26-pem".to_string()], "只剩私钥服务被拦：{report_a2}");
+    sync_json(&iso_b, "B 同步");
+    let servers_b = {
+        let output = run(&["list-library-mcp", "--json"], &iso_b);
+        json_stdout(&output, "B list-library-mcp")
+    };
+    let tok_b = servers_b
+        .as_array()
+        .expect("数组")
+        .iter()
+        .find(|server| server["name"] == json!("sm26-tok"))
+        .unwrap_or_else(|| panic!("B 应列出 sm26-tok：{servers_b}"));
+    assert_eq!(tok_b["args"][1], json!(token_v1), "B 应拿到已确认的值：{tok_b}");
+    sync_json(&iso_b, "B 再同步");
+    sync_json(&iso_a, "A 再同步");
+
+    let removed = run(&["remove-library-mcp", "sm26-tok", "--json"], &iso_a);
+    assert!(removed.status.success(), "remove 应成功");
+    add_library_mcp(
+        &iso_a,
+        &json!({"mcpServers":{"sm26-tok":{"command":"tok-mcp","args":["serve",token_v2.clone()]}}}),
+    );
+    let report_a3 = sync_json(&iso_a, "A 改动后同步");
+    let blocked3: Vec<String> = report_a3["mcpBlocked"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["server"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        blocked3.contains(&"sm26-tok".to_string()),
+        "确认绑定配置内容，改动后应再次被拦：{report_a3}"
+    );
+    let servers_b2 = {
+        let output = run(&["list-library-mcp", "--json"], &iso_b);
+        json_stdout(&output, "B list-library-mcp 2")
+    };
+    let tok_b2 = servers_b2
+        .as_array()
+        .expect("数组")
+        .iter()
+        .find(|server| server["name"] == json!("sm26-tok"))
+        .expect("B 仍应有 sm26-tok");
+    assert_eq!(
+        tok_b2["args"][1],
+        json!(token_v1),
+        "B 应保留此前上传的值：{tok_b2}"
+    );
+}
