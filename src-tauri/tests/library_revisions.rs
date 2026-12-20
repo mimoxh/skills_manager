@@ -7,8 +7,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -672,4 +673,101 @@ fn skill_detail_shows_categories_variants_versions_revisions_origins_and_files()
             && line.contains(&pdf_b_arg)),
         "B 应有一行含完整指纹、入库和文件夹来源：\n{human}"
     );
+}
+
+#[test]
+fn mcp_lists_library_same_as_cli() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let pdf_b = fix.iso.join("inbox/pdf-b");
+    write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    let pdf_b_arg = pdf_b.to_string_lossy().to_string();
+    let output = run(
+        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&output, "library-add pdf-b")["status"], "added");
+
+    let cli_list_output = run(&["library-list", "--json"], &fix.iso);
+    let cli_list = json_stdout(&cli_list_output, "library-list --json");
+    let cli_show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let cli_show = json_stdout(&cli_show_output, "library-show --json");
+
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", &fix.iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().expect("MCP stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+    let mut call = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    };
+    call(json!({
+        "jsonrpc":"2.0",
+        "id":1,
+        "method":"initialize",
+        "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"library-test","version":"0"}}
+    }));
+
+    let tools = call(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools/list tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        tool_names.contains(&"list_library_skills"),
+        "tools/list 缺少 list_library_skills：{tool_names:?}"
+    );
+    assert!(
+        tool_names.contains(&"get_library_skill"),
+        "tools/list 缺少 get_library_skill：{tool_names:?}"
+    );
+
+    let response = call(json!({
+        "jsonrpc":"2.0",
+        "id":3,
+        "method":"tools/call",
+        "params":{"name":"list_library_skills","arguments":{}}
+    }));
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("list_library_skills 文本");
+    let mcp_list: Value = serde_json::from_str(text).expect("list_library_skills 文本应为 JSON");
+    assert_eq!(mcp_list, cli_list, "MCP 列表应与 CLI --json 一致");
+
+    let response = call(json!({
+        "jsonrpc":"2.0",
+        "id":4,
+        "method":"tools/call",
+        "params":{"name":"get_library_skill","arguments":{"name":"pdf-tools"}}
+    }));
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("get_library_skill 文本");
+    let mcp_show: Value = serde_json::from_str(text).expect("get_library_skill 文本应为 JSON");
+    assert_eq!(mcp_show, cli_show, "MCP 详情应与 CLI --json 一致");
+
+    let response = call(json!({
+        "jsonrpc":"2.0",
+        "id":5,
+        "method":"tools/call",
+        "params":{"name":"get_library_skill","arguments":{}}
+    }));
+    assert_eq!(response["error"]["code"], -32602);
+
+    drop(call);
+    drop(stdin);
+    let _ = child.kill();
 }
