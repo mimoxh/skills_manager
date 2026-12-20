@@ -454,3 +454,158 @@ fn manual_json_errors_point_to_the_exact_location() {
         "资源库应保持为空：{list}"
     );
 }
+
+/// 扫描合并同名同配置；只导入所选；冲突拒绝时零写入；配置逐字节不变（S4）。
+#[test]
+fn scan_merges_same_name_same_config_and_imports_only_selected() {
+    let sb = sandbox();
+    init_library(&sb.root);
+
+    let codex_config = sb.home.join(".codex/config.toml");
+    write_file(
+        &codex_config,
+        r#"[mcp_servers.fs]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem"]
+
+[mcp_servers.notes]
+command = "notes-mcp"
+args = ["notes-a"]
+
+[mcp_servers.extra]
+command = "extra-mcp"
+"#,
+    );
+    let claude_config = sb.home.join(".claude.json");
+    write_file(
+        &claude_config,
+        r#"{"mcpServers":{"fs":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem"]},"notes":{"command":"notes-mcp","args":["notes-b"]}}}"#,
+    );
+    let codex_before = fs::read(&codex_config).unwrap();
+    let claude_before = fs::read(&claude_config).unwrap();
+    let assert_configs_untouched = |label: &str| {
+        assert_eq!(
+            fs::read(&codex_config).unwrap(),
+            codex_before,
+            "{label}：codex 配置被改动"
+        );
+        assert_eq!(
+            fs::read(&claude_config).unwrap(),
+            claude_before,
+            "{label}：claude 配置被改动"
+        );
+    };
+
+    let codex_id = agent_id(&sb.root, "codex");
+    let claude_id = agent_id(&sb.root, "claudeCode");
+
+    let scan = cli_json(&sb.root, &["scan-mcp"]);
+    let candidates = scan["candidates"].as_array().unwrap();
+    // fs 合并为一个候选，id 即名称，2 个来源。
+    let fs_entries: Vec<&Value> = candidates.iter().filter(|c| c["name"] == "fs").collect();
+    assert_eq!(fs_entries.len(), 1, "fs 应只有一个候选：{candidates:#?}");
+    assert_eq!(fs_entries[0]["id"], json!("fs"));
+    let fs_sources = fs_entries[0]["sources"].as_array().unwrap();
+    assert_eq!(fs_sources.len(), 2, "fs 应有 2 个来源：{:#?}", fs_entries[0]);
+    let source_ids: Vec<&str> = fs_sources
+        .iter()
+        .map(|s| s["harnessId"].as_str().unwrap())
+        .collect();
+    assert!(
+        source_ids.contains(&codex_id.as_str()) && source_ids.contains(&claude_id.as_str()),
+        "fs 来源应含 codex 与 claudeCode：{source_ids:?}"
+    );
+    // notes 两种配置 → 两个候选，每个 1 来源。
+    let notes_entries: Vec<&Value> = candidates
+        .iter()
+        .filter(|c| c["name"] == "notes")
+        .collect();
+    assert_eq!(notes_entries.len(), 2, "notes 应有两个候选：{candidates:#?}");
+    for entry in &notes_entries {
+        let id = entry["id"].as_str().unwrap();
+        assert!(
+            id == format!("notes@{codex_id}") || id == format!("notes@{claude_id}"),
+            "notes 候选 id 应为 notes@<harnessId>：{id}"
+        );
+        assert_eq!(entry["sources"].as_array().unwrap().len(), 1);
+    }
+    // extra 只有 codex 有。
+    let extra_entries: Vec<&Value> = candidates
+        .iter()
+        .filter(|c| c["name"] == "extra")
+        .collect();
+    assert_eq!(extra_entries.len(), 1);
+    assert_eq!(extra_entries[0]["id"], json!("extra"));
+
+    // 只导入 fs 与 notes 的 codex 变体。
+    let select_notes_codex = format!("notes@{codex_id}");
+    let import = cli_json(
+        &sb.root,
+        &["import-mcp", "--select", "fs", "--select", &select_notes_codex],
+    );
+    let mut imported: Vec<&str> = import["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    imported.sort();
+    assert_eq!(imported, vec!["fs", "notes"], "应只导入 fs 与 notes：{import}");
+    let notes_file: Value = serde_json::from_str(
+        &fs::read_to_string(sb.root.join("data/library/mcp/servers/notes.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(notes_file["args"], json!(["notes-a"]));
+    assert!(
+        !sb.root.join("data/library/mcp/servers/extra.json").exists(),
+        "extra 不应入库"
+    );
+    assert_configs_untouched("import 后");
+
+    // 不带改名导入 notes 的 claude 变体 → 同名不同配置，整条拒绝，零写入。
+    let select_notes_claude = format!("notes@{claude_id}");
+    let (ok, _stdout, stderr) = cli(&sb.root, &["import-mcp", "--select", &select_notes_claude]);
+    assert!(!ok, "同名不同配置应拒绝：{stderr}");
+    let list = cli_json(&sb.root, &["list-library-mcp"]);
+    let names: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["fs", "notes"], "拒绝后资源库不变：{names:?}");
+    assert_configs_untouched("失败的 import 后");
+
+    // 改名导入成功。
+    let rename_select = format!("notes@{claude_id}=notes-claude");
+    let import2 = cli_json(&sb.root, &["import-mcp", "--select", &rename_select]);
+    assert!(
+        import2["imported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "notes-claude"),
+        "应导入 notes-claude：{import2}"
+    );
+    let notes_claude_file: Value = serde_json::from_str(
+        &fs::read_to_string(sb.root.join("data/library/mcp/servers/notes-claude.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(notes_claude_file["args"], json!(["notes-b"]));
+
+    // 再次导入 fs → unchanged。
+    let import3 = cli_json(&sb.root, &["import-mcp", "--select", "fs"]);
+    assert!(
+        import3["unchanged"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "fs"),
+        "fs 应记为 unchanged：{import3}"
+    );
+    assert!(
+        import3["imported"].as_array().unwrap().is_empty(),
+        "重复导入不应有 imported：{import3}"
+    );
+    assert_configs_untouched("全部结束后");
+}
