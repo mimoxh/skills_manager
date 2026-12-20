@@ -6,8 +6,9 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     env, fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -932,5 +933,137 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
     assert!(
         human.lines().any(|line| line.contains(&expected) && line.contains("（本机未配置）")),
         "人类详情应含未配置人工验证行：\n{human}"
+    );
+}
+
+struct McpSession {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(iso: &Path) -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        let stdin = child.stdin.take().expect("MCP stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+        let mut session = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        session.call(json!({
+            "jsonrpc":"2.0",
+            "method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"variant-verification-test","version":"0"}}
+        }));
+        session
+    }
+
+    fn call(&mut self, mut request: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        request["jsonrpc"] = json!("2.0");
+        request["id"] = json!(id);
+        writeln!(self.stdin, "{request}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call(json!({
+            "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        }))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn mcp_result_json(response: &Value) -> Value {
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP 文本结果");
+    serde_json::from_str(text).expect("MCP 文本应为 JSON")
+}
+
+#[test]
+fn verification_results_visible_in_cli_and_mcp_details() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let skill_dir = fix.iso.join("inbox/mcp-skill");
+    write_skill(
+        &skill_dir,
+        "---\nname: mcp-skill\ndescription: MCP.\n---\n\nM\n",
+        &[],
+    );
+    let add = add_skill(&fix.iso, &skill_dir, None);
+    let revision = add["revision"].as_str().expect("revision").to_string();
+    let cli_verify = verify_revision(&fix.iso, &revision, "cursor");
+    assert_eq!(cli_verify["status"], "unverified");
+
+    let mut mcp = McpSession::start(&fix.iso);
+    let tools = mcp.call(json!({"method":"tools/list"}));
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        tool_names.contains(&"verify_library_revision"),
+        "tools/list 缺少 verify_library_revision：{tool_names:?}"
+    );
+
+    let response = mcp.call_tool(
+        "verify_library_revision",
+        json!({"revision": revision, "target": "cursor"}),
+    );
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    let mut mcp_verify = mcp_result_json(&response);
+    let mut cli_compare = cli_verify.clone();
+    mcp_verify.as_object_mut().unwrap().remove("recordedAt");
+    cli_compare.as_object_mut().unwrap().remove("recordedAt");
+    assert_eq!(mcp_verify["status"], "unverified");
+    assert_eq!(mcp_verify, cli_compare, "MCP 验证结果应与 CLI 一致");
+
+    let missing = mcp.call_tool("verify_library_revision", json!({"revision": revision}));
+    assert_eq!(missing["error"]["code"], -32602, "{missing}");
+
+    let detail_response = mcp.call_tool(
+        "get_library_skill",
+        json!({"name":"mcp-skill"}),
+    );
+    let mcp_detail = mcp_result_json(&detail_response);
+    drop(mcp);
+
+    let show_output = run(&["library-show", "mcp-skill", "--json"], &fix.iso);
+    let cli_detail = json_stdout(&show_output, "library-show mcp-skill");
+    assert_eq!(mcp_detail, cli_detail, "MCP 详情应与 CLI 详情一致");
+
+    let human_output = run(&["library-show", "mcp-skill"], &fix.iso);
+    assert!(human_output.status.success());
+    let human = String::from_utf8_lossy(&human_output.stdout);
+    assert!(
+        human.contains("验证 cursor（Cursor）：未验证（自动，"),
+        "人类详情应含验证行：\n{human}"
     );
 }
