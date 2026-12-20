@@ -1104,3 +1104,43 @@ fn better_dedicated_variant_after_install_only_hints() {
         "人类输出应含 cursor-only：{stdout}"
     );
 }
+
+#[test]
+fn variant_choice_for_target_not_requested_is_rejected() {
+    let fix = cursor_trae_fixture();
+    migrate(&fix.iso);
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let args = vec![
+        "library-install".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--variant".to_string(),
+        "cursor=general".to_string(),
+        "--yes".to_string(),
+    ];
+    let output = run_owned(&args, &fix.iso);
+    assert!(
+        !output.status.success(),
+        "未请求的 --variant 目标应拒绝，stdout：{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("不在 --target 中"),
+        "stderr 应说明目标不在 --target 中：{stderr}"
+    );
+    assert!(
+        !fix.iso.join("data/library-installs.json").exists(),
+        "参数拒绝不得写安装记录"
+    );
+    assert!(
+        !fix.iso.join("home/.trae/skills/pdf-tools").exists(),
+        "参数拒绝不得写 Trae 技能目录"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before,
+        "参数拒绝不得改资源库"
+    );
+}
