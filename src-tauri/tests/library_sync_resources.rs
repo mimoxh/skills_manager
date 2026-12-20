@@ -1391,3 +1391,86 @@ fn interrupted_sync_never_leaves_recommendation_on_a_missing_revision() {
     assert_eq!(revision_entry(&show_b, &r2)["integrity"], "ok");
     assert_eq!(variant_summary(&show_b), variant_summary(&show_a));
 }
+
+fn sync_status(iso: &Path, label: &str) -> Value {
+    let output = run(&["library-sync-status", "--json"], iso);
+    json_stdout(&output, label)
+}
+
+/// 两端都改了同一推荐（#29 范围）时的最小安全做法：保留本机、不覆盖对方、冲突在状态中持续可见，
+/// 其他条目照常同步。
+#[test]
+fn concurrent_recommendation_changes_keep_local_and_stay_visible() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let skill = "sm24-conflict";
+    add_skill(
+        &iso_a,
+        "conflict-r1",
+        skill,
+        "1.0.0",
+        &token("sm24-conf-r1"),
+    );
+    let r2 = add_skill_with_override(
+        &iso_a,
+        "conflict-r2",
+        skill,
+        "1.1.0",
+        &token("sm24-conf-r2"),
+        Some(skill),
+    );
+    sync_json(&iso_a, "A 第一次同步");
+    sync_json(&iso_b, "B 第一次同步");
+
+    recommend(&iso_a, skill, "general", &r2);
+    let r3 = add_skill_with_override(
+        &iso_b,
+        "conflict-r3",
+        skill,
+        "1.2.0",
+        &token("sm24-conf-r3"),
+        Some(skill),
+    );
+    recommend(&iso_b, skill, "general", &r3);
+    let category = token("sm24-conflict-cat");
+    add_category_locked(&iso_a, skill, &category);
+
+    sync_json(&iso_a, "A 改后同步");
+    sync_json(&iso_b, "B 改后同步");
+    let key = format!("variant/{}/general/recommended", skill.to_lowercase());
+    let show_b = show_json(&iso_b, skill, "B library-show");
+    assert_eq!(
+        variant(&show_b, "general")["recommended"]["revision"],
+        r3,
+        "B 应保留本机的改选：{show_b}"
+    );
+    assert_eq!(
+        show_b["categories"],
+        json!([{"name": category, "locked": true}]),
+        "其他条目照常同步：{show_b}"
+    );
+    let status_b = sync_status(&iso_b, "B 状态");
+    assert_eq!(status_b["metadataConflictCount"], 1, "{status_b}");
+    let conflict = &status_b["metadataConflicts"][0];
+    assert_eq!(conflict["key"], key, "{status_b}");
+    assert_eq!(conflict["kind"], "recommended");
+    assert_eq!(conflict["localValue"]["revision"], r3);
+    assert_eq!(conflict["remoteValue"]["revision"], r2);
+
+    sync_json(&iso_a, "A 再同步");
+    let show_a = show_json(&iso_a, skill, "A library-show");
+    assert_eq!(
+        variant(&show_a, "general")["recommended"]["revision"],
+        r2,
+        "A 的改选不得被 B 覆盖：{show_a}"
+    );
+    sync_json(&iso_b, "B 再同步");
+    let status_b = sync_status(&iso_b, "B 再同步后状态");
+    assert_eq!(
+        status_b["metadataConflictCount"], 1,
+        "冲突应持续可见：{status_b}"
+    );
+    let show_b = show_json(&iso_b, skill, "B 再同步后 library-show");
+    assert_eq!(variant(&show_b, "general")["recommended"]["revision"], r3);
+}
