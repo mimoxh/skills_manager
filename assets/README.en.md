@@ -78,7 +78,7 @@ Skills Manager detects preset Harnesses by read-only installation traces and nev
 
 The CLI exposes the same result through `harness-presets [--json]` (alias `presets`) and can add one of the 8 presets with `add-agent <type> [--path <skills directory>]` (alias `add-harness`). The MCP tool `list_harness_presets` returns the same JSON. Empty names and skills paths are filled with defaults by the backend.
 
-Harness settings are local-only and never enter sync content: skills directories, MCP configuration locations, adapterConfig values, add/detection state, and other per-device Harness configuration are not synchronized. Only hub Skills are synchronized.
+Harness settings are local-only and never enter sync content: skills directories, MCP configuration locations, adapterConfig values, add/detection state, and other per-device Harness configuration are not synchronized.
 
 | Preset | Windows default skills directory | Windows MCP config | macOS default skills directory (unverified) | macOS MCP config (unverified) |
 |---|---|---|---|---|

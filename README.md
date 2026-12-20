@@ -81,7 +81,7 @@ Skills Manager 只按安装痕迹读取本机目录来识别预设 Harness，识
 
 CLI 可使用 `harness-presets [--json]`（别名 `presets`）查看同一结果，用 `add-agent <type> [--path <技能目录>]`（别名 `add-harness`）添加 8 个预设之一；MCP 工具 `list_harness_presets` 返回相同 JSON。名称和技能目录留空时由程序补默认值。
 
-Harness 设置只保存在本机、不进入同步内容：技能目录、MCP 配置位置、adapterConfig、添加与识别状态以及其他每台电脑各自的 Harness 配置都不会同步；同步内容仅包含中枢 Skills。
+Harness 设置只保存在本机、不进入同步内容：技能目录、MCP 配置位置、adapterConfig、添加与识别状态以及其他每台电脑各自的 Harness 配置都不会同步。
 
 | 预设 | Windows 默认技能目录 | Windows MCP 配置 | macOS 默认技能目录（未实测，待验） | macOS MCP 配置（未实测，待验） |
 |---|---|---|---|---|
