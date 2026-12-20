@@ -1559,6 +1559,13 @@ fn skill_delete_modify_conflict_is_listed_on_both_ends_and_resolves() {
         .find(|entry| entry["skill"] == json!("sm26-dmd"))
         .expect("B 应有 sm26-dmd 删除记录");
     assert_eq!(dmd_b["source"], json!("local"), "{dmd_b}");
+    // A 是本机最先删除的一端：对端删除收敛后来源仍应是 local。
+    let deletions_a_final = deletion_entries(&iso_a, "A 最终状态");
+    let dmd_a = deletions_a_final
+        .iter()
+        .find(|entry| entry["skill"] == json!("sm26-dmd"))
+        .expect("A 应有 sm26-dmd 删除记录");
+    assert_eq!(dmd_a["source"], json!("local"), "{dmd_a}");
 }
 
 /// Skill 删改冲突的另外两条路（#29）：删除方选 --delete 连新增内容一起删除；
