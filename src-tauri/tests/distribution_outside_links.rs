@@ -384,8 +384,14 @@ fn install_update_and_content_check_share_one_outside_link_rule() {
         );
         let preview = json_stdout(&output, "chain fresh install preview");
         let entry = item(&preview, "chain@cursor");
-        assert_eq!(entry["action"], "install", "{command} 应为新安装项：{entry}");
-        assert_eq!(entry["status"], "blocked", "{command} 新安装应阻断：{entry}");
+        assert_eq!(
+            entry["action"], "install",
+            "{command} 应为新安装项：{entry}"
+        );
+        assert_eq!(
+            entry["status"], "blocked",
+            "{command} 新安装应阻断：{entry}"
+        );
         assert_eq!(
             entry["outsideLinks"], expected_links,
             "{command} 新安装越界链接清单应含 d 与 x：{entry}"

@@ -254,7 +254,10 @@ fn verify_draft_manual(iso: &Path, draft_id: &str, target: &str) {
         ],
         iso,
     );
-    assert_eq!(json_stdout(&output, "draft-verify manual")["status"], "passed");
+    assert_eq!(
+        json_stdout(&output, "draft-verify manual")["status"],
+        "passed"
+    );
 }
 
 fn promote_draft(iso: &Path, draft_id: &str, variant: &str, target: Option<&str>) -> String {
@@ -272,7 +275,10 @@ fn promote_draft(iso: &Path, draft_id: &str, variant: &str, target: Option<&str>
     let output = run_owned(&args, iso);
     let outcome = json_stdout(&output, "draft-promote");
     assert_eq!(outcome["status"], "added", "draft-promote：{outcome}");
-    outcome["revision"].as_str().expect("promote 修订").to_string()
+    outcome["revision"]
+        .as_str()
+        .expect("promote 修订")
+        .to_string()
 }
 
 #[test]
@@ -286,7 +292,10 @@ fn preview_marks_variant_and_verification_gates_with_reasons() {
     import_alt_variant(&fix.iso);
     let preview = distribute_preview(&fix.iso, "cursor", None, "needsChoice 预览");
     let entry = item(&preview, "pdf-tools@cursor");
-    assert_eq!(entry["status"], "needsChoice", "两个通用变体应需选择：{entry}");
+    assert_eq!(
+        entry["status"], "needsChoice",
+        "两个通用变体应需选择：{entry}"
+    );
     assert_eq!(entry["selectable"], false, "needsChoice 不可执行：{entry}");
     assert_eq!(
         entry["candidates"],
@@ -303,7 +312,10 @@ fn preview_marks_variant_and_verification_gates_with_reasons() {
 
     let preview = distribute_preview(&fix.iso, "cursor", Some("general"), "chosen 预览");
     let entry = item(&preview, "pdf-tools@cursor");
-    assert_eq!(entry["status"], "ready", "显式选择已验证 general 应 ready：{entry}");
+    assert_eq!(
+        entry["status"], "ready",
+        "显式选择已验证 general 应 ready：{entry}"
+    );
     assert_eq!(entry["selectable"], true, "ready 可选择：{entry}");
     assert_eq!(entry["selection"], "chosen", "显式选择应为 chosen：{entry}");
 
@@ -315,7 +327,10 @@ fn preview_marks_variant_and_verification_gates_with_reasons() {
     let entry = item(&preview, "pdf-tools@cursor");
     assert_eq!(entry["status"], "blocked", "试用未验证应阻断：{entry}");
     assert_eq!(entry["selectable"], false, "阻断不可执行：{entry}");
-    assert_eq!(entry["selection"], "trial", "跨目标专用变体应为 trial：{entry}");
+    assert_eq!(
+        entry["selection"], "trial",
+        "跨目标专用变体应为 trial：{entry}"
+    );
     assert!(
         entry["reason"]
             .as_str()
@@ -327,7 +342,10 @@ fn preview_marks_variant_and_verification_gates_with_reasons() {
     let args = distribute_args("cursor", Some("general"));
     let preview_output = run_owned(&args.clone(), &fix.iso);
     let preview = json_stdout(&preview_output, "安装 v1 预览");
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let confirm = json_stdout(
         &run_owned(&confirm_args(args, &preview_id), &fix.iso),
         "安装 v1 确认",

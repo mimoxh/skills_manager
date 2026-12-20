@@ -357,10 +357,7 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
     let imported = &takeover["imported"][0];
     let register_id = "pdf-tools@cursor#pdf-tools";
     let registry_path = fix.iso.join("data/harness-takeovers.json");
-    let cursor_agent_id = format!(
-        "cursor:{}",
-        fix.iso.join("home/.cursor/skills").display()
-    );
+    let cursor_agent_id = format!("cursor:{}", fix.iso.join("home/.cursor/skills").display());
 
     let before_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
     let args = distribute_args(&["trae"]);
@@ -464,8 +461,7 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
 
     let installs_path = fix.iso.join("data/library-installs.json");
     if installs_path.exists() {
-        let store: Value =
-            serde_json::from_slice(&fs::read(&installs_path).unwrap()).unwrap();
+        let store: Value = serde_json::from_slice(&fs::read(&installs_path).unwrap()).unwrap();
         assert!(
             !store["installs"]
                 .as_array()
@@ -539,10 +535,7 @@ fn changed_takeover_copy_is_blocked_and_cannot_be_selected() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        output.stdout.is_empty(),
-        "拒绝 --select 时 stdout 应为空"
-    );
+    assert!(output.stdout.is_empty(), "拒绝 --select 时 stdout 应为空");
     assert_eq!(
         full_snapshot(&fix.iso, &CACHE_EXCLUDES),
         before,
@@ -574,7 +567,10 @@ fn install_preview_on_pending_copy_path_shows_skip_and_register_items() {
     );
     let preview = json_stdout(&output, "library-install 预览");
     let install = item(&preview, "pdf-tools@cursor");
-    assert_eq!(install["status"], "skipped", "占用路径安装项应跳过：{install}");
+    assert_eq!(
+        install["status"], "skipped",
+        "占用路径安装项应跳过：{install}"
+    );
     assert_eq!(install["selectable"], false, "跳过项不可选择：{install}");
     assert!(
         install["reason"]
