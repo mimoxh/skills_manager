@@ -757,3 +757,107 @@ fn s6_mcp_read_only_category_access() {
         "同传应为参数错误：{conflict}"
     );
 }
+
+#[test]
+fn s7_apply_category_suggestions_respects_locks() {
+    let fix = fresh_fixture();
+    for skill in ["skill-a", "skill-b", "skill-c"] {
+        add_skill(&fix.iso, skill);
+    }
+    // A 手动锁定。
+    let output = run(
+        &[
+            "library-category-set",
+            "skill-a",
+            "--category",
+            "开发",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "library-category-set skill-a");
+
+    let locations = skill_sync_manager_lib::legacy_migration::LegacyLocations {
+        data_dir: fix.iso.join("data"),
+        hub_dir: fix.iso.join("hub"),
+    };
+    let suggestions = vec![
+        skill_sync_manager_lib::library_categories::CategorySuggestion {
+            skill: "skill-a".to_string(),
+            categories: vec!["效率".to_string()],
+        },
+        skill_sync_manager_lib::library_categories::CategorySuggestion {
+            skill: "skill-b".to_string(),
+            categories: vec!["开发".to_string()],
+        },
+        skill_sync_manager_lib::library_categories::CategorySuggestion {
+            skill: "skill-c".to_string(),
+            categories: vec!["AI新分类".to_string()],
+        },
+    ];
+    let outcome = skill_sync_manager_lib::library_categories::apply_category_suggestions(
+        &locations,
+        &suggestions,
+    )
+    .expect("apply_category_suggestions 应成功");
+    assert_eq!(outcome.applied, ["skill-b"]);
+    assert_eq!(outcome.skipped_locked, ["skill-a"]);
+    assert_eq!(outcome.rejected.len(), 1);
+    assert_eq!(outcome.rejected[0].skill, "skill-c");
+
+    // CLI 复核：A 不变且仍锁定；B 带分类且 locked:false；C 不变；顶层清单无 AI新分类。
+    let output = run(&["library-show", "skill-a", "--json"], &fix.iso);
+    let show = json_stdout(&output, "show skill-a");
+    assert_eq!(show["categories"][0]["name"], "开发");
+    assert_eq!(show["categories"][0]["locked"], true);
+    assert_eq!(show["categoriesLocked"], true);
+
+    let output = run(&["library-show", "skill-b", "--json"], &fix.iso);
+    let show = json_stdout(&output, "show skill-b");
+    assert_eq!(show["categories"][0]["name"], "开发");
+    assert_eq!(show["categories"][0]["locked"], false);
+    assert_eq!(show["categoriesLocked"], false);
+
+    let output = run(&["library-show", "skill-c", "--json"], &fix.iso);
+    let show = json_stdout(&output, "show skill-c");
+    assert_eq!(show["categories"], json!([]));
+
+    let output = run(&["library-categories", "--json"], &fix.iso);
+    let listing = json_stdout(&output, "library-categories");
+    assert!(
+        !listing["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|category| category["name"] == "AI新分类"),
+        "AI 不得创建分类"
+    );
+    let library: Value = serde_json::from_str(
+        &fs::read_to_string(fix.iso.join("data/library/library.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !library["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "AI新分类"),
+        "顶层清单不得含 AI新分类"
+    );
+
+    // 全部跳过的调用零写入。
+    let before = library_bytes(&fix.iso);
+    let skipped = skill_sync_manager_lib::library_categories::apply_category_suggestions(
+        &locations,
+        &[
+            skill_sync_manager_lib::library_categories::CategorySuggestion {
+                skill: "skill-a".to_string(),
+                categories: vec!["效率".to_string()],
+            },
+        ],
+    )
+    .expect("第二次调用应成功");
+    assert_eq!(skipped.skipped_locked, ["skill-a"]);
+    assert!(skipped.applied.is_empty());
+    assert_eq!(library_bytes(&fix.iso), before, "全部跳过时不得写入");
+}
