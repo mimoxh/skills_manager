@@ -1188,3 +1188,163 @@ fn deleted_skill_is_removed_everywhere_keeps_installs_and_is_never_restored() {
         );
     }
 }
+
+fn library_mcp_args(iso: &Path, name: &str, label: &str) -> Vec<String> {
+    let output = run(&["list-library-mcp", "--json"], iso);
+    let servers = json_stdout(&output, label);
+    let server = servers
+        .as_array()
+        .unwrap_or_else(|| panic!("{label} 应为数组"))
+        .iter()
+        .find(|server| server["name"] == json!(name))
+        .unwrap_or_else(|| panic!("{label} 应列出 {name}：{servers}"));
+    server["args"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label} args 应为数组：{server}"))
+        .iter()
+        .filter_map(|arg| arg.as_str().map(str::to_string))
+        .collect()
+}
+
+fn dm_conflict<'a>(list: &'a Value, id: &str, label: &str) -> &'a Value {
+    list["conflicts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label} conflicts 应为数组：{list}"))
+        .iter()
+        .find(|conflict| conflict["id"] == json!(id))
+        .unwrap_or_else(|| panic!("{label} 应包含冲突 {id}：{list}"))
+}
+
+/// MCP 删改冲突（#29 验收 6）：一端删除、另一端修改同一服务时两端都看到冲突，
+/// 保留方选 --keep 恢复，删除方选 --delete 生效，同步后两端收敛、冲突清零。
+#[test]
+fn mcp_delete_modify_conflict_keeps_both_sides_and_resolves_either_way() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    for name in ["sm26-dm1", "sm26-dm2"] {
+        add_library_mcp(
+            &iso_a,
+            &json!({"mcpServers":{name:{"command":"npx","args":["-y","v1"]}}}),
+        );
+    }
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+
+    for name in ["sm26-dm1", "sm26-dm2"] {
+        let removed = run(&["remove-library-mcp", name, "--json"], &iso_a);
+        json_stdout(&removed, "A remove-library-mcp");
+    }
+    for name in ["sm26-dm1", "sm26-dm2"] {
+        let removed = run(&["remove-library-mcp", name, "--json"], &iso_b);
+        json_stdout(&removed, "B remove-library-mcp");
+        add_library_mcp(
+            &iso_b,
+            &json!({"mcpServers":{name:{"command":"npx","args":["-y","v2-b"]}}}),
+        );
+    }
+    add_library_mcp(
+        &iso_a,
+        &json!({"mcpServers":{"sm26-other":{"command":"npx","args":["-y","other"]}}}),
+    );
+    sync_json(&iso_a, "A 删除后同步");
+    sync_json(&iso_b, "B 修改后同步");
+    sync_json(&iso_a, "A 再同步");
+
+    for (iso, label, local_null) in [(&iso_a, "A", true), (&iso_b, "B", false)] {
+        let list = conflicts_json(iso, &format!("{label} 冲突列表"));
+        assert_eq!(list["conflictCount"], json!(2), "{label} 应恰好两个冲突：{list}");
+        for id in ["mcp/sm26-dm1", "mcp/sm26-dm2"] {
+            let conflict = dm_conflict(&list, id, label);
+            assert_eq!(conflict["category"], json!("deleteModify"), "{conflict}");
+            assert_eq!(conflict["kind"], json!("mcpServer"), "{conflict}");
+            assert_eq!(
+                conflict["resolutions"],
+                json!(["keep", "delete"]),
+                "{conflict}"
+            );
+            assert_eq!(
+                conflict["local"]["value"].is_null(),
+                local_null,
+                "{label} 本机值：{conflict}"
+            );
+            let remote = conflict["remote"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{label} remote 应为数组：{conflict}"));
+            assert_eq!(remote.len(), 1, "{conflict}");
+            // 镜像：删除方的远端是修改值，修改方的远端是 null。
+            assert_eq!(
+                remote[0]["value"].is_null(),
+                !local_null,
+                "{label} 远端 null 镜像：{conflict}"
+            );
+            if local_null {
+                assert_eq!(
+                    remote[0]["value"]["args"],
+                    json!(["-y", "v2-b"]),
+                    "{label} 远端值：{conflict}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        library_mcp_args(&iso_b, "sm26-dm1", "B 列表"),
+        vec!["-y".to_string(), "v2-b".to_string()],
+        "B 仍应列出 v2-b 的 sm26-dm1"
+    );
+    assert!(
+        library_mcp_names(&iso_a, "A 列表")
+            .iter()
+            .all(|name| !name.starts_with("sm26-dm")),
+        "A 不应列出已删除服务"
+    );
+    assert!(
+        library_mcp_names(&iso_b, "B 列表").contains(&"sm26-other".to_string()),
+        "B 应收到 sm26-other"
+    );
+
+    let wrong = run_owned(&resolve_args("mcp/sm26-dm1", "--local", None), &iso_a);
+    assert!(
+        !wrong.status.success(),
+        "删改冲突用 --local 应被拒绝：{}",
+        String::from_utf8_lossy(&wrong.stdout)
+    );
+    assert!(
+        !library_mcp_names(&iso_a, "A 拒绝后列表").contains(&"sm26-dm1".to_string()),
+        "被拒绝的解决不得有任何写入"
+    );
+    let keep = run_owned(&resolve_args("mcp/sm26-dm1", "--keep", None), &iso_a);
+    json_stdout(&keep, "A --keep sm26-dm1");
+    assert_eq!(
+        library_mcp_args(&iso_a, "sm26-dm1", "A keep 后列表"),
+        vec!["-y".to_string(), "v2-b".to_string()],
+        "A --keep 后应立即列出 v2-b 的 sm26-dm1"
+    );
+    let delete = run_owned(&resolve_args("mcp/sm26-dm2", "--delete", None), &iso_b);
+    json_stdout(&delete, "B --delete sm26-dm2");
+    assert!(
+        !library_mcp_names(&iso_b, "B delete 后列表").contains(&"sm26-dm2".to_string()),
+        "B --delete 后应立即没有 sm26-dm2"
+    );
+
+    sync_json(&iso_a, "A 收尾同步 1");
+    sync_json(&iso_b, "B 收尾同步 1");
+    sync_json(&iso_a, "A 收尾同步 2");
+    sync_json(&iso_b, "B 收尾同步 2");
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        assert_eq!(
+            library_mcp_args(iso, "sm26-dm1", &format!("{label} 最终列表")),
+            vec!["-y".to_string(), "v2-b".to_string()],
+            "{label} 最终应有 v2-b 的 sm26-dm1"
+        );
+        assert!(
+            !library_mcp_names(iso, &format!("{label} 最终列表")).contains(&"sm26-dm2".to_string()),
+            "{label} 最终不应有 sm26-dm2"
+        );
+        assert_eq!(
+            conflicts_json(iso, &format!("{label} 最终冲突"))["conflictCount"],
+            json!(0),
+            "{label} 冲突应清零"
+        );
+    }
+}
