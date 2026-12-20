@@ -539,6 +539,24 @@ impl AppService {
                 "manifestPath": manifest_path.to_string_lossy()
             }));
         }
+        if profile.id.trim().is_empty() && PRESET_TYPES.contains(&profile.agent_type) {
+            let plugin_root = if profile.agent_type == AgentType::ClaudeCowork {
+                profile
+                    .adapter_config
+                    .as_ref()
+                    .and_then(|config| config.get("pluginRoot"))
+                    .and_then(|value| value.as_str())
+                    .map(PathBuf::from)
+            } else {
+                None
+            };
+            profile.id = crate::harness::preset_agent_id(
+                &profile.agent_type,
+                &profile.skills_path,
+                plugin_root.as_deref(),
+            )
+            .unwrap_or_default();
+        }
         profile.supports_universal = profile.agent_type == AgentType::Universal
             || is_universal_skills_path(&profile.skills_path);
         let adapter = adapter_for(&profile);

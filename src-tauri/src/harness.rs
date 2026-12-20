@@ -255,6 +255,21 @@ fn check_skills_path(path: &Path) -> Result<(), String> {
     }
 }
 
+/// 预设 Harness 识别结果的稳定 id；Cowork 以插件根目录为身份，其余以技能目录为身份。
+pub fn preset_agent_id(
+    agent_type: &AgentType,
+    skills_path: &str,
+    plugin_root: Option<&Path>,
+) -> Option<String> {
+    if !PRESET_TYPES.contains(agent_type) {
+        return None;
+    }
+    if agent_type == &AgentType::ClaudeCowork {
+        return plugin_root.map(|path| format!("claudeCowork:{}", path.to_string_lossy()));
+    }
+    Some(format!("{}:{}", agent_type.as_str(), skills_path))
+}
+
 /// Cowork 插件包的 skills 目录；返回（插件根目录，manifest 路径）。
 pub fn claude_cowork_plugin_package(skills_path: &Path) -> Option<(PathBuf, PathBuf)> {
     if !skills_path.is_dir() {
@@ -309,7 +324,12 @@ pub(crate) fn detect_claude_cowork_profiles(
                 continue;
             };
             profiles.push(AgentProfile {
-                id: format!("claudeCowork:{}", plugin_root.to_string_lossy()),
+                id: preset_agent_id(
+                    &AgentType::ClaudeCowork,
+                    skills_path.to_string_lossy().as_ref(),
+                    Some(&plugin_root),
+                )
+                .unwrap_or_default(),
                 name: "Claude Desktop Cowork".to_string(),
                 agent_type: AgentType::ClaudeCowork,
                 skills_path: skills_path.to_string_lossy().to_string(),
@@ -389,7 +409,7 @@ pub fn detect(location: &PresetLocation) -> PresetDetection {
         .to_string();
     PresetDetection {
         profiles: vec![AgentProfile {
-            id: format!("{}:{}", location.agent_type.as_str(), skills_path),
+            id: preset_agent_id(&location.agent_type, &skills_path, None).unwrap_or_default(),
             name,
             agent_type: location.agent_type.clone(),
             adapter_config: None,

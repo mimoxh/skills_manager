@@ -144,18 +144,8 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 }
                 idx += 1;
             }
-            let id_path = path
-                .as_deref()
-                .map(crate::util::expand_user_path)
-                .or_else(|| {
-                    crate::adapter::default_skills_path(&agent_type)
-                        .map(|path| path.to_string_lossy().to_string())
-                });
-            let id = id_path
-                .map(|path| format!("{}:{}", agent_type.as_str(), path))
-                .unwrap_or_default();
             let saved = service.add_agent(crate::models::AgentProfile {
-                id,
+                id: String::new(),
                 name: String::new(),
                 agent_type,
                 skills_path: path.unwrap_or_default(),
