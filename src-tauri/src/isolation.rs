@@ -377,6 +377,13 @@ fn propagate_env(root: &Path) -> AppResult<()> {
         fs::create_dir_all(&path)?;
         std::env::set_var(name, path);
     }
+    // git 子进程只读隔离用户目录中的配置：跳过系统配置（macOS 命令行工具在其中启用 osxkeychain，
+    // Git for Windows 启用凭据管理器），忽略宿主指定的全局配置与环境配置，避免经凭据助手读写系统钥匙串。
+    std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    std::env::set_var("GIT_CONFIG_GLOBAL", home.join(".gitconfig"));
+    for name in ["GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"] {
+        std::env::remove_var(name);
+    }
     Ok(())
 }
 
