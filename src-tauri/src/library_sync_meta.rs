@@ -29,6 +29,8 @@ pub(crate) struct MetaStamp {
 pub(crate) struct MetaItem {
     pub(crate) value: Value,
     pub(crate) stamp: MetaStamp,
+    #[serde(default)]
+    pub(crate) clock: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +53,20 @@ pub struct MetadataConflict {
     pub remote_device: String,
     pub remote_stamp_at: String,
     pub detected_at: String,
+    #[serde(default)]
+    pub candidates: Vec<ConflictCandidate>,
+    #[serde(default)]
+    pub local_clock: BTreeMap<String, u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictCandidate {
+    pub device: String,
+    pub value: Value,
+    pub stamp_at: String,
+    #[serde(default)]
+    pub clock: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -162,8 +178,31 @@ fn conflicted_remote_item(key: &str, device: &str, conflicts: &[SameNameConflict
     })
 }
 
-fn stamp_greater(left: &MetaStamp, right: &MetaStamp) -> bool {
-    (&left.at, &left.device) > (&right.at, &right.device)
+/// 缺少 clock 的旧条目按 `{stamp.device: 1}` 读取。
+fn normalized_clock(item: &MetaItem) -> BTreeMap<String, u64> {
+    if item.clock.is_empty() {
+        BTreeMap::from([(item.stamp.device.clone(), 1)])
+    } else {
+        item.clock.clone()
+    }
+}
+
+/// a 支配 b：对所有设备 a[d] >= b[d] 且 a != b。
+fn clock_dominates(a: &BTreeMap<String, u64>, b: &BTreeMap<String, u64>) -> bool {
+    a != b
+        && b.iter()
+            .all(|(device, component)| a.get(device).copied().unwrap_or(0) >= *component)
+}
+
+fn clock_join<'a>(items: impl Iterator<Item = &'a BTreeMap<String, u64>>) -> BTreeMap<String, u64> {
+    let mut joined = BTreeMap::new();
+    for clock in items {
+        for (device, component) in clock {
+            let entry = joined.entry(device.clone()).or_insert(0u64);
+            *entry = (*entry).max(*component);
+        }
+    }
+    joined
 }
 
 fn read_remote_documents(
@@ -213,8 +252,8 @@ fn read_remote_documents(
 fn merge_remote_items(
     documents: &[MetaDocument],
     conflicts: &[SameNameConflict],
-) -> BTreeMap<String, MetaItem> {
-    let mut merged = BTreeMap::<String, MetaItem>::new();
+) -> BTreeMap<String, Vec<MetaItem>> {
+    let mut merged = BTreeMap::<String, Vec<MetaItem>>::new();
     for document in documents {
         for (key, item) in &document.items {
             if metadata_kind(key).is_none()
@@ -222,12 +261,7 @@ fn merge_remote_items(
             {
                 continue;
             }
-            let replace = merged
-                .get(key)
-                .is_none_or(|current| stamp_greater(&item.stamp, &current.stamp));
-            if replace {
-                merged.insert(key.clone(), item.clone());
-            }
+            merged.entry(key.clone()).or_default().push(item.clone());
         }
     }
     merged
@@ -749,7 +783,7 @@ pub(crate) fn sync_metadata(
             continue;
         };
         let baseline = state.meta_base.get(&key);
-        let remote_item = remote.get(&key);
+        let remote_items = remote.get(&key);
         let local_value = local.get(&key);
         let implicit_nonuser = implicit_presets.contains(&key);
         let local_changed = match (baseline, local_value) {
@@ -762,91 +796,196 @@ pub(crate) fn sync_metadata(
             (None, Some(value)) => !implicit_nonuser && !non_user_local_value(&key, value, false),
             (None, None) => false,
         };
-        let remote_changed = remote_item.is_some_and(|item| match baseline {
-            Some(base) => item.stamp != base.stamp && item.value != base.value,
-            None => true,
-        });
 
-        match (local_changed, remote_changed) {
-            (false, false) => {
-                if let Some(base) = baseline {
-                    let value = local_value.cloned().unwrap_or_else(|| base.value.clone());
-                    scan_outgoing_mcp(&key, &value, report);
-                    publish.insert(
-                        key.clone(),
-                        MetaItem {
-                            value,
-                            stamp: base.stamp.clone(),
-                        },
-                    );
+        // 第 1 步：本机条目 Li。本机值相对 base 是用户改动 → clock = base.clock 本机分量 +1；
+        // 否则 Li = base（可能没有）。
+        let li = if local_changed {
+            let mut clock = baseline.map(normalized_clock).unwrap_or_default();
+            *clock.entry(state.device_id.clone()).or_insert(0) += 1;
+            Some(MetaItem {
+                value: local_value.cloned().unwrap_or(Value::Null),
+                stamp: MetaStamp {
+                    at: now.clone(),
+                    device: state.device_id.clone(),
+                },
+                clock,
+            })
+        } else {
+            baseline.cloned().map(|mut item| {
+                item.clock = normalized_clock(&item);
+                item
+            })
+        };
+
+        // 第 5 步：MCP 上传前扫描命中 → Li 不发布，发布 base（同 #27）。
+        let scan_blocked = li
+            .as_ref()
+            .is_some_and(|item| local_changed && scan_outgoing_mcp(&key, &item.value, report));
+
+        // 第 2 步：候选 = Li ∪ 其他设备同 key 条目；去掉被支配的，clock 与值都相同的去重。
+        let mut candidates: Vec<(MetaItem, bool)> = Vec::new();
+        if let Some(item) = &li {
+            candidates.push((item.clone(), true));
+        }
+        if let Some(items) = remote_items {
+            for item in items {
+                let mut item = item.clone();
+                item.clock = normalized_clock(&item);
+                candidates.push((item, false));
+            }
+        }
+        let mut remaining: Vec<(MetaItem, bool)> = Vec::new();
+        'outer: for (position, (item, is_local)) in candidates.iter().enumerate() {
+            let dominated = candidates
+                .iter()
+                .enumerate()
+                .any(|(other_position, (other, _))| {
+                    other_position != position && clock_dominates(&other.clock, &item.clock)
+                });
+            if dominated {
+                continue;
+            }
+            for (kept, _) in &remaining {
+                if kept.clock == item.clock && kept.value == item.value {
+                    continue 'outer;
                 }
             }
-            (true, false) => {
-                let Some(value) = local_value.cloned() else {
-                    continue;
-                };
-                if scan_outgoing_mcp(&key, &value, report) {
+            remaining.push((item.clone(), *is_local));
+        }
+
+        let li_in_remaining = remaining.iter().any(|(_, is_local)| *is_local);
+        let remote_remaining: Vec<&MetaItem> = remaining
+            .iter()
+            .filter(|(_, is_local)| !*is_local)
+            .map(|(item, _)| item)
+            .collect();
+
+        if remote_remaining.is_empty() {
+            // 没有并发远端条目：只剩 Li（或什么都没有），照常发布。
+            if scan_blocked {
+                if let Some(base) = baseline {
+                    let mut base = base.clone();
+                    base.clock = normalized_clock(&base);
+                    publish.insert(key.clone(), base);
+                }
+                continue;
+            }
+            if local_changed {
+                if let Some(item) = &li {
+                    publish.insert(key.clone(), item.clone());
+                    next_base.insert(key.clone(), item.clone());
+                }
+            } else if let Some(base) = baseline {
+                let value = local_value.cloned().unwrap_or_else(|| base.value.clone());
+                scan_outgoing_mcp(&key, &value, report);
+                publish.insert(
+                    key.clone(),
+                    MetaItem {
+                        value,
+                        stamp: base.stamp.clone(),
+                        clock: normalized_clock(base),
+                    },
+                );
+            }
+            continue;
+        }
+
+        let mut distinct_values = Vec::<&Value>::new();
+        for (item, _) in &remaining {
+            if !distinct_values.contains(&&item.value) {
+                distinct_values.push(&item.value);
+            }
+        }
+
+        if distinct_values.len() == 1 {
+            // 第 3 步：收敛。base = 最大 stamp + 逐分量最大 clock。
+            let max_stamp = remaining
+                .iter()
+                .map(|(item, _)| item.stamp.clone())
+                .max_by(|a, b| (&a.at, &a.device).cmp(&(&b.at, &b.device)))
+                .expect("剩余候选非空");
+            let merged_clock = clock_join(remaining.iter().map(|(item, _)| &item.clock));
+            let converged = MetaItem {
+                value: remaining[0].0.value.clone(),
+                stamp: max_stamp,
+                clock: merged_clock,
+            };
+            if li_in_remaining {
+                // 本机已是收敛值：不应用远端，直接收敛 base 并发布。
+                if scan_blocked {
                     if let Some(base) = baseline {
-                        publish.insert(key.clone(), base.clone());
+                        let mut base = base.clone();
+                        base.clock = normalized_clock(&base);
+                        publish.insert(key.clone(), base);
                     }
                     continue;
                 }
-                let item = MetaItem {
-                    value,
-                    stamp: MetaStamp {
-                        at: now.clone(),
-                        device: state.device_id.clone(),
-                    },
-                };
-                publish.insert(key.clone(), item.clone());
-                next_base.insert(key.clone(), item);
-            }
-            (false, true) => {
-                let Some(remote_item) = remote_item else {
-                    continue;
-                };
-                match apply_remote_item(loc, index, &key, &remote_item.value) {
+                publish.insert(key.clone(), converged.clone());
+                next_base.insert(key.clone(), converged);
+            } else {
+                // Li 不在剩余中（被支配）或没有 Li → 应用远端值（受 #27 守卫约束）。
+                match apply_remote_item(loc, index, &key, &converged.value) {
                     Ok(changed) => {
                         index_changed |= changed;
                         report.metadata_applied.push(report_item(kind, &key, None));
-                        publish.insert(key.clone(), remote_item.clone());
-                        next_base.insert(key.clone(), remote_item.clone());
+                        publish.insert(key.clone(), converged.clone());
+                        next_base.insert(key.clone(), converged);
                     }
                     Err(reason) => {
                         report
                             .metadata_deferred
                             .push(report_item(kind, &key, Some(reason)));
                         if let Some(base) = baseline {
-                            publish.insert(key.clone(), base.clone());
+                            let mut base = base.clone();
+                            base.clock = normalized_clock(&base);
+                            publish.insert(key.clone(), base);
                         }
                     }
                 }
             }
-            (true, true) => {
-                let Some(remote_item) = remote_item else {
-                    continue;
-                };
-                if local_value == Some(&remote_item.value) {
-                    publish.insert(key.clone(), remote_item.clone());
-                    next_base.insert(key.clone(), remote_item.clone());
-                } else {
-                    if let Some(local_value) = local_value {
-                        report.metadata_conflicts.push(MetadataConflict {
-                            kind: kind.to_string(),
-                            key: key.clone(),
-                            local_value: local_value.clone(),
-                            remote_value: remote_item.value.clone(),
-                            remote_device: remote_item.stamp.device.clone(),
-                            remote_stamp_at: remote_item.stamp.at.clone(),
-                            detected_at: now.clone(),
-                        });
-                    }
-                    if let Some(base) = baseline {
-                        publish.insert(key.clone(), base.clone());
-                    }
-                }
-            }
+            continue;
         }
+
+        // 第 4 步：两个以上不同的值 → 冲突。不应用远端，本机值不变；发布 Li，base = Li。
+        if scan_blocked {
+            if let Some(base) = baseline {
+                let mut base = base.clone();
+                base.clock = normalized_clock(&base);
+                publish.insert(key.clone(), base);
+            }
+        } else if let Some(item) = &li {
+            publish.insert(key.clone(), item.clone());
+            next_base.insert(key.clone(), item.clone());
+        }
+        let remote_max = remote_remaining
+            .iter()
+            .max_by(|a, b| (&a.stamp.at, &a.stamp.device).cmp(&(&b.stamp.at, &b.stamp.device)))
+            .expect("远端候选非空");
+        report.metadata_conflicts.push(MetadataConflict {
+            kind: kind.to_string(),
+            key: key.clone(),
+            local_value: local_value
+                .cloned()
+                .or_else(|| baseline.map(|base| base.value.clone()))
+                .unwrap_or(Value::Null),
+            remote_value: remote_max.value.clone(),
+            remote_device: remote_max.stamp.device.clone(),
+            remote_stamp_at: remote_max.stamp.at.clone(),
+            detected_at: now.clone(),
+            candidates: remote_remaining
+                .iter()
+                .map(|item| ConflictCandidate {
+                    device: item.stamp.device.clone(),
+                    value: item.value.clone(),
+                    stamp_at: item.stamp.at.clone(),
+                    clock: item.clock.clone(),
+                })
+                .collect(),
+            local_clock: li
+                .as_ref()
+                .map(|item| item.clock.clone())
+                .unwrap_or_default(),
+        });
     }
 
     if index_changed {
