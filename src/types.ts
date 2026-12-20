@@ -588,6 +588,7 @@ export interface LibraryVersionEntry {
 export interface LibraryVariantEntry {
   name: string;
   targets: string[];
+  recommended: LibraryRecommendation | null;
   versions: LibraryVersionEntry[];
 }
 
@@ -614,4 +615,44 @@ export interface RevisionFileText {
   size: number;
   text: string;
   truncated: boolean;
+}
+
+export interface LibraryRecommendation {
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  mode: "auto" | "manual";
+  setAt: string;
+}
+
+export interface LibraryHistoryEntry {
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  importedAt: string;
+  origins: LibraryOrigin[];
+  integrity: "ok" | "mismatch" | "missing";
+  distributable: boolean;
+  recommended: boolean;
+  verification: { status: "unverified" | string };
+}
+
+export interface LibraryHistoryVariant {
+  name: string;
+  targets: string[];
+  recommended: LibraryRecommendation | null;
+  history: LibraryHistoryEntry[];
+}
+
+export interface LibraryHistory {
+  skill: string;
+  variants: LibraryHistoryVariant[];
+}
+
+export interface LibraryRecommendOutcome {
+  status: string;
+  skill: string;
+  variant: string;
+  previous: LibraryRecommendation | null;
+  recommended: LibraryRecommendation;
 }

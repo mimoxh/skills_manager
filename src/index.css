@@ -1987,6 +1987,29 @@ select.input:focus {
   line-height: 1.5;
   white-space: pre-wrap;
 }
+.library-recommend-line {
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin: 4px 0 8px;
+}
+.library-history {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.library-history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  padding: 3px 0;
+}
+.library-fingerprint-inline {
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+}
 @media (max-width: 900px) {
   .library-body {
     grid-template-columns: 1fr;

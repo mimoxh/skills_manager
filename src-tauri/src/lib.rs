@@ -205,6 +205,8 @@ pub fn run() {
             list_library_skills,
             get_library_skill,
             read_library_revision_file,
+            get_library_skill_history,
+            set_library_recommended,
             request_migration_rollback
         ])
         .run(context)

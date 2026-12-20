@@ -741,6 +741,54 @@ pub async fn read_library_revision_file(
         .await
 }
 
+/// 正常模式下查看资源库 Skill 的版本历史。
+#[tauri::command]
+pub async fn get_library_skill_history(
+    name: String,
+    variant: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_recommend::LibraryHistory> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || {
+        crate::library_recommend::library_history(&locations, &name, variant.as_deref())
+    })
+    .await
+}
+
+/// 正常模式下手动改选一个变体的推荐版本：只写资源库索引，不动 Harness。
+#[tauri::command]
+pub async fn set_library_recommended(
+    name: String,
+    variant: Option<String>,
+    version: Option<String>,
+    revision: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_recommend::RecommendOutcome> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || {
+        crate::library_recommend::set_recommended(
+            &locations,
+            &crate::library_recommend::RecommendRequest {
+                skill: name,
+                variant,
+                version,
+                revision,
+            },
+        )
+    })
+    .await
+}
+
 /// 请求重启后执行回退；先只读验证计划，成功后只写一次性请求文件。
 #[tauri::command]
 pub async fn request_migration_rollback(

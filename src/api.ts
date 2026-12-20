@@ -40,7 +40,9 @@ import type {
   MigrationStartup,
   ConfirmOutcome,
   MigrationStatus,
+  LibraryHistory,
   LibraryListing,
+  LibraryRecommendOutcome,
   LibrarySkillEntry,
   RevisionFileText,
 } from "./types";
@@ -109,6 +111,16 @@ export const api = {
   readLibraryRevisionFile(revision: string, path: string) {
     return command<RevisionFileText>("read_library_revision_file", { revision, path }, () => {
       throw new Error("Library revision file preview is available in the desktop app");
+    });
+  },
+  getLibrarySkillHistory(name: string, variant?: string) {
+    return command<LibraryHistory>("get_library_skill_history", { name, variant: variant ?? null }, () => {
+      throw new Error("Library skill history is available in the desktop app");
+    });
+  },
+  setLibraryRecommended(name: string, variant: string, version: string, revision: string) {
+    return command<LibraryRecommendOutcome>("set_library_recommended", { name, variant, version, revision }, () => {
+      throw new Error("Setting the recommended version is available in the desktop app");
     });
   },
   getInitialData() {

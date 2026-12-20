@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { handleCardActivation } from "../../lib/utils";
 import type {
+  LibraryHistory,
   LibraryListing,
   LibraryOrigin,
   LibraryRevisionEntry,
@@ -61,6 +62,10 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailCollapsed, setDetailCollapsedState] = useState(readDetailCollapsed);
   const [filePreviews, setFilePreviews] = useState<Record<string, FilePreviewState>>({});
+  const [history, setHistory] = useState<LibraryHistory | null>(null);
+  const [recommendError, setRecommendError] = useState<string | null>(null);
+  const [recommending, setRecommending] = useState<string | null>(null);
+  const [detailReloadToken, setDetailReloadToken] = useState(0);
 
   const filteredSkills = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -74,6 +79,8 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
     setDetailLoading(true);
     setDetailError(null);
     setDetail(null);
+    setHistory(null);
+    setRecommendError(null);
     setFilePreviews({});
     api.getLibrarySkill(selectedName)
       .then((skill) => {
@@ -85,10 +92,33 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
       .finally(() => {
         if (!cancelled) setDetailLoading(false);
       });
+    api.getLibrarySkillHistory(selectedName)
+      .then((result) => {
+        if (!cancelled) setHistory(result);
+      })
+      .catch(() => {
+        if (!cancelled) setHistory(null);
+      });
     return () => {
       cancelled = true;
     };
-  }, [selectedName]);
+  }, [selectedName, detailReloadToken]);
+
+  function setRecommended(variantName: string, version: string, revision: string) {
+    if (!selectedName) return;
+    setRecommendError(null);
+    setRecommending(revision);
+    api.setLibraryRecommended(selectedName, variantName, version, revision)
+      .then(() => {
+        setDetailReloadToken((token) => token + 1);
+      })
+      .catch((error) => {
+        setRecommendError(String(error));
+      })
+      .finally(() => {
+        setRecommending(null);
+      });
+  }
 
   function selectSkill(name: string) {
     setSelectedName(name);
@@ -199,6 +229,15 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
                     <div className="library-variant-title">
                       变体 {variant.name} · {variant.targets.length ? variant.targets.join("、") : "通用"}
                     </div>
+                    {variant.recommended && (
+                      <div className="library-recommend-line">
+                        推荐 {variant.recommended.version} · {variant.recommended.revision.replace(/^sha256:/, "").slice(0, 12)} ·{" "}
+                        {variant.recommended.mode === "auto"
+                          ? "首个版本自动推荐"
+                          : `手动改选于 ${new Date(variant.recommended.setAt).toLocaleString()}`}
+                      </div>
+                    )}
+                    {recommendError && <div className="library-error">{recommendError}</div>}
                     {variant.versions.map((version) => (
                       <div className="library-version" key={version.version}>
                         <div className="library-version-title">
@@ -212,6 +251,18 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
                               <span className="library-muted" title={revision.importedAt}>
                                 入库 {new Date(revision.importedAt).toLocaleString()}
                               </span>
+                              {variant.recommended?.revision === revision.revision ? (
+                                <span className="badge badge-success">推荐</span>
+                              ) : (
+                                <button
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={recommending !== null}
+                                  onClick={() => setRecommended(variant.name, version.version, revision.revision)}
+                                  type="button"
+                                >
+                                  设为推荐
+                                </button>
+                              )}
                             </div>
                             <div className="library-fingerprint">{revision.revision}</div>
                             <div className="library-origins">
@@ -253,6 +304,36 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
                         ))}
                       </div>
                     ))}
+                    {(() => {
+                      const variantHistory = history?.variants.find((entry) => entry.name === variant.name);
+                      if (!variantHistory || !variantHistory.history.length) return null;
+                      return (
+                        <div className="library-history">
+                          <div className="library-version-title">历史版本</div>
+                          {variantHistory.history.map((entry) => (
+                            <div className="library-history-row" key={entry.revision}>
+                              <span className="library-muted" title={entry.importedAt}>
+                                {new Date(entry.importedAt).toLocaleString()}
+                              </span>
+                              <span>
+                                版本 {entry.version}
+                                {entry.versionInferred && <span className="badge badge-muted">推断</span>}
+                              </span>
+                              <span className="library-fingerprint-inline" title={entry.revision}>
+                                {entry.revision.replace(/^sha256:/, "").slice(0, 12)}
+                              </span>
+                              <span className="library-muted">
+                                {entry.origins.map(originLabel).join("、") || "来源未知"}
+                              </span>
+                              <span className="badge badge-muted">
+                                {entry.verification.status === "unverified" ? "未验证" : entry.verification.status}
+                              </span>
+                              {entry.recommended && <span className="badge badge-success">推荐</span>}
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </section>
                 ))}
               </div>
