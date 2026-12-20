@@ -96,9 +96,7 @@ fn bytes_contain(bytes: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return true;
     }
-    bytes
-        .windows(needle.len())
-        .any(|window| window == needle)
+    bytes.windows(needle.len()).any(|window| window == needle)
 }
 
 /// 远端对象与其 ZIP 内容的明文视图，用于确认本机记录绝不随同步传播。
@@ -1273,7 +1271,6 @@ fn variant_choice_for_target_not_requested_is_rejected() {
     );
 }
 
-
 #[test]
 fn new_install_follows_recommendation_and_record_stays_local() {
     let fix = fixture();
@@ -1528,7 +1525,8 @@ fn revision_not_verified_for_target_is_not_installed() {
     let mut bytes = fs::read(&content_path).expect("revision SKILL.md bytes");
     bytes[0] ^= 1;
     fs::write(&content_path, bytes).unwrap();
-    let installs_before = fs::read(&installs_path).expect("install records before tampered install");
+    let installs_before =
+        fs::read(&installs_path).expect("install records before tampered install");
     let output = run_owned(&install_args("note-taker", &["cursor"], true), &fix.iso);
     let tampered = json_stdout(&output, "library-install tampered revision");
     assert_eq!(tampered["items"][0]["status"], "blocked");
@@ -1667,10 +1665,12 @@ fn install_choices_on_one_machine_do_not_change_another() {
     fs::remove_dir_all(&library_b).unwrap();
     copy_dir_recursive(&fix.iso.join("data/library"), &library_b);
     let list_output = run(&["library-installs", "--json"], &iso_b);
-    let listing_b = json_stdout(&list_output, "B library-installs after simulated library sync");
+    let listing_b = json_stdout(
+        &list_output,
+        "B library-installs after simulated library sync",
+    );
     assert_eq!(
-        listing_b["installs"][0]["variant"],
-        "cursor-b",
+        listing_b["installs"][0]["variant"], "cursor-b",
         "再次同步资源库不得覆盖 B 的本机选择"
     );
     assert_eq!(
@@ -1782,7 +1782,13 @@ fn install_commands_and_mcp_tools_refused_before_migration() {
     let fix = cursor_trae_fixture();
     let before = full_snapshot(&fix.iso, &[]);
     for args in [
-        vec!["library-install", "pdf-tools", "--target", "cursor", "--yes"],
+        vec![
+            "library-install",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--yes",
+        ],
         vec!["library-installs"],
     ] {
         let output = run(&args, &fix.iso);
