@@ -411,3 +411,367 @@ fn identical_legacy_copies_merge_into_one_revision_and_distinct_content_stays_se
         "技能行应列出相同副本：{pdf_line}"
     );
 }
+
+// ---------- S3/S4 共享辅助 ----------
+
+/// 预先创建隔离入场（enter_from_env/propagate_env）每次启动都会创建的空目录：
+/// SUBDIRS home/data/hub/tmp/secrets，home/.config、home/.local/share、home/.cache，
+/// 以及 data/webview（webview_data_dir 在隔离下总是 Some 并随环境变量传播创建）；
+/// Windows 另有 home/AppData/Roaming 与 home/AppData/Local。
+/// 这样前后快照只反映被测行为本身的改动，而非隔离脚手架。
+fn isolation_scaffold(iso: &Path) {
+    for dir in [
+        "home",
+        "data",
+        "hub",
+        "tmp",
+        "secrets",
+        "home/.config",
+        "home/.local/share",
+        "home/.cache",
+        "data/webview",
+    ] {
+        fs::create_dir_all(iso.join(dir)).unwrap();
+    }
+    if cfg!(windows) {
+        fs::create_dir_all(iso.join("home/AppData/Roaming")).unwrap();
+        fs::create_dir_all(iso.join("home/AppData/Local")).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+/// 不跟随符号链接的完整快照：文件 → 字节，符号链接 → 链接目标，目录 → 标记。
+/// `exclude` 为 `/` 规范化的相对子树前缀。
+fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
+    fn walk(dir: &Path, root: &Path, exclude: &[&str], out: &mut BTreeMap<String, SnapEntry>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
+            {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if meta.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if meta.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
+// ---------- S3：取消预览后一切逐字节一致 ----------
+
+const S3_PDF_MD: &str =
+    "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n";
+const S3_NOTE_MD: &str = "---\nname: note-taker\ndescription: 笔记\n---\n\n# Note\n";
+
+/// S3 fixture：隔离根 + 脚手架 + 两个 Agent 的 state.json + 中枢技能 + Harness 副本/符号链接 + MCP 配置。
+fn s3_fixture() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+
+    write_hub_skill(&iso, "pdf-tools", S3_PDF_MD, &[]);
+    write_hub_skill(&iso, "note-taker", S3_NOTE_MD, &[]);
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let claude_skills = iso.join("home/.claude/skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let claude_id = format!("claudeCode:{}", claude_skills.display());
+    let state = json!({
+        "agents": [
+            {"id": codex_id, "name": "Codex", "type": "codex", "skillsPath": codex_skills.to_string_lossy()},
+            {"id": claude_id, "name": "Claude Code", "type": "claudeCode", "skillsPath": claude_skills.to_string_lossy()},
+        ],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "agentTags": { codex_id: ["工作"] },
+        "skillSources": {
+            "pdf-tools": {
+                "sourceUrl": "https://example.invalid/owner/repo",
+                "relativePath": "skills/pdf-tools",
+                "upstreamHash": "abc"
+            }
+        },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    // Harness：codex 为副本，claude 为指向中枢的符号链接（仅 unix）
+    let harness_skill = iso.join("home/.codex/skills/pdf-tools");
+    fs::create_dir_all(&harness_skill).unwrap();
+    fs::write(harness_skill.join("SKILL.md"), S3_PDF_MD).unwrap();
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(&claude_skills).unwrap();
+        std::os::unix::fs::symlink(iso.join("hub/pdf-tools"), claude_skills.join("pdf-tools"))
+            .unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        let claude_skill = claude_skills.join("pdf-tools");
+        fs::create_dir_all(&claude_skill).unwrap();
+        fs::write(claude_skill.join("SKILL.md"), S3_PDF_MD).unwrap();
+    }
+
+    fs::write(
+        iso.join("home/.codex/config.toml"),
+        "[mcp_servers.demo]\ncommand = \"demo-server\"\n",
+    )
+    .unwrap();
+    fs::write(
+        iso.join("home/.claude.json"),
+        r#"{"mcpServers":{"demo":{"command":"demo-server"}}}"#,
+    )
+    .unwrap();
+
+    (temp, iso)
+}
+
+#[test]
+fn cancelling_preview_leaves_legacy_data_hub_and_harnesses_byte_identical() {
+    let (_temp, iso) = s3_fixture();
+    let snap = || full_snapshot(&iso, &["data/migration"]);
+    let before = snap();
+
+    // 人类可读预览：CLI 结束即用户未确认（取消）
+    let output = run(&["migration-preview"], &iso);
+    assert!(
+        output.status.success(),
+        "退出码应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(snap(), before, "人类可读预览后一切应逐字节一致");
+
+    let output = run(&["migration-preview", "--json"], &iso);
+    assert!(output.status.success());
+    assert_eq!(snap(), before, "JSON 预览后一切应逐字节一致");
+
+    // 备份目录存在且无 partial 残留
+    let backups = iso.join("data/migration/backups");
+    let entries: Vec<String> = fs::read_dir(&backups)
+        .expect("backups 目录应存在")
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        entries
+            .iter()
+            .filter(|name| !name.starts_with(".partial-"))
+            .count()
+            >= 2,
+        "每次预览应各建一个备份：{entries:?}"
+    );
+    assert!(
+        !entries.iter().any(|name| name.starts_with(".partial-")),
+        "不应残留 partial：{entries:?}"
+    );
+}
+
+// ---------- S4：预览阶段无网络上传、不写 Harness ----------
+
+use std::io::Write as IoWrite;
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// 在 127.0.0.1:0 上启动真实 TCP 监听，线程统计 accept 到的连接数；
+/// 立即回复 500 并关闭，避免客户端长时间挂起。
+fn counting_listener() -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = count.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            match stream {
+                Ok(mut s) => {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let _ = s.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    let _ = s.flush();
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (port, count)
+}
+
+enum SyncFixture {
+    S3(u16),
+    Local,
+}
+
+/// S4 fixture：state.json 带启用的 syncConfig；S3 变体写入隔离机密文件。
+fn s4_fixture(temp: &tempfile::TempDir, name: &str, variant: &SyncFixture) -> PathBuf {
+    let iso = temp.path().join(name);
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(&iso, "pdf-tools", S3_PDF_MD, &[]);
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let harness_skill = codex_skills.join("pdf-tools");
+    fs::create_dir_all(&harness_skill).unwrap();
+    fs::write(harness_skill.join("SKILL.md"), S3_PDF_MD).unwrap();
+    fs::write(
+        iso.join("home/.codex/config.toml"),
+        "[mcp_servers.demo]\ncommand = \"demo-server\"\n",
+    )
+    .unwrap();
+
+    let sync_config = match variant {
+        SyncFixture::S3(port) => json!({
+            "enabled": true,
+            "endpoint": format!("http://127.0.0.1:{port}"),
+            "bucket": "preview-test",
+            "region": "us-east-1",
+            "pathStyle": true,
+            "accessKeyId": "SYNTHETICAK",
+            "pollSecs": 5,
+            "encrypt": false,
+        }),
+        SyncFixture::Local => json!({
+            "enabled": true,
+            "endpoint": format!("local://{}", iso.join("remote").display()),
+            "bucket": "",
+            "region": "us-east-1",
+            "pathStyle": true,
+            "accessKeyId": "",
+            "pollSecs": 5,
+            "encrypt": false,
+        }),
+    };
+    let state = json!({
+        "agents": [
+            {"id": codex_id, "name": "Codex", "type": "codex", "skillsPath": codex_skills.to_string_lossy()},
+        ],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "syncConfig": sync_config,
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    if matches!(variant, SyncFixture::S3(_)) {
+        // 合成机密通过隔离文件机密存储提供（绝不触碰钥匙串）
+        fs::write(
+            iso.join("secrets/secrets.json"),
+            serde_json::to_string_pretty(&json!({"s3-secret": "synthetic-secret-key"})).unwrap(),
+        )
+        .unwrap();
+    }
+    iso
+}
+
+fn run_preview_and_assert_no_upload(iso: &Path, connections: &Arc<AtomicUsize>, label: &str) {
+    let home_before = full_snapshot(&iso.join("home"), &[]);
+    let output = run(&["migration-preview", "--json"], iso);
+    assert!(
+        output.status.success(),
+        "{label} 预览应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "{label} 预览不应产生任何网络连接"
+    );
+    let remote = iso.join("remote");
+    if remote.exists() {
+        let entries: Vec<_> = fs::read_dir(&remote).unwrap().collect();
+        assert!(entries.is_empty(), "{label} 本地远端目录应为空");
+    }
+    assert_eq!(
+        full_snapshot(&iso.join("home"), &[]),
+        home_before,
+        "{label} Harness 目录不应变化"
+    );
+}
+
+#[test]
+fn preview_never_uploads_even_when_legacy_sync_is_enabled() {
+    let temp = tempfile::tempdir().unwrap();
+    let (port, connections) = counting_listener();
+
+    let iso_s3 = s4_fixture(&temp, "iso-s3", &SyncFixture::S3(port));
+    run_preview_and_assert_no_upload(&iso_s3, &connections, "S3");
+
+    let iso_local = s4_fixture(&temp, "iso-local", &SyncFixture::Local);
+    run_preview_and_assert_no_upload(&iso_local, &connections, "local");
+}
+
+#[test]
+fn control_legacy_sync_config_really_uploads_through_sync_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let (port, connections) = counting_listener();
+
+    // (b) 本地目录传输：sync 命令应在远端目录产生文件
+    let iso_local = s4_fixture(&temp, "iso-local", &SyncFixture::Local);
+    let output = run(&["sync"], &iso_local);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let remote = iso_local.join("remote");
+    let remote_files: Vec<_> = if remote.exists() {
+        fs::read_dir(&remote)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    assert!(
+        !remote_files.is_empty(),
+        "对照（local）：sync 应在远端目录产生文件，证明夹具确实具备上传能力。\n退出码: {:?}\n{text}",
+        output.status.code()
+    );
+
+    // (a) S3 传输：sync 命令应至少产生一条 TCP 连接（请求失败无所谓）
+    let iso_s3 = s4_fixture(&temp, "iso-s3", &SyncFixture::S3(port));
+    let _ = run(&["sync"], &iso_s3);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(
+        connections.load(Ordering::SeqCst) >= 1,
+        "对照（S3）：sync 应产生至少一条网络连接，证明夹具确实具备上传能力"
+    );
+}
