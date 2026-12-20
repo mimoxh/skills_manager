@@ -411,3 +411,77 @@ fn confirm_creates_library_matching_preview_and_never_migrates_twice() {
         "仍应恰好两个修订目录"
     );
 }
+
+#[test]
+fn confirm_requires_the_shown_preview_and_refuses_after_legacy_data_changes() {
+    let fix = c1_fixture();
+    // C2 只验证预览编号绑定，不引入同名待决定组：去掉相同副本，
+    // 否则只改 pdf-tools 会使两个副本变成不同修订而要求额外的 --decide。
+    fs::remove_dir_all(fix.iso.join("hub/pdf-tools-copy")).unwrap();
+
+    // (a) 缺少 --preview-id：第一次写入前拒绝，零写入。
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(&["migration-confirm", "--json"], &fix.iso);
+    assert!(!output.status.success(), "(a) 应非零退出");
+    assert!(
+        output.stdout.is_empty(),
+        "(a) stdout 应为空：{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("缺少 --preview-id"), "(a) stderr：{stderr}");
+    assert_eq!(full_snapshot(&fix.iso, &[]), before, "(a) 全隔离树不应变化");
+    assert!(!fix.iso.join("data/library").exists(), "(a) 不应创建资源库");
+
+    // (b) 无法解析的编号：同样零写入。
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(
+        &["migration-confirm", "--preview-id", "garbage", "--json"],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "(b) 应非零退出");
+    assert_eq!(full_snapshot(&fix.iso, &[]), before, "(b) 全隔离树不应变化");
+    assert!(!fix.iso.join("data/library").exists(), "(b) 不应创建资源库");
+
+    // (c) 预览之后改动旧版数据：旧编号失效，拒绝且零写入。
+    let preview_output = run(&["migration-preview", "--json"], &fix.iso);
+    let preview = json_stdout(&preview_output, "migration-preview");
+    let old_preview_id = preview["previewId"].as_str().unwrap().to_string();
+    fs::write(
+        fix.iso.join("hub/pdf-tools/SKILL.md"),
+        "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.1\"\n---\n\n已变化\n",
+    )
+    .unwrap();
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(
+        &[
+            "migration-confirm",
+            "--preview-id",
+            &old_preview_id,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert!(!output.status.success(), "(c) 应非零退出");
+    assert!(
+        output.stdout.is_empty(),
+        "(c) stdout 应为空：{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("预览编号已失效"), "(c) stderr：{stderr}");
+    assert_eq!(full_snapshot(&fix.iso, &[]), before, "(c) 全隔离树不应变化");
+    assert!(!fix.iso.join("data/library").exists(), "(c) 不应创建资源库");
+
+    // (d) 重新预览得到新编号后可以确认。
+    let fresh_output = run(&["migration-preview", "--json"], &fix.iso);
+    let fresh = json_stdout(&fresh_output, "重新 migration-preview");
+    let fresh_id = fresh["previewId"].as_str().unwrap().to_string();
+    assert_ne!(fresh_id, old_preview_id, "旧版数据变化后预览编号应变化");
+    let output = run(
+        &["migration-confirm", "--preview-id", &fresh_id, "--json"],
+        &fix.iso,
+    );
+    let confirm = json_stdout(&output, "新编号 migration-confirm");
+    assert_eq!(confirm["status"], "migrated");
+}
