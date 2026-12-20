@@ -551,3 +551,60 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
         );
     }
 }
+
+#[test]
+fn separate_choice_creates_new_skill_and_leaves_existing_skill_untouched() {
+    let fix = fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+
+    let base = fix.iso.join("inbox/pdf-tools");
+    write_skill(&base, "pdf-tools", Some("1.0.0"), "原正文", &[]);
+    let output = import_dir(&fix, &base, &[]);
+    json_stdout(&output, "导入原 pdf-tools");
+    let original_show = show(&fix, "pdf-tools");
+
+    let other = fix.iso.join("inbox/other/pdf-tools");
+    write_skill(&other, "pdf-tools", Some("1.0.0"), "独立正文", &[]);
+    let output = import_dir(&fix, &other, &["--decide", ".=separate"]);
+    let outcome = json_stdout(&output, "同名导入为独立 Skill");
+    assert_eq!(outcome["imported"].as_array().expect("imported").len(), 1);
+    assert_eq!(outcome["imported"][0]["status"], "added");
+    assert_eq!(outcome["imported"][0]["decision"], "separate");
+    assert_eq!(outcome["imported"][0]["skill"], "pdf-tools-2");
+    assert_eq!(outcome["imported"][0]["variant"], "general");
+    assert_eq!(outcome["imported"][0]["newSkill"], true);
+
+    let separate_show = show(&fix, "pdf-tools-2");
+    let general = variant(&separate_show, "general");
+    assert_eq!(general["recommended"]["mode"], "auto");
+    assert_eq!(
+        general["recommended"]["revision"],
+        outcome["imported"][0]["revision"]
+    );
+    assert_eq!(
+        show(&fix, "pdf-tools"),
+        original_show,
+        "separate 不得改动已有 Skill 的展示 JSON"
+    );
+
+    let named = fix.iso.join("inbox/named/pdf-tools");
+    write_skill(&named, "pdf-tools", Some("1.0.0"), "命名独立正文", &[]);
+    let output = import_dir(&fix, &named, &["--decide", ".=separate:pdf-notes"]);
+    let outcome = json_stdout(&output, "显式命名 separate");
+    assert_eq!(outcome["imported"][0]["skill"], "pdf-notes");
+    assert_eq!(outcome["imported"][0]["newSkill"], true);
+    let named_show = show(&fix, "pdf-notes");
+    assert_eq!(named_show["name"], "pdf-notes");
+
+    let collision = fix.iso.join("inbox/collision/pdf-tools");
+    write_skill(&collision, "pdf-tools", Some("1.0.0"), "拒绝正文", &[]);
+    let before_reject = full_snapshot(&fix.iso, &[]);
+    let output = import_dir(&fix, &collision, &["--decide", ".=separate:PDF-Tools"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        before_reject,
+        full_snapshot(&fix.iso, &[]),
+        "separate 规范化重名必须零写入"
+    );
+}
