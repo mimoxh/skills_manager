@@ -50,4 +50,4 @@ GitHub Release v0.2.4–v0.6.0 的资产都带 `sha256:` digest（2026-12-20 用
 cargo test --manifest-path src-tauri/Cargo.toml --lib -- mcp_server:: app_update::
 ```
 
-写入时 4 条失败：两个工具省略目标的确认、摘要缺失、摘要格式不识别。显式列表、`[]`、摘要一致和不一致 4 条是兼容护栏，写入时就通过。`app_update::tests::digest_verification` 断言缺失摘要通过，是旧策略的内部测试，实现时改掉。
+写入时 4 条失败：两个工具省略目标的确认、摘要缺失、摘要格式不识别。两个工具的显式列表和 `[]`、摘要一致和不一致，共 6 条是兼容护栏，写入时就通过。`app_update::tests::digest_verification` 断言缺失摘要通过，是旧策略的内部测试，实现时改掉。
