@@ -453,7 +453,13 @@ fn watcher_syncs_once_on_startup() {
         configure_ok(iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
     }
 
-    let revision = add_skill(&iso_a, "startup-skill", "startup-skill", "1.2.0", "sm25-startup");
+    let revision = add_skill(
+        &iso_a,
+        "startup-skill",
+        "startup-skill",
+        "1.2.0",
+        "sm25-startup",
+    );
 
     let mut watcher = Watcher::spawn(&iso_a);
     let finished = watcher.wait_event(
@@ -469,16 +475,13 @@ fn watcher_syncs_once_on_startup() {
 
     let started_count = watcher.count_seen(|event| event["event"] == "syncStarted");
     assert_eq!(
-        started_count, 1,
+        started_count,
+        1,
         "启动后应只有一次 syncStarted：{:?}",
         watcher.seen()
     );
     let device = device_id(&iso_a);
-    assert_eq!(
-        device_puts(&s3, &device),
-        1,
-        "一次同步应只写一次设备清单"
-    );
+    assert_eq!(device_puts(&s3, &device), 1, "一次同步应只写一次设备清单");
 
     // 一次性操作名转储：确认本地 S3 记录的操作名（供交错检查与设备清单统计使用）。
     let mut ops: Vec<String> = s3
@@ -500,20 +503,16 @@ fn watcher_syncs_once_on_startup() {
     ops.dedup();
     println!("S2 op dump: {ops:?}");
     assert!(
-        s3.requests()
-            .iter()
-            .any(|request| request.op == "GetObject"
-                && request.key.as_deref() == Some("skills-manager-v2/format.json")),
+        s3.requests().iter().any(|request| request.op == "GetObject"
+            && request.key.as_deref() == Some("skills-manager-v2/format.json")),
         "应记录到 format.json 的 GetObject"
     );
     assert!(
-        s3.requests()
-            .iter()
-            .any(|request| request.op == "PutObject"
-                && request
-                    .key
-                    .as_deref()
-                    .is_some_and(|key| key.starts_with("skills-manager-v2/devices/"))),
+        s3.requests().iter().any(|request| request.op == "PutObject"
+            && request
+                .key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("skills-manager-v2/devices/"))),
         "应记录到设备清单的 PutObject"
     );
     drop(watcher);
@@ -545,7 +544,8 @@ fn library_change_triggers_one_sync_within_coalescing_window() {
         configure_ok(iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
     }
 
-    let mut watcher = Watcher::spawn_with(&iso_a, &[("SKILLS_MANAGER_TEST_SYNC_DEBOUNCE_MS", "3000")]);
+    let mut watcher =
+        Watcher::spawn_with(&iso_a, &[("SKILLS_MANAGER_TEST_SYNC_DEBOUNCE_MS", "3000")]);
     watcher.wait_event(
         |event| event["event"] == "syncFinished" && event["trigger"] == "startup",
         Duration::from_secs(20),
@@ -586,11 +586,11 @@ fn library_change_triggers_one_sync_within_coalescing_window() {
     );
 
     watcher.collect_for(Duration::from_millis(9000));
-    let change_starts = watcher.count_seen(|event| {
-        event["event"] == "syncStarted" && event["trigger"] == "change"
-    });
+    let change_starts =
+        watcher.count_seen(|event| event["event"] == "syncStarted" && event["trigger"] == "change");
     assert_eq!(
-        change_starts, 1,
+        change_starts,
+        1,
         "合并窗口内多次变更应只触发一次 change 同步：{:?}",
         watcher.seen()
     );
@@ -603,7 +603,9 @@ fn library_change_triggers_one_sync_within_coalescing_window() {
 
     let output = run(&["library-sync", "--json"], &iso_b);
     let report_b = json_stdout(&output, "B library-sync");
-    let downloaded = report_b["downloaded"].as_array().expect("downloaded 应为数组");
+    let downloaded = report_b["downloaded"]
+        .as_array()
+        .expect("downloaded 应为数组");
     for (index, revision) in revisions.iter().enumerate() {
         let skill = format!("change-skill-{}", index + 1);
         assert!(
@@ -666,10 +668,8 @@ fn scheduled_sync_runs_at_configured_interval_and_can_be_turned_off() {
     );
 
     let mut watcher = Watcher::spawn_with(&iso_a, &[("SKILLS_MANAGER_TEST_SYNC_MINUTE_MS", "500")]);
-    let started_event = watcher.wait_event(
-        |event| event["event"] == "started",
-        Duration::from_secs(10),
-    );
+    let started_event =
+        watcher.wait_event(|event| event["event"] == "started", Duration::from_secs(10));
     assert_eq!(
         started_event["intervalMinutes"], 1,
         "started 事件应报告实际间隔：{started_event}"
@@ -679,7 +679,13 @@ fn scheduled_sync_runs_at_configured_interval_and_can_be_turned_off() {
         Duration::from_secs(20),
     );
 
-    let revision_r1 = add_skill(&iso_b, "schedule-skill-r1", "schedule-skill-r1", "1.2.0", "sm25-sched-r1");
+    let revision_r1 = add_skill(
+        &iso_b,
+        "schedule-skill-r1",
+        "schedule-skill-r1",
+        "1.2.0",
+        "sm25-sched-r1",
+    );
     let output = run(&["library-sync", "--json"], &iso_b);
     json_stdout(&output, "B library-sync R1");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -695,7 +701,8 @@ fn scheduled_sync_runs_at_configured_interval_and_can_be_turned_off() {
         }
     }
     assert!(
-        watcher.count_seen(|event| event["event"] == "syncStarted" && event["trigger"] == "schedule")
+        watcher
+            .count_seen(|event| event["event"] == "syncStarted" && event["trigger"] == "schedule")
             >= 1,
         "应观察到 schedule 触发的 syncStarted"
     );
@@ -714,7 +721,13 @@ fn scheduled_sync_runs_at_configured_interval_and_can_be_turned_off() {
     let schedule_starts_at_off = watcher
         .count_seen(|event| event["event"] == "syncStarted" && event["trigger"] == "schedule");
 
-    let revision_r2 = add_skill(&iso_b, "schedule-skill-r2", "schedule-skill-r2", "1.2.0", "sm25-sched-r2");
+    let revision_r2 = add_skill(
+        &iso_b,
+        "schedule-skill-r2",
+        "schedule-skill-r2",
+        "1.2.0",
+        "sm25-sched-r2",
+    );
     let output = run(&["library-sync", "--json"], &iso_b);
     json_stdout(&output, "B library-sync R2");
 
@@ -722,7 +735,8 @@ fn scheduled_sync_runs_at_configured_interval_and_can_be_turned_off() {
     let schedule_starts_after = watcher
         .count_seen(|event| event["event"] == "syncStarted" && event["trigger"] == "schedule");
     assert_eq!(
-        schedule_starts_after, schedule_starts_at_off,
+        schedule_starts_after,
+        schedule_starts_at_off,
         "关闭定时后不应再有 schedule 触发：{:?}",
         watcher.seen()
     );
@@ -746,11 +760,18 @@ fn scheduled_sync_runs_at_configured_interval_and_can_be_turned_off() {
             String::from_utf8_lossy(&output.stderr)
         );
         let after = std::fs::read(&state_path).expect("library-sync.json 应存在");
-        assert_eq!(before, after, "--interval {value} 不得改动 library-sync.json");
+        assert_eq!(
+            before, after,
+            "--interval {value} 不得改动 library-sync.json"
+        );
     }
 }
 
-fn wait_for_request(s3: &LocalS3, pred: impl Fn(&local_s3::RecordedRequest) -> bool, timeout: Duration) {
+fn wait_for_request(
+    s3: &LocalS3,
+    pred: impl Fn(&local_s3::RecordedRequest) -> bool,
+    timeout: Duration,
+) {
     let deadline = Instant::now() + timeout;
     loop {
         if s3.requests().iter().any(|request| pred(request)) {
@@ -775,15 +796,28 @@ fn manual_sync_during_auto_sync_waits_and_does_not_interleave() {
         Policy::default(),
     );
     let iso_a = isolated_instance(temp.path(), "iso-a");
-    configure_ok(&iso_a, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
-    add_skill(&iso_a, "serial-skill", "serial-skill", "1.2.0", "sm25-serial");
+    configure_ok(
+        &iso_a,
+        &s3.endpoint,
+        "nas-skills",
+        &["--encrypt", "off"],
+        &[],
+    );
+    add_skill(
+        &iso_a,
+        "serial-skill",
+        "serial-skill",
+        "1.2.0",
+        "sm25-serial",
+    );
     s3.set_delay_ms(150);
 
     let mut watcher = Watcher::spawn(&iso_a);
     wait_for_request(
         &s3,
         |request| {
-            request.op == "GetObject" && request.key.as_deref() == Some("skills-manager-v2/format.json")
+            request.op == "GetObject"
+                && request.key.as_deref() == Some("skills-manager-v2/format.json")
         },
         Duration::from_secs(10),
     );
@@ -816,7 +850,13 @@ fn offline_change_is_queued_persistently_across_restart() {
         Policy::default(),
     );
     let iso_a = isolated_instance(temp.path(), "iso-a");
-    configure_ok(&iso_a, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    configure_ok(
+        &iso_a,
+        &s3.endpoint,
+        "nas-skills",
+        &["--encrypt", "off"],
+        &[],
+    );
 
     s3.stop();
     let mut watcher = Watcher::spawn(&iso_a);
@@ -825,7 +865,13 @@ fn offline_change_is_queued_persistently_across_restart() {
         Duration::from_secs(20),
     );
 
-    let revision = add_skill(&iso_a, "queued-skill", "queued-skill", "1.2.0", "sm25-queued");
+    let revision = add_skill(
+        &iso_a,
+        "queued-skill",
+        "queued-skill",
+        "1.2.0",
+        "sm25-queued",
+    );
     watcher.wait_event(
         |event| event["event"] == "syncFailed" && event["pendingUploads"].as_u64() == Some(1),
         Duration::from_secs(20),
@@ -847,16 +893,16 @@ fn offline_change_is_queued_persistently_across_restart() {
     assert_eq!(item["skill"], "queued-skill", "队列项技能：{item}");
     assert_eq!(item["variant"], "general", "队列项变体：{item}");
     assert_eq!(item["version"], "1.2.0", "队列项版本：{item}");
-    let attempts_n1 = item["attempts"]
-        .as_u64()
-        .expect("attempts 应为数字");
+    let attempts_n1 = item["attempts"].as_u64().expect("attempts 应为数字");
     assert!(attempts_n1 >= 1, "attempts 应至少 1：{item}");
     let enqueued_e1 = item["enqueuedAt"]
         .as_str()
         .expect("enqueuedAt 应非空")
         .to_string();
     assert!(
-        item["lastError"].as_str().is_some_and(|error| !error.is_empty()),
+        item["lastError"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
         "lastError 应非空：{item}"
     );
     assert!(
@@ -979,14 +1025,19 @@ fn failed_upload_stays_queued_and_is_retried_until_it_succeeds() {
     );
 
     s3.set_read_only("nas-skills", true);
-    let revision = add_skill(&iso_a, "readonly-skill", "readonly-skill", "1.2.0", "sm25-readonly");
+    let revision = add_skill(
+        &iso_a,
+        "readonly-skill",
+        "readonly-skill",
+        "1.2.0",
+        "sm25-readonly",
+    );
 
-    for ordinal in 1..=2 {
+    for _ in 1..=2 {
         watcher.wait_event(
             |event| event["event"] == "syncFailed" && event["pendingUploads"].as_u64() == Some(1),
             Duration::from_secs(20),
         );
-        eprintln!("observed syncFailed #{ordinal}");
     }
 
     let status = status_json(&iso_a, "只读期间状态");
@@ -1001,7 +1052,9 @@ fn failed_upload_stays_queued_and_is_retried_until_it_succeeds() {
         "两次失败后 attempts 应至少 2：{item}"
     );
     assert!(
-        item["lastError"].as_str().is_some_and(|error| !error.is_empty()),
+        item["lastError"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
         "lastError 应非空：{item}"
     );
 
@@ -1058,15 +1111,28 @@ fn two_sync_processes_never_overlap() {
         Policy::default(),
     );
     let iso_a = isolated_instance(temp.path(), "iso-a");
-    configure_ok(&iso_a, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
-    add_skill(&iso_a, "concurrent-skill", "concurrent-skill", "1.2.0", "sm25-concurrent");
+    configure_ok(
+        &iso_a,
+        &s3.endpoint,
+        "nas-skills",
+        &["--encrypt", "off"],
+        &[],
+    );
+    add_skill(
+        &iso_a,
+        "concurrent-skill",
+        "concurrent-skill",
+        "1.2.0",
+        "sm25-concurrent",
+    );
     s3.set_delay_ms(150);
 
     let p1 = spawn_sync(&iso_a);
     wait_for_request(
         &s3,
         |request| {
-            request.op == "GetObject" && request.key.as_deref() == Some("skills-manager-v2/format.json")
+            request.op == "GetObject"
+                && request.key.as_deref() == Some("skills-manager-v2/format.json")
         },
         Duration::from_secs(10),
     );
@@ -1087,7 +1153,6 @@ fn mcp_roundtrip(
     stdout: &mut BufReader<std::process::ChildStdout>,
     request: Value,
 ) -> Value {
-    use std::io::Write as _;
     writeln!(stdin, "{request}").unwrap();
     stdin.flush().unwrap();
     let mut line = String::new();
@@ -1141,7 +1206,13 @@ fn mcp_status_reports_pending_uploads_like_cli() {
         Policy::default(),
     );
     let iso_a = isolated_instance(temp.path(), "iso-a");
-    configure_ok(&iso_a, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    configure_ok(
+        &iso_a,
+        &s3.endpoint,
+        "nas-skills",
+        &["--encrypt", "off"],
+        &[],
+    );
 
     s3.stop();
     let revision = add_skill(&iso_a, "mcp-skill", "mcp-skill", "1.2.0", "sm25-mcp");
