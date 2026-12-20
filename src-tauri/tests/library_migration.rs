@@ -1149,3 +1149,165 @@ fn confirm_never_uploads_or_touches_harnesses() {
     let iso_local = c5_fixture(&temp, "iso-local", &C5SyncFixture::Local);
     assert_confirm_never_uploads_or_touches_harnesses(&iso_local, &connections, "local");
 }
+
+
+// ---------- C6：确认迁移失败注入与真实文件系统失败恢复 ----------
+
+fn run_with_fail_point(args: &[&str], iso: &Path, point: &str) -> Output {
+    Command::new(BIN)
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env("SKILLS_MANAGER_TEST_FAIL_POINT", point)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .output()
+        .expect("启动程序失败")
+}
+
+struct C6Fixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+}
+
+fn c6_fixture() -> C6Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(&iso, "pdf-tools", PDF_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
+    let codex_skills = iso.join("home/.codex/skills");
+    fs::create_dir_all(&codex_skills).unwrap();
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let state = json!({
+        "agents": [
+            {"id": codex_id, "name": "Codex", "type": "codex", "skillsPath": codex_skills.to_string_lossy()},
+        ],
+        "agentTags": { codex_id: ["工作"] },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    // 迁移前已经存在的 harness-tags.json 不是迁移产物；成功时也必须保留其字节。
+    fs::write(iso.join("data/harness-tags.json"), "foreign\n").unwrap();
+    C6Fixture { iso, _temp: temp }
+}
+
+fn no_staging_left(iso: &Path) -> bool {
+    fs::read_dir(iso.join("data/migration"))
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .all(|entry| {
+                    !entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".library-staging-")
+                })
+        })
+        .unwrap_or(true)
+}
+
+fn replaced_harness_tag_bytes(iso: &Path) -> Vec<Vec<u8>> {
+    fs::read_dir(iso.join("data/migration"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("harness-tags-replaced-")
+                && entry.path().is_file()
+        })
+        .map(|entry| fs::read(entry.path()).unwrap())
+        .collect()
+}
+
+fn assert_injected_failure_restored(iso: &Path, point: &str) {
+    let preview = preview_for(iso);
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    let before = full_snapshot(iso, &[]);
+    let output = run_with_fail_point(
+        &["migration-confirm", "--preview-id", &preview_id, "--json"],
+        iso,
+        point,
+    );
+    assert!(!output.status.success(), "{point} 应非零退出");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("迁移失败"), "{point} stderr：{stderr}");
+    assert!(
+        stderr.contains("已恢复到迁移前状态"),
+        "{point} stderr：{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("测试注入的失败：{point}")),
+        "{point} stderr：{stderr}"
+    );
+    assert_eq!(
+        full_snapshot(iso, &[]),
+        before,
+        "{point} 失败后全隔离树应逐字节一致"
+    );
+    assert!(!iso.join("data/library").exists(), "{point} 不应留下资源库");
+    assert!(no_staging_left(iso), "{point} 不应留下 staging");
+    let status_output = run(&["migration-status", "--json"], iso);
+    let status = json_stdout(&status_output, "migration-status");
+    assert_eq!(status["libraryInitialized"], false, "{point}");
+
+    let output = run(
+        &["migration-confirm", "--preview-id", &preview_id, "--json"],
+        iso,
+    );
+    let confirm = json_stdout(&output, "无注入 migration-confirm");
+    assert_eq!(confirm["status"], "migrated", "{point}");
+    let replaced = replaced_harness_tag_bytes(iso);
+    assert!(
+        replaced.iter().any(|bytes| bytes == b"foreign\n"),
+        "{point} 成功后应保留被替换的 foreign harness-tags：{replaced:?}"
+    );
+}
+
+#[test]
+fn failure_at_any_confirm_step_restores_pre_migration_state() {
+    for point in [
+        "confirm:staging",
+        "confirm:revisions",
+        "confirm:index",
+        "confirm:harness-tags",
+        "confirm:commit",
+    ] {
+        let fix = c6_fixture();
+        assert_injected_failure_restored(&fix.iso, point);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for chmod_target in ["data", "data/migration"] {
+            let fix = c6_fixture();
+            let preview = preview_for(&fix.iso);
+            let preview_id = preview["previewId"].as_str().unwrap().to_string();
+            let before = full_snapshot(&fix.iso, &[]);
+            let target = fix.iso.join(chmod_target);
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o555)).unwrap();
+            let output = run(
+                &["migration-confirm", "--preview-id", &preview_id, "--json"],
+                &fix.iso,
+            );
+            // 先恢复权限，再做任何断言，确保断言失败也不会留下不可写目录。
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(!output.status.success(), "{chmod_target} 应非零退出");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("迁移失败"), "{chmod_target} stderr：{stderr}");
+            assert_eq!(
+                full_snapshot(&fix.iso, &[]),
+                before,
+                "{chmod_target} 失败后全隔离树应逐字节一致"
+            );
+            assert!(!fix.iso.join("data/library").exists());
+            assert!(no_staging_left(&fix.iso));
+        }
+    }
+}
