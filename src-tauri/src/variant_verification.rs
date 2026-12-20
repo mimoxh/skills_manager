@@ -176,6 +176,31 @@ fn read_revision_index(loc: &LegacyLocations, revision: &str) -> AppResult<Revis
         .map_err(|error| AppError::Message(format!("修订索引无法解析：{error}")))
 }
 
+fn parse_frontmatter(text: &str) -> Result<serde_yaml::Mapping, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return Err("SKILL.md 缺少元数据（YAML frontmatter）".to_string());
+    }
+    let mut yaml_lines = Vec::new();
+    let mut closed = false;
+    for line in lines {
+        if line.trim_end() == "---" {
+            closed = true;
+            break;
+        }
+        yaml_lines.push(line);
+    }
+    if !closed {
+        return Err("SKILL.md 缺少元数据（YAML frontmatter）".to_string());
+    }
+    match serde_yaml::from_str::<serde_yaml::Value>(&yaml_lines.join("\n")) {
+        Ok(serde_yaml::Value::Mapping(mapping)) => Ok(mapping),
+        Ok(_) => Err("元数据格式错误：元数据应为映射".to_string()),
+        Err(error) => Err(format!("元数据格式错误：{error}")),
+    }
+}
+
 fn check_structure(content_dir: &Path) -> StructureCheck {
     let path = content_dir.join("SKILL.md");
     if !path.is_file() {
@@ -184,7 +209,6 @@ fn check_structure(content_dir: &Path) -> StructureCheck {
             reasons: vec!["缺少技能说明 SKILL.md".to_string()],
         };
     }
-    let mut reasons = Vec::new();
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -200,43 +224,23 @@ fn check_structure(content_dir: &Path) -> StructureCheck {
             reasons: vec!["SKILL.md 不是 UTF-8 文本".to_string()],
         };
     };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut lines = text.lines();
-    if lines.next().map(str::trim_end) != Some("---") {
-        reasons.push("SKILL.md 缺少元数据（YAML frontmatter）".to_string());
-    } else {
-        let mut end = None;
-        let mut yaml_lines = Vec::new();
-        for (offset, line) in lines.enumerate() {
-            if line.trim_end() == "---" {
-                end = Some(offset);
-                break;
+    let mut reasons = Vec::new();
+    match parse_frontmatter(&text) {
+        Ok(mapping) => {
+            let nonempty = |key: &str| {
+                mapping
+                    .get(serde_yaml::Value::String(key.to_string()))
+                    .and_then(|value| value.as_str())
+                    .is_some_and(|value| !value.trim().is_empty())
+            };
+            if !nonempty("name") {
+                reasons.push("元数据缺少 name".to_string());
             }
-            yaml_lines.push(line);
-        }
-        if end.is_none() {
-            reasons.push("SKILL.md 缺少元数据（YAML frontmatter）".to_string());
-        } else {
-            let yaml = yaml_lines.join("\n");
-            match serde_yaml::from_str::<serde_yaml::Value>(&yaml) {
-                Ok(serde_yaml::Value::Mapping(mapping)) => {
-                    let nonempty = |key: &str| {
-                        mapping
-                            .get(serde_yaml::Value::String(key.to_string()))
-                            .and_then(|value| value.as_str())
-                            .is_some_and(|value| !value.trim().is_empty())
-                    };
-                    if !nonempty("name") {
-                        reasons.push("元数据缺少 name".to_string());
-                    }
-                    if !nonempty("description") {
-                        reasons.push("元数据缺少 description".to_string());
-                    }
-                }
-                Ok(_) => reasons.push("元数据格式错误：元数据应为映射".to_string()),
-                Err(error) => reasons.push(format!("元数据格式错误：{error}")),
+            if !nonempty("description") {
+                reasons.push("元数据缺少 description".to_string());
             }
         }
+        Err(reason) => reasons.push(reason),
     }
     StructureCheck {
         ok: reasons.is_empty(),
@@ -246,23 +250,11 @@ fn check_structure(content_dir: &Path) -> StructureCheck {
 
 fn frontmatter_name(content_dir: &Path) -> Option<String> {
     let text = fs::read_to_string(content_dir.join("SKILL.md")).ok()?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut lines = text.lines();
-    if lines.next()?.trim_end() != "---" {
-        return None;
-    }
-    let mut yaml = Vec::new();
-    for line in lines {
-        if line.trim_end() == "---" {
-            let value: serde_yaml::Value = serde_yaml::from_str(&yaml.join("\n")).ok()?;
-            return value
-                .get("name")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-        }
-        yaml.push(line);
-    }
-    None
+    parse_frontmatter(&text)
+        .ok()?
+        .get(serde_yaml::Value::String("name".to_string()))
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
 }
 
 fn sensitive_file(file_name: &str) -> bool {
@@ -604,7 +596,7 @@ fn record_verification(loc: &LegacyLocations, record: &VerificationRecord) -> Ap
     Ok(true)
 }
 
-fn sanitize_skill_dir(name: &str) -> String {
+fn sanitize_component(name: &str) -> String {
     let sanitized: String = name
         .chars()
         .map(|ch| {
@@ -727,16 +719,7 @@ impl Drop for RunDir {
 
 fn create_run_dir(loc: &LegacyLocations, revision: &str, target: &str) -> AppResult<RunDir> {
     let suffix = uuid::Uuid::new_v4().simple().to_string();
-    let target_part: String = target
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect();
+    let target_part = sanitize_component(target);
     let path = loc.data_dir.join("verification").join("runs").join(format!(
         "{}-{}-{}",
         &revision_hex(revision)[..12],
@@ -916,13 +899,142 @@ fn unsupported_load(reason: &str) -> LoadResult {
     }
 }
 
-fn codex_load(
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+enum HarnessKind {
+    Codex,
+    ClaudeCode,
+}
+
+impl HarnessKind {
+    fn target(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::ClaudeCode => "claudeCode",
+        }
+    }
+
+    fn binary_name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::ClaudeCode => "claude",
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::ClaudeCode => "Claude Code",
+        }
+    }
+
+    fn skills_subdir(self) -> &'static str {
+        match self {
+            Self::Codex => ".codex/skills",
+            Self::ClaudeCode => ".claude/skills",
+        }
+    }
+
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::Codex => &["debug", "prompt-input"],
+            Self::ClaudeCode => &[
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+                "noop",
+            ],
+        }
+    }
+
+    fn missing_reason(self) -> String {
+        format!(
+            "未找到 {} 可执行文件（{}），记为未验证",
+            self.display_name(),
+            self.binary_name()
+        )
+    }
+}
+
+fn with_harness_details(
+    kind: HarnessKind,
+    version: Option<String>,
+    outcome: LoadResult,
+) -> LoadResult {
+    match outcome.status.as_str() {
+        "recognized" | "notRecognized" => outcome,
+        _ => LoadResult {
+            harness: Some(kind.target().to_string()),
+            harness_version: version,
+            ..outcome
+        },
+    }
+}
+
+fn codex_probe(
+    binary: &Path,
+    run_dir: &Path,
+    skills_root: &Path,
+    skill_dir: &str,
+    version: &Option<String>,
+) -> LoadResult {
+    let outcome = match isolated_command(binary, HarnessKind::Codex.args(), run_dir)
+        .and_then(|command| capture(command, Duration::from_secs(90)).map_err(Into::into))
+    {
+        Ok(output) if output.timed_out => unsupported_load("加载超时"),
+        Ok(output) if !output.status.is_some_and(|status| status.success()) => {
+            let code = output
+                .status
+                .and_then(|status| status.code())
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "未知".to_string());
+            unsupported_load(&format!(
+                "Codex 运行失败（退出码 {code}）：{}",
+                stderr_tail(&output.stderr)
+            ))
+        }
+        Ok(output) => {
+            let expected_rel = format!("{skill_dir}/SKILL.md");
+            match parse_codex_output(&output.stdout, skills_root, &expected_rel) {
+                Some((skills, true)) => LoadResult {
+                    status: "recognized".to_string(),
+                    harness: Some("codex".to_string()),
+                    harness_version: version.clone(),
+                    skills,
+                    reason: None,
+                },
+                Some((skills, false)) => LoadResult {
+                    status: "notRecognized".to_string(),
+                    harness: Some("codex".to_string()),
+                    harness_version: version.clone(),
+                    skills,
+                    reason: None,
+                },
+                None => unsupported_load("无法解析 Codex 输出"),
+            }
+        }
+        Err(error) => unsupported_load(&format!("Codex 运行失败：{error}")),
+    };
+    with_harness_details(HarnessKind::Codex, version.clone(), outcome)
+}
+
+fn claude_code_probe() -> LoadResult {
+    unsupported_load("该目标暂不支持自动隔离加载")
+}
+
+fn harness_load(
     loc: &LegacyLocations,
     revision: &str,
     content_dir: &Path,
     skill_name: &str,
+    kind: HarnessKind,
 ) -> LoadResult {
-    let run_dir = match create_run_dir(loc, revision, "codex") {
+    let run_dir = match create_run_dir(loc, revision, kind.target()) {
         Ok(run_dir) => run_dir,
         Err(error) => {
             return unsupported_load(&format!("隔离环境不可用：{error}"));
@@ -931,12 +1043,12 @@ fn codex_load(
     if cfg!(target_os = "macos") && !Path::new("/usr/bin/sandbox-exec").is_file() {
         return unsupported_load("隔离环境不可用：缺少 /usr/bin/sandbox-exec");
     }
-    let Some(binary) = find_on_path("codex") else {
-        return unsupported_load("未找到 Codex 可执行文件（codex），记为未验证");
+    let Some(binary) = find_on_path(kind.binary_name()) else {
+        return unsupported_load(&kind.missing_reason());
     };
     let home = run_dir.path.join("home");
-    let skills_root = home.join(".codex/skills");
-    let skill_dir = sanitize_skill_dir(skill_name);
+    let skills_root = home.join(kind.skills_subdir());
+    let skill_dir = sanitize_component(skill_name);
     if let Err(error) = copy_skill_tree(content_dir, &skills_root.join(&skill_dir)) {
         return unsupported_load(&format!("隔离环境不可用：{error}"));
     }
@@ -958,53 +1070,11 @@ fn codex_load(
                 .filter(|version| !version.is_empty())
         });
 
-    let outcome = match isolated_command(&binary, &["debug", "prompt-input"], &run_dir.path)
-        .and_then(|command| capture(command, Duration::from_secs(90)).map_err(Into::into))
-    {
-        Ok(output) if output.timed_out => LoadResult {
-            reason: Some("加载超时".to_string()),
-            ..unsupported_load("加载超时")
-        },
-        Ok(output) if !output.status.is_some_and(|status| status.success()) => {
-            let code = output
-                .status
-                .and_then(|status| status.code())
-                .map(|code| code.to_string())
-                .unwrap_or_else(|| "未知".to_string());
-            unsupported_load(&format!(
-                "Codex 运行失败（退出码 {code}）：{}",
-                stderr_tail(&output.stderr)
-            ))
+    match kind {
+        HarnessKind::Codex => {
+            codex_probe(&binary, &run_dir.path, &skills_root, &skill_dir, &version)
         }
-        Ok(output) => {
-            let expected_rel = format!("{skill_dir}/SKILL.md");
-            match parse_codex_output(&output.stdout, &skills_root, &expected_rel) {
-                Some((skills, true)) => LoadResult {
-                    status: "recognized".to_string(),
-                    harness: Some("codex".to_string()),
-                    harness_version: version.clone(),
-                    skills,
-                    reason: None,
-                },
-                Some((skills, false)) => LoadResult {
-                    status: "notRecognized".to_string(),
-                    harness: Some("codex".to_string()),
-                    harness_version: version.clone(),
-                    skills,
-                    reason: None,
-                },
-                None => unsupported_load("无法解析 Codex 输出"),
-            }
-        }
-        Err(error) => unsupported_load(&format!("Codex 运行失败：{error}")),
-    };
-    match outcome.status.as_str() {
-        "recognized" | "notRecognized" => outcome,
-        _ => LoadResult {
-            harness: Some("codex".to_string()),
-            harness_version: version,
-            ..outcome
-        },
+        HarnessKind::ClaudeCode => with_harness_details(kind, version, claude_code_probe()),
     }
 }
 
@@ -1085,7 +1155,7 @@ pub fn verify_revision(
     let structure = check_structure(&content_dir);
     let content = check_content(loc, &index, skill_title, variant_name, revision_entry)?;
     let skill_name = frontmatter_name(&content_dir).unwrap_or_else(|| skill_title.to_string());
-    let skill_dir = sanitize_skill_dir(&skill_name);
+    let skill_dir = sanitize_component(&skill_name);
 
     if target.preset.is_none() && request.manual.is_none() {
         let load = base_load("manual", None, None);
@@ -1133,7 +1203,13 @@ pub fn verify_revision(
             None,
         )
     } else if target.preset.as_ref() == Some(&AgentType::Codex) {
-        let load = codex_load(loc, &revision_text, &content_dir, &skill_name);
+        let load = harness_load(
+            loc,
+            &revision_text,
+            &content_dir,
+            &skill_name,
+            HarnessKind::Codex,
+        );
         let status = match load.status.as_str() {
             "recognized" => "passed",
             "notRecognized" => "failed",

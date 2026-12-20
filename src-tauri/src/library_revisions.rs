@@ -165,7 +165,7 @@ fn revision_entry(
         integrity,
         distributable: integrity == RevisionIntegrity::Ok,
         files: include_files.then(|| revision_files(loc, &revision.revision)),
-        verifications: verifications.filter(|entries| !entries.is_empty()),
+        verifications,
     }
 }
 

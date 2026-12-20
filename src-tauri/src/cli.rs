@@ -854,13 +854,7 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
                 if let Some(verifications) = &revision.verifications {
                     for verification in verifications {
                         let record = &verification.record;
-                        let status = match record.status.as_str() {
-                            "passed" => "通过",
-                            "failed" => "未通过",
-                            "unverified" => "未验证",
-                            "pending" => "待人工验收",
-                            other => other,
-                        };
+                        let status = verification_status_text(&record.status);
                         let method = if record.method == "manual" { "人工" } else { "自动" };
                         let unconfigured = if verification.target_configured {
                             ""

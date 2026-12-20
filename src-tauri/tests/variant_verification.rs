@@ -40,6 +40,7 @@ fn isolation_scaffold(iso: &Path) {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 enum SnapEntry {
     Dir,
@@ -48,6 +49,7 @@ enum SnapEntry {
 }
 
 /// 不跟随符号链接的完整快照：文件 → 字节，符号链接 → 链接目标，目录 → 标记。
+#[allow(dead_code)]
 fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
     fn walk(dir: &Path, root: &Path, exclude: &[&str], out: &mut BTreeMap<String, SnapEntry>) {
         let mut entries: Vec<_> = fs::read_dir(dir)
@@ -191,8 +193,6 @@ fn on_path(name: &str) -> bool {
 fn codex_verification_flags_executable_does_not_run_script_and_records_result() {
     let fix = fixture();
     migrate(&fix.iso);
-    let _snapshot_before = full_snapshot(&fix.iso, &[]);
-
     let skill_dir = fix.iso.join("inbox/exec-skill");
     write_skill(&skill_dir, EXEC_SKILL_MD, &[]);
     let script = skill_dir.join("scripts/run.sh");
