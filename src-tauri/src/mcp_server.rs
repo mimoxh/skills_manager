@@ -779,6 +779,9 @@ fn invalid_params(msg: &str) -> JsonRpcError {
 }
 
 #[cfg(test)]
+mod acceptance;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -298,6 +298,9 @@ pub fn install_app_update() -> AppResult<AppUpdateInstallResult> {
 }
 
 #[cfg(test)]
+mod acceptance;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
