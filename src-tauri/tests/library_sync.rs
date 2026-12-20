@@ -1999,7 +1999,11 @@ fn mcp_exposes_read_only_sync_status_matching_cli() {
         .collect();
     assert_eq!(
         sync_tool_names,
-        vec![&"get_library_sync_status"],
+        vec![
+            &"get_library_sync_status",
+            &"list_library_sync_conflicts",
+            &"get_library_sync_conflict"
+        ],
         "MCP 不得暴露其他 library_sync 工具：{names:?}"
     );
     assert_ne!(result["isError"], true, "MCP 状态工具不应报错：{result}");
