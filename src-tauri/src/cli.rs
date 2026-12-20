@@ -1080,6 +1080,26 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
                         );
                     }
                 }
+                if let Some(pending_targets) = &revision.pending_targets {
+                    if !pending_targets.is_empty() {
+                        let text = pending_targets
+                            .iter()
+                            .map(|pending| {
+                                let unconfigured = if pending.target_configured {
+                                    ""
+                                } else {
+                                    "（本机未配置）"
+                                };
+                                format!(
+                                    "{}（{}）{}",
+                                    pending.target_name, pending.target, unconfigured
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        println!("        待补验：{text}");
+                    }
+                }
             }
         }
     }

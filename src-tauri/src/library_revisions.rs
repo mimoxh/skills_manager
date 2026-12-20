@@ -10,7 +10,8 @@ use crate::{
         LibraryVariant, LibraryVersion, RevisionFile, RevisionIndex,
     },
     variant_verification::{
-        record_verification, revision_verifications, RevisionVerificationEntry, VerificationRecord,
+        pending_targets, record_verification, revision_verifications, PendingTarget,
+        RevisionVerificationEntry, VerificationRecord,
     },
 };
 use serde::Serialize;
@@ -79,6 +80,8 @@ pub struct LibraryRevisionEntry {
     pub(crate) files: Option<Vec<RevisionFile>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) verifications: Option<Vec<RevisionVerificationEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_targets: Option<Vec<PendingTarget>>,
 }
 
 #[derive(Serialize)]
@@ -156,10 +159,14 @@ fn revision_files(loc: &LegacyLocations, revision: &str) -> Vec<RevisionFile> {
 fn revision_entry(
     loc: &LegacyLocations,
     revision: &LibraryRevision,
+    variant_targets: &[String],
+    general: bool,
     include_files: bool,
 ) -> LibraryRevisionEntry {
     let integrity = revision_integrity(loc, &revision.revision);
     let verifications = include_files.then(|| revision_verifications(loc, &revision.revision));
+    let pending_targets =
+        include_files.then(|| pending_targets(loc, &revision.revision, variant_targets, general));
     LibraryRevisionEntry {
         revision: revision.revision.clone(),
         imported_at: revision.imported_at.clone(),
@@ -168,6 +175,7 @@ fn revision_entry(
         distributable: integrity == RevisionIntegrity::Ok,
         files: include_files.then(|| revision_files(loc, &revision.revision)),
         verifications,
+        pending_targets,
     }
 }
 
@@ -201,7 +209,15 @@ fn skill_entry(
                         revisions: version
                             .revisions
                             .iter()
-                            .map(|revision| revision_entry(loc, revision, include_files))
+                            .map(|revision| {
+                                revision_entry(
+                                    loc,
+                                    revision,
+                                    &variant.targets,
+                                    variant.name == "general",
+                                    include_files,
+                                )
+                            })
                             .collect(),
                     })
                     .collect(),

@@ -97,6 +97,14 @@ pub struct RevisionVerificationEntry {
     pub target_configured: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingTarget {
+    pub target: String,
+    pub target_name: String,
+    pub target_configured: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VerificationStore {
@@ -1504,6 +1512,98 @@ pub fn revision_verified_for(loc: &LegacyLocations, revision: &str, target: &str
             })
         })
         .unwrap_or(false)
+}
+
+fn configured_targets(loc: &LegacyLocations) -> (BTreeSet<String>, BTreeMap<String, String>) {
+    let mut targets = BTreeSet::new();
+    let mut custom_names = BTreeMap::new();
+    let Ok(text) = fs::read_to_string(loc.data_dir.join("state.json")) else {
+        return (targets, custom_names);
+    };
+    let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return (targets, custom_names);
+    };
+    let Some(agents) = state.get("agents").and_then(serde_json::Value::as_array) else {
+        return (targets, custom_names);
+    };
+    for agent in agents {
+        let agent_type = agent
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if agent_type == AgentType::Custom.as_str() {
+            if let Some(id) = agent.get("id").and_then(serde_json::Value::as_str) {
+                let target = format!("custom:{id}");
+                targets.insert(target.clone());
+                if let Some(name) = agent.get("name").and_then(serde_json::Value::as_str) {
+                    custom_names.insert(target, name.to_string());
+                }
+            }
+        } else if crate::harness::PRESET_TYPES
+            .iter()
+            .any(|preset| preset.as_str() == agent_type)
+        {
+            targets.insert(agent_type.to_string());
+        }
+    }
+    (targets, custom_names)
+}
+
+/// 计算一个修订在本机仍待补充验证的目标；按规范化目标键排序。
+pub fn pending_targets(
+    loc: &LegacyLocations,
+    revision: &str,
+    variant_targets: &[String],
+    general: bool,
+) -> Vec<PendingTarget> {
+    let Ok(revision) = normalize_revision(revision) else {
+        return Vec::new();
+    };
+    let (configured, custom_names) = configured_targets(loc);
+    let mut targets: BTreeSet<String> = if general {
+        configured
+    } else {
+        variant_targets.iter().cloned().collect()
+    };
+
+    let mut verified = BTreeSet::new();
+    let mut recorded_names = BTreeMap::new();
+    if let Ok(store) = read_store(loc) {
+        for record in store.records {
+            if record.revision != revision {
+                continue;
+            }
+            if matches!(record.status.as_str(), "passed" | "failed") {
+                verified.insert(record.target.clone());
+            }
+            if !record.target_name.is_empty() {
+                recorded_names
+                    .entry(record.target.clone())
+                    .or_insert(record.target_name);
+            }
+        }
+    }
+    targets.retain(|target| !verified.contains(target));
+
+    targets
+        .into_iter()
+        .map(|target| {
+            let preset_name = crate::harness::PRESET_TYPES
+                .iter()
+                .find(|preset| preset.as_str() == target)
+                .and_then(AgentType::default_name)
+                .map(str::to_string);
+            let target_name = preset_name
+                .or_else(|| custom_names.get(&target).cloned())
+                .or_else(|| recorded_names.get(&target).cloned())
+                .unwrap_or_else(|| target.clone());
+            PendingTarget {
+                target_configured: target_configured(loc, &target),
+                target,
+                target_name,
+            }
+        })
+        .collect()
 }
 
 /// 某修订当前全部验证记录，按目标排序并标注目标是否仍在本机配置中。
