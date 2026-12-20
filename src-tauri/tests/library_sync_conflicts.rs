@@ -1348,3 +1348,277 @@ fn mcp_delete_modify_conflict_keeps_both_sides_and_resolves_either_way() {
         );
     }
 }
+
+fn library_delete_skill(iso: &Path, skill: &str, label: &str) -> Value {
+    let output = run(&["library-delete", skill, "--json"], iso);
+    json_stdout(&output, label)
+}
+
+fn deletion_entries(iso: &Path, label: &str) -> Vec<Value> {
+    sync_status(iso, label)["libraryDeletions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn revisions_in_value(value: &Value) -> Vec<String> {
+    value["entries"]
+        .as_array()
+        .map(|entries| {
+            let mut revisions: Vec<String> = entries
+                .iter()
+                .filter_map(|entry| entry["revision"].as_str().map(str::to_string))
+                .collect();
+            revisions.sort();
+            revisions
+        })
+        .unwrap_or_default()
+}
+
+fn added_has_revision(value: &Value, revision: &str) -> bool {
+    value["addedEntries"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["revision"] == json!(revision))
+        })
+        .unwrap_or(false)
+}
+
+/// Skill 删改冲突（#29 验收 7）：一端删除、另一端新增内容或只改元数据时，
+/// 两端都看到冲突、修改内容与删除记录都保留；保留/删除解决后两端收敛。
+#[test]
+fn skill_delete_modify_conflict_is_listed_on_both_ends_and_resolves() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let r1 = add_skill(&iso_a, "sm26-dmk-r1", "sm26-dmk", "1.0.0", &token("sm26-dmk-r1"));
+    let d1 = add_skill(&iso_a, "sm26-dmd-r1", "sm26-dmd", "1.0.0", &token("sm26-dmd-r1"));
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+
+    library_delete_skill(&iso_a, "sm26-dmk", "A 删除 sm26-dmk");
+    library_delete_skill(&iso_a, "sm26-dmd", "A 删除 sm26-dmd");
+    let r2 = add_skill_with_override(
+        &iso_b,
+        "sm26-dmk-r2",
+        "sm26-dmk",
+        "1.1.0",
+        &token("sm26-dmk-r2"),
+        Some("sm26-dmk"),
+    );
+    add_category_locked(&iso_b, "sm26-dmd", &token("sm26dmdcat"));
+    add_skill(&iso_b, "sm26-free-r1", "sm26-free", "1.0.0", &token("sm26-free-r1"));
+    sync_json(&iso_a, "A 删除后同步");
+    sync_json(&iso_b, "B 修改后同步");
+    sync_json(&iso_a, "A 再同步");
+    sync_json(&iso_b, "B 再同步");
+
+    // 修改内容与删除记录都保留。
+    let show_b = show_json(&iso_b, "sm26-dmk", "B library-show sm26-dmk");
+    revision_entry(&show_b, &r1);
+    revision_entry(&show_b, &r2);
+    let show_dmd_b = show_json(&iso_b, "sm26-dmd", "B library-show sm26-dmd");
+    assert!(
+        show_dmd_b["categories"]
+            .as_array()
+            .is_some_and(|categories| !categories.is_empty()),
+        "B 应保留 sm26-dmd 的分类：{show_dmd_b}"
+    );
+    assert!(
+        !library_list_skill_names(&iso_a, "A library-list").contains(&"sm26-dmk".to_string()),
+        "A 应仍没有 sm26-dmk"
+    );
+    assert!(
+        !library_list_skill_names(&iso_a, "A library-list").contains(&"sm26-dmd".to_string()),
+        "A 应仍没有 sm26-dmd"
+    );
+    let deletions_a = deletion_entries(&iso_a, "A 状态");
+    for skill in ["sm26-dmk", "sm26-dmd"] {
+        let entry = deletions_a
+            .iter()
+            .find(|entry| entry["skill"] == json!(skill))
+            .unwrap_or_else(|| panic!("A 的删除记录应有 {skill}：{deletions_a:?}"));
+        assert_eq!(entry["source"], json!("local"), "{entry}");
+    }
+    assert!(
+        library_list_skill_names(&iso_a, "A library-list").contains(&"sm26-free".to_string()),
+        "A 应收到 sm26-free"
+    );
+    let data_a = iso_a.join("data");
+    let hex2 = revision_hex(&r2);
+    assert!(
+        !data_a.join("library/revisions").join(hex2).exists(),
+        "A 不应拉取 r2 的内容"
+    );
+
+    // 两端都列出两个删改冲突。
+    let key_categories = "skill/sm26-dmd/categories";
+    for (iso, label, deleter_side) in [(&iso_a, "A", true), (&iso_b, "B", false)] {
+        let list = conflicts_json(iso, &format!("{label} 冲突列表"));
+        assert_eq!(list["conflictCount"], json!(2), "{label} 应恰好两个冲突：{list}");
+        let dmk = dm_conflict(&list, "tombstone/skill/sm26-dmk", label);
+        assert_eq!(dmk["category"], json!("deleteModify"), "{dmk}");
+        assert_eq!(dmk["kind"], json!("skillTombstone"), "{dmk}");
+        assert_eq!(dmk["resolutions"], json!(["keep", "delete"]), "{dmk}");
+        let dmd = dm_conflict(&list, "tombstone/skill/sm26-dmd", label);
+        assert_eq!(dmd["category"], json!("deleteModify"), "{dmd}");
+        assert_eq!(dmd["kind"], json!("skillTombstone"), "{dmd}");
+        let remote = |conflict: &Value| {
+            conflict["remote"]
+                .as_array()
+                .expect("remote 应为数组")
+                .first()
+                .expect("应有一个远端候选")
+                .clone()
+        };
+        if deleter_side {
+            assert_eq!(
+                revisions_in_value(&dmk["local"]["value"]),
+                vec![r1.clone()],
+                "{label} dmk 本机墓碑条目：{dmk}"
+            );
+            let other_device = sync_status(&iso_b, "B 设备")["deviceId"].clone();
+            assert_eq!(remote(&dmk)["device"], other_device, "{dmk}");
+            assert!(
+                added_has_revision(&remote(&dmk)["value"], &r2),
+                "{label} dmk 远端 addedEntries 应含 r2：{dmk}"
+            );
+            assert!(
+                remote(&dmd)["value"]["modifiedKeys"]
+                    .as_object()
+                    .is_some_and(|keys| keys.contains_key(key_categories)),
+                "{label} dmd 远端 modifiedKeys 应含分类键：{dmd}"
+            );
+        } else {
+            assert!(
+                added_has_revision(&dmk["local"]["value"], &r2),
+                "{label} dmk 本机 addedEntries 应含 r2：{dmk}"
+            );
+            assert_eq!(
+                revisions_in_value(&remote(&dmk)["value"]),
+                vec![r1.clone()],
+                "{label} dmk 远端墓碑条目：{dmk}"
+            );
+            assert!(
+                dmd["local"]["value"]["modifiedKeys"]
+                    .as_object()
+                    .is_some_and(|keys| keys.contains_key(key_categories)),
+                "{label} dmd 本机 modifiedKeys 应含分类键：{dmd}"
+            );
+        }
+    }
+
+    let keep = run_owned(&resolve_args("tombstone/skill/sm26-dmk", "--keep", None), &iso_a);
+    json_stdout(&keep, "A --keep sm26-dmk");
+    let show_a = show_json(&iso_a, "sm26-dmk", "A keep 后 library-show");
+    revision_entry(&show_a, &r1);
+    let delete = run_owned(
+        &resolve_args("tombstone/skill/sm26-dmd", "--delete", None),
+        &iso_b,
+    );
+    json_stdout(&delete, "B --delete sm26-dmd");
+    assert!(
+        !library_list_skill_names(&iso_b, "B delete 后 library-list").contains(&"sm26-dmd".to_string()),
+        "B --delete 后应立即没有 sm26-dmd"
+    );
+
+    sync_json(&iso_a, "A 收尾同步 1");
+    sync_json(&iso_b, "B 收尾同步 1");
+    sync_json(&iso_a, "A 收尾同步 2");
+    sync_json(&iso_b, "B 收尾同步 2");
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        let show = show_json(iso, "sm26-dmk", &format!("{label} 最终 library-show"));
+        revision_entry(&show, &r1);
+        revision_entry(&show, &r2);
+        assert!(
+            !library_list_skill_names(iso, &format!("{label} 最终 library-list"))
+                .contains(&"sm26-dmd".to_string()),
+            "{label} 最终不应有 sm26-dmd"
+        );
+        assert_eq!(
+            conflicts_json(iso, &format!("{label} 最终冲突"))["conflictCount"],
+            json!(0),
+            "{label} 冲突应清零"
+        );
+        let deletions = deletion_entries(iso, &format!("{label} 最终状态"));
+        assert!(
+            deletions.iter().any(|entry| entry["skill"] == json!("sm26-dmd")),
+            "{label} 的删除记录应有 sm26-dmd：{deletions:?}"
+        );
+        assert!(
+            !deletions.iter().any(|entry| entry["skill"] == json!("sm26-dmk")),
+            "{label} 的删除记录不应有 sm26-dmk：{deletions:?}"
+        );
+    }
+    let deletions_b = deletion_entries(&iso_b, "B 最终状态");
+    let dmd_b = deletions_b
+        .iter()
+        .find(|entry| entry["skill"] == json!("sm26-dmd"))
+        .expect("B 应有 sm26-dmd 删除记录");
+    assert_eq!(dmd_b["source"], json!("local"), "{dmd_b}");
+}
+
+/// Skill 删改冲突的另外两条路（#29）：删除方选 --delete 连新增内容一起删除；
+/// 修改方选 --keep 删除被撤销、两端保留全部修订。
+#[test]
+fn skill_delete_modify_other_resolution_paths_converge() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let x1 = add_skill(&iso_a, "sm26-x-r1", "sm26-x", "1.0.0", &token("sm26-x-r1"));
+    let y1 = add_skill(&iso_a, "sm26-y-r1", "sm26-y", "1.0.0", &token("sm26-y-r1"));
+    sync_json(&iso_a, "A 初始同步");
+    sync_json(&iso_b, "B 初始同步");
+
+    library_delete_skill(&iso_a, "sm26-x", "A 删除 sm26-x");
+    library_delete_skill(&iso_a, "sm26-y", "A 删除 sm26-y");
+    let x2 = add_skill_with_override(
+        &iso_b,
+        "sm26-x-r2",
+        "sm26-x",
+        "1.1.0",
+        &token("sm26-x-r2"),
+        Some("sm26-x"),
+    );
+    let y2 = add_skill_with_override(
+        &iso_b,
+        "sm26-y-r2",
+        "sm26-y",
+        "1.1.0",
+        &token("sm26-y-r2"),
+        Some("sm26-y"),
+    );
+    let _ = (x2.clone(), y2.clone());
+    sync_json(&iso_a, "A 删除后同步");
+    sync_json(&iso_b, "B 修改后同步");
+    sync_json(&iso_a, "A 再同步");
+    sync_json(&iso_b, "B 再同步");
+
+    let delete = run_owned(&resolve_args("tombstone/skill/sm26-x", "--delete", None), &iso_a);
+    json_stdout(&delete, "A --delete sm26-x");
+    let keep = run_owned(&resolve_args("tombstone/skill/sm26-y", "--keep", None), &iso_b);
+    json_stdout(&keep, "B --keep sm26-y");
+
+    sync_json(&iso_a, "A 收尾同步 1");
+    sync_json(&iso_b, "B 收尾同步 1");
+    sync_json(&iso_a, "A 收尾同步 2");
+    sync_json(&iso_b, "B 收尾同步 2");
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        assert!(
+            !library_list_skill_names(iso, &format!("{label} 最终 library-list"))
+                .contains(&"sm26-x".to_string()),
+            "{label} 最终不应有 sm26-x（含 x2）"
+        );
+        let show = show_json(iso, "sm26-y", &format!("{label} 最终 library-show"));
+        revision_entry(&show, &y1);
+        revision_entry(&show, &y2);
+        assert_eq!(
+            conflicts_json(iso, &format!("{label} 最终冲突"))["conflictCount"],
+            json!(0),
+            "{label} 冲突应清零"
+        );
+    }
+    let _ = x1;
+}
