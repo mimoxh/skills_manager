@@ -402,19 +402,38 @@ fn mcp_result_json(response: &Value) -> Value {
     serde_json::from_str(text).expect("MCP 文本应为 JSON")
 }
 
-fn pin_current_confirmed(iso: &Path, target: &str) -> Value {
-    let args = vec![
-        "library-pin".to_string(),
-        "pdf-tools".to_string(),
-        "--target".to_string(),
-        target.to_string(),
-        "--json".to_string(),
-    ];
+fn confirm_json_command(args: Vec<String>, iso: &Path, label: &str) -> Value {
     let preview_output = run_owned(&args, iso);
-    let preview = json_stdout(&preview_output, "library-pin preview");
-    let preview_id = preview["previewId"].as_str().expect("pin previewId");
+    let preview = json_stdout(&preview_output, &format!("{label} preview"));
+    let preview_id = preview["previewId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{label} 预览应含 previewId"));
     let confirm_output = run_owned(&confirm_args(args, preview_id), iso);
-    json_stdout(&confirm_output, "library-pin confirm")
+    json_stdout(&confirm_output, &format!("{label} confirm"))
+}
+
+fn pin_current_confirmed(iso: &Path, target: &str) -> Value {
+    confirm_json_command(
+        vec![
+            "library-pin".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            target.to_string(),
+            "--json".to_string(),
+        ],
+        iso,
+        "library-pin",
+    )
+}
+
+fn update_confirmed(iso: &Path, targets: &[&str]) -> Value {
+    let mut args = vec!["library-update".to_string()];
+    for target in targets {
+        args.push("--target".to_string());
+        args.push((*target).to_string());
+    }
+    args.push("--json".to_string());
+    confirm_json_command(args, iso, "library-update")
 }
 
 #[test]
@@ -698,5 +717,227 @@ fn follow_install_gets_update_suggestion_and_pinned_does_not() {
         full_snapshot(&fix.iso, &CACHE_EXCLUDES),
         before_readonly,
         "读取更新建议、人类输出与 MCP 不得写入隔离根"
+    );
+}
+
+#[test]
+fn rollback_to_older_version_pins_the_install() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    let installed = install_confirmed(&fix.iso, &["opencode", "trae"]);
+    assert_eq!(installed["executed"], true);
+    let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
+    let recommend_output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--revision",
+            &r2,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&recommend_output, "library-recommend R2");
+    let updated = update_confirmed(&fix.iso, &[]);
+    for target in ["opencode", "trae"] {
+        let entry = item(&updated, &format!("pdf-tools@{target}"));
+        assert_eq!(entry["result"], "succeeded");
+        assert_eq!(entry["status"], "updated");
+    }
+
+    let missing_version_args = vec![
+        "library-rollback".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--json".to_string(),
+    ];
+    let before_missing = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let missing_version_output = run_owned(&missing_version_args, &fix.iso);
+    assert!(
+        !missing_version_output.status.success(),
+        "不给版本的 rollback 应失败"
+    );
+    assert!(
+        String::from_utf8_lossy(&missing_version_output.stderr).contains("--version"),
+        "缺少版本错误应提到 --version：{}",
+        String::from_utf8_lossy(&missing_version_output.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_missing,
+        "缺少版本的 rollback 不得写入"
+    );
+
+    let same_args = vec![
+        "library-rollback".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--version".to_string(),
+        "1.3.0".to_string(),
+        "--json".to_string(),
+    ];
+    let same_output = run_owned(&same_args, &fix.iso);
+    let same_preview = json_stdout(&same_output, "rollback same-version preview");
+    let same_item = item(&same_preview, "pdf-tools@trae");
+    assert_eq!(same_item["status"], "blocked");
+    assert_eq!(same_item["selectable"], false);
+    assert!(
+        same_item["reason"]
+            .as_str()
+            .expect("同版本回退原因")
+            .contains("无需回退"),
+        "同版本回退项：{same_item}"
+    );
+
+    let rollback_args = vec![
+        "library-rollback".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--version".to_string(),
+        "1.2.0".to_string(),
+        "--json".to_string(),
+    ];
+    let before_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let rollback_preview_output = run_owned(&rollback_args, &fix.iso);
+    let rollback_preview = json_stdout(&rollback_preview_output, "rollback preview");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_preview,
+        "回退预览不得写入"
+    );
+    let rollback_item = item(&rollback_preview, "pdf-tools@trae");
+    assert_eq!(rollback_item["action"], "rollback");
+    assert_eq!(rollback_item["status"], "ready");
+    assert_eq!(rollback_item["defaultSelected"], true);
+    assert_eq!(rollback_item["fromRevision"], json!(r2));
+    assert_eq!(rollback_item["revision"], json!(r1));
+    assert_eq!(rollback_item["method"], "link");
+    assert!(
+        rollback_item["diff"]["added"]
+            .as_array()
+            .expect("diff.added")
+            .iter()
+            .any(|path| path == "scripts/run.txt"),
+        "rollback diff：{rollback_item}"
+    );
+    assert!(
+        rollback_item["diff"]["removed"]
+            .as_array()
+            .expect("diff.removed")
+            .iter()
+            .any(|path| path == "notes.txt"),
+        "rollback diff：{rollback_item}"
+    );
+    assert!(
+        rollback_item["diff"]["modified"]
+            .as_array()
+            .expect("diff.modified")
+            .iter()
+            .any(|path| path == "SKILL.md"),
+        "rollback diff：{rollback_item}"
+    );
+
+    let rollback_preview_id = rollback_preview["previewId"]
+        .as_str()
+        .expect("rollback previewId");
+    let rollback_confirm_output = run_owned(
+        &confirm_args(rollback_args.clone(), rollback_preview_id),
+        &fix.iso,
+    );
+    let rollback_confirmed = json_stdout(&rollback_confirm_output, "rollback confirm");
+    let confirmed_trae = item(&rollback_confirmed, "pdf-tools@trae");
+    assert_eq!(confirmed_trae["result"], "succeeded");
+    assert_eq!(confirmed_trae["status"], "rolledBack");
+    let trae_path = fix.iso.join("home/.trae/skills/pdf-tools");
+    let opencode_path = fix.iso.join("home/.config/opencode/skills/pdf-tools");
+    assert_points_to_revision(&fix.iso, &trae_path, &r1);
+    assert_points_to_revision(&fix.iso, &opencode_path, &r2);
+    let listing_after_rollback = list_installs(&fix.iso);
+    let trae_record = install_record(&listing_after_rollback, "trae");
+    assert_eq!(trae_record["revision"], json!(r1));
+    assert_eq!(trae_record["version"], "1.2.0");
+    assert_eq!(trae_record["mode"], "pinned");
+    let opencode_record = install_record(&listing_after_rollback, "opencode");
+    assert_eq!(opencode_record["revision"], json!(r2));
+    assert_eq!(opencode_record["mode"], "follow");
+
+    let update_preview_output = run(&["library-update", "--json"], &fix.iso);
+    let update_preview = json_stdout(&update_preview_output, "update after rollback preview");
+    let update_trae = item(&update_preview, "pdf-tools@trae");
+    assert_eq!(update_trae["action"], "keep");
+    assert_eq!(update_trae["selectable"], false);
+    assert!(
+        update_trae["reason"]
+            .as_str()
+            .expect("固定项原因")
+            .contains("已固定在 1.2.0"),
+        "固定项：{update_trae}"
+    );
+
+    let opencode_rollback = confirm_json_command(
+        vec![
+            "library-rollback".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "opencode".to_string(),
+            "--version".to_string(),
+            "1.2.0".to_string(),
+            "--json".to_string(),
+        ],
+        &fix.iso,
+        "opencode rollback",
+    );
+    assert_eq!(
+        item(&opencode_rollback, "pdf-tools@opencode")["result"],
+        "succeeded"
+    );
+
+    let newer_args = vec![
+        "library-rollback".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "opencode".to_string(),
+        "--version".to_string(),
+        "1.3.0".to_string(),
+        "--json".to_string(),
+    ];
+    let before_newer = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let newer_output = run_owned(&newer_args, &fix.iso);
+    let newer_preview = json_stdout(&newer_output, "rollback newer preview");
+    let newer_item = item(&newer_preview, "pdf-tools@opencode");
+    assert_eq!(newer_item["status"], "blocked");
+    assert!(
+        newer_item["reason"]
+            .as_str()
+            .expect("向新版本回退原因")
+            .contains("回退只能回到旧版本"),
+        "向新版本回退项：{newer_item}"
+    );
+    let newer_preview_id = newer_preview["previewId"]
+        .as_str()
+        .expect("newer rollback previewId");
+    let mut newer_confirm_args = confirm_args(newer_args, newer_preview_id);
+    let json_position = newer_confirm_args.len() - 1;
+    newer_confirm_args.insert(json_position, "--select".to_string());
+    newer_confirm_args.insert(json_position + 1, "pdf-tools@opencode".to_string());
+    let newer_confirm_output = run_owned(&newer_confirm_args, &fix.iso);
+    assert!(
+        !newer_confirm_output.status.success(),
+        "选择不可执行回退项应失败：{}",
+        String::from_utf8_lossy(&newer_confirm_output.stdout)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_newer,
+        "不可执行回退确认不得写入"
     );
 }
