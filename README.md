@@ -132,10 +132,10 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_skills`: 查询已安装的 Skills 及其在各 Agent 的覆盖分布。
 - `inspect_source`: 解析 GitHub / Git URL 或本地路径，预检其中的 Skills 与 MCP。
 - `install_skill`: 安装技能（显式传 `target_agent_ids: []` 表示只保存到中枢；省略该字段时返回候选 Agent 供确认）。
-- `uninstall_skill`: 从指定 Agent 卸载技能。
+- `uninstall_skill`: 从指定 Agent 卸载技能。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
 - `list_mcp_servers`: 查看所有 Agent 已配置的 MCP 服务器。
 - `install_mcp_server`: 安装 MCP 服务器至目标 Agent。
-- `remove_mcp_server`: 从指定 Agent 移除 MCP 服务器。
+- `remove_mcp_server`: 从指定 Agent 移除 MCP 服务器。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
 - `sync_skills`: 触发多设备云同步。
 
 ### 2. 命令行 CLI 用法

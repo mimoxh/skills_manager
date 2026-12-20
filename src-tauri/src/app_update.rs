@@ -166,10 +166,10 @@ fn download_asset(asset: &GithubAsset) -> AppResult<Vec<u8>> {
 
 pub fn verify_digest(bytes: &[u8], digest: Option<&str>) -> AppResult<()> {
     let Some(expected) = digest.and_then(|value| value.strip_prefix("sha256:")) else {
-        return Ok(());
+        return Err(AppError::Message("更新包缺少有效的 SHA-256 摘要，已取消。".into()));
     };
     let actual = format!("{:x}", Sha256::digest(bytes));
-    if actual.eq_ignore_ascii_case(expected.trim()) {
+    if actual.eq_ignore_ascii_case(expected) {
         Ok(())
     } else {
         Err(AppError::Message("更新包校验失败（SHA-256 不匹配），已取消。".into()))
@@ -374,7 +374,7 @@ mod tests {
         let good = format!("sha256:{:x}", Sha256::digest(data));
         assert!(verify_digest(data, Some(&good)).is_ok());
         assert!(verify_digest(data, Some("sha256:00")).is_err());
-        assert!(verify_digest(data, None).is_ok());
+        assert!(verify_digest(data, None).is_err());
     }
 
     #[test]

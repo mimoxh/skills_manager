@@ -129,10 +129,10 @@ Add to your agent's MCP configuration file:
 - `list_skills`: list installed skills and their agent coverage.
 - `inspect_source`: inspect a GitHub/Git URL or local folder for skills and MCP servers.
 - `install_skill`: install a skill (pass `target_agent_ids: []` for hub only; omitting the field returns candidate agents for confirmation).
-- `uninstall_skill`: uninstall a skill from specified agents.
+- `uninstall_skill`: uninstall a skill from specified agents. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
 - `list_mcp_servers`: list configured MCP servers across agents.
 - `install_mcp_server`: install an MCP server to target agents.
-- `remove_mcp_server`: remove an MCP server from specified agents.
+- `remove_mcp_server`: remove an MCP server from specified agents. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
 - `sync_skills`: trigger multi-device skills sync.
 
 ### 2. CLI Usage

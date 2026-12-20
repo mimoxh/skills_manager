@@ -296,7 +296,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "uninstall_skill",
-            "description": "从指定的 Agent 或所有 Agent 中卸载指定技能",
+            "description": "从指定位置卸载技能。省略 agent_ids 时先请求确认，不卸载",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -307,7 +307,7 @@ fn get_tool_definitions() -> Vec<Value> {
                     "agent_ids": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "目标 Agent ID 数组，[] 不卸载；省略时卸载所有匹配的非中枢目标，只有中枢时卸载中枢"
+                        "description": "目标 Agent ID 数组，[] 不卸载；省略时列出安装位置，向用户确认后再传入目标 ID。指定中枢会删除原件"
                     }
                 },
                 "required": ["skill_id"]
@@ -362,7 +362,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "remove_mcp_server",
-            "description": "从指定 Agent 中移除 MCP 服务器",
+            "description": "从指定 Agent 中移除 MCP 服务器。省略 agent_ids 时先请求确认，不移除",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -373,7 +373,7 @@ fn get_tool_definitions() -> Vec<Value> {
                     "agent_ids": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "目标 Agent ID 数组，[] 不移除；省略时从所有配置了该服务的 Agent 中移除"
+                        "description": "目标 Agent ID 数组，[] 不移除；省略时列出配置了该服务的 Agent，向用户确认后再传入目标 ID"
                     }
                 },
                 "required": ["name"]
@@ -561,19 +561,25 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     } else {
                         non_hub_ids
                     };
-                    service
-                        .uninstall_skill_from_agents(&s.title, &target_ids)
-                        .map_err(to_jsonrpc_err)?;
-                    Ok(tool_success(format!(
-                        "已从 {} 个 Agent 中卸载技能 '{}'{}",
-                        target_ids.len(),
-                        s.title,
-                        if target_ids.len() < s.installed_agent_ids.len() {
-                            "（中枢原件已保留；如需彻底删除中枢原件，请在 agent_ids 中显式指定中枢 ID）"
-                        } else {
-                            ""
-                        }
-                    )))
+                    let mut locations = Vec::new();
+                    let installed = s.installed_agent_ids.iter().map(|id| {
+                        let name = s.copies.iter().find(|c| &c.agent_id == id)
+                            .map(|c| &c.agent_name).unwrap_or(id);
+                        let is_hub = id.starts_with("universal:");
+                        let label = if is_hub { "（中枢）" } else { "" };
+                        locations.push(format!("- {name}{label} [{id}]"));
+                        json!({"id": id, "name": name, "isHub": is_hub})
+                    }).collect::<Vec<_>>();
+                    let prompt = format!(
+                        "技能 '{}' 安装在以下位置：\n{}\n卸载中枢副本会删除原件。请向用户确认卸载位置后，带上 agent_ids 再调用 uninstall_skill。",
+                        s.title, locations.join("\n")
+                    );
+                    Ok(tool_confirmation(prompt, json!({
+                        "status": "needs_confirmation",
+                        "skill": s.title,
+                        "installedAgents": installed,
+                        "recommendedAgentIds": target_ids
+                    })))
                 } else {
                     Ok(tool_success(format!("未找到技能 '{}'，可能已被卸载", skill_id)))
                 }
@@ -701,7 +707,22 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 let (servers, _) = service.mcp().scan_mcp_servers(&agents).map_err(to_jsonrpc_err)?;
                 let matching = servers.into_iter().find(|s| s.name == name);
                 if let Some(server) = matching {
-                    service.mcp().remove_mcp_server_from_agents(&agents, name, &server.agent_ids)
+                    let mut locations = Vec::new();
+                    let configured = server.agent_ids.iter().map(|id| {
+                        let agent_name = agents.iter().find(|a| &a.id == id)
+                            .map(|a| &a.name).unwrap_or(id);
+                        locations.push(format!("- {agent_name} [{id}]"));
+                        json!({"id": id, "name": agent_name})
+                    }).collect::<Vec<_>>();
+                    let prompt = format!(
+                        "以下 Agent 配置了 MCP 服务 '{name}'：\n{}\n请向用户确认移除位置后，带上 agent_ids 再调用 remove_mcp_server。",
+                        locations.join("\n")
+                    );
+                    return Ok(tool_confirmation(prompt, json!({
+                        "status": "needs_confirmation",
+                        "mcpName": name,
+                        "configuredAgents": configured
+                    })));
                 } else {
                     return Ok(tool_success(format!("未找到名为 '{}' 的 MCP 服务", name)));
                 }
@@ -784,6 +805,55 @@ mod acceptance;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn deletion(service: &AppService, name: &str, arguments: Value) -> Value {
+        handle_request(service, JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(1)),
+            method: "tools/call".into(),
+            params: Some(json!({ "name": name, "arguments": arguments })),
+        }).unwrap().result.unwrap()
+    }
+
+    #[test]
+    fn missing_deletion_targets_keep_success_messages() {
+        let service = AppService::in_memory().unwrap();
+        for (tool, args, message) in [
+            ("uninstall_skill", json!({"skill_id": "sm-absent"}), "未找到技能 'sm-absent'，可能已被卸载"),
+            ("remove_mcp_server", json!({"name": "sm-absent"}), "未找到名为 'sm-absent' 的 MCP 服务"),
+        ] {
+            let result = deletion(&service, tool, args);
+            assert_eq!(result["isError"], false);
+            assert_eq!(result["content"][0]["text"], message);
+            assert!(result.get("metadata").is_none());
+        }
+    }
+
+    #[test]
+    fn hub_only_uninstall_identifies_and_recommends_the_original() {
+        use crate::models::{AgentProfile, AgentType};
+        let service = AppService::in_memory().unwrap();
+        let hub = tempfile::tempdir().unwrap();
+        let path = hub.path().to_string_lossy().into_owned();
+        let id = format!("universal:{path}");
+        let skill = hub.path().join("hub-only");
+        std::fs::create_dir(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: hub-only\ndescription: d\n---\n").unwrap();
+        service.add_agent(AgentProfile {
+            id: id.clone(),
+            name: "Test Hub".into(),
+            agent_type: AgentType::Universal,
+            skills_path: path,
+            adapter_config: None,
+            user_tags: Vec::new(),
+            supports_universal: true,
+        }).unwrap();
+        let result = deletion(&service, "uninstall_skill", json!({"skill_id": "hub-only"}));
+        let meta = &result["metadata"];
+        assert_eq!(meta["installedAgents"], json!([{"id": id, "name": "Test Hub", "isHub": true}]));
+        assert_eq!(meta["recommendedAgentIds"], json!([id]));
+        assert!(skill.join("SKILL.md").exists());
+    }
 
     #[test]
     fn targets_preserve_omission_empty_and_explicit_ids() {
