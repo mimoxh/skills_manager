@@ -1071,9 +1071,15 @@ fn library_commands_refuse_before_migration() {
             "method":"tools/call",
             "params":params
         }));
-        let message = response["error"]["message"]
+        let result = &response["result"];
+        assert_eq!(
+            result["isError"],
+            json!(true),
+            "MCP 应返回 isError 结果：{response}"
+        );
+        let message = result["content"][0]["text"]
             .as_str()
-            .unwrap_or_else(|| panic!("MCP 应返回 JSON-RPC error：{response}"));
+            .unwrap_or_else(|| panic!("MCP 结果应含文本：{response}"));
         assert!(
             message.contains("请先完成迁移"),
             "MCP 错误应提示先迁移：{message}"

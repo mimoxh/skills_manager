@@ -765,7 +765,11 @@ fn undecidable_env_vars_default_to_secret() {
 #[test]
 fn library_commands_refuse_before_migration_and_write_nothing() {
     let sb = sandbox();
-    // 不写中枢技能、不做迁移；放一个有一份 MCP 服务的 codex 配置。
+    // 放一份旧版中枢技能、不做迁移（迁移前场景）；另放一份有一份 MCP 服务的 codex 配置。
+    write_file(
+        &sb.root.join("hub/legacy-demo/SKILL.md"),
+        "---\nname: legacy-demo\ndescription: 旧版技能\n---\n",
+    );
     write_file(
         &sb.home.join(".codex/config.toml"),
         "[mcp_servers.demo]\ncommand = \"demo-mcp\"\n",

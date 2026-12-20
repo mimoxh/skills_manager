@@ -29,7 +29,6 @@ fn plaintext_device_manifests(devices: &Path) -> Vec<String> {
         .collect()
 }
 
-
 /// 已迁移前置（#6）：写入全新安装形状的空资源库，使迁移守卫放行普通命令；本文件的断言不依赖迁移状态。
 fn migrated_library(root: &std::path::Path) {
     let library = root.join("data").join("library");
