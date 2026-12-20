@@ -1103,3 +1103,265 @@ pub fn import_candidates(
     outcome.unchanged.sort();
     Ok(outcome)
 }
+
+// ── 手填 JSON 解析 ────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct ManualServerInput {
+    pub name: String,
+    pub transport: String,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: HashMap<String, String>,
+    pub url: Option<String>,
+    pub headers: HashMap<String, String>,
+}
+
+fn semantic_error(position: &str, reason: &str) -> AppError {
+    AppError::Message(format!("MCP 配置无效（{position}）：{reason}"))
+}
+
+fn string_map_field(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    prefix: &str,
+) -> Result<HashMap<String, String>, AppError> {
+    let mut out = HashMap::new();
+    let Some(value) = obj.get(key) else { return Ok(out) };
+    let Some(map) = value.as_object() else {
+        return Err(semantic_error(&format!("{prefix}.{key}"), "应为字符串键值对象"));
+    };
+    for (k, v) in map {
+        let Some(s) = v.as_str() else {
+            return Err(semantic_error(&format!("{prefix}.{key}.{k}"), "应为字符串"));
+        };
+        out.insert(k.clone(), s.to_string());
+    }
+    Ok(out)
+}
+
+fn parse_server_object(
+    name: &str,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    prefix: &str,
+) -> Result<ManualServerInput, AppError> {
+    if name.trim().is_empty() {
+        return Err(semantic_error(prefix, "服务名不能为空"));
+    }
+    // type / transport 归一化
+    let raw_type = obj
+        .get("type")
+        .or_else(|| obj.get("transport"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let normalized = raw_type.as_deref().map(|t| match t {
+        "streamable-http" | "streamableHttp" | "streamable_http" => "http",
+        other => other,
+    });
+    let transport = match normalized {
+        Some("stdio") | Some("http") | Some("sse") => normalized.unwrap().to_string(),
+        Some(other) => {
+            return Err(semantic_error(
+                &format!("{prefix}.type"),
+                &format!("不支持的传输类型 '{other}'（可选 stdio、http、sse）"),
+            ));
+        }
+        None => {
+            if obj.get("command").is_some() {
+                "stdio".to_string()
+            } else if obj.get("url").is_some() {
+                "http".to_string()
+            } else {
+                return Err(semantic_error(prefix, "缺少 command（stdio）或 url（http、sse）"));
+            }
+        }
+    };
+    let command = match obj.get("command") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| semantic_error(&format!("{prefix}.command"), "应为字符串"))?
+                .to_string(),
+        ),
+    };
+    let url = match obj.get("url") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| semantic_error(&format!("{prefix}.url"), "应为字符串"))?
+                .to_string(),
+        ),
+    };
+    let mut args = Vec::new();
+    if let Some(value) = obj.get("args") {
+        let Some(arr) = value.as_array() else {
+            return Err(semantic_error(&format!("{prefix}.args"), "应为字符串数组"));
+        };
+        for (i, item) in arr.iter().enumerate() {
+            let Some(s) = item.as_str() else {
+                return Err(semantic_error(
+                    &format!("{prefix}.args[{i}]"),
+                    "应为字符串数组",
+                ));
+            };
+            args.push(s.to_string());
+        }
+    }
+    let env = string_map_field(obj, "env", prefix)?;
+    let headers = string_map_field(obj, "headers", prefix)?;
+
+    match transport.as_str() {
+        "stdio" => {
+            match command.as_deref() {
+                Some(c) if !c.is_empty() => {}
+                _ => {
+                    return Err(semantic_error(
+                        &format!("{prefix}.command"),
+                        "stdio 服务的 command 必须是非空字符串",
+                    ));
+                }
+            }
+        }
+        _ => {
+            let valid = url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"));
+            if !valid {
+                return Err(semantic_error(
+                    &format!("{prefix}.url"),
+                    "必须是以 http:// 或 https:// 开头的字符串",
+                ));
+            }
+        }
+    }
+    Ok(ManualServerInput {
+        name: name.to_string(),
+        transport,
+        command,
+        args,
+        env,
+        url,
+        headers,
+    })
+}
+
+/// 解析手填 JSON：顶层对象带 mcpServers 或单个带 name 的服务对象。只报第一个错误。
+pub fn parse_manual_json(text: &str) -> Result<Vec<ManualServerInput>, AppError> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| {
+        AppError::Message(format!(
+            "JSON 格式错误（第 {} 行第 {} 列）：{e}",
+            e.line(),
+            e.column()
+        ))
+    })?;
+    let Some(obj) = value.as_object() else {
+        return Err(semantic_error("$", "应包含 mcpServers 对象，或带 name 字段的单个服务"));
+    };
+    if let Some(servers) = obj.get("mcpServers") {
+        let Some(map) = servers.as_object() else {
+            return Err(semantic_error("mcpServers", "应为对象，每个键为服务名"));
+        };
+        if map.is_empty() {
+            return Err(semantic_error("mcpServers", "未包含任何 MCP 服务"));
+        }
+        let mut out = Vec::new();
+        for (name, server) in map {
+            let Some(server_obj) = server.as_object() else {
+                return Err(semantic_error(
+                    &format!("mcpServers.{name}"),
+                    "应为服务对象",
+                ));
+            };
+            out.push(parse_server_object(name, server_obj, &format!("mcpServers.{name}"))?);
+        }
+        return Ok(out);
+    }
+    if let Some(name) = obj.get("name").and_then(|v| v.as_str()) {
+        return Ok(vec![parse_server_object(name, obj, "$")?]);
+    }
+    Err(semantic_error("$", "应包含 mcpServers 对象，或带 name 字段的单个服务"))
+}
+
+/// 手填添加：全部合法才写入，任一非法零写入。同名完全相同 → unchanged；不同 → 拒绝。
+pub fn add_manual_servers(
+    service: &AppService,
+    inputs: &[ManualServerInput],
+) -> AppResult<ImportOutcome> {
+    let stored = list_stored_servers(&service.data_dir())?;
+    let secrets = service.secrets.clone();
+    let local = read_local_file(&service.data_dir())?;
+
+    // 校验阶段：同名冲突或本次重复 → 整条拒绝。
+    let mut prepared_list = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for input in inputs {
+        let lower = input.name.to_lowercase();
+        if seen.contains(&lower) {
+            return Err(AppError::Message(format!(
+                "本次输入中两个目标名相同：{}",
+                input.name
+            )));
+        }
+        seen.push(lower);
+        let prepared = prepare_server(
+            &input.name,
+            &input.transport,
+            input.command.as_deref(),
+            &input.args,
+            &input.env,
+            input.url.as_deref(),
+            &input.headers,
+        );
+        if let Some(existing) = find_stored(&stored, &input.name) {
+            let existing_prepared = existing.to_prepared();
+            let mut same = shareable_eq(&existing_prepared, &prepared);
+            if same {
+                for (path, value) in &prepared.secret_values {
+                    let key = format!("mcp:{}:{}", existing.name, path);
+                    match secrets.get(&key) {
+                        Ok(Some(v)) if &v == value => {}
+                        _ => {
+                            same = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if same {
+                let stored_local = local.servers.get(&existing.name);
+                for (path, value) in &prepared.local_values {
+                    match stored_local.and_then(|m| m.get(path)) {
+                        Some(v) if v == value => {}
+                        _ => {
+                            same = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !same {
+                return Err(AppError::Message(format!(
+                    "资源库中已有名为 {} 的 MCP 服务且配置不同",
+                    input.name
+                )));
+            }
+        }
+        prepared_list.push(prepared);
+    }
+
+    let mut outcome = ImportOutcome {
+        imported: Vec::new(),
+        unchanged: Vec::new(),
+    };
+    for prepared in prepared_list {
+        if find_stored(&stored, &prepared.name).is_some() {
+            outcome.unchanged.push(prepared.name.clone());
+            continue;
+        }
+        write_server(service, &prepared, "manual", &[])?;
+        outcome.imported.push(prepared.name.clone());
+    }
+    outcome.imported.sort();
+    outcome.unchanged.sort();
+    Ok(outcome)
+}

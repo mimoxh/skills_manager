@@ -2554,6 +2554,37 @@ impl AppService {
         )
     }
 
+    /// 手填 JSON 添加 MCP 服务到资源库；全部合法才写入（#24）。
+    pub fn add_library_mcp_servers(
+        &self,
+        text: &str,
+    ) -> AppResult<crate::mcp_library::ImportOutcome> {
+        crate::mcp_library::require_library(self)?;
+        let inputs = crate::mcp_library::parse_manual_json(text)?;
+        crate::mcp_library::add_manual_servers(self, &inputs)
+    }
+
+    /// 列出资源库中的 MCP 服务（按名称排序；#24）。
+    pub fn list_library_mcp_servers(&self) -> AppResult<Vec<serde_json::Value>> {
+        crate::mcp_library::require_library(self)?;
+        let servers = crate::mcp_library::list_stored_servers(&self.data_dir())?;
+        let dir = self
+            .data_dir()
+            .join("library")
+            .join("mcp")
+            .join("servers");
+        let mut out = Vec::new();
+        for server in &servers {
+            let file = dir.join(format!(
+                "{}.json",
+                crate::mcp_library::encode_filename(&server.name)
+            ));
+            let text = std::fs::read_to_string(&file)?;
+            out.push(serde_json::from_str::<serde_json::Value>(&text)?);
+        }
+        Ok(out)
+    }
+
     /// 扫描各 Harness 已配置 MCP 服务并按同名同配置合并候选（只读；#24）。
     pub fn scan_mcp_import_candidates(
         &self,

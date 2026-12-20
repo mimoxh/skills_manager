@@ -729,6 +729,77 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 }
             }
         }
+        "add-library-mcp" => {
+            let json_output = rest.iter().any(|arg| arg == "--json");
+            let mut config_text: Option<String> = None;
+            let mut file_path: Option<String> = None;
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--config" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--config 需要提供 JSON 文本".into()));
+                        }
+                        config_text = Some(rest[idx].clone());
+                    }
+                    "--file" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--file 需要提供路径".into()));
+                        }
+                        file_path = Some(rest[idx].clone());
+                    }
+                    "--json" => {}
+                    other => return Err(AppError::Message(format!("未知参数: {other}"))),
+                }
+                idx += 1;
+            }
+            let text = match (config_text, file_path) {
+                (Some(text), None) => text,
+                (None, Some(path)) => std::fs::read_to_string(&path)
+                    .map_err(|e| AppError::Message(format!("无法读取文件 {path}: {e}")))?,
+                (None, None) => {
+                    return Err(AppError::Message(
+                        "用法: skills-manager add-library-mcp (--config <JSON 文本> | --file <路径>) [--json]".into(),
+                    ));
+                }
+                (Some(_), Some(_)) => {
+                    return Err(AppError::Message("--config 与 --file 只能二选一".into()));
+                }
+            };
+            let outcome = service.add_library_mcp_servers(&text)?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                if !outcome.imported.is_empty() {
+                    println!("已添加: {}", outcome.imported.join(", "));
+                }
+                if !outcome.unchanged.is_empty() {
+                    println!("未改动（已在资源库）: {}", outcome.unchanged.join(", "));
+                }
+            }
+        }
+        "list-library-mcp" => {
+            let json_output = rest.iter().any(|arg| arg == "--json");
+            let servers = service.list_library_mcp_servers()?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&servers)?);
+            } else {
+                println!("资源库中的 MCP 服务（共 {} 个）:", servers.len());
+                for server in &servers {
+                    let secrets_count = server["secrets"].as_array().map(|a| a.len()).unwrap_or(0);
+                    let local_count = server["localPaths"].as_array().map(|a| a.len()).unwrap_or(0);
+                    println!(
+                        "  {} [{}] 密钥字段 {} 个，本机路径字段 {} 个",
+                        server["name"].as_str().unwrap_or(""),
+                        server["transport"].as_str().unwrap_or(""),
+                        secrets_count,
+                        local_count
+                    );
+                }
+            }
+        }
         _ => {
             eprintln!("未知指令: '{}'", cmd);
             print_help();
