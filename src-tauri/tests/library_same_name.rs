@@ -415,3 +415,139 @@ fn compare_shows_file_level_diff_against_latest_revision_of_each_variant_with_bo
     );
     assert_eq!(output.status.code(), Some(1));
 }
+
+#[test]
+fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendation() {
+    let fix = fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+
+    let base = fix.iso.join("inbox/pdf-tools");
+    write_skill(&base, "pdf-tools", Some("1.0.0"), "第一版正文", &[]);
+    let output = import_dir(&fix, &base, &[]);
+    let seed = json_stdout(&output, "导入 1.0.0");
+    let seed_revision = seed["imported"][0]["revision"].clone();
+    let initial_show = show(&fix, "pdf-tools");
+    let general_recommended = variant(&initial_show, "general")["recommended"].clone();
+    assert_eq!(general_recommended["revision"], seed_revision);
+    assert_eq!(general_recommended["mode"], "auto");
+
+    let v2 = fix.iso.join("inbox/pdf-tools-v2");
+    write_skill(&v2, "pdf-tools", Some("2.0.0"), "第二版正文", &[]);
+    let output = import_dir(&fix, &v2, &["--decide", ".=history"]);
+    let v2_import = json_stdout(&output, "history 导入 2.0.0");
+    assert_eq!(v2_import["imported"][0]["decision"], "history");
+    assert_eq!(v2_import["imported"][0]["variant"], "general");
+    let v2_revision = v2_import["imported"][0]["revision"].clone();
+
+    let after_v2 = show(&fix, "pdf-tools");
+    let general = variant(&after_v2, "general");
+    let versions: Vec<&str> = general["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .map(|version| version["version"].as_str().unwrap())
+        .collect();
+    assert_eq!(versions, vec!["1.0.0", "2.0.0"]);
+    assert_eq!(
+        general["recommended"], general_recommended,
+        "history 新版本不得移动推荐"
+    );
+
+    let v1b = fix.iso.join("inbox/pdf-tools-v1b");
+    write_skill(&v1b, "pdf-tools", Some("1.0.0"), "第一版另一正文", &[]);
+    let output = import_dir(&fix, &v1b, &["--decide", ".=history"]);
+    let v1b_import = json_stdout(&output, "history 导入另一 1.0.0");
+    let v1b_revision = v1b_import["imported"][0]["revision"].clone();
+    let after_v1b = show(&fix, "pdf-tools");
+    let general = variant(&after_v1b, "general");
+    let v1 = general["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .find(|version| version["version"] == "1.0.0")
+        .expect("1.0.0 版本");
+    assert_eq!(
+        v1["revisions"].as_array().expect("revisions").len(),
+        2,
+        "同版不同内容应成为第二修订：{after_v1b}"
+    );
+    assert_eq!(
+        general["recommended"], general_recommended,
+        "history 新修订不得移动推荐"
+    );
+
+    let alt = fix.iso.join("inbox/pdf-tools-alt");
+    write_skill(&alt, "pdf-tools", Some("2.5.0"), "变体首版正文", &[]);
+    let output = import_dir(&fix, &alt, &["--decide", ".=variant"]);
+    let alt_import = json_stdout(&output, "创建 pdf-tools-alt");
+    let alt_first_revision = alt_import["imported"][0]["revision"].clone();
+    let before_alt_history = show(&fix, "pdf-tools");
+    let alt_recommended = variant(&before_alt_history, "pdf-tools-alt")["recommended"].clone();
+    assert_eq!(alt_recommended["revision"], alt_first_revision);
+
+    let alt_v11 = fix.iso.join("inbox/pdf-tools-alt-v11");
+    write_skill(&alt_v11, "pdf-tools", Some("1.1.0"), "变体历史正文", &[]);
+    let output = import_dir(&fix, &alt_v11, &["--decide", ".=history:pdf-tools-alt"]);
+    let alt_v11_import = json_stdout(&output, "history 导入变体 1.1.0");
+    assert_eq!(alt_v11_import["imported"][0]["variant"], "pdf-tools-alt");
+    let alt_v11_revision = alt_v11_import["imported"][0]["revision"].clone();
+    let after_alt_history = show(&fix, "pdf-tools");
+    let alt_variant = variant(&after_alt_history, "pdf-tools-alt");
+    let alt_versions: Vec<&str> = alt_variant["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .map(|version| version["version"].as_str().unwrap())
+        .collect();
+    assert_eq!(alt_versions, vec!["1.1.0", "2.5.0"]);
+    assert_eq!(
+        alt_variant["recommended"], alt_recommended,
+        "history 到指定变体不得移动该变体推荐"
+    );
+
+    let missing = fix.iso.join("inbox/pdf-tools-missing-target");
+    write_skill(&missing, "pdf-tools", Some("3.0.0"), "不应入库", &[]);
+    let before_reject = full_snapshot(&fix.iso, &[]);
+    let output = import_dir(&fix, &missing, &["--decide", ".=history:missing"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        before_reject,
+        full_snapshot(&fix.iso, &[]),
+        "history 指定不存在变体必须零写入"
+    );
+
+    let output = run(&["library-history", "pdf-tools", "--json"], &fix.iso);
+    let history = json_stdout(&output, "library-history pdf-tools");
+    let variants = history["variants"].as_array().expect("variants");
+    let general_history = variants
+        .iter()
+        .find(|entry| entry["name"] == "general")
+        .expect("general history")["history"]
+        .as_array()
+        .expect("general history entries");
+    let general_revisions: Vec<&serde_json::Value> = general_history
+        .iter()
+        .map(|entry| &entry["revision"])
+        .collect();
+    for revision in [&seed_revision, &v2_revision, &v1b_revision] {
+        assert!(
+            general_revisions.contains(&revision),
+            "general 历史应含 {revision}：{history}"
+        );
+    }
+    let alt_history = variants
+        .iter()
+        .find(|entry| entry["name"] == "pdf-tools-alt")
+        .expect("alt history")["history"]
+        .as_array()
+        .expect("alt history entries");
+    let alt_revisions: Vec<&serde_json::Value> =
+        alt_history.iter().map(|entry| &entry["revision"]).collect();
+    for revision in [&alt_first_revision, &alt_v11_revision] {
+        assert!(
+            alt_revisions.contains(&revision),
+            "pdf-tools-alt 历史应含 {revision}：{history}"
+        );
+    }
+}
