@@ -66,6 +66,12 @@ fn guard_rejects_overlap_and_entering_confines_child_env() {
 
     // 桌面 WebView 配置目录默认走系统已知文件夹，不受环境变量影响，必须显式放进隔离根目录。
     let webview = isolation::webview_data_dir().expect("隔离时必须指定 WebView 数据目录");
+    // WebView2 运行时以该环境变量为准覆盖应用传入的目录，作为第二道保护，子进程同样继承。
+    assert_eq!(
+        std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from),
+        Some(webview.clone()),
+        "隔离时 WebView2 用户数据目录环境变量应指向隔离根目录"
+    );
     assert!(
         webview.starts_with(&root),
         "WebView 数据目录应在隔离根目录内：{}",
