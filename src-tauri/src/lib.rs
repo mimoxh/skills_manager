@@ -17,6 +17,7 @@ pub mod library;
 pub mod library_revisions;
 pub mod manifest;
 pub mod mcp_adapter;
+pub mod mcp_library;
 pub mod mcp_claude;
 pub mod mcp_codex;
 pub mod mcp_opencode;
@@ -175,6 +176,10 @@ pub fn run() {
             toggle_mcp_server,
             sync_mcp_server,
             remove_mcp_server_from_agents,
+            list_library_mcp_servers,
+            scan_mcp_import_candidates,
+            import_mcp_servers,
+            add_library_mcp_servers,
             inspect_remote_source,
             install_remote_source,
             install_remote_mcp,

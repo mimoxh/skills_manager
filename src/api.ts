@@ -19,7 +19,11 @@ import type {
   InitialData,
   InstallResult,
   PendingHubSkill,
+  LibraryMcpServer,
+  McpImportOutcome,
+  McpImportSelection,
   McpOperationResult,
+  McpScanResult,
   McpServerConfig,
   RemoteInstallOptions,
   RemoteInstallResult,
@@ -391,6 +395,19 @@ export const api = {
   },
   removeMcpServerFromAgents(serverName: string, agentIds: string[]) {
     return command<McpOperationResult[]>("remove_mcp_server_from_agents", { serverName, agentIds }, () => []);
+  },
+  // ── MCP 资源库 API（#24）──
+  listLibraryMcpServers() {
+    return command<LibraryMcpServer[]>("list_library_mcp_servers", {}, () => []);
+  },
+  scanMcpImportCandidates() {
+    return command<McpScanResult>("scan_mcp_import_candidates", {}, () => ({ candidates: [], warnings: [] }));
+  },
+  importMcpServers(selections: McpImportSelection[]) {
+    return command<McpImportOutcome>("import_mcp_servers", { selections }, () => ({ imported: [], unchanged: [] }));
+  },
+  addLibraryMcpServers(text: string) {
+    return command<McpImportOutcome>("add_library_mcp_servers", { text }, () => ({ imported: [], unchanged: [] }));
   },
   // ── 远程源码与外部 Agent 集成 API ──
   inspectRemoteSource(url: string) {

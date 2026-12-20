@@ -317,6 +317,14 @@ fn get_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "list_library_mcp_servers",
+            "description": "列出 MCP 资源库中的服务（只读；资源库未初始化时返回错误并提示先完成迁移）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
             "name": "install_mcp_server",
             "description": "配置或安装 MCP 服务到支持 MCP 的 Agent。如果未指定 agent_ids，将返回可用 MCP Agent 列表并提示向用户确认。",
             "inputSchema": {
@@ -428,6 +436,17 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
         "list_harness_presets" => {
             let presets = service.list_harness_presets().map_err(to_jsonrpc_err)?;
             Ok(tool_success(serde_json::to_string_pretty(&presets).unwrap_or_default()))
+        }
+        "list_library_mcp_servers" => {
+            match service.list_library_mcp_servers() {
+                Ok(servers) => Ok(tool_success(
+                    serde_json::to_string_pretty(&servers).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
         }
         "list_skills" => {
             let skills = service.scan_agent_skills().map_err(to_jsonrpc_err)?;

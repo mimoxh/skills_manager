@@ -178,6 +178,14 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 - If a revision is tampered with on disk, it is marked "fingerprint mismatch" and is not distributable.
 - Once the library is initialized, the Skills page offers a "Library / Local installs" toggle: the library view has a compact list in the middle and collapsible details on the right. The collapsed state is stored only on this machine, never in the library or synchronized.
 
+### MCP library
+
+- The MCP library stores shareable MCP server definitions (one file per server under `<data directory>\library\mcp\servers\`). It requires the new library to be initialized through the migration preview and `migration-confirm` first; before that, `scan-mcp`, `import-mcp`, `add-library-mcp`, `list-library-mcp` and the MCP tool `list_library_mcp_servers` all refuse and write nothing.
+- Manual JSON entry: `stdio`, `http` and `sse` transports are supported; the JSON can be an object with `mcpServers`, or a single server object with a `name` field. Syntax and semantic errors point to the exact location (line/column or a `mcpServers.<name>.<field>` path), and any invalid server rejects the whole command with zero writes.
+- Scan and import: `scan-mcp` read-only lists MCP server candidates configured in each Harness; entries with the same name and identical configuration (compared with real secret values, which never appear in any output) merge into one candidate recording all sources, while same-name different configurations are distinguished as `<name>@<harnessId>`. `import-mcp --select <candidate>[=<new name>]` imports only the selected entries; if a target name conflicts with an existing library entry (same name, different configuration) the whole command is rejected with zero writes, and identical entries are reported as unchanged without rewriting.
+- Secret and path redaction: library files only carry placeholders `<secret:…>` (e.g. `<secret:env.GITHUB_TOKEN>`) for secret values, with real values kept only in the local secret store; local paths only carry `<local:…>` placeholders, with real values stored separately in `<data directory>\library-mcp-local.json` (outside the library directory, never part of shareable content). Environment variables that cannot be classified are treated as secrets by default.
+- Scanning and importing never modify any Harness configuration file (including failed imports); the desktop MCP view's "MCP library" section offers the same list, manual entry and scan-and-pick import.
+
 ## External Agent Integration (MCP Server & CLI)
 
 SkillsManager comes with a built-in standard stdio JSON-RPC 2.0 MCP server and Windows console CLI for AI coding agents (such as Claude Code, Claude Desktop, Cursor, Windsurf, etc.) to manage skills and MCP servers programmatically.
@@ -207,6 +215,7 @@ Add to your agent's MCP configuration file:
 - `install_skill`: install a skill (pass `target_agent_ids: []` for hub only; omitting the field returns candidate agents for confirmation).
 - `uninstall_skill`: uninstall a skill from specified agents. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
 - `list_mcp_servers`: list configured MCP servers across agents.
+- `list_library_mcp_servers`: list servers in the MCP library (same as `list-library-mcp --json`).
 - `install_mcp_server`: install an MCP server to target agents.
 - `remove_mcp_server`: remove an MCP server from specified agents. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
 - `sync_skills`: trigger multi-device skills sync.
@@ -255,6 +264,18 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-list [--json]
 .\SkillsManager.exe library-show <name> [--json]
 .\SkillsManager.exe library-add <folder> [--skill <existing Skill name>] [--json]
+
+# Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
+.\SkillsManager.exe scan-mcp --json
+
+# Import selected scan candidates (same-name different-config can be renamed with =new-name)
+.\SkillsManager.exe import-mcp --select github --select "notes@<harnessId>=notes-claude"
+
+# Add MCP servers to the library from manual JSON (--config passes JSON text directly)
+.\SkillsManager.exe add-library-mcp --file .\mcp-servers.json
+
+# List servers in the MCP library
+.\SkillsManager.exe list-library-mcp --json
 ```
 
 Library command notes: a same-named folder without `--skill` is refused instead of being merged automatically; before the library is initialized, these commands refuse and ask you to complete migration first.
