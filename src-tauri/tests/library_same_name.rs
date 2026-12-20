@@ -212,3 +212,206 @@ fn same_name_import_as_variant_creates_new_variant_and_keeps_original_recommenda
         "原推荐必须完整不变"
     );
 }
+
+#[test]
+fn compare_shows_file_level_diff_against_latest_revision_of_each_variant_with_both_sources() {
+    let fix = fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+
+    let base = fix.iso.join("inbox/pdf-tools");
+    write_skill(
+        &base,
+        "pdf-tools",
+        Some("2.0.0"),
+        "现正文",
+        &[("notes.txt", "同一笔记\n"), ("old.txt", "旧文件\n")],
+    );
+    let output = import_dir(&fix, &base, &[]);
+    json_stdout(&output, "导入 2.0.0");
+
+    let history = fix.iso.join("inbox/pdf-tools-history");
+    write_skill(
+        &history,
+        "pdf-tools",
+        Some("1.5.0"),
+        "旧正文",
+        &[("notes.txt", "同一笔记\n"), ("old.txt", "旧文件\n")],
+    );
+    let output = import_dir(&fix, &history, &["--decide", ".=history"]);
+    let history_import = json_stdout(&output, "history 导入 1.5.0");
+    let history_revision = history_import["imported"][0]["revision"]
+        .as_str()
+        .expect("history revision")
+        .to_string();
+
+    let alt = fix.iso.join("inbox/pdf-tools-alt");
+    write_skill(
+        &alt,
+        "pdf-tools",
+        Some("2.5.0"),
+        "变体正文",
+        &[("notes.txt", "变体笔记\n")],
+    );
+    let output = import_dir(&fix, &alt, &["--decide", ".=variant"]);
+    json_stdout(&output, "创建 pdf-tools-alt 变体");
+
+    let candidate = fix.iso.join("inbox/pdf-tools-next");
+    write_skill(
+        &candidate,
+        "pdf-tools",
+        Some("3.0.0"),
+        "新正文",
+        &[("notes.txt", "同一笔记\n"), ("new.txt", "新文件\n")],
+    );
+    let candidate_arg = candidate.to_string_lossy().to_string();
+    let before = full_snapshot(&fix.iso, &[]);
+
+    let output = run(&["library-compare", &candidate_arg, "--json"], &fix.iso);
+    let compare = json_stdout(&output, "library-compare json");
+    let items = compare["items"].as_array().expect("items 应为数组");
+    assert_eq!(items.len(), 1, "应恰有一个同名项：{compare}");
+    let item = &items[0];
+    let candidate_location = candidate.to_string_lossy().to_string();
+    assert_eq!(item["path"], ".");
+    assert_eq!(item["name"], "pdf-tools");
+    assert_eq!(item["version"], "3.0.0");
+    assert_eq!(item["existingSkill"], "pdf-tools");
+    assert_eq!(item["identical"], serde_json::Value::Null);
+    assert_eq!(
+        item["options"],
+        serde_json::json!(["history", "variant", "separate"])
+    );
+    assert_eq!(item["suggested"]["variant"], "pdf-tools-next");
+    assert_eq!(item["suggested"]["separate"], "pdf-tools-next");
+    assert_eq!(item["location"], candidate_location);
+    assert_eq!(item["origin"]["folder"], candidate_location);
+    assert!(
+        item["revision"]
+            .as_str()
+            .expect("候选 revision")
+            .starts_with("sha256:"),
+        "候选 revision 应为 sha256：{item}"
+    );
+
+    let comparisons = item["comparisons"]
+        .as_array()
+        .expect("comparisons 应为数组");
+    assert_eq!(comparisons.len(), 2, "两个变体都应参与比较：{item}");
+    assert_eq!(comparisons[0]["variant"], "general");
+    assert_eq!(comparisons[1]["variant"], "pdf-tools-alt");
+    let general = &comparisons[0];
+    assert_eq!(general["revision"], history_revision);
+    assert_eq!(general["version"], "1.5.0");
+    assert_eq!(
+        general["origins"][0]["folder"],
+        history.to_string_lossy().to_string()
+    );
+    assert_eq!(general["integrity"], "ok");
+    assert_eq!(general["added"], serde_json::json!(["new.txt"]));
+    assert_eq!(general["removed"], serde_json::json!(["old.txt"]));
+    let modified = general["modified"].as_array().expect("modified 应为数组");
+    let modified_paths: Vec<&str> = modified
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(modified_paths, vec!["SKILL.md"]);
+    let line_diff = modified[0]["lineDiff"].as_str().expect("lineDiff");
+    assert!(line_diff.contains("-旧正文"), "lineDiff：{line_diff}");
+    assert!(line_diff.contains("+新正文"), "lineDiff：{line_diff}");
+
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &[]),
+        "library-compare --json 不得写入任何内容"
+    );
+    let output = run(&["library-compare", &candidate_arg], &fix.iso);
+    assert!(
+        output.status.success(),
+        "人类输出 library-compare 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &[]),
+        "人类输出 library-compare 不得写入任何内容"
+    );
+
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", &fix.iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().expect("MCP stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+    let mut call = |request: serde_json::Value| -> serde_json::Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    };
+    call(serde_json::json!({
+        "jsonrpc":"2.0",
+        "id":1,
+        "method":"initialize",
+        "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"library-same-name-test","version":"0"}}
+    }));
+    let tools = call(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools/list tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        tool_names.contains(&"compare_library_import"),
+        "tools/list 缺少 compare_library_import：{tool_names:?}"
+    );
+    assert!(
+        !tool_names.contains(&"import_library_skills") && !tool_names.contains(&"library_import"),
+        "MCP 不应提供技能导入工具：{tool_names:?}"
+    );
+
+    let response = call(serde_json::json!({
+        "jsonrpc":"2.0",
+        "id":3,
+        "method":"tools/call",
+        "params":{"name":"compare_library_import","arguments":{"source":candidate_arg}}
+    }));
+    assert_eq!(response["result"]["isError"], false);
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("compare_library_import 文本");
+    let mcp_compare: serde_json::Value = serde_json::from_str(text).expect("MCP 比较文本应为 JSON");
+    assert_eq!(&mcp_compare, &compare, "MCP 与 CLI 比较结果应完全一致");
+
+    let response = call(serde_json::json!({
+        "jsonrpc":"2.0",
+        "id":4,
+        "method":"tools/call",
+        "params":{"name":"compare_library_import","arguments":{}}
+    }));
+    assert_eq!(response["error"]["code"], -32602);
+    let response = call(serde_json::json!({
+        "jsonrpc":"2.0",
+        "id":5,
+        "method":"tools/call",
+        "params":{"name":"compare_library_import","arguments":{"source":candidate_arg,"paths":"."}}
+    }));
+    assert_eq!(response["error"]["code"], -32602);
+    drop(call);
+    drop(stdin);
+    let _ = child.kill();
+
+    let output = run(
+        &["library-compare", &candidate_arg, "--select", "nope"],
+        &fix.iso,
+    );
+    assert_eq!(output.status.code(), Some(1));
+}
