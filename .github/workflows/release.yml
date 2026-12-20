@@ -1,7 +1,6 @@
 name: Release
 
-# 合并到 main 且 RELEASE_NOTES.md 发生变化时触发。
-# Agent 负责在合并前写好 RELEASE_NOTES.md；本 workflow 只创建/更新 Release 正文。
+# Agent 负责在合并前写好 RELEASE_NOTES.md。
 # Windows zip 在本地用 scripts/upload-release-asset.ps1 挂到同一 Release。
 on:
   push:

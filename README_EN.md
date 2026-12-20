@@ -60,8 +60,6 @@ Build the Tauri app:
 npm run native:build
 ```
 
-`npm run native:build` currently runs `tauri build`.
-
 ### Central Skills folder
 
 The hub is fixed at `skills/` beside the running `SkillsManager.exe`. Migration accepts only unchanged manager installs confirmed by old records and keeps the originals. Unknown or agent-edited folders stay in place. Existing preview links are registered after their targets are verified. Each device selects targets locally; a newly received Skill stays in that device's hub until selected. Deselecting removes only verified manager distributions. Runtime `skills/` data is excluded from Git.

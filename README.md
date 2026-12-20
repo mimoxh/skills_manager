@@ -60,8 +60,6 @@ npm run desktop:dev
 npm run native:build
 ```
 
-`npm run native:build` 当前会运行 `tauri build`。
-
 ### Skills 中枢位置
 
 中枢固定为当前 `SkillsManager.exe` 所在目录下的 `skills/`，例如 `D:\Apps\SkillsManager\skills`。旧中枢及 Agent 目录中，只有能由旧安装记录和未变化的指纹确认的管理器 Skill 会迁入；原件保留。来源不明或被 Agent 改过的目录不会自动迁移。上次预览创建的中枢链接经核实指向后登记，不重建。运行数据 `skills/` 不纳入 Git。
