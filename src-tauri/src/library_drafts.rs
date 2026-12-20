@@ -11,8 +11,8 @@ use crate::{
         PreparedAddRequest, RevisionIntegrity,
     },
     variant_verification::{
-        content_check_from_files, evaluate_content, frontmatter_name, read_revision_index,
-        scan_content_files, validate_target, ManualVerdict, VerificationOutcome,
+        canonical_target, content_check_from_files, evaluate_content, frontmatter_name,
+        read_revision_index, scan_content_files, ManualVerdict, VerificationOutcome,
         VerificationRecord, VerificationSubject,
     },
 };
@@ -779,15 +779,17 @@ pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResu
     };
     let skill = request.skill.clone().unwrap_or(default_skill);
     let variant = request.variant.clone().unwrap_or(default_variant);
-    let targets = request.targets.clone();
+    let mut targets = Vec::new();
+    for target in &request.targets {
+        targets.push(canonical_target(loc, target)?);
+    }
+    targets.sort();
+    targets.dedup();
 
     if variant == "general" && !targets.is_empty() {
         return Err(AppError::Message(
             "通用变体不限目标，不能带 --target，未做任何改动".to_string(),
         ));
-    }
-    for target in &targets {
-        validate_target(loc, target)?;
     }
     let effective_targets = if variant == "general" {
         Vec::new()

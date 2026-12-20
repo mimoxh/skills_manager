@@ -543,8 +543,8 @@ fn resolve_target(loc: &LegacyLocations, target: &str) -> AppResult<TargetInfo> 
     )))
 }
 
-pub(crate) fn validate_target(loc: &LegacyLocations, target: &str) -> AppResult<()> {
-    resolve_target(loc, target).map(|_| ())
+pub(crate) fn canonical_target(loc: &LegacyLocations, target: &str) -> AppResult<String> {
+    resolve_target(loc, target).map(|target| target.key)
 }
 
 fn target_configured(loc: &LegacyLocations, target: &str) -> bool {

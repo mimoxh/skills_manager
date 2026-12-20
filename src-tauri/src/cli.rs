@@ -1616,11 +1616,6 @@ pub fn draft_promote(args: &[String]) -> AppResult<()> {
             "用法: skills-manager draft-promote <id> [--skill <已有 Skill 名>] [--variant <名>] [--target <目标>]... [--json]".into(),
         ));
     };
-    if !targets.is_empty() && variant.is_none() {
-        return Err(AppError::Message(
-            "--target 必须配合 --variant 使用，未做任何改动".into(),
-        ));
-    }
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     sweep_before_draft_command(&locations, true);
     let outcome = crate::library_drafts::promote_draft(
