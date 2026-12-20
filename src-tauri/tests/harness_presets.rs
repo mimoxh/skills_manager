@@ -447,3 +447,87 @@ fn all_eight_presets_are_detected_with_real_skills_dir_and_mcp_config_location()
     let (mcp_presets, _) = mcp_presets_and_agents(&sb.root);
     assert_eq!(mcp_presets, presets, "MCP 与 CLI 列出的预设不一致");
 }
+// ===== S3：追加到 src-tauri/tests/harness_presets.rs 末尾 =====
+
+#[test]
+fn undetected_preset_can_be_added_manually_from_add_menu() {
+    let sb = sandbox();
+    let cursor_skills = sb.home.join(".cursor").join("skills");
+
+    let before = cli_presets(&sb.root);
+    assert_eq!(
+        preset(&before, "cursor")["inMainList"],
+        json!(false),
+        "未检测到时 Cursor 应在「添加」菜单：{before:#?}"
+    );
+    assert_eq!(
+        preset(&before, "cursor")["skillsPath"],
+        json!(text(&cursor_skills)),
+        "添加菜单应给出添加时使用的默认技能目录"
+    );
+
+    let (ok, stdout, stderr) = cli(&sb.root, &["add-agent", "cursor"]);
+    assert!(ok, "CLI add-agent cursor 失败：\n{stdout}{stderr}");
+
+    let after = cli_presets(&sb.root);
+    assert_eq!(types_where(&after, true), set(&["cursor"]), "{after:#?}");
+    let cursor = preset(&after, "cursor");
+    assert_eq!(cursor["status"], "added", "{after:#?}");
+    assert_eq!(cursor["skillsPath"], json!(text(&cursor_skills)));
+    assert_eq!(
+        cursor["mcpConfigPath"],
+        json!(text(&sb.home.join(".cursor").join("mcp.json")))
+    );
+
+    let (mcp_presets, agents) = mcp_presets_and_agents(&sb.root);
+    assert_eq!(mcp_presets, after, "MCP 与 CLI 列出的预设不一致");
+    assert!(
+        agents
+            .iter()
+            .any(|a| a["type"] == "cursor" && a["skillsPath"] == json!(text(&cursor_skills))),
+        "手动添加的 Cursor 应出现在 list_agents：{agents:#?}"
+    );
+}
+
+#[test]
+fn cowork_is_added_manually_only_from_an_existing_plugin_skills_dir() {
+    let sb = sandbox();
+
+    let (ok, stdout, stderr) = cli(&sb.root, &["add-agent", "claudeCowork"]);
+    assert!(
+        !ok,
+        "Cowork 没有默认技能目录，未给 --path 时应拒绝：\n{stdout}{stderr}"
+    );
+    assert!(
+        format!("{stdout}{stderr}").contains("--path"),
+        "拒绝时应提示用 --path 指定插件技能目录：\n{stdout}{stderr}"
+    );
+
+    let not_plugin = sb.home.join("not-a-plugin").join("skills");
+    let (ok, stdout, stderr) = cli(
+        &sb.root,
+        &["add-agent", "claudeCowork", "--path", &text(&not_plugin)],
+    );
+    assert!(!ok, "不是 Cowork 插件包的目录应拒绝：\n{stdout}{stderr}");
+    assert!(!sb.home.join("not-a-plugin").exists(), "拒绝时不得创建目录");
+
+    let plugin = sb.home.join("cowork-sessions").join("plugin-1");
+    fs::create_dir_all(plugin.join("skills")).unwrap();
+    write_file(&plugin.join("manifest.json"), "{\"skills\":[]}\n");
+    write_file(&plugin.join(".claude-plugin").join("plugin.json"), "{}\n");
+    let skills = plugin.join("skills");
+    let (ok, stdout, stderr) = cli(
+        &sb.root,
+        &["add-agent", "claudeCowork", "--path", &text(&skills)],
+    );
+    assert!(
+        ok,
+        "指向 Cowork 插件技能目录时应添加成功：\n{stdout}{stderr}"
+    );
+
+    let presets = cli_presets(&sb.root);
+    let cowork = preset(&presets, "claudeCowork");
+    assert_eq!(cowork["status"], "added", "{presets:#?}");
+    assert_eq!(cowork["inMainList"], json!(true));
+    assert_eq!(cowork["skillsPath"], json!(text(&skills)));
+}
