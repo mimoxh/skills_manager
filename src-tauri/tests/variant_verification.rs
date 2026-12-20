@@ -1258,3 +1258,50 @@ fn verification_does_not_touch_real_harness_dirs_or_home() {
         .collect();
     assert_eq!(host_after, host_before, "真实 Harness 路径存在性或 mtime 不应变化");
 }
+
+#[test]
+fn library_verify_refuses_before_migration_without_writes() {
+    let fix = fixture();
+    let revision = format!("sha256:{}", "a".repeat(64));
+    let before = full_snapshot(&fix.iso, &[]);
+
+    for args in [
+        vec!["library-verify", revision.as_str(), "--target", "codex"],
+        vec![
+            "library-verify",
+            revision.as_str(),
+            "--target",
+            "codex",
+            "--json",
+        ],
+    ] {
+        let output = run(&args, &fix.iso);
+        assert!(!output.status.success(), "迁移前 library-verify 应失败");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("新版资源库未初始化，请先完成迁移"),
+            "stderr：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let after = full_snapshot(&fix.iso, &[]);
+        assert_eq!(after, before, "迁移前拒绝不得写入任何文件");
+    }
+
+    let mut mcp = McpSession::start(&fix.iso);
+    let response = mcp.call_tool(
+        "verify_library_revision",
+        json!({"revision": revision, "target": "codex"}),
+    );
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("新版资源库未初始化")),
+        "MCP 响应：{response}"
+    );
+    drop(mcp);
+    assert!(
+        !fix.iso.join("data/library").exists(),
+        "MCP 迁移前拒绝不得创建 data/library"
+    );
+}
