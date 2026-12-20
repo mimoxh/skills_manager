@@ -104,6 +104,15 @@ export function useSkillsData({ showToast, setBusy, setMcpServers, setNoFullCove
       showToast("自定义 Agent 需要填写名称和 Skills 安装目录。", "error");
       return false;
     }
+    if (source.type === "custom") {
+      const config = (agent.adapterConfig ?? {}) as Record<string, unknown>;
+      const hasFormat = typeof config.mcpFormat === "string" && config.mcpFormat.trim().length > 0;
+      const hasMcpPath = typeof config.mcpConfigPath === "string" && config.mcpConfigPath.trim().length > 0;
+      if (hasFormat !== hasMcpPath) {
+        showToast("自定义 Harness 需要同时填写 MCP 配置路径和格式。", "error");
+        return false;
+      }
+    }
     setBusy(true);
     try {
       const saved = await api.addAgent(agent);

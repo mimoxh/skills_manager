@@ -115,6 +115,8 @@ pub fn run() {
             list_harness_presets,
             add_agent,
             remove_agent,
+            get_harness_verification,
+            record_harness_verification,
             scan_agent_skills,
             read_agent_skill_readme,
             sync_grouped_skill,

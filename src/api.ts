@@ -13,6 +13,7 @@ import type {
   ConflictPolicy,
   GroupedMcpServer,
   HarnessPreset,
+  HarnessVerification,
   ImportSkillFile,
   ImportSkillResult,
   InitialData,
@@ -98,6 +99,28 @@ export const api = {
   },
   removeAgent(agentId: string) {
     return command<void>("remove_agent", { agentId }, () => undefined);
+  },
+  getHarnessVerification(agentId: string, skill?: string | null) {
+    return command<HarnessVerification>("get_harness_verification", { agentId, skill: skill ?? null }, () => ({
+      harnessId: agentId,
+      harnessName: "",
+      skillsPath: "",
+      mcpConfigPath: null,
+      skill: skill ?? null,
+      steps: [],
+      records: [],
+    }));
+  },
+  recordHarnessVerification(agentId: string, skill: string | null, result: "passed" | "failed", note?: string | null) {
+    return command<HarnessVerification>("record_harness_verification", { agentId, skill, result, note: note ?? null }, () => ({
+      harnessId: agentId,
+      harnessName: "",
+      skillsPath: "",
+      mcpConfigPath: null,
+      skill,
+      steps: [],
+      records: [],
+    }));
   },
   syncGroupedSkill(title: string, sourceAgentId: string | null | undefined, targetAgentIds: string[], conflictPolicy: ConflictPolicy, toHub = true) {
     return command<InstallResult[]>(

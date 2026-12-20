@@ -659,9 +659,12 @@ fn print_help() {
     println!("用法:");
     println!("  skills-manager                  启动桌面 GUI 界面");
     println!("  skills-manager mcp              以 MCP Server 模式运行 (stdio 协议，供 Agent 调用)");
-    println!("  skills-manager list-agents      列出所有受管理的 Agent 与中枢目录");
+    println!("  skills-manager list-agents      列出所有受管理的 Agent 与中枢目录（支持 --json）");
     println!("  skills-manager harness-presets  列出预设 Harness 的主列表与添加菜单（别名 presets，支持 --json）");
-    println!("  skills-manager add-agent <type> 手动添加预设 Harness（别名 add-harness，可用 --path 指定技能目录）");
+    println!("  skills-manager add-agent <type> 添加预设或 custom Harness（别名 add-harness，可用 --name/--path/--mcp-config/--mcp-format）");
+    println!("  skills-manager edit-agent <id>  编辑自定义 Harness（别名 edit-harness，支持 --no-mcp/--json）");
+    println!("  skills-manager remove-agent <id> 删除自定义 Harness 设置（别名 remove-harness，确认加 --yes）");
+    println!("  skills-manager verify-harness <id> 显示或记录自定义 Harness 人工验收（别名 verify，支持 --json）");
     println!("  skills-manager list-skills      列出所有已安装技能及状态");
     println!("  skills-manager inspect <source> 探测 GitHub 仓库或本地目录中的 Skills/MCP");
     println!("  skills-manager install <source> 安装技能（默认交互式提问目标目录，支持 GitHub URL）");

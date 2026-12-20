@@ -85,6 +85,25 @@ export interface HarnessPreset {
   message: string | null;
 }
 
+export interface HarnessVerificationRecord {
+  harnessId: string;
+  skill: string | null;
+  result: "passed" | "failed";
+  method: "manual" | string;
+  note: string | null;
+  recordedAt: string;
+}
+
+export interface HarnessVerification {
+  harnessId: string;
+  harnessName: string;
+  skillsPath: string;
+  mcpConfigPath: string | null;
+  skill: string | null;
+  steps: string[];
+  records: HarnessVerificationRecord[];
+}
+
 export interface InstallResult {
   agentId: string;
   skillId: string;

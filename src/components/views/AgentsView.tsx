@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../../api";
 import { handleCardActivation, matchesTags } from "../../lib/utils";
-import type { AgentProfile, AgentType, ConflictPolicy, GroupedSkill, HarnessPreset, InstallResult } from "../../types";
+import type { AgentProfile, AgentType, ConflictPolicy, GroupedSkill, HarnessPreset, HarnessVerification, InstallResult } from "../../types";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { UserTagEditor } from "./UserTagEditor";
@@ -195,6 +196,13 @@ export function AgentsView({ agents, skills, presets, customAgent, busy, onAddPr
     setDeleteSkillsConfirm(false);
   }
 
+  const deleteInstalled = deleteAgent
+    ? skills.filter((skill) => skill.installedAgentIds.includes(deleteAgent.id))
+    : [];
+  const deleteMessage = deleteAgent?.type === "custom"
+    ? `是否确定删除「${deleteAgent.name}」？${deleteInstalled.length ? `已有 ${deleteInstalled.length} 个安装：${deleteInstalled.map((skill) => skill.title).join("、")}。` : "该 Harness 当前没有已安装技能。"}删除 Harness 设置不会删除 ${deleteAgent.skillsPath} 中的文件。`
+    : `是否确定删除「${deleteAgent?.name ?? ""}」？此操作不可撤销。`;
+
   return (
     <div className="grid-main-side" style={{ flex: 1, minHeight: 0 }}>
       {/* Agent List */}
@@ -375,7 +383,7 @@ export function AgentsView({ agents, skills, presets, customAgent, busy, onAddPr
       {deleteAgent && (
         <ConfirmDialog
           title="确认删除"
-          message={`是否确定删除「${deleteAgent.name}」？此操作不可撤销。`}
+          message={deleteMessage}
           confirmLabel="确认删除"
           busy={busy}
           onClose={() => setDeleteAgent(null)}
@@ -494,6 +502,10 @@ function AgentPreviewDialog({ agent, installedSkills, missingSkills, selectedMis
             </div>
           </div>
 
+          {agent.type === "custom" && (
+            <HarnessVerificationSection agent={agent} installedSkills={installedSkills} busy={busy} />
+          )}
+
           {/* Skills 对照 */}
           <div className="agent-skill-columns agent-skill-columns-fill">
             <section className="agent-skill-column">
@@ -566,6 +578,103 @@ function AgentPreviewDialog({ agent, installedSkills, missingSkills, selectedMis
           </div>
         </div>
     </Dialog>
+  );
+}
+
+function HarnessVerificationSection({ agent, installedSkills, busy }: {
+  agent: AgentProfile;
+  installedSkills: GroupedSkill[];
+  busy: boolean;
+}) {
+  const [selectedSkill, setSelectedSkill] = useState("");
+  const [note, setNote] = useState("");
+  const [verification, setVerification] = useState<HarnessVerification | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [recording, setRecording] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    api.getHarnessVerification(agent.id, selectedSkill || null)
+      .then((value) => {
+        if (!cancelled) setVerification(value);
+      })
+      .catch((reason) => {
+        if (!cancelled) {
+          setVerification(null);
+          setError(String(reason));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agent.id, selectedSkill]);
+
+  async function record(result: "passed" | "failed") {
+    setRecording(true);
+    setError(null);
+    try {
+      const value = await api.recordHarnessVerification(
+        agent.id,
+        selectedSkill || null,
+        result,
+        note.trim() || null,
+      );
+      setVerification(value);
+      setNote("");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setRecording(false);
+    }
+  }
+
+  const disabled = busy || loading || recording;
+
+  return (
+    <section style={{ marginBottom: 20, padding: "12px 14px", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", background: "var(--surface)", flexShrink: 0, maxHeight: 260, overflow: "auto" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10 }}>
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>人工验收</div>
+          <div style={{ marginTop: 2, fontSize: 11, color: "var(--text-tertiary)" }}>按步骤在本机 Harness 中人工确认后记录结果</div>
+        </div>
+        {loading && <span className="badge badge-muted">加载中</span>}
+      </div>
+
+      <ol style={{ margin: "0 0 12px 18px", padding: 0, fontSize: 12, lineHeight: 1.7, color: "var(--text-secondary)" }}>
+        {(verification?.steps ?? []).map((step) => <li key={step}>{step}</li>)}
+      </ol>
+
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(150px, 1fr) minmax(180px, 2fr)", gap: 8, marginBottom: 10 }}>
+        <select className="input" value={selectedSkill} onChange={(event) => setSelectedSkill(event.target.value)} disabled={disabled}>
+          <option value="">全部 / 未指定技能</option>
+          {installedSkills.map((skill) => <option key={skill.title} value={skill.title}>{skill.title}</option>)}
+        </select>
+        <input className="input" value={note} onChange={(event) => setNote(event.target.value)} placeholder="验收备注（可选）" disabled={disabled} />
+      </div>
+      <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+        <button className="btn btn-secondary" onClick={() => void record("passed")} disabled={disabled} type="button">记录通过</button>
+        <button className="btn btn-secondary" onClick={() => void record("failed")} disabled={disabled} type="button" style={{ color: "var(--danger)" }}>记录未通过</button>
+      </div>
+      {error && <div style={{ marginBottom: 10, fontSize: 12, color: "var(--danger)" }}>{error}</div>}
+
+      <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+        <div style={{ marginBottom: 6, fontWeight: 600, color: "var(--text)" }}>历史记录</div>
+        {verification?.records.length ? verification.records.map((record) => (
+          <div key={`${record.recordedAt}-${record.result}-${record.skill ?? "all"}`} style={{ display: "flex", gap: 8, alignItems: "baseline", padding: "4px 0", borderTop: "1px solid var(--border)" }}>
+            <span className={record.result === "passed" ? "badge badge-success" : "badge badge-warning"}>{record.result === "passed" ? "通过" : "未通过"}</span>
+            <span style={{ color: "var(--text-tertiary)", whiteSpace: "nowrap" }}>{record.recordedAt}</span>
+            <span>{record.skill ?? "全部技能"}</span>
+            {record.note && <span style={{ color: "var(--text-tertiary)" }}>{record.note}</span>}
+          </div>
+        )) : <div style={{ color: "var(--text-tertiary)" }}>暂无验收记录</div>}
+      </div>
+    </section>
   );
 }
 
@@ -691,7 +800,7 @@ function AgentEditDialog({ agent, availableUserTags, busy, onChange, onClose, on
           )}
           {showMcpPath && (
             <div className="input-group">
-              <label className="input-label">MCP 配置文件路径（可选）</label>
+              <label className="input-label">{agent.type === "custom" ? "MCP 配置文件路径（选择格式后必填）" : "MCP 配置文件路径（可选）"}</label>
               <div style={{ display: "flex", gap: 8 }}>
                 <input className="input" value={(agent.adapterConfig as Record<string, unknown>)?.mcpConfigPath as string ?? ""} onChange={(e) => onChange({ ...agent, adapterConfig: { ...agent.adapterConfig, mcpConfigPath: e.target.value } })} placeholder={mcpPlaceholder(agent.type, mcpFormat)} style={{ flex: 1 }} />
                 <button className="btn btn-secondary" onClick={async () => { const p = await pickFile(mcpFileFilter(agent.type, mcpFormat)); if (p) onChange({ ...agent, adapterConfig: { ...agent.adapterConfig, mcpConfigPath: p } }); }} disabled={busy} type="button">浏览</button>
@@ -780,7 +889,7 @@ function AddAgentPanel({ customAgent, hubPath, busy, onCustomChange, onSaveCusto
         )}
         {showMcpPath && (
           <div className="input-group">
-            <label className="input-label">MCP 配置文件路径（可选）</label>
+            <label className="input-label">{customAgent.type === "custom" ? "MCP 配置文件路径（选择格式后必填）" : "MCP 配置文件路径（可选）"}</label>
             <div style={{ display: "flex", gap: 8 }}>
               <input className="input" value={(customAgent.adapterConfig as Record<string, unknown>)?.mcpConfigPath as string ?? ""} onChange={(e) => onCustomChange({ ...customAgent, adapterConfig: { ...customAgent.adapterConfig, mcpConfigPath: e.target.value } })} placeholder={mcpPlaceholder(customAgent.type, mcpFormat)} style={{ flex: 1 }} />
               <button className="btn btn-secondary" onClick={async () => { const p = await pickFile(mcpFileFilter(customAgent.type, mcpFormat)); if (p) onCustomChange({ ...customAgent, adapterConfig: { ...customAgent.adapterConfig, mcpConfigPath: p } }); }} disabled={busy} type="button">浏览</button>
@@ -836,8 +945,7 @@ function mcpPlaceholder(type: AgentType, format?: string): string {
 
 function mcpHint(type: AgentType, format?: string): string {
   if (type === "custom" && format) {
-    const map: Partial<Record<McpFormat, string>> = { generic: "标准 JSON 格式，使用 mcpServers 作为顶层 key", claude: "留空使用默认 ~/.claude.json", opencode: "留空使用默认 ~/.opencode.json", codex: "留空使用默认 ~/.codex/config.toml", trae: "留空使用默认 ~/.trae/mcp.json" };
-    return map[format as McpFormat] ?? "留空则使用默认路径";
+    return "自定义 Harness 需要同时填写 MCP 配置路径和格式";
   }
   const map: Partial<Record<AgentType, string>> = { opencode: "留空使用默认 ~/.opencode.json", codex: "留空使用默认 ~/.codex/config.toml", claudeCode: "留空使用默认 ~/.claude.json", trae: "留空使用默认 ~/.trae/mcp.json" };
   return map[type] ?? "留空则使用默认路径";

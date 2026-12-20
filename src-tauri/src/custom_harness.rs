@@ -416,8 +416,8 @@ pub fn record_harness_verification(
             "--result 只接受 passed 或 failed".to_string(),
         ));
     }
-    let skill = installed_skill_title(agent, installed_titles, skill)?;
     require_custom(agent)?;
+    let skill = installed_skill_title(agent, installed_titles, skill)?;
     let mut records = read_records(data_dir)?;
     records.push(HarnessVerificationRecord {
         harness_id: agent.id.clone(),

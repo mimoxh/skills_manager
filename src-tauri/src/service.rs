@@ -2376,18 +2376,7 @@ impl AppService {
         let mut recommended_agent_ids = Vec::new();
 
         for agent in &agents {
-            let supports_mcp = matches!(
-                agent.agent_type,
-                crate::models::AgentType::Codex
-                    | crate::models::AgentType::ClaudeCode
-                    | crate::models::AgentType::OpenCode
-                    | crate::models::AgentType::Trae
-            ) || (agent.agent_type == crate::models::AgentType::Custom
-                && agent
-                    .adapter_config
-                    .as_ref()
-                    .and_then(|c| c.get("mcpFormat"))
-                    .is_some());
+            let supports_mcp = crate::harness::supports_mcp(agent);
 
             let is_hub = agent.agent_type == crate::models::AgentType::Universal
                 || crate::util::is_universal_skills_path(&agent.skills_path);
