@@ -770,3 +770,110 @@ fn synced_lock_blocks_auto_classification_until_unlocked() {
         json!([{"name": "效率", "locked": false}])
     );
 }
+
+fn pending_target_keys(entry: &Value) -> BTreeSet<String> {
+    entry["pendingTargets"]
+        .as_array()
+        .expect("pendingTargets 应为数组")
+        .iter()
+        .map(|pending| pending["target"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// 验证结果按「修订 × 目标」同步：对端看到已通过、未通过和待补验的目标，对端补验后回传。
+#[test]
+fn verification_results_sync_per_revision_and_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let skill = "sm24-verify";
+    let base = add_skill(
+        &iso_a,
+        "verify-base",
+        skill,
+        "1.0.0",
+        &token("sm24-verify-base"),
+    );
+    let output = run(&["draft-create", "--from", &base, "--json"], &iso_a);
+    let draft = json_stdout(&output, "draft-create");
+    let draft_id = draft["id"].as_str().unwrap().to_string();
+    let draft_path = PathBuf::from(draft["path"].as_str().unwrap());
+    let mut skill_md = fs::read_to_string(draft_path.join("SKILL.md")).unwrap();
+    skill_md.push_str(&token("sm24-two-targets"));
+    fs::write(draft_path.join("SKILL.md"), skill_md).unwrap();
+    draft_verify_manual(&iso_a, &draft_id, "cursor");
+    let output = run(
+        &[
+            "draft-promote",
+            &draft_id,
+            "--variant",
+            "editors",
+            "--target",
+            "cursor",
+            "--target",
+            "trae",
+            "--json",
+        ],
+        &iso_a,
+    );
+    let dedicated = json_stdout(&output, "draft-promote 双目标")["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let output = run(
+        &[
+            "library-verify",
+            &base,
+            "--target",
+            "opencode",
+            "--manual",
+            "failed",
+            "--json",
+        ],
+        &iso_a,
+    );
+    assert_eq!(
+        json_stdout(&output, "library-verify failed")["status"],
+        "failed"
+    );
+
+    sync_json(&iso_a, "A 同步");
+    sync_json(&iso_b, "B 同步");
+    let show_b = show_json(&iso_b, skill, "B library-show");
+    assert_eq!(
+        variant(&show_b, "editors")["targets"],
+        json!(["cursor", "trae"])
+    );
+    let dedicated_b = revision_entry(&show_b, &dedicated);
+    assert_eq!(
+        verification_for(dedicated_b, "cursor").map(|record| &record["status"]),
+        Some(&json!("passed")),
+        "{dedicated_b}"
+    );
+    assert_eq!(
+        pending_target_keys(dedicated_b),
+        BTreeSet::from(["trae".to_string()]),
+        "B 应看到 trae 待补验：{dedicated_b}"
+    );
+    assert_eq!(dedicated_b["distributableTo"], json!(["cursor"]));
+    let base_b = revision_entry(&show_b, &base);
+    assert_eq!(
+        verification_for(base_b, "opencode").map(|record| &record["status"]),
+        Some(&json!("failed")),
+        "未通过结果也按修订 × 目标同步：{base_b}"
+    );
+    assert_eq!(base_b["distributableTo"], json!([]), "{base_b}");
+
+    verify_manual(&iso_b, &dedicated, "trae");
+    sync_json(&iso_b, "B 补验后同步");
+    sync_json(&iso_a, "A 拉取补验");
+    let show_a = show_json(&iso_a, skill, "A 拉取补验后");
+    let dedicated_a = revision_entry(&show_a, &dedicated);
+    assert_eq!(
+        verification_for(dedicated_a, "trae").map(|record| &record["status"]),
+        Some(&json!("passed")),
+        "B 的补验应回传到 A：{dedicated_a}"
+    );
+    assert!(pending_target_keys(dedicated_a).is_empty(), "{dedicated_a}");
+    assert_eq!(dedicated_a["distributableTo"], json!(["cursor", "trae"]));
+}
