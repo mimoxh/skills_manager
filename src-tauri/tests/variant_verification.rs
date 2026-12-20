@@ -1158,3 +1158,103 @@ fn missing_harness_or_unavailable_isolation_records_unverified() {
         eprintln!("T8 未验证：本机没有 codex，跳过确定结果不被未验证覆盖检查");
     }
 }
+
+fn host_home() -> PathBuf {
+    #[cfg(unix)]
+    {
+        let output = Command::new("sh")
+            .arg("-c")
+            .arg("eval echo ~$(id -un)")
+            .output()
+            .expect("解析宿主 home 失败");
+        assert!(output.status.success());
+        return PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(env::var_os("HOME").expect("HOME"))
+    }
+}
+
+fn harness_stat(home: &Path, relative: &str) -> (bool, Option<std::time::SystemTime>) {
+    fs::symlink_metadata(home.join(relative))
+        .ok()
+        .map(|metadata| (true, metadata.modified().ok()))
+        .unwrap_or((false, None))
+}
+
+#[test]
+fn verification_does_not_touch_real_harness_dirs_or_home() {
+    let fix = fixture();
+    migrate(&fix.iso);
+
+    write_skill(
+        &fix.iso.join("home/.codex/skills/existing"),
+        "---\nname: existing\ndescription: Existing.\n---\n\nE\n",
+        &[],
+    );
+    fs::write(
+        fix.iso.join("home/.codex/config.toml"),
+        "model = \"placeholder\"\n",
+    )
+    .unwrap();
+    write_skill(
+        &fix.iso.join("home/.claude/skills/existing"),
+        "---\nname: existing\ndescription: Existing.\n---\n\nE\n",
+        &[],
+    );
+    fs::write(fix.iso.join("home/.claude/settings.json"), "{}\n").unwrap();
+    fs::write(fix.iso.join("home/.claude.json"), "{}\n").unwrap();
+    write_skill(
+        &fix.iso.join("home/.agents/skills/existing"),
+        "---\nname: existing\ndescription: Existing.\n---\n\nE\n",
+        &[],
+    );
+
+    let skill_dir = fix.iso.join("inbox/safe-skill");
+    write_skill(
+        &skill_dir,
+        "---\nname: safe-skill\ndescription: Safe.\n---\n\nS\n",
+        &[],
+    );
+    let add = add_skill(&fix.iso, &skill_dir, None);
+    let revision = add["revision"].as_str().expect("R").to_string();
+
+    let home = host_home();
+    let host_before: BTreeMap<_, _> = [".codex", ".claude", ".claude.json"]
+        .into_iter()
+        .map(|relative| (relative, harness_stat(&home, relative)))
+        .collect();
+    let before = full_snapshot(
+        &fix.iso,
+        &["data/library/verifications.json", "data/verification"],
+    );
+
+    let codex = verify_revision(&fix.iso, &revision, "codex");
+    let claude = verify_revision(&fix.iso, &revision, "claudeCode");
+    if on_path("codex") {
+        assert_eq!(codex["status"], "passed");
+        assert_eq!(codex["load"]["status"], "recognized");
+    } else {
+        eprintln!("T9 未验证：本机没有 codex");
+        assert_eq!(codex["status"], "unverified");
+    }
+    if on_path("claude") {
+        assert_eq!(claude["status"], "passed");
+        assert_eq!(claude["load"]["status"], "recognized");
+    } else {
+        eprintln!("T9 未验证：本机没有 claude");
+        assert_eq!(claude["status"], "unverified");
+    }
+
+    let after = full_snapshot(
+        &fix.iso,
+        &["data/library/verifications.json", "data/verification"],
+    );
+    assert_eq!(after, before, "除验证记录/运行目录外隔离树应逐字节不变");
+    let host_after: BTreeMap<_, _> = [".codex", ".claude", ".claude.json"]
+        .into_iter()
+        .map(|relative| (relative, harness_stat(&home, relative)))
+        .collect();
+    assert_eq!(host_after, host_before, "真实 Harness 路径存在性或 mtime 不应变化");
+}
