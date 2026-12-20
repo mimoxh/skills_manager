@@ -1549,3 +1549,86 @@ fn reconfirm_after_rollback_yields_the_same_library() {
         "revisions 应逐字节一致"
     );
 }
+
+
+fn confirmed_fixture_with_activity(port: u16) -> (RollbackFixture, Value) {
+    let fix = rollback_fixture(port);
+    let preview = preview_for(&fix.iso);
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    let output = run(
+        &["migration-confirm", "--preview-id", &preview_id, "--json"],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&output, "migration-confirm")["status"], "migrated");
+    simulate_new_version_activity(&fix.iso);
+    (fix, preview)
+}
+
+fn assert_rollback_refused_and_unchanged(fix: &RollbackFixture, label: &str) {
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(&["migration-rollback", "--yes"], &fix.iso);
+    assert!(!output.status.success(), "{label} 应非零退出");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("无法回退"), "{label} stderr：{stderr}");
+    assert!(
+        stderr.contains("备份缺失或损坏"),
+        "{label} stderr：{stderr}"
+    );
+    assert!(
+        stderr.contains("当前数据未做任何改动"),
+        "{label} stderr：{stderr}"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before,
+        "{label} 失败后全隔离树不应变化"
+    );
+    assert!(fix.iso.join("data/library").is_dir(), "{label} 资源库应保留");
+    let output = run(&["migration-status", "--json"], &fix.iso);
+    assert_eq!(json_stdout(&output, "migration-status")["libraryInitialized"], true);
+}
+
+#[test]
+fn rollback_refuses_when_backup_is_missing_or_corrupt() {
+    let (port, _connections) = counting_listener();
+
+    // (a) 文件字节被篡改；计划模式也必须同样只读拒绝。
+    let (fix, preview) = confirmed_fixture_with_activity(port);
+    let backup = PathBuf::from(preview["backup"]["path"].as_str().unwrap());
+    fs::write(backup.join("hub/pdf-tools/SKILL.md"), "tampered\n").unwrap();
+    let before_plan = full_snapshot(&fix.iso, &[]);
+    let output = run(&["migration-rollback"], &fix.iso);
+    assert!(!output.status.success(), "损坏备份的计划也应非零退出");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("无法回退"), "stderr：{stderr}");
+    assert!(stderr.contains("备份缺失或损坏"), "stderr：{stderr}");
+    assert!(stderr.contains("当前数据未做任何改动"), "stderr：{stderr}");
+    assert_eq!(full_snapshot(&fix.iso, &[]), before_plan, "计划不得写入");
+    assert_rollback_refused_and_unchanged(&fix, "tampered");
+
+    // (b) manifest 缺失。
+    let (fix, preview) = confirmed_fixture_with_activity(port);
+    let backup = PathBuf::from(preview["backup"]["path"].as_str().unwrap());
+    fs::remove_file(backup.join("manifest.json")).unwrap();
+    assert_rollback_refused_and_unchanged(&fix, "missing manifest");
+
+    // (c) 整个备份目录改名，原备份缺失。
+    let (fix, preview) = confirmed_fixture_with_activity(port);
+    let backup = PathBuf::from(preview["backup"]["path"].as_str().unwrap());
+    let renamed = backup.with_file_name("moved-away-backup");
+    fs::rename(&backup, &renamed).unwrap();
+    assert_rollback_refused_and_unchanged(&fix, "missing backup dir");
+
+    // (d) 只预览、从未确认：不是备份问题，而是没有可回退的已初始化资源库。
+    let fix = rollback_fixture(port);
+    let _preview = preview_for(&fix.iso);
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(&["migration-rollback", "--yes"], &fix.iso);
+    assert!(!output.status.success(), "未初始化时应非零退出");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("新版资源库未初始化"),
+        "stderr：{stderr}"
+    );
+    assert_eq!(full_snapshot(&fix.iso, &[]), before, "未初始化拒绝不得写入");
+}
