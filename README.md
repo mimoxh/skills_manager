@@ -200,6 +200,15 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 - 导入只写新版资源库，不改动任何 Harness、`state.json` 或旧中枢。隔离模式下，文件夹、ZIP 与 `file://` Git 的本地来源都必须位于隔离根目录内。
 - MCP 只提供 `scan_library_import`（结果与 `library-scan --json` 相同），不提供导入工具；导入请用 CLI 或桌面。`library-add` 保留为把单个文件夹加入资源库（可用 `--skill` 归入已有 Skill）的底层命令。
 
+### 分类与锁定
+
+- 一个 Skill 可同时属于多个分类。全新资源库自带 5 个预设分类：开发、文档、数据、设计、效率；预设与自建分类一样可新增、重命名、删除。删除分类只移除分类关联，Skill 本身不会被删除。
+- 手动设置分类（CLI `library-category-set` 或桌面详情「编辑分类 → 保存并锁定」）即锁定：锁定的分类不会被自动分类覆盖；`library-category-unlock` 或桌面「解锁」解除锁定，分类保留。清空分类（`--none` 或不勾选任何分类）后回到「待分类」且不锁定。迁移时旧版技能标签映射为锁定分类。
+- `library-categories` 列出有效分类与各分类的 Skill 计数；`library-list --category <分类>` 与 `library-list --uncategorized` 按分类或待分类筛选（两者互斥）；桌面 Skills 页左侧的分类列提供同样的筛选，并提供新增、重命名、删除操作。
+- 新增只允许不重名的名称；重命名会同步更新所有 Skill 的条目且不改变锁定状态，目标与另一分类重名时拒绝（仅大小写变化允许）。`library-category-set` 只能使用已有分类，未知分类拒绝并列出可用分类。
+- `library-category-delete <名称>` 在分类仍被 Skill 使用或有 Harness 关联时先提示影响（使用该分类的 Skill 及锁定状态、删除后变为待分类的 Skill、关联的 Harness），不加 `--yes` 时退出码仍为 0 且不写任何文件；确认删除请加 `--yes`。
+- MCP 只读：`list_library_categories` 查询分类清单，`list_library_skills` 支持 `category` / `uncategorized` 筛选参数（互斥），不提供任何分类变更工具。
+
 ### MCP 资源库
 
 - MCP 资源库集中保存可分享的 MCP 服务定义（一个服务一个文件，位于 `<数据目录>\library\mcp\servers\`），需先通过迁移预览与 `migration-confirm` 初始化新版资源库；未初始化时 `scan-mcp`、`import-mcp`、`add-library-mcp`、`list-library-mcp` 与 MCP 工具 `list_library_mcp_servers` 一律拒绝且不写任何文件。
@@ -241,7 +250,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `install_mcp_server`: 安装 MCP 服务器至目标 Agent。
 - `remove_mcp_server`: 从指定 Agent 移除 MCP 服务器。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
 - `sync_skills`: 触发多设备云同步。
-- `list_library_skills`: 查询新版资源库中的 Skill、变体、版本、修订、来源与完整性；结果与 CLI `library-list --json` 一致。
+- `list_library_skills`: 查询新版资源库中的 Skill、变体、版本、修订、来源与完整性；结果与 CLI `library-list --json` 一致。可选参数 `category`（只列出该分类）与 `uncategorized`（只列出待分类，两者互斥）。
+- `list_library_categories`: 列出新版资源库的分类与各分类的 Skill 计数、锁定计数；结果与 CLI `library-categories --json` 一致。
 - `get_library_skill`: 按参数 `name` 查询一个资源库 Skill 的详情与文件清单；结果与 CLI `library-show <名称> --json` 一致。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
@@ -292,6 +302,19 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-import <来源> --select <路径> [--select <路径>] [--json]
 .\SkillsManager.exe library-history pdf-tools --json
 .\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
+
+# 分类：清单、新增、重命名、删除（仍被使用时先提示影响，确认加 --yes）
+.\SkillsManager.exe library-categories [--json]
+.\SkillsManager.exe library-category-add <名称>
+.\SkillsManager.exe library-category-rename <旧名称> <新名称>
+.\SkillsManager.exe library-category-delete <名称> [--yes]
+
+# 手动设置分类（即锁定）/ 清空为待分类 / 解锁 / 按分类筛选列表
+.\SkillsManager.exe library-category-set pdf-tools --category 文档 --category 效率
+.\SkillsManager.exe library-category-set pdf-tools --none
+.\SkillsManager.exe library-category-unlock pdf-tools
+.\SkillsManager.exe library-list --category 文档
+.\SkillsManager.exe library-list --uncategorized
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json

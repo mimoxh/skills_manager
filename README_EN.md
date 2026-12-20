@@ -197,6 +197,15 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 - Import writes only the new library and never modifies any Harness, `state.json`, or the legacy hub. In isolated mode, local folder, ZIP, and `file://` Git sources must be inside the isolation root.
 - MCP only exposes `scan_library_import` (the result matches `library-scan --json`) and no import tool; use the CLI or desktop app to import. `library-add` remains the low-level command for adding one folder to the library (optionally with `--skill` to place it under an existing Skill).
 
+### Categories and locking
+
+- A Skill can belong to multiple categories at once. A fresh library ships with 5 preset categories: 开发, 文档, 数据, 设计, 效率; presets can be added to, renamed, and deleted just like custom categories. Deleting a category only removes the association — the Skills themselves are never deleted.
+- Setting categories manually (CLI `library-category-set` or the desktop detail pane's "Edit categories → Save and lock") locks them: locked categories are never overwritten by auto-classification; `library-category-unlock` or the desktop "Unlock" button lifts the lock while keeping the categories. Clearing categories (`--none`, or saving with nothing checked) returns the Skill to "uncategorized" and unlocks it. During migration, legacy skill tags map to locked categories.
+- `library-categories` lists the effective categories with per-category Skill counts; `library-list --category <name>` and `library-list --uncategorized` filter the list by category or uncategorized (mutually exclusive); the desktop Skills page offers the same filtering through the left category column, plus add, rename, and delete operations.
+- Adding requires a non-duplicate name; renaming updates every Skill entry without changing lock state, and is refused when the target collides with another category (case-only renames are allowed). `library-category-set` only accepts existing categories — unknown ones are refused with the available categories listed.
+- `library-category-delete <name>` first shows the impact when the category is still used by Skills or linked to Harnesses (which Skills use it and their lock state, which Skills would become uncategorized, linked Harnesses); without `--yes` the exit code is still 0 and nothing is written — pass `--yes` to confirm.
+- MCP is read-only: `list_library_categories` queries the category listing, `list_library_skills` supports the `category` / `uncategorized` filter parameters (mutually exclusive), and no category mutation tools are exposed.
+
 ### MCP library
 
 - The MCP library stores shareable MCP server definitions (one file per server under `<data directory>\library\mcp\servers\`). It requires the new library to be initialized through the migration preview and `migration-confirm` first; before that, `scan-mcp`, `import-mcp`, `add-library-mcp`, `list-library-mcp` and the MCP tool `list_library_mcp_servers` all refuse and write nothing.
@@ -238,7 +247,8 @@ Add to your agent's MCP configuration file:
 - `install_mcp_server`: install an MCP server to target agents.
 - `remove_mcp_server`: remove an MCP server from specified agents. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
 - `sync_skills`: trigger multi-device skills sync.
-- `list_library_skills`: list Skills, variants, versions, revisions, origins, and integrity in the new library; the result matches CLI `library-list --json`.
+- `list_library_skills`: list Skills, variants, versions, revisions, origins, and integrity in the new library; the result matches CLI `library-list --json`. Optional parameters `category` (only that category) and `uncategorized` (only uncategorized; the two are mutually exclusive).
+- `list_library_categories`: list the categories of the new library with per-category Skill and locked counts; the result matches CLI `library-categories --json`.
 - `get_library_skill`: show one library Skill's detail and file list using the required `name` parameter; the result matches CLI `library-show <name> --json`.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
@@ -289,6 +299,19 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-import <source> --select <path> [--select <path>] [--json]
 .\SkillsManager.exe library-history pdf-tools --json
 .\SkillsManager.exe library-recommend pdf-tools --version 1.2.0
+
+# Categories: listing, add, rename, delete (impact is shown first when still in use; confirm with --yes)
+.\SkillsManager.exe library-categories [--json]
+.\SkillsManager.exe library-category-add <name>
+.\SkillsManager.exe library-category-rename <old name> <new name>
+.\SkillsManager.exe library-category-delete <name> [--yes]
+
+# Set categories manually (locks them) / clear to uncategorized / unlock / filter the list
+.\SkillsManager.exe library-category-set pdf-tools --category 文档 --category 效率
+.\SkillsManager.exe library-category-set pdf-tools --none
+.\SkillsManager.exe library-category-unlock pdf-tools
+.\SkillsManager.exe library-list --category 文档
+.\SkillsManager.exe library-list --uncategorized
 
 # Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
 .\SkillsManager.exe scan-mcp --json
