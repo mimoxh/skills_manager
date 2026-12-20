@@ -1206,3 +1206,108 @@ fn add_custom_harness(iso: &Path, name: &str, skills_dir: &Path) -> String {
             .to_string()
     })
 }
+
+fn revision_object(prefix_dir: &Path, revision: &str) -> PathBuf {
+    prefix_dir
+        .join("revisions")
+        .join(format!("{}.zip", revision_hex(revision)))
+}
+
+fn has_revision(show: &Value, revision: &str) -> bool {
+    show["variants"]
+        .as_array()
+        .expect("variants 应为数组")
+        .iter()
+        .flat_map(|variant| variant["versions"].as_array().unwrap().iter())
+        .flat_map(|version| version["revisions"].as_array().unwrap().iter())
+        .any(|entry| entry["revision"] == revision)
+}
+
+fn deferred_contains(report: &Value, key: &str) -> bool {
+    report["metadataDeferred"]
+        .as_array()
+        .unwrap_or_else(|| panic!("报告应有 metadataDeferred：{report}"))
+        .iter()
+        .any(|item| item["key"] == key)
+}
+
+/// 失败保护：对端缺少某修订内容时，该修订不显示为可分发、推荐不指向它；补齐后恢复。
+#[test]
+fn missing_revision_content_is_not_distributable_until_restored() {
+    let temp = tempfile::tempdir().unwrap();
+    let (s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+    let prefix_dir = s3.bucket_dir("nas-skills").join("skills-manager-v2");
+
+    let skill = "sm24-missing";
+    let r1 = add_skill(
+        &iso_a,
+        "missing-r1",
+        skill,
+        "1.0.0",
+        &token("sm24-missing-r1"),
+    );
+    verify_manual(&iso_a, &r1, "cursor");
+    sync_json(&iso_a, "A 第一次同步");
+    sync_json(&iso_b, "B 第一次同步");
+
+    let r2 = add_skill_with_override(
+        &iso_a,
+        "missing-r2",
+        skill,
+        "1.1.0",
+        &token("sm24-missing-r2"),
+        Some(skill),
+    );
+    verify_manual(&iso_a, &r2, "cursor");
+    recommend(&iso_a, skill, "general", &r2);
+    sync_json(&iso_a, "A 第二次同步");
+    let object = revision_object(&prefix_dir, &r2);
+    assert!(object.is_file(), "前置：r2 已上传 {}", object.display());
+    fs::remove_file(&object).unwrap();
+
+    let report_b = sync_json(&iso_b, "B 缺内容时同步");
+    assert!(
+        report_b["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["revision"] == r2),
+        "缺内容的修订应列为跳过：{report_b}"
+    );
+    let normalized = skill.to_lowercase();
+    assert!(
+        deferred_contains(
+            &report_b,
+            &format!("variant/{normalized}/general/recommended")
+        ),
+        "推荐应推迟：{report_b}"
+    );
+    let show_b = show_json(&iso_b, skill, "B 缺内容时 library-show");
+    assert!(
+        !has_revision(&show_b, &r2),
+        "缺内容的修订不应出现：{show_b}"
+    );
+    let recommended = &variant(&show_b, "general")["recommended"];
+    assert_eq!(
+        recommended["revision"], r1,
+        "推荐不得指向缺内容的修订：{show_b}"
+    );
+    assert_eq!(
+        revision_entry(&show_b, &r1)["distributableTo"],
+        json!(["cursor"])
+    );
+
+    sync_json(&iso_a, "A 补传");
+    assert!(object.is_file(), "A 再同步应补传 r2");
+    sync_json(&iso_b, "B 补齐后同步");
+    let show_a = show_json(&iso_a, skill, "A library-show");
+    let show_b = show_json(&iso_b, skill, "B 补齐后 library-show");
+    let r2_b = revision_entry(&show_b, &r2);
+    assert_eq!(
+        r2_b["distributableTo"],
+        json!(["cursor"]),
+        "补齐后恢复可分发：{r2_b}"
+    );
+    assert_eq!(variant(&show_b, "general")["recommended"]["revision"], r2);
+    assert_eq!(variant_summary(&show_b), variant_summary(&show_a));
+}
