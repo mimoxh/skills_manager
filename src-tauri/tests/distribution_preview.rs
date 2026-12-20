@@ -139,8 +139,8 @@ fn fixture() -> Fixture {
 
     let mut agents = Vec::new();
     for (target, name, leaf) in [
-        ("codex", "Codex", ".codex/skills"),
-        ("claudeCode", "Claude Code", ".claude/skills"),
+        ("opencode", "OpenCode", ".config/opencode/skills"),
+        ("trae", "Trae", ".trae/skills"),
         ("cursor", "Cursor", ".cursor/skills"),
     ] {
         let skills = iso.join("home").join(leaf);
@@ -202,11 +202,15 @@ fn revision_hex(revision: &str) -> &str {
 }
 
 fn verify_revision(iso: &Path, revision: &str, target: &str) {
-    let mut args = vec!["library-verify", revision, "--target", target];
-    if target == "cursor" {
-        args.extend(["--manual", "passed"]);
-    }
-    args.push("--json");
+    let args = vec![
+        "library-verify",
+        revision,
+        "--target",
+        target,
+        "--manual",
+        "passed",
+        "--json",
+    ];
     let output = run(&args, iso);
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 }
@@ -243,12 +247,16 @@ fn make_r2(iso: &Path, r1: &str) -> String {
     fs::write(&skill_md, text).unwrap();
     fs::write(draft_path.join("notes.txt"), "notes-r2\n").unwrap();
     fs::remove_file(draft_path.join("scripts/run.txt")).unwrap();
-    for target in ["codex", "claudeCode", "cursor"] {
-        let mut args = vec!["draft-verify", &draft_id, "--target", target];
-        if target == "cursor" {
-            args.extend(["--manual", "passed"]);
-        }
-        args.push("--json");
+    for target in ["opencode", "trae", "cursor"] {
+        let args = vec![
+            "draft-verify",
+            &draft_id,
+            "--target",
+            target,
+            "--manual",
+            "passed",
+            "--json",
+        ];
         let output = run(&args, iso);
         assert_eq!(json_stdout(&output, "draft-verify")["status"], "passed");
     }
@@ -287,9 +295,9 @@ fn distribute_args(rm: bool) -> Vec<String> {
         "library-distribute".to_string(),
         "pdf-tools".to_string(),
         "--target".to_string(),
-        "codex".to_string(),
+        "opencode".to_string(),
         "--target".to_string(),
-        "claudeCode".to_string(),
+        "trae".to_string(),
     ];
     if rm {
         args.push("--remove".to_string());
@@ -314,14 +322,14 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
     let fix = fixture();
     migrate(&fix.iso);
     let r1 = general_revision(&fix.iso, "pdf-tools");
-    for target in ["codex", "claudeCode", "cursor"] {
+    for target in ["opencode", "trae", "cursor"] {
         verify_revision(&fix.iso, &r1, target);
     }
 
-    let installed = install_confirmed(&fix.iso, &["claudeCode", "cursor"]);
+    let installed = install_confirmed(&fix.iso, &["trae", "cursor"]);
     assert_eq!(installed["executed"], true);
-    let claude_records_before = run(&["library-installs", "--json"], &fix.iso);
-    let claude_records_before = json_stdout(&claude_records_before, "library-installs before");
+    let trae_records_before = run(&["library-installs", "--json"], &fix.iso);
+    let trae_records_before = json_stdout(&trae_records_before, "library-installs before");
 
     let r2 = make_r2(&fix.iso, &r1);
     assert_ne!(r1, r2);
@@ -338,7 +346,7 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
         &fix.iso,
     );
     json_stdout(&recommend_output, "library-recommend R2");
-    for target in ["codex", "claudeCode", "cursor"] {
+    for target in ["opencode", "trae", "cursor"] {
         verify_revision(&fix.iso, &r2, target);
     }
 
@@ -357,15 +365,15 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
     assert!(preview_id.starts_with("dp-"), "previewId 应以 dp- 开头");
     let groups = preview["groups"].as_array().expect("groups");
     assert_eq!(groups.len(), 3);
-    assert_eq!(groups[0]["target"], "codex");
-    assert_eq!(groups[0]["items"], json!(["pdf-tools@codex"]));
-    assert_eq!(groups[1]["target"], "claudeCode");
-    assert_eq!(groups[1]["items"], json!(["pdf-tools@claudeCode"]));
+    assert_eq!(groups[0]["target"], "opencode");
+    assert_eq!(groups[0]["items"], json!(["pdf-tools@opencode"]));
+    assert_eq!(groups[1]["target"], "trae");
+    assert_eq!(groups[1]["items"], json!(["pdf-tools@trae"]));
     assert_eq!(groups[2]["target"], "cursor");
     assert_eq!(groups[2]["items"], json!(["pdf-tools@cursor"]));
     for (id, action, default_selected) in [
-        ("pdf-tools@codex", "install", true),
-        ("pdf-tools@claudeCode", "update", true),
+        ("pdf-tools@opencode", "install", true),
+        ("pdf-tools@trae", "update", true),
         ("pdf-tools@cursor", "remove", false),
     ] {
         let entry = item(&preview, id);
@@ -380,20 +388,20 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
     let first_args = confirm_args(
         distribute_args(true),
         preview_id,
-        &["--deselect", "pdf-tools@claudeCode"],
+        &["--deselect", "pdf-tools@trae"],
     );
     let first_output = run_owned(&first_args, &fix.iso);
     let first = json_stdout(&first_output, "library-distribute first confirm");
     assert_eq!(first["executed"], true);
     assert_eq!(
-        full_snapshot(&fix.iso.join("home/.codex/skills/pdf-tools"), &[]),
+        full_snapshot(&fix.iso.join("home/.config/opencode/skills/pdf-tools"), &[]),
         revision_content_snapshot(&fix.iso, &r2),
-        "codex 应安装 R2 内容"
+        "opencode 应安装 R2 内容"
     );
     assert_eq!(
-        full_snapshot(&fix.iso.join("home/.claude/skills/pdf-tools"), &[]),
+        full_snapshot(&fix.iso.join("home/.trae/skills/pdf-tools"), &[]),
         revision_content_snapshot(&fix.iso, &r1),
-        "未勾选的 claudeCode 应仍是 R1 内容"
+        "未勾选的 trae 应仍是 R1 内容"
     );
     assert_eq!(
         full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]),
@@ -402,22 +410,19 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
     );
     let records_after_first = run(&["library-installs", "--json"], &fix.iso);
     let records_after_first = json_stdout(&records_after_first, "library-installs after first");
-    let claude_record_before = claude_records_before["installs"]
+    let trae_record_before = trae_records_before["installs"]
         .as_array()
         .expect("installs")
         .iter()
-        .find(|record| record["target"] == "claudeCode")
-        .expect("claudeCode record before");
-    let claude_record_after = records_after_first["installs"]
+        .find(|record| record["target"] == "trae")
+        .expect("trae record before");
+    let trae_record_after = records_after_first["installs"]
         .as_array()
         .expect("installs")
         .iter()
-        .find(|record| record["target"] == "claudeCode")
-        .expect("claudeCode record after");
-    assert_eq!(
-        claude_record_after, claude_record_before,
-        "claudeCode 记录不得变化"
-    );
+        .find(|record| record["target"] == "trae")
+        .expect("trae record after");
+    assert_eq!(trae_record_after, trae_record_before, "trae 记录不得变化");
     assert!(
         records_after_first["installs"]
             .as_array()
@@ -440,9 +445,9 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
     let confirmed = json_stdout(&second_confirm_output, "library-distribute second confirm");
     assert_eq!(confirmed["executed"], true);
     assert_eq!(
-        full_snapshot(&fix.iso.join("home/.claude/skills/pdf-tools"), &[]),
+        full_snapshot(&fix.iso.join("home/.trae/skills/pdf-tools"), &[]),
         revision_content_snapshot(&fix.iso, &r2),
-        "claudeCode 应更新到 R2 内容"
+        "trae 应更新到 R2 内容"
     );
     assert!(
         !fix.iso.join("home/.cursor/skills/pdf-tools").exists(),
@@ -451,11 +456,11 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
     let final_records_output = run(&["library-installs", "--json"], &fix.iso);
     let final_records = json_stdout(&final_records_output, "library-installs final");
     let installs = final_records["installs"].as_array().expect("installs");
-    let claude = installs
+    let trae = installs
         .iter()
-        .find(|record| record["target"] == "claudeCode")
-        .expect("claudeCode final record");
-    assert_eq!(claude["revision"], json!(r2));
+        .find(|record| record["target"] == "trae")
+        .expect("trae final record");
+    assert_eq!(trae["revision"], json!(r2));
     assert!(
         !installs.iter().any(|record| record["target"] == "cursor"),
         "cursor 安装记录应删除"
