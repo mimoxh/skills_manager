@@ -723,6 +723,36 @@ fn mcp_lists_conflicts_read_only_and_matches_cli() {
         vec![&"list_library_sync_conflicts", &"get_library_sync_conflict"],
         "冲突相关工具只应有这两个只读工具：{names:?}"
     );
+    // 协调者要求的显式守卫：MCP 不得暴露改同步配置、触发同步、确认敏感项或解决冲突的工具。
+    for name in &names {
+        for forbidden in [
+            "resolve",
+            "decide",
+            "sync_config",
+            "run_library_sync",
+            "save_library_sync",
+            "test_library_sync",
+            "library_sync_watch",
+        ] {
+            assert!(
+                !name.contains(forbidden),
+                "MCP 不得暴露含 {forbidden} 的工具：{names:?}"
+            );
+        }
+    }
+    let sync_tool_names: Vec<&&str> = names
+        .iter()
+        .filter(|name| name.contains("library_sync"))
+        .collect();
+    assert_eq!(
+        sync_tool_names,
+        vec![
+            &"get_library_sync_status",
+            &"list_library_sync_conflicts",
+            &"get_library_sync_conflict"
+        ],
+        "library_sync 工具只应有这三个只读工具：{names:?}"
+    );
 
     let list_response = session.call_tool("list_library_sync_conflicts", serde_json::json!({}));
     let mcp_list = mcp_payload(&list_response, "MCP 冲突列表");
