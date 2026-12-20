@@ -568,3 +568,101 @@ fn selected_items_enter_library_and_unselected_stay_unmanaged() {
         assert_eq!(skill["inLibrary"]["version"], "1.0.0");
     }
 }
+
+#[test]
+fn takeover_is_not_registered_until_distribution_preview_confirms() {
+    let (_temp, iso) = fixture();
+    let alpha_dir = write_codex_skill(&iso, "alpha", "alpha", "Alpha 技能", "Alpha 正文。");
+    let beta_dir = write_codex_skill(&iso, "beta", "beta", "Beta 技能", "Beta 正文。");
+    let scan = scan_json(&iso);
+    let alpha_id = scanned_skill(&scan, "alpha")["id"].as_str().unwrap().to_string();
+    let beta_id = scanned_skill(&scan, "beta")["id"].as_str().unwrap().to_string();
+    let output = run(
+        &[
+            "harness-takeover",
+            "--select",
+            &alpha_id,
+            "--select",
+            &beta_id,
+            "--json",
+        ],
+        &iso,
+    );
+    json_stdout(&output, "接管 alpha 与 beta");
+
+    let locations = skill_sync_manager_lib::legacy_migration::LegacyLocations {
+        data_dir: iso.join("data"),
+        hub_dir: iso.join("hub"),
+    };
+    let records = skill_sync_manager_lib::harness_takeover::list_takeovers(&locations)
+        .expect("list_takeovers 应成功");
+    assert_eq!(records.len(), 2, "两个副本都应有接管记录：{records:?}");
+    assert!(
+        records.iter().all(|record| record.status == "pending"),
+        "接管本身只能写 pending：{records:?}"
+    );
+    assert!(
+        records.iter().all(|record| record.registered_at.is_none()),
+        "未确认前 registeredAt 应为空：{records:?}"
+    );
+    let scan = scan_json(&iso);
+    assert_eq!(
+        scanned_skill(&scan, "alpha")["copies"][0]["status"],
+        "pendingConfirmation",
+        "确认登记前扫描仍应列出 alpha"
+    );
+
+    fs::write(
+        beta_dir.join("SKILL.md"),
+        "---\nname: beta\ndescription: Beta 技能\n---\n\nBeta 正文。\n接管后改动。\n",
+    )
+    .unwrap();
+    let beta_path = beta_dir.to_string_lossy().to_string();
+    let codex_id = scanned_skill(&scan, "beta")["copies"][0]["harness"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let error = skill_sync_manager_lib::harness_takeover::confirm_registration(
+        &locations,
+        &codex_id,
+        &beta_path,
+    )
+    .expect_err("内容变化后 confirm_registration 应拒绝");
+    assert!(
+        error.to_string().contains("内容在接管后已变化"),
+        "错误应说明内容变化：{error}"
+    );
+    let records = skill_sync_manager_lib::harness_takeover::list_takeovers(&locations).unwrap();
+    let beta_record = records
+        .iter()
+        .find(|record| record.path == beta_path)
+        .expect("beta 记录应仍在");
+    assert_eq!(beta_record.status, "pending", "失败路径不得改登记表");
+    assert!(beta_record.registered_at.is_none());
+
+    let alpha_path = alpha_dir.to_string_lossy().to_string();
+    let confirmed = skill_sync_manager_lib::harness_takeover::confirm_registration(
+        &locations,
+        &codex_id,
+        &alpha_path,
+    )
+    .expect("未变化的 alpha 应确认成功");
+    assert_eq!(confirmed.status, "registered");
+    assert!(confirmed.registered_at.is_some());
+
+    let scan = scan_json(&iso);
+    assert!(
+        !scan["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|skill| skill["name"] == "alpha"),
+        "确认登记后 alpha 不应再列出：{scan}"
+    );
+    assert_eq!(scan_harness_entry(&scan, "Codex")["managed"], 1);
+    assert_eq!(
+        scanned_skill(&scan, "beta")["copies"][0]["status"],
+        "unmanaged",
+        "副本内容变化后指纹不再匹配 pending 登记，扫描应按规则回到 unmanaged"
+    );
+}
