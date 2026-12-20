@@ -104,6 +104,13 @@ pub fn describe_event(event: &Value) -> String {
     }
 }
 
+/// 资源库索引 library.json 的内容指纹；文件缺失时为 None。
+fn library_fingerprint(loc: &LegacyLocations) -> Option<String> {
+    let path = loc.data_dir.join("library/library.json");
+    let bytes = std::fs::read(path).ok()?;
+    Some(crate::legacy_migration::sha256_bytes(&bytes))
+}
+
 /// 自动同步主循环：启动后先同步一次；失败后按指数退避重试，直到 stop 置位。
 pub fn run_loop(
     loc: &LegacyLocations,
@@ -116,6 +123,8 @@ pub fn run_loop(
     let mut startup_pending = true;
     let mut consecutive_failures: u32 = 0;
     let mut retry_at: Option<Instant> = None;
+    let mut baseline = library_fingerprint(loc);
+    let mut change_window_start: Option<Instant> = None;
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(());
@@ -129,20 +138,31 @@ pub fn run_loop(
             continue;
         }
         idle_emitted = false;
+        let fingerprint = library_fingerprint(loc);
+        if fingerprint != baseline && change_window_start.is_none() {
+            change_window_start = Some(Instant::now());
+        }
+        let change_due = change_window_start
+            .is_some_and(|start| start.elapsed() >= timing.debounce);
         let trigger = if startup_pending {
             Some("startup")
         } else if retry_at.is_some_and(|at| Instant::now() >= at) {
             Some("retry")
+        } else if change_due {
+            Some("change")
         } else {
             None
         };
         if let Some(trigger) = trigger {
             startup_pending = false;
             retry_at = None;
+            change_window_start = None;
             emit(&json!({"event": "syncStarted", "trigger": trigger}));
             match crate::library_sync::run_library_sync(loc) {
                 Ok(report) => {
                     consecutive_failures = 0;
+                    baseline = library_fingerprint(loc);
+                    change_window_start = None;
                     emit(&json!({
                         "event": "syncFinished",
                         "trigger": trigger,
@@ -154,6 +174,8 @@ pub fn run_loop(
                 }
                 Err(error) => {
                     consecutive_failures += 1;
+                    baseline = library_fingerprint(loc);
+                    change_window_start = None;
                     let backoff = timing
                         .retry_base
                         .saturating_mul(2u32.saturating_pow(consecutive_failures - 1))
