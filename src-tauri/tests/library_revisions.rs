@@ -121,6 +121,12 @@ fn json_stdout(output: &Output, label: &str) -> Value {
         .unwrap_or_else(|e| panic!("{label} stdout 应为 JSON：{e}"))
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
 /// 按 DESIGN.md 规格直接计算预期修订指纹（不调用产品代码）。
 fn spec_fingerprint(entries: &[(&str, &[u8])]) -> String {
     let mut sorted: Vec<(&str, &[u8])> = entries.to_vec();
@@ -548,5 +554,122 @@ fn revisions_are_immutable_changes_create_new_revision_or_are_refused() {
         full_snapshot(&library, &[]),
         before,
         "拒绝后不得修复、覆盖或改动资源库"
+    );
+}
+
+fn expected_revision_files(skill_md: &str) -> Value {
+    json!([
+        {
+            "path": "SKILL.md",
+            "sha256": sha256_hex(skill_md.as_bytes()),
+            "size": skill_md.len(),
+        },
+        {
+            "path": "scripts/run.txt",
+            "sha256": sha256_hex(PDF_RUN_TXT.as_bytes()),
+            "size": PDF_RUN_TXT.len(),
+        }
+    ])
+}
+
+#[test]
+fn skill_detail_shows_categories_variants_versions_revisions_origins_and_files() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let pdf_b = fix.iso.join("inbox/pdf-b");
+    write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    let pdf_b_arg = pdf_b.to_string_lossy().to_string();
+    let output = run(
+        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    let added = json_stdout(&output, "library-add pdf-b");
+    assert_eq!(added["status"], "added");
+
+    let output = run(&["library-show", "PDF-Tools", "--json"], &fix.iso);
+    let detail = json_stdout(&output, "library-show PDF-Tools");
+    assert_eq!(detail["name"], "pdf-tools");
+    assert_eq!(
+        detail["categories"],
+        json!([{ "name": "文档", "locked": true }])
+    );
+    assert_eq!(detail["variants"].as_array().unwrap().len(), 1);
+    let variant = &detail["variants"][0];
+    assert_eq!(variant["name"], "general");
+    assert_eq!(variant["targets"], json!([]));
+    assert_eq!(variant["versions"].as_array().unwrap().len(), 1);
+    let version = &variant["versions"][0];
+    assert_eq!(version["version"], "1.2.0");
+    let revisions = version["revisions"].as_array().expect("修订列表");
+    assert_eq!(revisions.len(), 2);
+
+    let a_revision = pdf_a_revision();
+    let b_revision = pdf_b_revision();
+    let a = revisions
+        .iter()
+        .find(|revision| revision["revision"] == a_revision)
+        .expect("A 修订");
+    let b = revisions
+        .iter()
+        .find(|revision| revision["revision"] == b_revision)
+        .expect("B 修订");
+    for revision in [a, b] {
+        assert!(
+            revision["importedAt"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty()),
+            "importedAt 应为非空字符串"
+        );
+        assert_eq!(revision["integrity"], "ok");
+        assert_eq!(revision["distributable"], true);
+    }
+
+    let a_origins = a["origins"].as_array().expect("A origins");
+    assert_eq!(a_origins.len(), 1);
+    assert_eq!(a_origins[0]["legacyDir"], "pdf-tools");
+    let b_origins = b["origins"].as_array().expect("B origins");
+    assert_eq!(b_origins.len(), 1);
+    assert_eq!(b_origins[0]["folder"], json!(pdf_b_arg));
+    assert_eq!(a["files"], expected_revision_files(PDF_SKILL_MD));
+    assert_eq!(b["files"], expected_revision_files(PDF_B_SKILL_MD));
+
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "library-list");
+    let listed_revisions = pdf_tools(&list)["variants"][0]["versions"][0]["revisions"]
+        .as_array()
+        .expect("列表修订");
+    for revision in listed_revisions {
+        assert!(
+            revision.get("files").is_none(),
+            "library-list 不应包含 files：{revision}"
+        );
+    }
+
+    let output = run(&["library-show", "no-such", "--json"], &fix.iso);
+    assert!(!output.status.success(), "library-show no-such 应失败");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("资源库中没有名为"), "stderr：{stderr}");
+
+    let output = run(&["library-show", "pdf-tools"], &fix.iso);
+    assert!(
+        output.status.success(),
+        "人类输出 library-show 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let human = String::from_utf8_lossy(&output.stdout);
+    assert!(human.contains("分类：文档（锁定）"), "输出：\n{human}");
+    assert!(human.contains("变体 general"), "输出：\n{human}");
+    assert!(human.contains("版本 1.2.0"), "输出：\n{human}");
+    assert!(
+        human.lines().any(|line| line.contains(&a_revision)
+            && line.contains("入库")
+            && line.contains("旧版目录 pdf-tools")),
+        "A 应有一行含完整指纹、入库和旧版来源：\n{human}"
+    );
+    assert!(
+        human.lines().any(|line| line.contains(&b_revision)
+            && line.contains("入库")
+            && line.contains(&pdf_b_arg)),
+        "B 应有一行含完整指纹、入库和文件夹来源：\n{human}"
     );
 }

@@ -542,3 +542,81 @@ pub fn add_to_library(loc: &LegacyLocations, request: &AddRequest) -> AppResult<
         new_skill,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn revision_fixture(files: &[(&str, &[u8])]) -> (tempfile::TempDir, LegacyLocations, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let loc = LegacyLocations {
+            data_dir: temp.path().join("data"),
+            hub_dir: temp.path().join("hub"),
+        };
+        let revision = format!("sha256:{}", "a".repeat(64));
+        let dir = loc.data_dir.join("library/revisions").join("a".repeat(64));
+        fs::create_dir_all(dir.join("content")).unwrap();
+        let mut index_files = Vec::new();
+        for (path, bytes) in files {
+            let target = dir.join("content").join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, bytes).unwrap();
+            index_files.push(serde_json::json!({
+                "path": path,
+                "sha256": "0".repeat(64),
+                "size": bytes.len(),
+            }));
+        }
+        fs::write(
+            dir.join("revision.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "formatVersion": 1,
+                "revision": revision,
+                "files": index_files,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        (temp, loc, revision)
+    }
+
+    #[test]
+    fn read_revision_file_reads_listed_utf8_file() {
+        let (_temp, loc, revision) =
+            revision_fixture(&[("docs/note.txt", "你好，修订。\n".as_bytes())]);
+        let file = read_revision_file(&loc, &revision, "docs/note.txt").expect("读取应成功");
+        assert_eq!(file.revision, revision);
+        assert_eq!(file.path, "docs/note.txt");
+        assert_eq!(file.size, "你好，修订。\n".len() as u64);
+        assert_eq!(file.text, "你好，修订。\n");
+        assert!(!file.truncated);
+    }
+
+    #[test]
+    fn read_revision_file_rejects_unlisted_parent_and_absolute_paths() {
+        let absolute = if cfg!(windows) {
+            "C:/abs.txt"
+        } else {
+            "/abs.txt"
+        };
+        let (_temp, loc, revision) = revision_fixture(&[("note.txt", b"note")]);
+        for path in ["missing.txt", "../secret.txt", absolute] {
+            assert!(
+                read_revision_file(&loc, &revision, path).is_err(),
+                "{path} 应被拒绝"
+            );
+        }
+    }
+
+    #[test]
+    fn read_revision_file_truncates_at_256_kib() {
+        let large = vec![b'x'; 256 * 1024 + 17];
+        let (_temp, loc, revision) = revision_fixture(&[("large.txt", &large)]);
+        let file = read_revision_file(&loc, &revision, "large.txt").expect("读取应成功");
+        assert!(file.truncated);
+        assert_eq!(file.size, large.len() as u64);
+        assert!(file.text.len() <= 256 * 1024);
+        assert_eq!(file.text.len(), 256 * 1024);
+    }
+}
