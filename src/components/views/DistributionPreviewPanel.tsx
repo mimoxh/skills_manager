@@ -503,7 +503,7 @@ export function DistributionPreviewPanel({
               <span className="library-install-target-name">{record.targetName}</span>
               <span>{record.variant} · {record.version}</span>
               <span className="library-muted">
-                {record.mode === "follow" ? "跟随推荐" : record.mode} · {selectionText(record.selection)} · {record.method}
+                {record.mode === "pinned" ? "固定" : "跟随推荐"} · {selectionText(record.selection)} · {record.method}
               </span>
               <button
                 className="btn btn-secondary btn-sm"

@@ -230,6 +230,8 @@ pub fn run() {
             list_library_installs,
             preview_distribution,
             confirm_distribution,
+            preview_install_versions,
+            confirm_install_versions,
             read_library_revision_file,
             get_library_skill_history,
             set_library_recommended,

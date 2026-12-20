@@ -1233,9 +1233,24 @@ export interface InstallHarness {
   supported: boolean;
 }
 
+export interface UpdateSuggestion {
+  skill: string;
+  target: string;
+  targetName: string;
+  agentId: string;
+  path: string;
+  fromVersion: string;
+  fromRevision: string;
+  version: string;
+  revision: string;
+  status: string;
+  reason?: string;
+}
+
 export interface InstallListing {
   harnesses: InstallHarness[];
   installs: InstallRecordView[];
+  updateSuggestions: UpdateSuggestion[];
 }
 
 export interface RevisionDiff {
@@ -1283,5 +1298,17 @@ export interface DistributionPreview {
   groups: DistributionGroup[];
   items: DistributionItem[];
   conflicts: DistributionConflict[];
+  summary?: DistributionSummary;
+}
+
+export type VersionOperation = "update" | "pin" | "unpin" | "rollback";
+
+export interface VersionPreview {
+  operation: VersionOperation;
+  executed: boolean;
+  previewId: string;
+  skills: string[];
+  groups: DistributionGroup[];
+  items: DistributionItem[];
   summary?: DistributionSummary;
 }

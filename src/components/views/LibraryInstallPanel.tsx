@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../../api";
 import type { InstallListing, LibraryVariantEntry } from "../../types";
 import { DistributionPreviewPanel } from "./DistributionPreviewPanel";
+import { InstallVersionsPanel } from "./InstallVersionsPanel";
 
 export function LibraryInstallPanel({
   skillName,
@@ -42,6 +43,12 @@ export function LibraryInstallPanel({
       <DistributionPreviewPanel
         listing={listing}
         loading={loading}
+        onRecordsChanged={refresh}
+        skillName={skillName}
+        variants={variants}
+      />
+      <InstallVersionsPanel
+        listing={listing}
         onRecordsChanged={refresh}
         skillName={skillName}
         variants={variants}

@@ -68,6 +68,8 @@ import type {
   LibrarySyncReport,
   LibrarySyncStatusView,
   InstallListing,
+  VersionOperation,
+  VersionPreview,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -176,6 +178,7 @@ export const api = {
     return command<InstallListing>("list_library_installs", { skill: skill ?? null }, () => ({
       harnesses: [],
       installs: [],
+      updateSuggestions: [],
     }));
   },
   previewDistribution(skill: string, targets: string[], removes: string[], choices: Record<string, string>) {
@@ -197,6 +200,57 @@ export const api = {
       { skill, targets, removes, choices, previewId, select, deselect },
       () => {
         throw new Error("Distribution confirmation is available in the desktop app");
+      },
+    );
+  },
+  previewInstallVersions(
+    operation: VersionOperation,
+    skills: string[],
+    targets: string[],
+    version?: string,
+    revision?: string,
+  ) {
+    return command<VersionPreview>(
+      "preview_install_versions",
+      {
+        operation,
+        skills,
+        targets,
+        version: version ?? null,
+        revision: revision ?? null,
+        previewId: null,
+        select: [],
+        deselect: [],
+      },
+      () => {
+        throw new Error("Install version preview is available in the desktop app");
+      },
+    );
+  },
+  confirmInstallVersions(
+    operation: VersionOperation,
+    skills: string[],
+    targets: string[],
+    version: string | undefined,
+    revision: string | undefined,
+    previewId: string,
+    select: string[],
+    deselect: string[],
+  ) {
+    return command<VersionPreview>(
+      "confirm_install_versions",
+      {
+        operation,
+        skills,
+        targets,
+        version: version ?? null,
+        revision: revision ?? null,
+        previewId,
+        select,
+        deselect,
+      },
+      () => {
+        throw new Error("Install version confirmation is available in the desktop app");
       },
     );
   },
