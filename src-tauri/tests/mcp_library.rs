@@ -654,3 +654,34 @@ fn local_paths_are_marked_local_only_and_kept_out_of_the_library() {
     assert_eq!(paths["args[1]"], json!("/home/fake-sm21/projects"));
     assert_eq!(paths["env.DATA_DIR"], json!("C:\\fake-sm21\\data"));
 }
+
+/// CLI 与 MCP 列出的资源库服务完全一致，按名称排序（S6）。
+#[test]
+fn cli_and_mcp_list_the_same_library_servers() {
+    let sb = sandbox();
+    init_library(&sb.root);
+
+    for config in [
+        r#"{"mcpServers":{"beta":{"command":"beta-mcp"}}}"#,
+        r#"{"mcpServers":{"alpha":{"type":"http","url":"https://a.example.invalid/mcp"}}}"#,
+    ] {
+        let (ok, stdout, stderr) = cli(&sb.root, &["add-library-mcp", "--config", config]);
+        assert!(ok, "add-library-mcp 失败：\n{stdout}{stderr}");
+    }
+
+    let (ok, stdout, stderr) = cli(&sb.root, &["list-library-mcp", "--json"]);
+    assert!(ok, "list-library-mcp 失败：\n{stdout}{stderr}");
+    let cli_list: Value = serde_json::from_str(stdout.trim()).unwrap();
+
+    let results = mcp_results(&sb.root, &[("list_library_mcp_servers", json!({}))]);
+    let mcp_list = result_json(&results[0]);
+
+    assert_eq!(cli_list, mcp_list, "CLI 与 MCP 输出应一致");
+    let names: Vec<&str> = cli_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["alpha", "beta"], "应按名称排序：{names:?}");
+}
