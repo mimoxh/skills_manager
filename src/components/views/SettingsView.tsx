@@ -462,7 +462,7 @@ export function SettingsView({
               <button className="btn btn-danger" type="button" disabled={syncBusy} onClick={() => setGcConfirmOpen(true)}>清理未引用对象</button>
             </div>
           </div>
-          {migrationStatus?.libraryInitialized && migrationStatus.library && (
+          {migrationStatus?.libraryInitialized && migrationStatus.library?.backup && (
             <div className="card settings-card">
               <div className="card-header">
                 <div className="card-title">旧版数据迁移</div>
