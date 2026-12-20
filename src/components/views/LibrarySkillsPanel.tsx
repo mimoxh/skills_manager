@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { handleCardActivation } from "../../lib/utils";
 import type {
+  CategoryListing,
   ImportScan,
   LibraryHistory,
   LibraryListing,
@@ -10,6 +11,7 @@ import type {
   LibrarySkillEntry,
   RevisionFileText,
 } from "../../types";
+import { LibraryCategoryColumn, type CategoryFilter } from "./LibraryCategoryColumn";
 
 const DETAIL_COLLAPSED_KEY = "skills-manager.skills.detailCollapsed";
 
@@ -97,12 +99,94 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [categoryListing, setCategoryListing] = useState<CategoryListing | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>({ kind: "all" });
+  const [categoryEditing, setCategoryEditing] = useState(false);
+  const [categoryChecked, setCategoryChecked] = useState<string[]>([]);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [categoryBusy, setCategoryBusy] = useState(false);
+
+  function reloadCategories() {
+    return api.listLibraryCategories()
+      .then((result) => setCategoryListing(result))
+      .catch(() => setCategoryListing(null));
+  }
+
+  useEffect(() => {
+    void reloadCategories();
+  }, []);
+
+  useEffect(() => {
+    if (categoryFilter.kind !== "category" || !categoryListing) return;
+    const exists = categoryListing.categories.some(
+      (category) => category.name.trim().toLowerCase() === categoryFilter.name.trim().toLowerCase(),
+    );
+    if (!exists) setCategoryFilter({ kind: "all" });
+  }, [categoryListing, categoryFilter]);
+
+  async function afterCategoryChange() {
+    await Promise.all([reloadCategories(), Promise.resolve(onImported())]);
+    setDetailReloadToken((token) => token + 1);
+  }
+
+  function followRename(from: string, to: string) {
+    setCategoryFilter((current) => (
+      current.kind === "category" && current.name.trim().toLowerCase() === from.trim().toLowerCase()
+        ? { kind: "category", name: to }
+        : current
+    ));
+  }
 
   const filteredSkills = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return listing.skills;
-    return listing.skills.filter((skill) => skill.name.toLowerCase().includes(query));
-  }, [listing.skills, searchQuery]);
+    let skills = listing.skills;
+    if (categoryFilter.kind === "uncategorized") {
+      skills = skills.filter((skill) => skill.categories.length === 0);
+    } else if (categoryFilter.kind === "category") {
+      const wanted = categoryFilter.name.trim().toLowerCase();
+      skills = skills.filter((skill) => (
+        skill.categories.some((category) => category.name.trim().toLowerCase() === wanted)
+      ));
+    }
+    if (!query) return skills;
+    return skills.filter((skill) => skill.name.toLowerCase().includes(query));
+  }, [listing.skills, searchQuery, categoryFilter]);
+
+  function startCategoryEdit() {
+    if (!detail) return;
+    setCategoryChecked(detail.categories.map((category) => category.name));
+    setCategoryEditing(true);
+    setCategoryError(null);
+  }
+
+  function toggleCategoryChecked(name: string, checked: boolean) {
+    setCategoryChecked((current) => (
+      checked ? [...current, name] : current.filter((item) => item !== name)
+    ));
+  }
+
+  function saveCategories() {
+    if (!detail) return;
+    setCategoryBusy(true);
+    setCategoryError(null);
+    api.setLibrarySkillCategories(detail.name, categoryChecked)
+      .then(async () => {
+        setCategoryEditing(false);
+        await afterCategoryChange();
+      })
+      .catch((error) => setCategoryError(String(error)))
+      .finally(() => setCategoryBusy(false));
+  }
+
+  function unlockCategories() {
+    if (!detail) return;
+    setCategoryBusy(true);
+    setCategoryError(null);
+    api.unlockLibrarySkillCategories(detail.name)
+      .then(afterCategoryChange)
+      .catch((error) => setCategoryError(String(error)))
+      .finally(() => setCategoryBusy(false));
+  }
 
   useEffect(() => {
     if (!selectedName) return;
@@ -351,6 +435,13 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
         </section>
       )}
       <div className="library-body">
+        <LibraryCategoryColumn
+          filter={categoryFilter}
+          listing={categoryListing}
+          onChanged={afterCategoryChange}
+          onRenamed={followRename}
+          onSelectFilter={setCategoryFilter}
+        />
         <div className="library-list" aria-label="资源库 Skill 列表">
           {filteredSkills.map((skill) => {
             const revisions = allRevisions(skill);
@@ -404,7 +495,59 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                         {category.name}{category.locked ? " · 锁定" : ""}
                       </span>
                     )) : <span className="library-muted">无分类</span>}
+                    <span className={`badge ${detail.categoriesLocked ? "badge-warning" : "badge-muted"}`}>
+                      {detail.categoriesLocked ? "已锁定（手动设置）" : "未锁定"}
+                    </span>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      disabled={categoryBusy}
+                      onClick={startCategoryEdit}
+                      type="button"
+                    >
+                      编辑分类
+                    </button>
+                    {detail.categoriesLocked && (
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        disabled={categoryBusy}
+                        onClick={unlockCategories}
+                        type="button"
+                      >
+                        解锁
+                      </button>
+                    )}
                   </div>
+                )}
+                {detail && categoryEditing && (
+                  <div className="library-category-editor">
+                    {(categoryListing?.categories ?? []).map((category) => (
+                      <label className="library-category-checkbox" key={category.name}>
+                        <input
+                          checked={categoryChecked.includes(category.name)}
+                          onChange={(event) => toggleCategoryChecked(category.name, event.target.checked)}
+                          type="checkbox"
+                        />
+                        {category.name}
+                      </label>
+                    ))}
+                    <div className="library-category-editor-actions">
+                      <button className="btn btn-primary btn-sm" disabled={categoryBusy} onClick={saveCategories} type="button">
+                        {categoryChecked.length ? "保存并锁定" : "清空为待分类"}
+                      </button>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        disabled={categoryBusy}
+                        onClick={() => setCategoryEditing(false)}
+                        type="button"
+                      >
+                        取消
+                      </button>
+                    </div>
+                    {categoryError && <div className="library-error">{categoryError}</div>}
+                  </div>
+                )}
+                {detail && !categoryEditing && categoryError && (
+                  <div className="library-error">{categoryError}</div>
                 )}
               </div>
               <button className="btn btn-secondary btn-sm" onClick={() => setDetailCollapsed(true)} type="button">

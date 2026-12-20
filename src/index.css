@@ -1782,7 +1782,7 @@ select.input:focus {
 }
 .library-body {
   display: grid;
-  grid-template-columns: minmax(260px, 0.9fr) minmax(420px, 1.35fr);
+  grid-template-columns: 180px minmax(260px, 0.9fr) minmax(420px, 1.35fr);
   flex: 1;
   min-height: 0;
 }
@@ -2075,6 +2075,113 @@ select.input:focus {
   color: var(--success);
   font-size: 13px;
   margin-top: 8px;
+}
+.library-category-column {
+  min-width: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.library-category-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 6px 8px;
+}
+.library-category-item:hover {
+  background: var(--surface-raised);
+}
+.library-category-item.selected {
+  background: var(--accent-light);
+}
+.library-category-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.library-category-actions {
+  display: flex;
+  gap: 8px;
+  padding: 0 8px 4px;
+}
+.library-category-action {
+  background: none;
+  border: 0;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0;
+}
+.library-category-rename {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+}
+.library-category-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.library-category-add {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.library-category-confirm {
+  border: 1px solid var(--warning);
+  border-radius: 8px;
+  font-size: 12px;
+  margin-top: 8px;
+  padding: 8px;
+}
+.library-category-confirm-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.library-category-confirm-section {
+  margin-top: 4px;
+}
+.library-category-confirm-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.library-category-editor {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px;
+}
+.library-category-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.library-category-editor-actions {
+  display: flex;
+  gap: 8px;
 }
 @media (max-width: 900px) {
   .library-body {

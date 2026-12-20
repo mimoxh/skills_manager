@@ -40,6 +40,10 @@ import type {
   MigrationStartup,
   ConfirmOutcome,
   MigrationStatus,
+  CategoryDeleteOutcome,
+  CategoryListing,
+  CategoryRenameOutcome,
+  SkillCategoriesOutcome,
   ImportOutcome,
   ImportScan,
   LibraryHistory,
@@ -133,6 +137,38 @@ export const api = {
   importLibrarySkills(source: string, paths: string[]) {
     return command<ImportOutcome>("import_library_skills", { source, paths }, () => {
       throw new Error("Library import is available in the desktop app");
+    });
+  },
+  listLibraryCategories() {
+    return command<CategoryListing>("list_library_categories", {}, () => ({
+      categories: [],
+      uncategorizedCount: 0,
+      skillCount: 0,
+    }));
+  },
+  addLibraryCategory(name: string) {
+    return command<{ status: string; category: string }>("add_library_category", { name }, () => {
+      throw new Error("Adding a category is available in the desktop app");
+    });
+  },
+  renameLibraryCategory(from: string, to: string) {
+    return command<CategoryRenameOutcome>("rename_library_category", { from, to }, () => {
+      throw new Error("Renaming a category is available in the desktop app");
+    });
+  },
+  deleteLibraryCategory(name: string, confirmed: boolean) {
+    return command<CategoryDeleteOutcome>("delete_library_category", { name, confirmed }, () => {
+      throw new Error("Deleting a category is available in the desktop app");
+    });
+  },
+  setLibrarySkillCategories(skill: string, categories: string[]) {
+    return command<SkillCategoriesOutcome>("set_library_skill_categories", { skill, categories }, () => {
+      throw new Error("Setting skill categories is available in the desktop app");
+    });
+  },
+  unlockLibrarySkillCategories(skill: string) {
+    return command<SkillCategoriesOutcome>("unlock_library_skill_categories", { skill }, () => {
+      throw new Error("Unlocking skill categories is available in the desktop app");
     });
   },
   getInitialData() {

@@ -211,6 +211,12 @@ pub fn run() {
             set_library_recommended,
             scan_library_import,
             import_library_skills,
+            list_library_categories,
+            add_library_category,
+            rename_library_category,
+            delete_library_category,
+            set_library_skill_categories,
+            unlock_library_skill_categories,
             request_migration_rollback
         ])
         .run(context)

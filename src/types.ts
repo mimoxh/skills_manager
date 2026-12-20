@@ -603,6 +603,7 @@ export interface LibraryCategoryEntry {
 export interface LibrarySkillEntry {
   name: string;
   categories: LibraryCategoryEntry[];
+  categoriesLocked: boolean;
   variants: LibraryVariantEntry[];
 }
 
@@ -698,4 +699,47 @@ export interface ImportedSkill {
 export interface ImportOutcome {
   source: ImportSource;
   imported: ImportedSkill[];
+}
+
+export interface CategoryCount {
+  name: string;
+  skillCount: number;
+  lockedSkillCount: number;
+}
+
+export interface CategoryListing {
+  categories: CategoryCount[];
+  uncategorizedCount: number;
+  skillCount: number;
+}
+
+export interface CategoryDeleteImpactSkill {
+  name: string;
+  locked: boolean;
+}
+
+export interface CategoryDeleteImpact {
+  skills: CategoryDeleteImpactSkill[];
+  becomesUncategorized: string[];
+  linkedHarnesses: string[];
+}
+
+export interface CategoryDeleteOutcome {
+  status: "deleted" | "confirmationRequired";
+  category: string;
+  impact: CategoryDeleteImpact;
+}
+
+export interface SkillCategoriesOutcome {
+  status: "updated" | "unchanged" | "unlocked";
+  skill: string;
+  categories: string[];
+  locked: boolean;
+}
+
+export interface CategoryRenameOutcome {
+  status: "renamed" | "unchanged";
+  from: string;
+  to: string;
+  skills: string[];
 }
