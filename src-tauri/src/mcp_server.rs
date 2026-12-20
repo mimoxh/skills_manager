@@ -618,6 +618,33 @@ fn get_tool_definitions() -> Vec<Value> {
                 "required": ["name"]
             }
         }),
+        json!({
+            "name": "list_harness_category_links",
+            "description": "只读列出 Harness 分类持续关联，结果与 CLI harness-category-links --json 相同",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "目标名称（可选，缺省列出全部）"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "preview_link_distribution",
+            "description": "只读生成关联分类分发预览，结果与 CLI library-link-distribute --json 相同；绝不执行或写入",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targets": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "目标名称数组（可选，缺省为全部关联目标）"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1117,6 +1144,34 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     targets,
                     removes,
                     choices,
+                    preview_id: None,
+                    select: Vec::new(),
+                    deselect: Vec::new(),
+                },
+            )
+            .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&preview).unwrap_or_default(),
+            ))
+        }
+        "list_harness_category_links" => {
+            let target = args.get("target").and_then(|value| value.as_str());
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let links = crate::harness_category_links::list_links(&locations, target)
+                .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&links).unwrap_or_default(),
+            ))
+        }
+        "preview_link_distribution" => {
+            let targets = parse_targets(args, "targets")?.unwrap_or_default();
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let preview = crate::harness_category_links::preview_link_distribution(
+                &locations,
+                &crate::harness_category_links::LinkDistributionRequest {
+                    targets,
                     preview_id: None,
                     select: Vec::new(),
                     deselect: Vec::new(),
