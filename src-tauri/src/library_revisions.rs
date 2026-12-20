@@ -7,11 +7,15 @@ use crate::{
     },
     library::{
         copy_revision, fail_point, LibraryIndex, LibraryOrigin, LibraryRevision, LibrarySkill,
-        LibraryVariant, LibraryVersion, RevisionFile,
+        LibraryVariant, LibraryVersion, RevisionFile, RevisionIndex,
     },
 };
 use serde::Serialize;
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -89,6 +93,16 @@ pub struct AddRequest {
     pub skill: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionFileText {
+    pub(crate) revision: String,
+    pub(crate) path: String,
+    pub(crate) size: u64,
+    pub(crate) text: String,
+    pub(crate) truncated: bool,
+}
+
 fn uninitialized_error() -> AppError {
     AppError::Message(
         "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
@@ -119,7 +133,26 @@ fn read_index(loc: &LegacyLocations) -> AppResult<LibraryIndex> {
     Ok(index)
 }
 
-fn revision_entry(loc: &LegacyLocations, revision: &LibraryRevision) -> LibraryRevisionEntry {
+fn revision_files(loc: &LegacyLocations, revision: &str) -> Vec<RevisionFile> {
+    let Some(hex) = revision_hex(revision) else {
+        return Vec::new();
+    };
+    let path = library_path(loc)
+        .join("revisions")
+        .join(hex)
+        .join("revision.json");
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<RevisionIndex>(&text).ok())
+        .map(|index| index.files)
+        .unwrap_or_default()
+}
+
+fn revision_entry(
+    loc: &LegacyLocations,
+    revision: &LibraryRevision,
+    include_files: bool,
+) -> LibraryRevisionEntry {
     let integrity = revision_integrity(loc, &revision.revision);
     LibraryRevisionEntry {
         revision: revision.revision.clone(),
@@ -127,7 +160,46 @@ fn revision_entry(loc: &LegacyLocations, revision: &LibraryRevision) -> LibraryR
         origins: revision.origins.clone(),
         integrity,
         distributable: integrity == RevisionIntegrity::Ok,
-        files: None,
+        files: include_files.then(|| revision_files(loc, &revision.revision)),
+    }
+}
+
+fn skill_entry(
+    loc: &LegacyLocations,
+    skill: &LibrarySkill,
+    include_files: bool,
+) -> LibrarySkillEntry {
+    LibrarySkillEntry {
+        name: skill.name.clone(),
+        categories: skill
+            .categories
+            .iter()
+            .map(|category| LibraryCategoryEntry {
+                name: category.name.clone(),
+                locked: category.locked,
+            })
+            .collect(),
+        variants: skill
+            .variants
+            .iter()
+            .map(|variant| LibraryVariantEntry {
+                name: variant.name.clone(),
+                targets: variant.targets.clone(),
+                versions: variant
+                    .versions
+                    .iter()
+                    .map(|version| LibraryVersionEntry {
+                        version: version.version.clone(),
+                        version_inferred: version.version_inferred,
+                        revisions: version
+                            .revisions
+                            .iter()
+                            .map(|revision| revision_entry(loc, revision, include_files))
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 
@@ -145,43 +217,74 @@ pub fn list_library(loc: &LegacyLocations) -> AppResult<LibraryListing> {
     let skills = index
         .skills
         .iter()
-        .map(|skill| LibrarySkillEntry {
-            name: skill.name.clone(),
-            categories: skill
-                .categories
-                .iter()
-                .map(|category| LibraryCategoryEntry {
-                    name: category.name.clone(),
-                    locked: category.locked,
-                })
-                .collect(),
-            variants: skill
-                .variants
-                .iter()
-                .map(|variant| LibraryVariantEntry {
-                    name: variant.name.clone(),
-                    targets: variant.targets.clone(),
-                    versions: variant
-                        .versions
-                        .iter()
-                        .map(|version| LibraryVersionEntry {
-                            version: version.version.clone(),
-                            version_inferred: version.version_inferred,
-                            revisions: version
-                                .revisions
-                                .iter()
-                                .map(|revision| revision_entry(loc, revision))
-                                .collect(),
-                        })
-                        .collect(),
-                })
-                .collect(),
-        })
+        .map(|skill| skill_entry(loc, skill, false))
         .collect();
     Ok(LibraryListing {
         initialized: true,
         path: Some(path.to_string_lossy().to_string()),
         skills,
+    })
+}
+
+/// 按规范化名称只读查看一个 Skill；详情包含 revision.json 中的文件清单。
+pub fn show_library_skill(loc: &LegacyLocations, name: &str) -> AppResult<LibrarySkillEntry> {
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    let index = read_index(loc)?;
+    let normalized = crate::util::normalize_title(name);
+    let skill = index
+        .skills
+        .iter()
+        .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+        .ok_or_else(|| AppError::Message(format!("资源库中没有名为「{name}」的 Skill")))?;
+    Ok(skill_entry(loc, skill, true))
+}
+
+/// 读取修订中列出的一个文本文件；最多返回 256 KiB，路径不得越出修订内容。
+pub fn read_revision_file(
+    loc: &LegacyLocations,
+    revision: &str,
+    path: &str,
+) -> AppResult<RevisionFileText> {
+    const LIMIT: usize = 256 * 1024;
+
+    let relative = Path::new(path);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(AppError::Message(format!("非法的修订文件路径：{path}")));
+    }
+    let Some(hex) = revision_hex(revision) else {
+        return Err(AppError::Message(format!("修订不存在：{revision}")));
+    };
+    let revision_dir = library_path(loc).join("revisions").join(hex);
+    let index_text = fs::read_to_string(revision_dir.join("revision.json"))
+        .map_err(|error| AppError::Message(format!("修订索引不可读：{error}")))?;
+    let index: RevisionIndex = serde_json::from_str(&index_text)
+        .map_err(|error| AppError::Message(format!("修订索引无法解析：{error}")))?;
+    if !index.files.iter().any(|file| file.path == path) {
+        return Err(AppError::Message(format!("修订中没有文件：{path}")));
+    }
+
+    let file_path = revision_dir.join("content").join(relative);
+    let mut file = fs::File::open(&file_path)
+        .map_err(|error| AppError::Message(format!("修订文件不可读：{error}")))?;
+    let size = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > LIMIT;
+    bytes.truncate(LIMIT);
+    Ok(RevisionFileText {
+        revision: revision.to_string(),
+        path: path.to_string(),
+        size,
+        text: String::from_utf8_lossy(&bytes).to_string(),
+        truncated,
     })
 }
 

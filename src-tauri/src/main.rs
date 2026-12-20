@@ -69,6 +69,14 @@ fn main() {
         return;
     }
 
+    if command == Some("library-show") {
+        if let Err(e) = cli::library_show(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("library-add") {
         if let Err(e) = cli::library_add(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);

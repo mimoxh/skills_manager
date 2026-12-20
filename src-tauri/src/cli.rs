@@ -355,6 +355,8 @@ fn print_help() {
     println!("    --json                        以 JSON 输出计划或结果");
     println!("  skills-manager library-list     列出新版资源库的 Skill、版本与修订");
     println!("    --json                        以 JSON 输出列表");
+    println!("  skills-manager library-show <名称> 显示一个资源库 Skill 的详情");
+    println!("    --json                        以 JSON 输出详情");
     println!("  skills-manager library-add <文件夹> 将文件夹作为新修订入库");
     println!("    --skill <已有 Skill 名>        归入指定 Skill");
     println!("    --json                        以 JSON 输出结果");
@@ -445,6 +447,75 @@ pub fn library_list(args: &[String]) -> AppResult<()> {
                         library_origin_text(&revision.origins),
                         library_integrity_marker(revision)
                     );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 只读显示一个资源库 Skill 的分类、变体、版本、修订与来源。
+pub fn library_show(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-show"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut name: Option<String> = None;
+    for arg in args {
+        if arg == "--json" {
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+        if name.is_some() {
+            return Err(AppError::Message(format!("多余的名称参数：{arg}")));
+        }
+        name = Some(arg.clone());
+    }
+    let Some(name) = name else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-show <名称> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let detail = crate::library_revisions::show_library_skill(&locations, &name)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&detail)?);
+        return Ok(());
+    }
+    let categories = if detail.categories.is_empty() {
+        "无".to_string()
+    } else {
+        detail
+            .categories
+            .iter()
+            .map(|category| {
+                if category.locked {
+                    format!("{}（锁定）", category.name)
+                } else {
+                    category.name.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    println!("{}  分类：{}", detail.name, categories);
+    for variant in &detail.variants {
+        println!("  变体 {}", variant.name);
+        for version in &variant.versions {
+            let inferred = if version.version_inferred { "（推断）" } else { "" };
+            println!("    版本 {}{}", version.version, inferred);
+            for revision in &version.revisions {
+                println!(
+                    "      修订 {}  入库 {}  来源 {}{}",
+                    revision.revision,
+                    revision.imported_at,
+                    library_origin_text(&revision.origins),
+                    library_integrity_marker(revision)
+                );
+                if let Some(files) = &revision.files {
+                    for file in files {
+                        println!("        文件 {}（{} 字节）", file.path, file.size);
+                    }
                 }
             }
         }
