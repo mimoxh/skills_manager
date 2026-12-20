@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::mpsc,
@@ -811,6 +811,75 @@ fn promote_edited_draft(
     (revision, marker)
 }
 
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(iso: &Path) -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        let stdin = child.stdin.take().expect("MCP stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+        let mut session = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        session.call(json!({
+            "jsonrpc":"2.0",
+            "method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"library-install-test","version":"0"}}
+        }));
+        session
+    }
+
+    fn call(&mut self, mut request: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        request["jsonrpc"] = json!("2.0");
+        request["id"] = json!(id);
+        writeln!(self.stdin, "{request}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call(json!({
+            "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        }))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn mcp_result_json(response: &Value) -> Value {
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP 文本结果");
+    serde_json::from_str(text).expect("MCP 文本应为 JSON")
+}
+
 fn revision_content_snapshot(iso: &Path, revision: &str) -> BTreeMap<String, SnapEntry> {
     full_snapshot(
         &iso.join("data/library/revisions")
@@ -1613,5 +1682,92 @@ fn install_choices_on_one_machine_do_not_change_another() {
         fs::read(&installs_path_a).expect("A install record bytes after simulated sync"),
         installs_bytes_a,
         "模拟同步不得改动 A 的本机安装记录"
+    );
+}
+
+#[test]
+fn mcp_reports_install_status_and_match_results_read_only() {
+    let fix = cursor_trae_fixture();
+    migrate(&fix.iso);
+    let general = general_revision(&fix.iso, "pdf-tools");
+    let verify_args = vec![
+        "library-verify".to_string(),
+        general,
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let verify_output = run_owned(&verify_args, &fix.iso);
+    json_stdout(&verify_output, "library-verify cursor for MCP");
+    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let installed = json_stdout(&output, "library-install before MCP");
+    assert_eq!(installed["items"][0]["status"], "installed");
+
+    let before = full_snapshot(&fix.iso, &[]);
+    let mut mcp = McpSession::start(&fix.iso);
+    let tools = mcp.call(json!({"method":"tools/list"}));
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    for name in ["list_library_installs", "match_library_variants"] {
+        assert!(
+            tool_names.contains(&name),
+            "tools/list 应包含 {name}：{tool_names:?}"
+        );
+    }
+
+    let response = mcp.call_tool("list_library_installs", json!({}));
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    let mcp_all = mcp_result_json(&response);
+    let response = mcp.call_tool("list_library_installs", json!({"skill":"pdf-tools"}));
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    let mcp_filtered = mcp_result_json(&response);
+    let response = mcp.call_tool(
+        "match_library_variants",
+        json!({
+            "name":"pdf-tools",
+            "targets":["cursor","trae"],
+            "choices":{"trae":"general"}
+        }),
+    );
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    let mcp_plan = mcp_result_json(&response);
+    drop(mcp);
+
+    let cli_output = run(&["library-installs", "--json"], &fix.iso);
+    let cli_all = json_stdout(&cli_output, "CLI library-installs all");
+    assert_eq!(mcp_all, cli_all, "MCP 安装列表应与 CLI 一致");
+    let cli_output = run(
+        &["library-installs", "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    let cli_filtered = json_stdout(&cli_output, "CLI library-installs skill");
+    assert_eq!(mcp_filtered, cli_filtered, "MCP 过滤列表应与 CLI 一致");
+
+    let plan_args = vec![
+        "library-install".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--variant".to_string(),
+        "trae=general".to_string(),
+        "--json".to_string(),
+    ];
+    let cli_output = run_owned(&plan_args, &fix.iso);
+    let cli_plan = json_stdout(&cli_output, "CLI match plan");
+    assert_eq!(mcp_plan, cli_plan, "MCP 匹配计划应与 CLI dry-run 一致");
+    assert_eq!(mcp_plan["executed"], json!(false));
+
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before,
+        "MCP 只读查询与 CLI dry-run 不得写入任何内容"
     );
 }
