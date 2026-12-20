@@ -175,6 +175,14 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 - 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览和确认阶段都不上传任何内容。
 - 回退：桌面「设置 → 数据与维护 → 旧版数据迁移」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
 
+### MCP 资源库
+
+- MCP 资源库集中保存可分享的 MCP 服务定义（一个服务一个文件，位于 `<数据目录>\library\mcp\servers\`），需先通过迁移预览与 `migration-confirm` 初始化新版资源库；未初始化时 `scan-mcp`、`import-mcp`、`add-library-mcp`、`list-library-mcp` 与 MCP 工具 `list_library_mcp_servers` 一律拒绝且不写任何文件。
+- 手填 JSON 添加：支持 `stdio`、`http`、`sse` 三种传输；JSON 可以是带 `mcpServers` 对象的形式，也可以是带 `name` 字段的单个服务对象。格式或语义错误会指出具体位置（行号列号或 `mcpServers.<名>.<字段>` 路径），任一服务非法则整条命令零写入。
+- 扫描导入：`scan-mcp` 只读列出各 Harness 已配置的 MCP 服务候选；同名且配置完全相同（含密钥真实值，真实值不出现在任何输出）的合并为一个候选并记录全部来源，同名不同配置则以 `<名称>@<harnessId>` 区分。`import-mcp --select <候选>[=<新名称>]` 只导入勾选项，目标名与资源库已有服务冲突（同名不同配置）时整条拒绝、零写入；已相同的记为 unchanged 不重复写入。
+- 密钥与路径脱敏：资源库文件中密钥值只记占位符 `<secret:…>`（如 `<secret:env.GITHUB_TOKEN>`），真实值只保存在本机机密存储；本机路径只记占位符 `<local:…>`，真实值单独保存在 `<数据目录>\library-mcp-local.json`（资源库目录之外，不作为可分享内容）。无法判断是否为密钥的环境变量一律按密钥处理。
+- 扫描和导入绝不修改任何 Harness 配置文件（包括失败的导入）；桌面端「MCP」页的「MCP 资源库」区提供相同的列表、手填与扫描勾选导入能力。
+
 ## 外部 Agent 接入 (MCP Server & CLI)
 
 SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台 CLI 接口，方便外部 Coding Agent（如 Claude Code, Claude Desktop, Cursor, Windsurf 等）自动化管理技能和 MCP 服务。
@@ -204,6 +212,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `install_skill`: 安装技能（显式传 `target_agent_ids: []` 表示只保存到中枢；省略该字段时返回候选 Agent 供确认）。
 - `uninstall_skill`: 从指定 Agent 卸载技能。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
 - `list_mcp_servers`: 查看所有 Agent 已配置的 MCP 服务器。
+- `list_library_mcp_servers`: 列出 MCP 资源库中的服务（与 `list-library-mcp --json` 相同）。
 - `install_mcp_server`: 安装 MCP 服务器至目标 Agent。
 - `remove_mcp_server`: 从指定 Agent 移除 MCP 服务器。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
 - `sync_skills`: 触发多设备云同步。
@@ -245,6 +254,18 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 查看资源库迁移状态 / 显示或执行回退（不带 --yes 只显示计划）
 .\SkillsManager.exe migration-status
 .\SkillsManager.exe migration-rollback --yes
+
+# 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
+.\SkillsManager.exe scan-mcp --json
+
+# 勾选导入扫描候选（同名不同配置可用 =新名称 改名导入）
+.\SkillsManager.exe import-mcp --select github --select "notes@<harnessId>=notes-claude"
+
+# 手填 JSON 添加 MCP 服务到资源库（也可用 --config 直接传 JSON 文本）
+.\SkillsManager.exe add-library-mcp --file .\mcp-servers.json
+
+# 列出 MCP 资源库中的服务
+.\SkillsManager.exe list-library-mcp --json
 ```
 
 ## 便携版发布包

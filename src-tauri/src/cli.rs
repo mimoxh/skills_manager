@@ -831,6 +831,10 @@ fn print_help() {
     println!("    --json                        以 JSON 输出状态");
     println!("  skills-manager migration-rollback [--yes] 回退到迁移备份时的旧版数据与旧中枢");
     println!("    --json                        以 JSON 输出计划或结果");
+    println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
+    println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
+    println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
+    println!("  skills-manager list-library-mcp 列出 MCP 资源库中的服务（支持 --json）");
 }
 
 /// 迁移预览：备份旧版数据并输出预览，绝不构造 AppService、不改动任何 Harness。
