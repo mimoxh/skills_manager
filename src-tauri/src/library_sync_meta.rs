@@ -114,11 +114,43 @@ fn metadata_kind(key: &str) -> Option<&'static str> {
     }
 }
 
-fn normalized_key_part(key: &str) -> Option<&str> {
+fn encode_key_part(part: &str) -> String {
+    part.replace('%', "%25").replace('/', "%2F")
+}
+
+fn decode_key_part(part: &str) -> Option<String> {
+    let bytes = part.as_bytes();
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'%' {
+            index += 1;
+            continue;
+        }
+        if index + 2 >= bytes.len() {
+            return None;
+        }
+        let decoded = match &bytes[index + 1..index + 3] {
+            b"25" => "%",
+            b"2F" => "/",
+            _ => return None,
+        };
+        out.push_str(&part[copied..index]);
+        out.push_str(decoded);
+        index += 3;
+        copied = index;
+    }
+    out.push_str(&part[copied..]);
+    Some(out)
+}
+
+fn normalized_key_part(key: &str) -> Option<String> {
     let rest = key
         .strip_prefix("variant/")
         .or_else(|| key.strip_prefix("skill/"))?;
-    rest.split('/').next().filter(|part| !part.is_empty())
+    let part = rest.split('/').next().filter(|part| !part.is_empty())?;
+    decode_key_part(part)
 }
 
 fn conflicted_remote_item(key: &str, device: &str, conflicts: &[SameNameConflict]) -> bool {
@@ -314,7 +346,7 @@ fn collect_local_items(
     for skill in &index.skills {
         let normalized_skill = crate::util::normalize_title(&skill.name);
         items.insert(
-            format!("skill/{normalized_skill}/categories"),
+            format!("skill/{}/categories", encode_key_part(&normalized_skill)),
             skill_categories_value(skill),
         );
         for variant in &skill.variants {
@@ -322,12 +354,20 @@ fn collect_local_items(
             targets.sort();
             targets.dedup();
             items.insert(
-                format!("variant/{normalized_skill}/{}/targets", variant.name),
+                format!(
+                    "variant/{}/{}/targets",
+                    encode_key_part(&normalized_skill),
+                    encode_key_part(&variant.name)
+                ),
                 Value::Array(targets.into_iter().map(Value::String).collect()),
             );
             if let Some(recommended) = &variant.recommended {
                 items.insert(
-                    format!("variant/{normalized_skill}/{}/recommended", variant.name),
+                    format!(
+                        "variant/{}/{}/recommended",
+                        encode_key_part(&normalized_skill),
+                        encode_key_part(&variant.name)
+                    ),
                     serde_json::to_value(recommended)?,
                 );
             }
@@ -355,15 +395,21 @@ fn collect_local_items(
     Ok((items, implicit_presets))
 }
 
-fn split_variant_key<'a>(key: &'a str, suffix: &str) -> Option<(&'a str, &'a str)> {
+fn split_variant_key(key: &str, suffix: &str) -> Option<(String, String)> {
     let body = key.strip_prefix("variant/")?.strip_suffix(suffix)?;
     let (skill, variant) = body.split_once('/')?;
-    (!skill.is_empty() && !variant.is_empty()).then_some((skill, variant))
+    if skill.is_empty() || variant.is_empty() || variant.contains('/') {
+        return None;
+    }
+    Some((decode_key_part(skill)?, decode_key_part(variant)?))
 }
 
-fn split_skill_key(key: &str) -> Option<&str> {
+fn split_skill_key(key: &str) -> Option<String> {
     let body = key.strip_prefix("skill/")?.strip_suffix("/categories")?;
-    (!body.is_empty() && !body.contains('/')).then_some(body)
+    if body.is_empty() || body.contains('/') {
+        return None;
+    }
+    decode_key_part(body)
 }
 
 fn split_verification_key(key: &str) -> Option<(&str, &str)> {
@@ -391,7 +437,7 @@ fn apply_variant_targets(
     let Some(targets) = sorted_unique_strings(value) else {
         return Err("malformed".to_string());
     };
-    let Some(skill_position) = skill_position(index, normalized_skill) else {
+    let Some(skill_position) = skill_position(index, &normalized_skill) else {
         return Err("missingSkill".to_string());
     };
     let skill = &mut index.skills[skill_position];
@@ -420,7 +466,7 @@ fn apply_recommended(
     };
     let recommended: LibraryRecommendation =
         serde_json::from_value(value.clone()).map_err(|_| "malformed".to_string())?;
-    let Some(skill_position) = skill_position(index, normalized_skill) else {
+    let Some(skill_position) = skill_position(index, &normalized_skill) else {
         return Err("missingSkill".to_string());
     };
     let skill = &mut index.skills[skill_position];
@@ -472,7 +518,7 @@ fn apply_skill_categories(
     let Some(normalized_skill) = split_skill_key(key) else {
         return Err("malformed".to_string());
     };
-    let Some(skill_position) = skill_position(index, normalized_skill) else {
+    let Some(skill_position) = skill_position(index, &normalized_skill) else {
         return Err("missingSkill".to_string());
     };
     let next = if value.is_null() {
