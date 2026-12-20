@@ -4,9 +4,9 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -895,4 +895,135 @@ fn three_source_kinds_share_one_entry_and_one_scan_shape() {
         projections[0],
         json!(["same", "same-skill", "同一份", "1.1.0", false, null])
     );
+}
+
+#[test]
+fn mcp_scan_matches_cli_for_folder_zip_and_git() {
+    let fix = three_skill_fixture();
+    let initial = run(&["library-list", "--json"], &fix.iso);
+    json_stdout(&initial, "首次 library-list");
+    let skill_md =
+        "---\nname: mcp-skill\ndescription: MCP 扫描\nversion: \"1.0.0\"\n---\n\n正文。\n";
+
+    let folder_root = fix.iso.join("inbox/mcp-folder");
+    fs::create_dir_all(folder_root.join("same")).unwrap();
+    fs::write(folder_root.join("same/SKILL.md"), skill_md).unwrap();
+    let folder_arg = folder_root.to_string_lossy().to_string();
+
+    let zip_path = fix.iso.join("inbox/mcp.zip");
+    write_zip_file(&zip_path, &[("same/SKILL.md", skill_md.as_bytes())]);
+    let zip_arg = zip_path.to_string_lossy().to_string();
+
+    let git_home = fix.iso.join("githome");
+    let repo = fix.iso.join("inbox/mcp-repo");
+    init_git_repo(&repo, &git_home);
+    write_repo_file(&repo, "skills/same/SKILL.md", skill_md);
+    commit_git_repo(&repo, &git_home);
+    let git_arg = format!("{}/tree/main/skills", file_url(&repo));
+
+    let evil_zip = fix.iso.join("inbox/evil.zip");
+    write_zip_file(
+        &evil_zip,
+        &[
+            ("../evil.txt", b"evil"),
+            ("ok/SKILL.md", skill_md.as_bytes()),
+        ],
+    );
+    {
+        let bytes = fs::read(&evil_zip).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        assert_eq!(archive.by_index(0).unwrap().name(), "../evil.txt");
+    }
+    let evil_arg = evil_zip.to_string_lossy().to_string();
+
+    let mut cli_scans = Vec::new();
+    for input in [&folder_arg, &zip_arg, &git_arg] {
+        let output = run(&["library-scan", input, "--json"], &fix.iso);
+        cli_scans.push(json_stdout(&output, "CLI library-scan"));
+    }
+
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", &fix.iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().expect("MCP stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+    let mut call = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    };
+    call(json!({
+        "jsonrpc":"2.0",
+        "id":1,
+        "method":"initialize",
+        "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"library-import-test","version":"0"}}
+    }));
+
+    let tools = call(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools/list tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        tool_names.contains(&"scan_library_import"),
+        "tools/list 缺少 scan_library_import：{tool_names:?}"
+    );
+    assert!(
+        !tool_names.contains(&"import_library_skills") && !tool_names.contains(&"library_import"),
+        "MCP 不应提供技能导入工具：{tool_names:?}"
+    );
+
+    for (index, (input, cli_scan)) in [&folder_arg, &zip_arg, &git_arg]
+        .iter()
+        .zip(cli_scans.iter())
+        .enumerate()
+    {
+        let response = call(json!({
+            "jsonrpc":"2.0",
+            "id":10+index,
+            "method":"tools/call",
+            "params":{"name":"scan_library_import","arguments":{"source":input}}
+        }));
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("scan_library_import 文本");
+        let mcp_scan: Value = serde_json::from_str(text).expect("MCP 扫描文本应为 JSON");
+        assert_eq!(&mcp_scan, cli_scan, "MCP 与 CLI 扫描结果应完全一致");
+        assert_eq!(response["result"]["isError"], false);
+    }
+
+    let response = call(json!({
+        "jsonrpc":"2.0",
+        "id":20,
+        "method":"tools/call",
+        "params":{"name":"scan_library_import","arguments":{}}
+    }));
+    assert_eq!(response["error"]["code"], -32602);
+
+    let response = call(json!({
+        "jsonrpc":"2.0",
+        "id":21,
+        "method":"tools/call",
+        "params":{"name":"scan_library_import","arguments":{"source":evil_arg}}
+    }));
+    assert_eq!(response["result"]["isError"], true);
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("ZIP 错误文本");
+    assert!(text.contains("不安全"), "错误文本应含「不安全」：{text}");
+
+    drop(call);
+    drop(stdin);
+    let _ = child.kill();
 }
