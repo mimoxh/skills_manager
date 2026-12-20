@@ -749,3 +749,54 @@ fn scheduled_sync_runs_at_configured_interval_and_can_be_turned_off() {
         assert_eq!(before, after, "--interval {value} 不得改动 library-sync.json");
     }
 }
+
+fn wait_for_request(s3: &LocalS3, pred: impl Fn(&local_s3::RecordedRequest) -> bool, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if s3.requests().iter().any(|request| pred(request)) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "等待 S3 请求超时：{:?}",
+            s3.requests()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn manual_sync_during_auto_sync_waits_and_does_not_interleave() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    configure_ok(&iso_a, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    add_skill(&iso_a, "serial-skill", "serial-skill", "1.2.0", "sm25-serial");
+    s3.set_delay_ms(150);
+
+    let mut watcher = Watcher::spawn(&iso_a);
+    wait_for_request(
+        &s3,
+        |request| {
+            request.op == "GetObject" && request.key.as_deref() == Some("skills-manager-v2/format.json")
+        },
+        Duration::from_secs(10),
+    );
+
+    let output = run(&["library-sync", "--json"], &iso_a);
+    let manual = json_stdout(&output, "手动 library-sync");
+    assert_eq!(manual["status"], "ok", "手动同步应成功：{manual}");
+
+    watcher.wait_event(
+        |event| event["event"] == "syncFinished" && event["trigger"] == "startup",
+        Duration::from_secs(20),
+    );
+    drop(watcher);
+
+    assert_no_interleaving(&s3.requests());
+}
