@@ -909,6 +909,12 @@ pub fn print_help() {
     println!("    --variant <名>                入库为指定变体");
     println!("    --target <目标>               专用变体目标（可重复）");
     println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager library-install <Skill> --target <目标>... 计划资源库 Skill 到本机 Harness 的独立安装");
+    println!("    --variant <目标>=<变体>        手动选择或试用变体（可重复）");
+    println!("    --yes                         执行安装（默认只计划，零写入）");
+    println!("    --json                        以 JSON 输出计划或结果");
+    println!("  skills-manager library-installs [--skill <名>] 列出本机 Harness 与安装记录");
+    println!("    --json                        以 JSON 输出列表");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -2284,6 +2290,174 @@ pub fn draft_promote(args: &[String]) -> AppResult<()> {
             "草稿 {id} 已入库为 {} / {} / 修订 {}",
             outcome.skill, outcome.variant, outcome.revision
         );
+    }
+    Ok(())
+}
+
+fn install_status_text(status: &str) -> &str {
+    match status {
+        "ready" => "可安装",
+        "installed" => "已安装",
+        "needsChoice" => "需要选择变体",
+        "noMatch" => "无匹配变体",
+        "blocked" => "未通过验证闸门",
+        "alreadyInstalled" => "已安装过",
+        "skipped" => "已跳过",
+        "failed" => "安装失败",
+        other => other,
+    }
+}
+
+/// 计划或执行资源库 Skill 到本机 Harness 的独立安装。
+pub fn library_install(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-install"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let yes = args.iter().any(|arg| arg == "--yes");
+    let mut skill: Option<String> = None;
+    let mut targets = Vec::new();
+    let mut choices = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" | "--yes" => {}
+            "--target" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --target 的值".into()));
+                };
+                targets.push(value.clone());
+            }
+            "--variant" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --variant 的值".into()));
+                };
+                let Some((target, variant)) = value.split_once('=') else {
+                    return Err(AppError::Message(
+                        "--variant 应为 <目标>=<变体>".into(),
+                    ));
+                };
+                if target.is_empty() || variant.is_empty() {
+                    return Err(AppError::Message(
+                        "--variant 应为 <目标>=<变体>".into(),
+                    ));
+                }
+                choices.push((target.to_string(), variant.to_string()));
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if skill.is_some() {
+                    return Err(AppError::Message(format!("多余的 Skill 参数：{value}")));
+                }
+                skill = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(skill) = skill else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-install <Skill> --target <目标>... [--variant <目标>=<变体>]... [--yes] [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let request = crate::library_install::InstallRequest {
+        skill,
+        targets,
+        choices,
+    };
+    let plan = if yes {
+        crate::library_install::execute_install(&locations, &request)?
+    } else {
+        crate::library_install::plan_install(&locations, &request)?
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&plan)?);
+        return Ok(());
+    }
+    if plan.executed {
+        println!("{} 的安装结果：", plan.skill);
+    } else {
+        println!("{} 的安装计划（未写入；执行请加 --yes）：", plan.skill);
+    }
+    for item in &plan.items {
+        println!(
+            "  {}（{}）：{}",
+            item.target_name,
+            item.target,
+            install_status_text(&item.status)
+        );
+        if let Some(variant) = &item.variant {
+            println!(
+                "    变体 {variant}  版本 {}  修订 {}",
+                item.version.as_deref().unwrap_or(""),
+                item.revision.as_deref().unwrap_or("")
+            );
+        }
+        if let Some(path) = &item.path {
+            println!("    目录 {path}");
+        }
+        if !item.candidates.is_empty() {
+            println!("    可选变体：{}", item.candidates.join("、"));
+        }
+        if let Some(reason) = &item.reason {
+            println!("    {reason}");
+        }
+    }
+    Ok(())
+}
+
+/// 只读列出本机 Harness 与资源库独立安装记录。
+pub fn library_installs(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-installs"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut skill: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--skill" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --skill 的值".into()));
+                };
+                skill = Some(value.clone());
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+        }
+        index += 1;
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let listing = crate::library_install::list_installs(&locations, skill.as_deref())?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&listing)?);
+        return Ok(());
+    }
+    println!("本机 Harness（共 {} 个）：", listing.harnesses.len());
+    for harness in &listing.harnesses {
+        let supported = if harness.supported { "支持" } else { "暂不支持" };
+        println!(
+            "  {}（{}，{}）{}",
+            harness.target_name, harness.target, supported, harness.skills_path
+        );
+    }
+    println!("安装记录（共 {} 条）：", listing.installs.len());
+    for view in &listing.installs {
+        let record = &view.record;
+        println!(
+            "  {} → {}（{}）：{} / {} / {}",
+            record.skill, record.target_name, record.target, record.variant, record.version, record.revision
+        );
+        println!("    目录 {}", record.path);
+        for hint in &view.hints {
+            println!("    提示：{}", hint.message);
+        }
     }
     Ok(())
 }

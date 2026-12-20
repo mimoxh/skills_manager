@@ -18,6 +18,7 @@ pub mod library_import;
 pub mod library_categories;
 pub mod library_revisions;
 pub mod library_drafts;
+pub mod library_install;
 pub mod library_recommend;
 pub mod manifest;
 pub mod mcp_adapter;
