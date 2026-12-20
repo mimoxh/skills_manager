@@ -772,7 +772,34 @@ pub fn confirm_link_distribution(
     }
 
     let mut confirmed_by_id: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mark_skill_failed = |confirmed_by_id: &mut BTreeMap<String, serde_json::Value>,
+                             original_items: &[serde_json::Value],
+                             skill: &str,
+                             error: &str| {
+        for item in original_items
+            .iter()
+            .filter(|item| item["skill"].as_str() == Some(skill))
+        {
+            let Some(id) = item["id"].as_str() else {
+                continue;
+            };
+            let mut failed = item.clone();
+            failed["result"] = serde_json::json!("failed");
+            failed["reason"] = serde_json::json!(error);
+            confirmed_by_id.insert(id.to_string(), failed);
+        }
+    };
     for skill in skills {
+        if let Err(error) = crate::library::fail_point(&format!("link-distribute:confirm:{skill}"))
+        {
+            mark_skill_failed(
+                &mut confirmed_by_id,
+                &original_items,
+                &skill,
+                &error.to_string(),
+            );
+            continue;
+        }
         let mut targets = BTreeSet::new();
         let mut removes = BTreeSet::new();
         for item in original_items
@@ -797,7 +824,7 @@ pub fn confirm_link_distribution(
         }
         let targets: Vec<String> = targets.into_iter().collect();
         let removes: Vec<String> = removes.into_iter().collect();
-        let per_preview = crate::distribution::preview_distribution(
+        let per_preview = match crate::distribution::preview_distribution(
             loc,
             &crate::distribution::DistributionRequest {
                 skill: skill.clone(),
@@ -808,7 +835,18 @@ pub fn confirm_link_distribution(
                 select: Vec::new(),
                 deselect: Vec::new(),
             },
-        )?;
+        ) {
+            Ok(preview) => preview,
+            Err(error) => {
+                mark_skill_failed(
+                    &mut confirmed_by_id,
+                    &original_items,
+                    &skill,
+                    &error.to_string(),
+                );
+                continue;
+            }
+        };
         let mut select = Vec::new();
         let mut deselect = Vec::new();
         for item in &per_preview.items {
@@ -823,10 +861,10 @@ pub fn confirm_link_distribution(
                 deselect.push(item.id.clone());
             }
         }
-        let confirmed = crate::distribution::confirm_distribution(
+        let confirmed = match crate::distribution::confirm_distribution(
             loc,
             &crate::distribution::DistributionRequest {
-                skill,
+                skill: skill.clone(),
                 targets,
                 removes,
                 choices: Vec::new(),
@@ -834,7 +872,18 @@ pub fn confirm_link_distribution(
                 select,
                 deselect,
             },
-        )?;
+        ) {
+            Ok(confirmed) => confirmed,
+            Err(error) => {
+                mark_skill_failed(
+                    &mut confirmed_by_id,
+                    &original_items,
+                    &skill,
+                    &error.to_string(),
+                );
+                continue;
+            }
+        };
         for item in confirmed
             .items
             .into_iter()
