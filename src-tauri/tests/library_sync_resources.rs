@@ -1,0 +1,519 @@
+//! #27 多类型资源同步验收：变体与目标、推荐、分类与锁定、验证结果、可分享 MCP 随新版同步到对端。
+//!
+//! 只通过真实程序子进程和进程内回环 S3（127.0.0.1）验收；子进程 PATH 不含任何真实 Harness CLI，凭据均为假值。
+
+#[path = "support/local_s3.rs"]
+mod local_s3;
+
+use local_s3::{LocalS3, Policy};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const MARKER: &str = ".skills-manager-isolation";
+const ACCESS_KEY: &str = "FAKEAKIDSM23TEST";
+const SECRET_KEY: &str = "fake-secret-sm23-do-not-use";
+
+fn token(prefix: &str) -> String {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    format!("{}-{}", prefix, &id[..12])
+}
+
+fn isolation_scaffold(iso: &Path) {
+    for dir in [
+        "home",
+        "data",
+        "hub",
+        "tmp",
+        "secrets",
+        "home/.config",
+        "home/.local/share",
+        "home/.cache",
+        "data/webview",
+    ] {
+        fs::create_dir_all(iso.join(dir)).unwrap();
+    }
+    if cfg!(windows) {
+        fs::create_dir_all(iso.join("home/AppData/Roaming")).unwrap();
+        fs::create_dir_all(iso.join("home/AppData/Local")).unwrap();
+    }
+}
+
+fn isolated_instance(root: &Path, name: &str) -> PathBuf {
+    let iso = root.join(name);
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    iso
+}
+
+fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .env_remove("SM23_AK")
+        .env_remove("SM23_SK")
+        .env_remove("SM23_PW");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("启动程序失败")
+}
+
+fn run(args: &[&str], iso: &Path) -> Output {
+    run_with_env(args, iso, &[])
+}
+
+fn run_owned(args: &[String], iso: &Path) -> Output {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&refs, iso)
+}
+
+fn json_stdout(output: &Output, label: &str) -> Value {
+    assert!(
+        output.status.success(),
+        "{label} 退出码应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .unwrap_or_else(|error| panic!("{label} stdout 应为 JSON：{error}"))
+}
+
+fn configure_ok(iso: &Path, endpoint: &str, bucket: &str) {
+    let output = run_with_env(
+        &[
+            "library-sync-config",
+            "--endpoint",
+            endpoint,
+            "--bucket",
+            bucket,
+            "--access-key-id-env",
+            "SM23_AK",
+            "--secret-access-key-env",
+            "SM23_SK",
+            "--encrypt",
+            "off",
+            "--json",
+        ],
+        iso,
+        &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
+    );
+    json_stdout(&output, "library-sync-config");
+}
+
+fn initialize_library(iso: &Path) {
+    let output = run(&["library-list", "--json"], iso);
+    json_stdout(&output, "library-list 初始化");
+}
+
+fn write_skill(dir: &Path, name: &str, version: &str, body: &str) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        format!(
+            "---\nname: {name}\ndescription: {name} 描述\nversion: \"{version}\"\n---\n\n{body}\n"
+        ),
+    )
+    .unwrap();
+}
+
+fn add_skill_with_override(
+    iso: &Path,
+    directory: &str,
+    skill: &str,
+    version: &str,
+    marker: &str,
+    target_skill: Option<&str>,
+) -> String {
+    let source = iso.join("inbox").join(directory);
+    write_skill(&source, skill, version, marker);
+    let source_arg = source.to_string_lossy().to_string();
+    let mut args = vec!["library-add".to_string(), source_arg];
+    if let Some(target_skill) = target_skill {
+        args.push("--skill".to_string());
+        args.push(target_skill.to_string());
+    }
+    args.push("--json".to_string());
+    let output = run_owned(&args, iso);
+    let added = json_stdout(&output, "library-add");
+    assert_eq!(added["status"], "added", "library-add 结果：{added}");
+    added["revision"]
+        .as_str()
+        .expect("修订应为字符串")
+        .to_string()
+}
+
+fn add_skill(iso: &Path, directory: &str, skill: &str, version: &str, marker: &str) -> String {
+    add_skill_with_override(iso, directory, skill, version, marker, None)
+}
+
+fn sync_json(iso: &Path, label: &str) -> Value {
+    let output = run(&["library-sync", "--json"], iso);
+    json_stdout(&output, label)
+}
+fn show_json(iso: &Path, skill: &str, label: &str) -> Value {
+    let output = run(&["library-show", skill, "--json"], iso);
+    json_stdout(&output, label)
+}
+fn revision_entry<'a>(value: &'a Value, revision: &str) -> &'a Value {
+    value["variants"]
+        .as_array()
+        .expect("variants 应为数组")
+        .iter()
+        .flat_map(|variant| {
+            variant["versions"]
+                .as_array()
+                .expect("versions 应为数组")
+                .iter()
+        })
+        .flat_map(|version| {
+            version["revisions"]
+                .as_array()
+                .expect("revisions 应为数组")
+                .iter()
+        })
+        .find(|entry| entry["revision"] == revision)
+        .unwrap_or_else(|| panic!("应包含修订 {revision}：{value}"))
+}
+
+fn revision_hex(revision: &str) -> &str {
+    revision.strip_prefix("sha256:").expect("sha256 修订指纹")
+}
+
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if !root.exists() {
+        return out;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.is_dir() {
+                stack.push(path);
+            } else if metadata.is_file() {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn bucket_corpus(prefix_dir: &Path) -> Vec<u8> {
+    let mut corpus = Vec::new();
+    for path in files_under(prefix_dir) {
+        let bytes = fs::read(&path).unwrap();
+        if path.extension().is_some_and(|extension| extension == "zip") {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            for index in 0..archive.len() {
+                use std::io::Read as _;
+                let mut file = archive.by_index(index).unwrap();
+                let mut content = Vec::new();
+                file.read_to_end(&mut content).unwrap();
+                corpus.extend_from_slice(&content);
+                corpus.push(0);
+            }
+        } else {
+            corpus.extend_from_slice(&bytes);
+            corpus.push(0);
+        }
+    }
+    corpus
+}
+
+fn corpus_contains(corpus: &[u8], needle: &str) -> bool {
+    corpus
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+fn assert_corpus_lacks(corpus: &[u8], needle: &str) {
+    assert!(
+        needle.is_empty() || !corpus_contains(corpus, needle),
+        "同步明文语料不得包含 {needle:?}"
+    );
+}
+
+fn prepare_synced_instances(temp: &Path) -> (LocalS3, PathBuf, PathBuf) {
+    let s3 = LocalS3::start(
+        &temp.join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp, "iso-a");
+    let iso_b = isolated_instance(temp, "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_ok(iso, &s3.endpoint, "nas-skills");
+    }
+    (s3, iso_a, iso_b)
+}
+
+fn draft_verify_manual(iso: &Path, draft_id: &str, target: &str) {
+    let args = vec![
+        "draft-verify".to_string(),
+        draft_id.to_string(),
+        "--target".to_string(),
+        target.to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let output = run_owned(&args, iso);
+    let verified = json_stdout(&output, "draft-verify manual passed");
+    assert_eq!(verified["status"], "passed");
+}
+
+fn variant<'a>(show: &'a Value, name: &str) -> &'a Value {
+    show["variants"]
+        .as_array()
+        .expect("variants 应为数组")
+        .iter()
+        .find(|variant| variant["name"] == name)
+        .unwrap_or_else(|| panic!("应有变体 {name}：{show}"))
+}
+
+fn variant_summary(show: &Value) -> Vec<Value> {
+    show["variants"]
+        .as_array()
+        .expect("variants 应为数组")
+        .iter()
+        .map(|variant| {
+            json!({
+                "name": variant["name"],
+                "targets": variant["targets"],
+                "recommended": variant["recommended"],
+            })
+        })
+        .collect()
+}
+
+fn verification_for<'a>(revision: &'a Value, target: &str) -> Option<&'a Value> {
+    revision["verifications"]
+        .as_array()
+        .expect("verifications 应为数组")
+        .iter()
+        .find(|record| record["target"] == target)
+}
+
+fn create_dedicated_variant(
+    iso: &Path,
+    base_revision: &str,
+    variant_name: &str,
+    target: &str,
+    marker: &str,
+) -> String {
+    let output = run(&["draft-create", "--from", base_revision, "--json"], iso);
+    let draft = json_stdout(&output, "draft-create");
+    let draft_id = draft["id"].as_str().expect("草稿 id").to_string();
+    let draft_path = PathBuf::from(draft["path"].as_str().expect("草稿路径"));
+    let mut skill_md = fs::read_to_string(draft_path.join("SKILL.md")).unwrap();
+    skill_md.push_str(marker);
+    skill_md.push('\n');
+    fs::write(draft_path.join("SKILL.md"), skill_md).unwrap();
+    draft_verify_manual(iso, &draft_id, target);
+    let output = run(
+        &[
+            "draft-promote",
+            &draft_id,
+            "--variant",
+            variant_name,
+            "--target",
+            target,
+            "--json",
+        ],
+        iso,
+    );
+    let promoted = json_stdout(&output, "draft-promote 专用变体");
+    promoted["revision"]
+        .as_str()
+        .expect("专用变体修订")
+        .to_string()
+}
+
+fn verify_manual(iso: &Path, revision: &str, target: &str) {
+    let output = run(
+        &[
+            "library-verify",
+            revision,
+            "--target",
+            target,
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        iso,
+    );
+    let verified = json_stdout(&output, "library-verify 人工通过");
+    assert_eq!(verified["status"], "passed", "library-verify：{verified}");
+}
+
+fn add_category_locked(iso: &Path, skill: &str, category: &str) {
+    let output = run(&["library-category-add", category, "--json"], iso);
+    json_stdout(&output, "library-category-add");
+    let output = run(
+        &[
+            "library-category-set",
+            skill,
+            "--category",
+            category,
+            "--json",
+        ],
+        iso,
+    );
+    let set = json_stdout(&output, "library-category-set");
+    assert_eq!(set["locked"], true, "手动设置分类即锁定：{set}");
+}
+
+fn add_library_mcp(iso: &Path, config: &Value) {
+    let text = config.to_string();
+    let output = run(&["add-library-mcp", "--config", &text, "--json"], iso);
+    json_stdout(&output, "add-library-mcp");
+}
+
+fn library_mcp_list(iso: &Path, label: &str) -> Vec<Value> {
+    let output = run(&["list-library-mcp", "--json"], iso);
+    json_stdout(&output, label)
+        .as_array()
+        .unwrap_or_else(|| panic!("{label} 应为数组"))
+        .clone()
+}
+
+fn tree_contains(root: &Path, needle: &str) -> Vec<PathBuf> {
+    files_under(root)
+        .into_iter()
+        .filter(|path| {
+            fs::read(path).is_ok_and(|bytes| {
+                bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes())
+            })
+        })
+        .collect()
+}
+
+/// TDD 入口（#27）：甲创建专用变体、设置锁定分类、通过一个目标验证、添加含密钥的 MCP 服务；
+/// 同步后乙看到相同的变体、锁定、验证结果和占位符密钥。
+#[test]
+fn variant_lock_verification_and_mcp_placeholder_reach_the_other_instance() {
+    let temp = tempfile::tempdir().unwrap();
+    let (s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let skill = "sm24-tools";
+    let base_revision = add_skill(&iso_a, "sm24-tools", skill, "1.0.0", &token("sm24-base"));
+    let dedicated_revision = create_dedicated_variant(
+        &iso_a,
+        &base_revision,
+        "cursor-only",
+        "cursor",
+        &token("sm24-cursor-only"),
+    );
+    let category = token("sm24-category");
+    add_category_locked(&iso_a, skill, &category);
+    verify_manual(&iso_a, &base_revision, "cursor");
+
+    let fake_secret = token("fake-mcp-token-sm24");
+    add_library_mcp(
+        &iso_a,
+        &json!({
+            "mcpServers": {
+                "sm24-github": {
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-github"],
+                    "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": fake_secret, "LOG_LEVEL": "info"}
+                }
+            }
+        }),
+    );
+    let show_a = show_json(&iso_a, skill, "A library-show");
+    assert_eq!(
+        variant(&show_a, "cursor-only")["targets"],
+        json!(["cursor"])
+    );
+
+    let report_a = sync_json(&iso_a, "A library-sync");
+    assert_eq!(report_a["status"], "ok", "A 同步报告：{report_a}");
+    let report_b = sync_json(&iso_b, "B library-sync");
+    assert_eq!(report_b["status"], "ok", "B 同步报告：{report_b}");
+
+    let show_b = show_json(&iso_b, skill, "B library-show");
+    assert_eq!(
+        variant(&show_b, "cursor-only")["targets"],
+        json!(["cursor"]),
+        "B 应看到专用变体及其目标：{show_b}"
+    );
+    assert_eq!(
+        variant_summary(&show_b),
+        variant_summary(&show_a),
+        "两端变体（名称、目标、推荐）应一致"
+    );
+    assert_eq!(
+        show_b["categories"],
+        json!([{"name": category, "locked": true}]),
+        "B 应看到锁定分类：{show_b}"
+    );
+    assert_eq!(
+        show_b["categoriesLocked"], true,
+        "B 上分类应为锁定：{show_b}"
+    );
+
+    for revision in [&base_revision, &dedicated_revision] {
+        let entry = revision_entry(&show_b, revision);
+        let record = verification_for(entry, "cursor")
+            .unwrap_or_else(|| panic!("B 应看到 {revision} 的 cursor 验证：{entry}"));
+        assert_eq!(record["status"], "passed", "{entry}");
+        assert!(
+            entry["distributableTo"]
+                .as_array()
+                .expect("distributableTo 应为数组")
+                .iter()
+                .any(|target| target == "cursor"),
+            "同步来的通过记录应使 {revision} 可分发到 cursor：{entry}"
+        );
+        assert!(
+            !entry["pendingTargets"]
+                .as_array()
+                .expect("pendingTargets 应为数组")
+                .iter()
+                .any(|pending| pending["target"] == "cursor"),
+            "已通过的 cursor 不应再待补验：{entry}"
+        );
+    }
+
+    let servers_b = library_mcp_list(&iso_b, "B list-library-mcp");
+    let server = servers_b
+        .iter()
+        .find(|server| server["name"] == "sm24-github")
+        .unwrap_or_else(|| panic!("B 应看到可分享的 MCP 服务：{servers_b:?}"));
+    assert_eq!(server["command"], "npx");
+    assert_eq!(
+        server["args"],
+        json!(["-y", "@modelcontextprotocol/server-github"])
+    );
+    assert_eq!(
+        server["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"], "<secret:env.GITHUB_PERSONAL_ACCESS_TOKEN>",
+        "B 上密钥应为占位符：{server}"
+    );
+    assert_eq!(server["env"]["LOG_LEVEL"], "info");
+    assert_eq!(
+        server["secrets"],
+        json!(["env.GITHUB_PERSONAL_ACCESS_TOKEN"])
+    );
+
+    let leaked_b = tree_contains(&iso_b, &fake_secret);
+    assert!(leaked_b.is_empty(), "B 不得出现 A 的密钥值：{leaked_b:?}");
+    let corpus = bucket_corpus(&s3.bucket_dir("nas-skills").join("skills-manager-v2"));
+    assert_corpus_lacks(&corpus, &fake_secret);
+}
