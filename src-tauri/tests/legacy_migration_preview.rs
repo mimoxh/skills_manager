@@ -1045,3 +1045,172 @@ fn corrupt_legacy_state_is_kept_and_unrecognized_items_are_listed() {
         "(c) unrecognized 应含 skillTags：{items:?}"
     );
 }
+
+// ---------- S7：来源记录与 MCP 配置引用 ----------
+
+/// 在备份树中递归收集所有文件名。
+fn backup_file_names(root: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path.clone());
+            }
+            if path.is_file() {
+                names.push(path.file_name().unwrap().to_string_lossy().to_string());
+            }
+        }
+    }
+    names
+}
+
+#[test]
+fn backup_records_skill_sources_and_mcp_config_references() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(&iso, "pdf-tools", S3_PDF_MD, &[]);
+    write_hub_skill(&iso, "note-taker", S3_NOTE_MD, &[]);
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let claude_skills = iso.join("home/.claude/skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let claude_id = format!("claudeCode:{}", claude_skills.display());
+    let state = json!({
+        "agents": [
+            {"id": codex_id, "name": "Codex", "type": "codex", "skillsPath": codex_skills.to_string_lossy()},
+            {"id": claude_id, "name": "Claude Code", "type": "claudeCode", "skillsPath": claude_skills.to_string_lossy()},
+        ],
+        "skillSources": {
+            "pdf-tools": {
+                "sourceUrl": "https://example.invalid/owner/repo",
+                "relativePath": "skills/pdf-tools",
+                "upstreamHash": "abc"
+            },
+            "note-taker": 7
+        },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    // MCP 配置：隔离下 codex → home/.codex/config.toml，claudeCode → home/.claude.json
+    let codex_conf = iso.join("home/.codex/config.toml");
+    fs::create_dir_all(codex_conf.parent().unwrap()).unwrap();
+    fs::write(&codex_conf, "[mcp_servers.demo]\ncommand = \"demo-server\"\n").unwrap();
+    let claude_conf = iso.join("home/.claude.json");
+    fs::write(&claude_conf, r#"{"mcpServers":{"demo":{"command":"demo-server"}}}"#).unwrap();
+    let codex_conf_bytes = fs::read(&codex_conf).unwrap();
+    let claude_conf_bytes = fs::read(&claude_conf).unwrap();
+
+    let preview = migration_preview_json(&iso);
+    let skills = preview["skills"].as_array().unwrap();
+    let pdf = skills.iter().find(|s| s["legacyDir"] == "pdf-tools").unwrap();
+    assert_eq!(
+        pdf["source"],
+        json!({
+            "sourceUrl": "https://example.invalid/owner/repo",
+            "relativePath": "skills/pdf-tools"
+        }),
+        "pdf-tools.source"
+    );
+    let note = skills.iter().find(|s| s["legacyDir"] == "note-taker").unwrap();
+    assert_eq!(note["source"], Value::Null, "note-taker.source 应为 null");
+    let items = unrecognized_items(&preview);
+    assert!(
+        items.iter().any(|i| i == "skillSources.note-taker"),
+        "unrecognized 应含 skillSources.note-taker：{items:?}"
+    );
+
+    // manifest.mcpConfigRefs：恰好 2 项，指向两个 Harness 配置文件
+    let backup_path = PathBuf::from(preview["backup"]["path"].as_str().unwrap());
+    let manifest: Value = serde_json::from_str(
+        &fs::read_to_string(backup_path.join("manifest.json")).unwrap(),
+    )
+    .unwrap();
+    let refs = manifest["mcpConfigRefs"].as_array().expect("mcpConfigRefs");
+    assert_eq!(refs.len(), 2, "应恰好两条 MCP 配置引用：{refs:?}");
+    let by_agent = |id: &str| refs.iter().find(|r| r["agentId"] == id).unwrap_or_else(|| panic!("应有 {id} 引用"));
+    let codex_ref = by_agent(&codex_id);
+    assert_eq!(codex_ref["agentType"], "codex");
+    assert_eq!(
+        codex_ref["path"],
+        json!(codex_conf.to_string_lossy().to_string())
+    );
+    assert_eq!(codex_ref["exists"], true);
+    assert_eq!(codex_ref["sha256"], json!(sha256_hex(&codex_conf_bytes)));
+    let claude_ref = by_agent(&claude_id);
+    assert_eq!(claude_ref["agentType"], "claudeCode");
+    assert_eq!(
+        claude_ref["path"],
+        json!(claude_conf.to_string_lossy().to_string())
+    );
+    assert_eq!(claude_ref["exists"], true);
+    assert_eq!(claude_ref["sha256"], json!(sha256_hex(&claude_conf_bytes)));
+
+    // 备份中不得复制 MCP 配置文件本体
+    let names = backup_file_names(&backup_path);
+    assert!(
+        !names.iter().any(|n| n == "config.toml"),
+        "备份不应含 config.toml：{names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n == ".claude.json"),
+        "备份不应含 .claude.json：{names:?}"
+    );
+
+    // MCP 文件保持原字节
+    assert_eq!(fs::read(&codex_conf).unwrap(), codex_conf_bytes);
+    assert_eq!(fs::read(&claude_conf).unwrap(), claude_conf_bytes);
+}
+
+#[test]
+fn isolated_preview_refuses_legacy_paths_outside_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(&iso, "pdf-tools", S3_PDF_MD, &[]);
+
+    let outside = temp.path().join("outside");
+    let outside_skills = outside.join("skills");
+    let state = json!({
+        "agents": [
+            {"id": format!("codex:{}", outside_skills.display()), "name": "Codex", "type": "codex", "skillsPath": outside_skills.to_string_lossy()},
+        ],
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    let output = run(&["migration-preview", "--json"], &iso);
+    assert!(!output.status.success(), "应非零退出");
+    assert!(
+        output.stdout.is_empty(),
+        "stdout 应为空：{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("隔离"), "stderr 应含 隔离：{stderr}");
+    assert!(
+        stderr.contains(&outside_skills.to_string_lossy().to_string()),
+        "stderr 应含越界路径：{stderr}"
+    );
+    assert!(
+        !iso.join("data/migration").exists(),
+        "data/migration 不应存在（任何写入之前拒绝）"
+    );
+    assert!(
+        !outside.exists(),
+        "outside 不应被创建"
+    );
+}
