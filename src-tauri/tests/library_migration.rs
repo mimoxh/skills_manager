@@ -1,0 +1,413 @@
+//! 工单 06：migration-confirm 按预览初始化新版资源库，重复启动绝不重复迁移。
+//!
+//! 只通过真实程序调用；子进程只设置隔离根目录。
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const MARKER: &str = ".skills-manager-isolation";
+
+const PDF_SKILL_MD: &str =
+    "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n";
+const PDF_RUN_TXT: &str = "run-script-bytes\n";
+const NOTE_SKILL_MD: &str = "---\nname: note-taker\ndescription: 笔记\n---\n\n# Note\n";
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+/// 预先创建隔离入场每次启动都会创建的空目录，使快照只反映被测行为本身。
+fn isolation_scaffold(iso: &Path) {
+    for dir in [
+        "home",
+        "data",
+        "hub",
+        "tmp",
+        "secrets",
+        "home/.config",
+        "home/.local/share",
+        "home/.cache",
+        "data/webview",
+    ] {
+        fs::create_dir_all(iso.join(dir)).unwrap();
+    }
+    if cfg!(windows) {
+        fs::create_dir_all(iso.join("home/AppData/Roaming")).unwrap();
+        fs::create_dir_all(iso.join("home/AppData/Local")).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+/// 不跟随符号链接的完整快照：文件 → 字节，符号链接 → 链接目标，目录 → 标记。
+fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
+    fn walk(dir: &Path, root: &Path, exclude: &[&str], out: &mut BTreeMap<String, SnapEntry>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
+            {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if meta.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if meta.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
+fn write_hub_skill(iso: &Path, dir_name: &str, skill_md: &str, extra: &[(&str, &str)]) {
+    let dir = iso.join("hub").join(dir_name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("SKILL.md"), skill_md).unwrap();
+    for (rel, content) in extra {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+}
+
+fn run(args: &[&str], iso: &Path) -> Output {
+    Command::new(BIN)
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .output()
+        .expect("启动程序失败")
+}
+
+fn json_stdout(output: &Output, label: &str) -> Value {
+    assert!(
+        output.status.success(),
+        "{label} 退出码应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .unwrap_or_else(|e| panic!("{label} stdout 应为 JSON：{e}"))
+}
+
+/// 按 DESIGN.md 规格直接计算预期修订指纹（不调用产品代码）。
+fn spec_fingerprint(entries: &[(&str, &[u8])]) -> String {
+    let mut sorted: Vec<(&str, &[u8])> = entries.to_vec();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    let mut hasher = Sha256::new();
+    for (rel, content) in sorted {
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(content);
+        hasher.update(b"\0");
+    }
+    format!("sha256:{:x}", hasher.finalize())
+}
+
+/// 收集目录下普通文件的 `/` 相对路径与字节；夹具不含符号链接。
+fn files_under(root: &Path) -> Vec<(String, Vec<u8>)> {
+    full_snapshot(root, &[])
+        .into_iter()
+        .filter_map(|(rel, entry)| match entry {
+            SnapEntry::File(bytes) => Some((rel, bytes)),
+            _ => None,
+        })
+        .collect()
+}
+
+struct C1Fixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+}
+
+fn c1_fixture() -> C1Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+
+    write_hub_skill(
+        &iso,
+        "pdf-tools",
+        PDF_SKILL_MD,
+        &[("scripts/run.txt", PDF_RUN_TXT)],
+    );
+    write_hub_skill(
+        &iso,
+        "pdf-tools-copy",
+        PDF_SKILL_MD,
+        &[("scripts/run.txt", PDF_RUN_TXT)],
+    );
+    write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
+
+    let harness = iso.join("home/.codex");
+    let harness_skill = harness.join("skills/pdf-tools");
+    fs::create_dir_all(harness_skill.join("scripts")).unwrap();
+    fs::write(harness_skill.join("SKILL.md"), PDF_SKILL_MD).unwrap();
+    fs::write(harness_skill.join("scripts/run.txt"), PDF_RUN_TXT).unwrap();
+    fs::write(
+        harness.join("config.toml"),
+        "[mcp_servers.demo]\ncommand = \"demo-server\"\n",
+    )
+    .unwrap();
+
+    let codex_skills = harness.join("skills");
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let state = json!({
+        "agents": [{
+            "id": codex_id,
+            "name": "Codex",
+            "type": "codex",
+            "skillsPath": codex_skills.to_string_lossy(),
+        }],
+        "skillTags": { "pdf-tools": ["文档"] },
+        "agentTags": { codex_id.clone(): ["工作"] },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    C1Fixture { iso, _temp: temp }
+}
+
+#[test]
+fn confirm_creates_library_matching_preview_and_never_migrates_twice() {
+    let fix = c1_fixture();
+
+    // 1. 预览编号绑定到备份目录名与 manifest 中的旧版数据指纹。
+    let preview_output = run(&["migration-preview", "--json"], &fix.iso);
+    let preview = json_stdout(&preview_output, "migration-preview");
+    let backup_path = PathBuf::from(preview["backup"]["path"].as_str().expect("backup.path"));
+    let backup_name = backup_path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let manifest: Value = serde_json::from_str(
+        &fs::read_to_string(backup_path.join("manifest.json")).expect("manifest.json"),
+    )
+    .unwrap();
+    let fingerprint = manifest["legacyFingerprint"].as_str().unwrap();
+    let hex = fingerprint.strip_prefix("sha256:").expect("sha256 前缀");
+    assert_eq!(hex.len(), 64);
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    assert_eq!(preview_id, format!("{backup_name}:{hex}"));
+
+    // 2. 确认迁移：成功并只初始化资源库，不写 Harness。
+    let home_before = full_snapshot(&fix.iso.join("home"), &[]);
+    let confirm_output = run(
+        &["migration-confirm", "--preview-id", preview_id, "--json"],
+        &fix.iso,
+    );
+    let confirm = json_stdout(&confirm_output, "migration-confirm");
+    assert_eq!(confirm["status"], "migrated");
+    let library_path = fix.iso.join("data/library");
+    assert_eq!(
+        confirm["library"],
+        json!(library_path.to_string_lossy().to_string())
+    );
+    assert_eq!(confirm["skills"], 2);
+    assert_eq!(confirm["revisions"], 2);
+
+    // 3. library.json 的结构、顺序与迁移记录。
+    let library: Value = serde_json::from_str(
+        &fs::read_to_string(library_path.join("library.json")).expect("library.json"),
+    )
+    .unwrap();
+    assert_eq!(library["formatVersion"], 1);
+    assert_eq!(library["migration"]["backup"], json!(backup_name));
+    assert_eq!(library["migration"]["previewId"], json!(preview_id));
+    let names: Vec<&str> = library["skills"]
+        .as_array()
+        .expect("library.skills")
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["note-taker", "pdf-tools"]);
+    let pdf = library["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == "pdf-tools")
+        .unwrap();
+    assert_eq!(pdf["variants"].as_array().unwrap().len(), 1);
+    assert_eq!(pdf["variants"][0]["name"], "general");
+    assert_eq!(pdf["variants"][0]["targets"], json!([]));
+    assert_eq!(pdf["variants"][0]["versions"].as_array().unwrap().len(), 1);
+    assert_eq!(pdf["variants"][0]["versions"][0]["version"], "1.2.0");
+    assert_eq!(pdf["variants"][0]["versions"][0]["versionInferred"], false);
+    assert_eq!(
+        pdf["variants"][0]["versions"][0]["revisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let preview_pdf = preview["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["legacyDir"] == "pdf-tools")
+        .unwrap();
+    let pdf_revision = preview_pdf["revision"].as_str().unwrap().to_string();
+    assert_eq!(
+        pdf["variants"][0]["versions"][0]["revisions"][0]["revision"],
+        json!(pdf_revision)
+    );
+    let legacy_dirs: Vec<&str> = pdf["variants"][0]["versions"][0]["revisions"][0]["origins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|origin| origin["legacyDir"].as_str().unwrap())
+        .collect();
+    assert_eq!(legacy_dirs, ["pdf-tools", "pdf-tools-copy"]);
+    let note = library["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == "note-taker")
+        .unwrap();
+    assert_eq!(note["variants"][0]["versions"][0]["version"], "1.0.0");
+    assert_eq!(note["variants"][0]["versions"][0]["versionInferred"], true);
+
+    // 4. 每个修订内容与中枢逐字节一致；测试独立按规格重算指纹；revision.json 逐项列 sha256。
+    let mut expected_sources: BTreeMap<String, String> = BTreeMap::new();
+    for item in preview["skills"].as_array().unwrap() {
+        let revision = item["revision"].as_str().unwrap().to_string();
+        expected_sources
+            .entry(revision)
+            .or_insert_with(|| item["legacyDir"].as_str().unwrap().to_string());
+    }
+    let revisions_root = library_path.join("revisions");
+    let revision_dirs: Vec<PathBuf> = fs::read_dir(&revisions_root)
+        .expect("revisions 目录")
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(
+        revision_dirs.len(),
+        2,
+        "应恰好两个修订目录：{revision_dirs:?}"
+    );
+    for revision_dir in &revision_dirs {
+        let hex_name = revision_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let revision = format!("sha256:{hex_name}");
+        let legacy_dir = expected_sources
+            .get(&revision)
+            .unwrap_or_else(|| panic!("未知修订目录：{revision}"));
+        assert_eq!(
+            full_snapshot(&revision_dir.join("content"), &[]),
+            full_snapshot(&fix.iso.join("hub").join(legacy_dir), &[]),
+            "{revision} content 应与 hub/{legacy_dir} 逐字节一致"
+        );
+        let content_files = files_under(&revision_dir.join("content"));
+        let owned: Vec<(String, Vec<u8>)> = content_files.clone();
+        let refs: Vec<(&str, &[u8])> = owned
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+            .collect();
+        assert_eq!(spec_fingerprint(&refs), revision, "{revision} 独立指纹");
+        let revision_json: Value = serde_json::from_str(
+            &fs::read_to_string(revision_dir.join("revision.json")).expect("revision.json"),
+        )
+        .unwrap();
+        assert_eq!(revision_json["formatVersion"], 1);
+        assert_eq!(revision_json["revision"], json!(revision));
+        let listed: Vec<(&str, &str)> = revision_json["files"]
+            .as_array()
+            .expect("revision.json files")
+            .iter()
+            .map(|file| {
+                (
+                    file["path"].as_str().unwrap(),
+                    file["sha256"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(listed.len(), content_files.len());
+        for (path, bytes) in content_files {
+            let (_, expected_sha) = listed
+                .iter()
+                .find(|(listed_path, _)| *listed_path == path)
+                .unwrap_or_else(|| panic!("revision.json 缺少 {path}"));
+            assert_eq!(*expected_sha, sha256_hex(&bytes), "{path} sha256");
+        }
+    }
+
+    // 5. Harness 完全未改动。
+    assert_eq!(
+        full_snapshot(&fix.iso.join("home"), &[]),
+        home_before,
+        "确认迁移不得改动 Harness"
+    );
+
+    // 6. 再次确认与再次启动都不重复迁移，资源库逐字节不变。
+    let library_before = full_snapshot(&library_path, &[]);
+    let second_output = run(
+        &["migration-confirm", "--preview-id", preview_id, "--json"],
+        &fix.iso,
+    );
+    let second = json_stdout(&second_output, "第二次 migration-confirm");
+    assert_eq!(second["status"], "alreadyInitialized");
+
+    let agents_output = run(&["list-agents"], &fix.iso);
+    assert!(
+        agents_output.status.success(),
+        "list-agents 应成功：{}",
+        String::from_utf8_lossy(&agents_output.stderr)
+    );
+
+    let status_output = run(&["migration-status", "--json"], &fix.iso);
+    let status = json_stdout(&status_output, "migration-status");
+    assert_eq!(status["libraryInitialized"], true);
+    assert_eq!(status["needsPreview"], false);
+    assert_eq!(status["library"]["backup"], json!(backup_name));
+    assert_eq!(
+        full_snapshot(&library_path, &[]),
+        library_before,
+        "重复确认/启动不得改写资源库"
+    );
+    assert_eq!(
+        fs::read_dir(&revisions_root).unwrap().count(),
+        2,
+        "仍应恰好两个修订目录"
+    );
+}
