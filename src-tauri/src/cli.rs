@@ -855,7 +855,11 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
                     for verification in verifications {
                         let record = &verification.record;
                         let status = verification_status_text(&record.status);
-                        let method = if record.method == "manual" { "人工" } else { "自动" };
+                        let method = if record.method == "manual" {
+                            "人工"
+                        } else {
+                            "自动"
+                        };
                         let unconfigured = if verification.target_configured {
                             ""
                         } else {
@@ -999,10 +1003,8 @@ pub fn library_verify(args: &[String]) -> AppResult<()> {
         &crate::variant_verification::VerifyRequest {
             revision,
             target,
-            manual: manual.map(|result| crate::variant_verification::ManualVerdict {
-                result,
-                note,
-            }),
+            manual: manual
+                .map(|result| crate::variant_verification::ManualVerdict { result, note }),
         },
     )?;
     if json {
@@ -1032,7 +1034,11 @@ pub fn library_verify(args: &[String]) -> AppResult<()> {
     } else {
         println!("内容检查（上一修订 {previous}）：");
         for flag in &record.content.flags {
-            let change = if flag.change == "added" { "新增" } else { "变化" };
+            let change = if flag.change == "added" {
+                "新增"
+            } else {
+                "变化"
+            };
             let kinds = flag
                 .kinds
                 .iter()

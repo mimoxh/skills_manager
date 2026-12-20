@@ -185,9 +185,8 @@ fn migrate(iso: &Path) {
 
 /// 只检查 PATH 项中是否存在这个文件，绝不执行它。
 fn on_path(name: &str) -> bool {
-    env::var_os("PATH").is_some_and(|paths| {
-        env::split_paths(&paths).any(|dir| dir.join(name).is_file())
-    })
+    env::var_os("PATH")
+        .is_some_and(|paths| env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
 }
 
 #[test]
@@ -200,7 +199,10 @@ fn codex_verification_flags_executable_does_not_run_script_and_records_result() 
     fs::create_dir_all(script.parent().unwrap()).unwrap();
     fs::write(
         &script,
-        format!("#!/bin/sh\ntouch '{}'\n", fix.iso.join("SCRIPT_RAN").display()),
+        format!(
+            "#!/bin/sh\ntouch '{}'\n",
+            fix.iso.join("SCRIPT_RAN").display()
+        ),
     )
     .unwrap();
     #[cfg(unix)]
@@ -281,7 +283,10 @@ fn codex_verification_flags_executable_does_not_run_script_and_records_result() 
         "运行目录应删除或为空：{}",
         runs.display()
     );
-    assert!(!fix.iso.join("SCRIPT_RAN").exists(), "结束时附带脚本也不应执行");
+    assert!(
+        !fix.iso.join("SCRIPT_RAN").exists(),
+        "结束时附带脚本也不应执行"
+    );
 }
 
 fn add_skill(iso: &Path, dir: &Path, skill: Option<&str>) -> Value {
@@ -311,7 +316,10 @@ fn assert_failed_structure_verification(
 ) -> Value {
     let out = verify_revision(iso, revision, "codex");
     assert_eq!(out["status"], "failed");
-    if expected["reasons"].as_array().is_some_and(|reasons| reasons.is_empty()) {
+    if expected["reasons"]
+        .as_array()
+        .is_some_and(|reasons| reasons.is_empty())
+    {
         assert_eq!(out["structure"]["ok"], false);
     } else {
         assert_eq!(out["structure"], expected);
@@ -329,10 +337,9 @@ fn assert_failed_structure_verification(
         .find(|entry| entry["revision"] == json!(revision))
         .expect("详情应含验证过的修订");
     let verifications = entry["verifications"].as_array().expect("verifications");
-    assert!(verifications
-        .iter()
-        .any(|verification| verification["target"] == "codex"
-            && verification["status"] == "failed"));
+    assert!(verifications.iter().any(
+        |verification| verification["target"] == "codex" && verification["status"] == "failed"
+    ));
     out
 }
 
@@ -389,11 +396,7 @@ fn structure_check_fails_and_lists_reasons() {
     );
 
     let no_fields = fix.iso.join("inbox/no-fields");
-    write_skill(
-        &no_fields,
-        "---\nversion: \"1.0.0\"\n---\n\nBody.\n",
-        &[],
-    );
+    write_skill(&no_fields, "---\nversion: \"1.0.0\"\n---\n\nBody.\n", &[]);
     let add = add_skill(&fix.iso, &no_fields, None);
     let revision = add["revision"].as_str().unwrap().to_string();
     let skill = add["skill"].as_str().unwrap().to_string();
@@ -423,18 +426,10 @@ fn structure_check_fails_and_lists_reasons() {
 }
 
 fn tool_kit_skill_md(description: &str, version: &str) -> String {
-    format!(
-        "---\nname: tool-kit\ndescription: {description}\nversion: \"{version}\"\n---\n\nv1\n"
-    )
+    format!("---\nname: tool-kit\ndescription: {description}\nversion: \"{version}\"\n---\n\nv1\n")
 }
 
-fn write_tool_kit(
-    root: &Path,
-    skill_md: &str,
-    script: &str,
-    notes: &str,
-    include_sensitive: bool,
-) {
+fn write_tool_kit(root: &Path, skill_md: &str, script: &str, notes: &str, include_sensitive: bool) {
     write_skill(
         root,
         skill_md,
@@ -457,10 +452,7 @@ fn write_tool_kit(
 
 fn assert_cursor_unverified(out: &Value) {
     assert_eq!(out["status"], "unverified");
-    assert_eq!(
-        out["load"]["reason"],
-        json!("该目标暂不支持自动隔离加载")
-    );
+    assert_eq!(out["load"]["reason"], json!("该目标暂不支持自动隔离加载"));
 }
 
 #[test]
@@ -525,17 +517,17 @@ fn content_check_flags_new_or_changed_sensitive_and_executable_files() {
     assert_eq!(out3["content"]["previousRevision"], json!(r2));
     assert_eq!(out3["content"]["flags"], json!([]));
 
-    let human_output = run(
-        &["library-verify", &r2, "--target", "cursor"],
-        &fix.iso,
-    );
+    let human_output = run(&["library-verify", &r2, "--target", "cursor"], &fix.iso);
     assert!(
         human_output.status.success(),
         "人类输出 library-verify 应成功：{}",
         String::from_utf8_lossy(&human_output.stderr)
     );
     let stdout = String::from_utf8_lossy(&human_output.stdout);
-    assert!(stdout.contains("  - [新增] .env  敏感文件"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("  - [新增] .env  敏感文件"),
+        "stdout: {stdout}"
+    );
     assert!(
         stdout.contains("  - [变化] scripts/run.sh  可执行文件"),
         "stdout: {stdout}"
@@ -623,7 +615,10 @@ fn claude_code_verification_recognizes_skill_without_running_scripts() {
         "运行目录应删除或为空：{}",
         runs.display()
     );
-    assert!(!fix.iso.join("SCRIPT_RAN").exists(), "结束时附带脚本也不应执行");
+    assert!(
+        !fix.iso.join("SCRIPT_RAN").exists(),
+        "结束时附带脚本也不应执行"
+    );
 }
 
 fn spawn_product(args: &[&str], iso: &Path) -> std::process::Child {
@@ -653,12 +648,7 @@ fn revision_verification_targets(iso: &Path, skill: &str, revision: &str) -> Vec
         .as_array()
         .expect("verifications")
         .iter()
-        .map(|verification| {
-            verification["target"]
-                .as_str()
-                .expect("target")
-                .to_string()
-        })
+        .map(|verification| verification["target"].as_str().expect("target").to_string())
         .collect()
 }
 
@@ -793,7 +783,10 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
     write_skill(&broken_dir, "# x\n", &[]);
     let broken_add = add_skill(&fix.iso, &broken_dir, None);
     let broken_revision = broken_add["revision"].as_str().expect("RB").to_string();
-    let broken_skill = broken_add["skill"].as_str().expect("broken skill").to_string();
+    let broken_skill = broken_add["skill"]
+        .as_str()
+        .expect("broken skill")
+        .to_string();
 
     let skills_path = fix.iso.join("home/mytool/skills");
     let skills_path_text = skills_path.to_string_lossy().to_string();
@@ -810,19 +803,22 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
         &fix.iso,
     );
     let add_agent = json_stdout(&add_agent_output, "add-agent custom");
-    let id = add_agent["id"].as_str().map(str::to_string).unwrap_or_else(|| {
-        let agents_output = run(&["list-agents", "--json"], &fix.iso);
-        let agents = json_stdout(&agents_output, "list-agents");
-        agents
-            .as_array()
-            .expect("agents")
-            .iter()
-            .find(|agent| agent["name"] == "MyTool")
-            .expect("MyTool")["id"]
-            .as_str()
-            .expect("id")
-            .to_string()
-    });
+    let id = add_agent["id"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let agents_output = run(&["list-agents", "--json"], &fix.iso);
+            let agents = json_stdout(&agents_output, "list-agents");
+            agents
+                .as_array()
+                .expect("agents")
+                .iter()
+                .find(|agent| agent["name"] == "MyTool")
+                .expect("MyTool")["id"]
+                .as_str()
+                .expect("id")
+                .to_string()
+        });
 
     let pending = verify_revision(&fix.iso, &revision, &id);
     assert_eq!(pending["status"], "pending");
@@ -834,7 +830,9 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
     assert_eq!(pending["load"]["status"], "manual");
     let steps = pending["steps"].as_array().expect("steps");
     assert_eq!(steps.len(), 4);
-    assert!(steps.iter().all(|step| step.as_str().is_some_and(|s| !s.is_empty())));
+    assert!(steps
+        .iter()
+        .all(|step| step.as_str().is_some_and(|s| !s.is_empty())));
     assert!(
         steps[3]
             .as_str()
@@ -898,8 +896,9 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
         &fix.iso,
     );
     assert!(!broken_output.status.success());
-    assert!(String::from_utf8_lossy(&broken_output.stderr)
-        .contains("结构检查未通过，不能记录人工通过"));
+    assert!(
+        String::from_utf8_lossy(&broken_output.stderr).contains("结构检查未通过，不能记录人工通过")
+    );
     assert!(verification_entries(&fix.iso, &broken_skill, &broken_revision).is_empty());
 
     let preset_output = run(
@@ -914,8 +913,7 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
         &fix.iso,
     );
     assert!(!preset_output.status.success());
-    assert!(String::from_utf8_lossy(&preset_output.stderr)
-        .contains("人工验收只用于自定义 Harness"));
+    assert!(String::from_utf8_lossy(&preset_output.stderr).contains("人工验收只用于自定义 Harness"));
 
     let remove_output = run(&["remove-agent", &id, "--yes"], &fix.iso);
     assert!(
@@ -931,7 +929,9 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
     let human = String::from_utf8_lossy(&human_output.stdout);
     let expected = format!("验证 custom:{id}（MyTool）：通过（人工，");
     assert!(
-        human.lines().any(|line| line.contains(&expected) && line.contains("（本机未配置）")),
+        human
+            .lines()
+            .any(|line| line.contains(&expected) && line.contains("（本机未配置）")),
         "人类详情应含未配置人工验证行：\n{human}"
     );
 }
@@ -1048,10 +1048,7 @@ fn verification_results_visible_in_cli_and_mcp_details() {
     let missing = mcp.call_tool("verify_library_revision", json!({"revision": revision}));
     assert_eq!(missing["error"]["code"], -32602, "{missing}");
 
-    let detail_response = mcp.call_tool(
-        "get_library_skill",
-        json!({"name":"mcp-skill"}),
-    );
+    let detail_response = mcp.call_tool("get_library_skill", json!({"name":"mcp-skill"}));
     let mcp_detail = mcp_result_json(&detail_response);
     drop(mcp);
 
@@ -1068,7 +1065,12 @@ fn verification_results_visible_in_cli_and_mcp_details() {
     );
 }
 
-fn verify_revision_with_env(iso: &Path, revision: &str, target: &str, env: &[(&str, &str)]) -> Value {
+fn verify_revision_with_env(
+    iso: &Path,
+    revision: &str,
+    target: &str,
+    env: &[(&str, &str)],
+) -> Value {
     let output = run_with_env(
         &["library-verify", revision, "--target", target, "--json"],
         iso,
@@ -1110,7 +1112,9 @@ fn missing_harness_or_unavailable_isolation_records_unverified() {
         json!("未找到 Claude Code 可执行文件（claude），记为未验证")
     );
     let entries = verification_entries(&fix.iso, "lonely-skill", &revision);
-    assert!(entries.iter().any(|entry| entry["target"] == "codex" && entry["status"] == "unverified"));
+    assert!(entries
+        .iter()
+        .any(|entry| entry["target"] == "codex" && entry["status"] == "unverified"));
     assert!(entries
         .iter()
         .any(|entry| entry["target"] == "claudeCode" && entry["status"] == "unverified"));
@@ -1256,7 +1260,10 @@ fn verification_does_not_touch_real_harness_dirs_or_home() {
         .into_iter()
         .map(|relative| (relative, harness_stat(&home, relative)))
         .collect();
-    assert_eq!(host_after, host_before, "真实 Harness 路径存在性或 mtime 不应变化");
+    assert_eq!(
+        host_after, host_before,
+        "真实 Harness 路径存在性或 mtime 不应变化"
+    );
 }
 
 #[test]
@@ -1279,8 +1286,7 @@ fn library_verify_refuses_before_migration_without_writes() {
         assert!(!output.status.success(), "迁移前 library-verify 应失败");
         assert_eq!(output.status.code(), Some(1));
         assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .contains("新版资源库未初始化，请先完成迁移"),
+            String::from_utf8_lossy(&output.stderr).contains("新版资源库未初始化，请先完成迁移"),
             "stderr：{}",
             String::from_utf8_lossy(&output.stderr)
         );

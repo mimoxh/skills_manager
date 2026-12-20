@@ -3,7 +3,6 @@ use crate::{
     custom_harness::HarnessVerification,
     harness::HarnessPreset,
     library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
-    variant_verification::{ManualVerdict, VerificationOutcome, VerifyRequest},
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
         CatalogSafetyMode, CatalogSearchResult, CatalogSort, CatalogSource, ConflictPolicy,
@@ -15,6 +14,7 @@ use crate::{
     },
     service::AppService,
     store::PendingHubSkill,
+    variant_verification::{ManualVerdict, VerificationOutcome, VerifyRequest},
 };
 use tauri::State;
 
