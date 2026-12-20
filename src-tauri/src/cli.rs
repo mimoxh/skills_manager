@@ -365,12 +365,18 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
         println!("  （无）");
     }
     for s in &preview.skills {
+        let merged = if s.merged_with.is_empty() {
+            String::new()
+        } else {
+            format!("（与 {} 内容相同，合并为同一修订）", s.merged_with.join("、"))
+        };
         println!(
-            "  {} → Skill {} / 变体 通用 / 版本 {} / 修订 {}",
+            "  {} → Skill {} / 变体 通用 / 版本 {} / 修订 {}{}",
             s.legacy_dir,
             s.skill,
             s.version,
-            s.revision.chars().take(19).collect::<String>()
+            s.revision.chars().take(19).collect::<String>(),
+            merged
         );
     }
     println!("分类映射（锁定）：");

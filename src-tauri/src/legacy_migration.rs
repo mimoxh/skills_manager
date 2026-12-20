@@ -54,6 +54,7 @@ pub struct PreviewSkill {
     pub version: String,
     pub version_inferred: bool,
     pub revision: String,
+    pub merged_with: Vec<String>,
     pub source: Option<PreviewSource>,
 }
 
@@ -137,13 +138,22 @@ fn copy_mirror(
     source: &Path,
     target: &Path,
     prefix: &str,
+    excluded_top_level: &[&str],
     files: &mut Vec<ManifestFile>,
     links: &mut Vec<ManifestLink>,
 ) -> AppResult<()> {
     if !source.is_dir() {
         return Ok(());
     }
-    for entry in WalkDir::new(source).follow_links(false) {
+    let keep = |entry: &walkdir::DirEntry| {
+        !(entry.depth() == 1
+            && excluded_top_level.contains(&entry.file_name().to_string_lossy().as_ref()))
+    };
+    for entry in WalkDir::new(source)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(keep)
+    {
         let entry = entry.map_err(|e| backup_error(e))?;
         let path = entry.path();
         let relative = path
@@ -202,42 +212,19 @@ fn create_backup(loc: &LegacyLocations) -> AppResult<PathBuf> {
         let mut files = Vec::new();
         let mut links = Vec::new();
 
-        if loc.data_dir.is_dir() {
-            for entry in fs::read_dir(&loc.data_dir).map_err(|e| backup_error(e))? {
-                let entry = entry.map_err(|e| backup_error(e))?;
-                let name = entry.file_name().to_string_lossy().to_string();
-                if EXCLUDED_DATA_DIRS.contains(&name.as_str()) {
-                    continue;
-                }
-                let target = partial.join("data").join(&name);
-                if entry.path().is_dir() {
-                    copy_mirror(
-                        &entry.path(),
-                        &target,
-                        &format!("data/{name}"),
-                        &mut files,
-                        &mut links,
-                    )?;
-                } else {
-                    let bytes = fs::read(entry.path()).map_err(|e| backup_error(e))?;
-                    let digest = sha256_bytes(&bytes);
-                    fs::write(&target, &bytes).map_err(|e| backup_error(e))?;
-                    let copied = fs::read(&target).map_err(|e| backup_error(e))?;
-                    if sha256_bytes(&copied) != digest {
-                        return Err(backup_error(format!("副本校验不一致：data/{name}")));
-                    }
-                    files.push(ManifestFile {
-                        path: format!("data/{name}"),
-                        sha256: digest,
-                        size: bytes.len() as u64,
-                    });
-                }
-            }
-        }
+        copy_mirror(
+            &loc.data_dir,
+            &partial.join("data"),
+            "data",
+            &EXCLUDED_DATA_DIRS,
+            &mut files,
+            &mut links,
+        )?;
         copy_mirror(
             &loc.hub_dir,
             &partial.join("hub"),
             "hub",
+            &[],
             &mut files,
             &mut links,
         )?;
@@ -285,14 +272,19 @@ fn revision_fingerprint(dir: &Path) -> AppResult<String> {
             entries.push(entry.path().to_path_buf());
         }
     }
-    entries.sort();
+    let mut keyed: Vec<(String, PathBuf)> = entries
+        .into_iter()
+        .map(|path| {
+            let relative = path
+                .strip_prefix(dir)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            (relative, path)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
     let mut hasher = Sha256::new();
-    for path in entries {
-        let relative = path
-            .strip_prefix(dir)
-            .map_err(|e| AppError::Message(e.to_string()))?
-            .to_string_lossy()
-            .replace('\\', "/");
+    for (relative, path) in keyed {
         hasher.update(relative.as_bytes());
         hasher.update(b"\0");
         let meta = fs::symlink_metadata(&path)?;
@@ -341,9 +333,23 @@ pub fn prepare_preview(loc: &LegacyLocations) -> AppResult<MigrationPreview> {
                 version,
                 version_inferred,
                 revision: revision_fingerprint(&dir)?,
+                merged_with: Vec::new(),
                 source: None,
             });
         }
+    }
+
+    // 内容相同（修订相同）的旧副本合并为同一修订：相互列入 mergedWith。
+    let revisions: Vec<String> = skills.iter().map(|s| s.revision.clone()).collect();
+    for index in 0..skills.len() {
+        let mut merged: Vec<String> = skills
+            .iter()
+            .enumerate()
+            .filter(|(other, s)| *other != index && s.revision == revisions[index])
+            .map(|(_, s)| s.legacy_dir.clone())
+            .collect();
+        merged.sort();
+        skills[index].merged_with = merged;
     }
 
     let mut categories = Vec::new();
