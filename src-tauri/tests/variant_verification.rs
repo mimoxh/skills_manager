@@ -1176,7 +1176,11 @@ fn host_home() -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        PathBuf::from(env::var_os("HOME").expect("HOME"))
+        PathBuf::from(
+            env::var_os("USERPROFILE")
+                .or_else(|| env::var_os("HOME"))
+                .expect("USERPROFILE"),
+        )
     }
 }
 
