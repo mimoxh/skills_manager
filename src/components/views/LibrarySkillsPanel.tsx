@@ -34,12 +34,14 @@ function revisionWarning(revisions: LibraryRevisionEntry[]): string | null {
 }
 
 function originLabel(origin: LibraryOrigin): string {
-  if (origin.legacyDir) return `旧版目录 ${origin.legacyDir}`;
+  const legacy = origin.legacyDir ? `旧版目录 ${origin.legacyDir}` : null;
+  const git = origin.source
+    ? `Git ${origin.source.sourceUrl}${origin.source.relativePath ? ` · ${origin.source.relativePath}` : ""}`
+    : null;
+  if (legacy && git) return `${legacy} · ${git}`;
+  if (legacy) return legacy;
   if (origin.folder) return `文件夹 ${origin.folder}`;
-  if (origin.source) {
-    const suffix = origin.source.relativePath ? ` · ${origin.source.relativePath}` : "";
-    return `Git ${origin.source.sourceUrl}${suffix}`;
-  }
+  if (git) return git;
   return "来源未知";
 }
 
