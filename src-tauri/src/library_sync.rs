@@ -2217,8 +2217,7 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
     })?;
     // 同步前刷新并保存队列：离线变更在此入队。
     refresh_and_save_queue(loc, &state)?;
-    let result =
-        resolve_config(&state).and_then(|resolved| sync_inner(loc, &mut state, &resolved));
+    let result = resolve_config(&state).and_then(|resolved| sync_inner(loc, &mut state, &resolved));
     let secret_values = saved_secret_values();
     let secret_refs = secret_values.iter().map(String::as_str).collect::<Vec<_>>();
 
@@ -2231,10 +2230,8 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             state.last_error = None;
             state.remote_revisions = remote_revisions.into_iter().collect();
             let previous_metadata_conflicts = std::mem::take(&mut state.metadata_conflicts);
-            state.metadata_conflicts = merge_metadata_conflicts(
-                &previous_metadata_conflicts,
-                report.metadata_conflicts,
-            );
+            state.metadata_conflicts =
+                merge_metadata_conflicts(&previous_metadata_conflicts, report.metadata_conflicts);
             report.metadata_conflicts = state.metadata_conflicts.clone();
             state.last_result = serde_json::to_value(&report).ok();
             let previous_conflicts = std::mem::take(&mut state.same_name_conflicts);

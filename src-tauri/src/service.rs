@@ -2565,9 +2565,7 @@ impl AppService {
     }
 
     /// 列出资源库中的 MCP 服务（按名称排序；#24）。
-    pub fn list_library_mcp_servers(
-        &self,
-    ) -> AppResult<Vec<crate::mcp_library::StoredServerView>> {
+    pub fn list_library_mcp_servers(&self) -> AppResult<Vec<crate::mcp_library::StoredServerView>> {
         crate::mcp_library::list_library_servers(self)
     }
 

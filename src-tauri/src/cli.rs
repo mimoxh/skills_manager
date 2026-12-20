@@ -789,8 +789,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                         server.server.secrets.len(),
                         server.server.local_paths.len()
                     );
-                    let pending =
-                        server.missing_secrets.len() + server.missing_local_paths.len();
+                    let pending = server.missing_secrets.len() + server.missing_local_paths.len();
                     if pending > 0 {
                         println!("    待填写 {pending} 项");
                     }
@@ -837,14 +836,10 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                     "--local" => {
                         idx += 1;
                         if idx >= rest.len() {
-                            return Err(AppError::Message(
-                                "--local 需要提供 <字段>=<值>".into(),
-                            ));
+                            return Err(AppError::Message("--local 需要提供 <字段>=<值>".into()));
                         }
                         let Some((field, value)) = rest[idx].split_once('=') else {
-                            return Err(AppError::Message(
-                                "--local 需要 <字段>=<值> 形式".into(),
-                            ));
+                            return Err(AppError::Message("--local 需要 <字段>=<值> 形式".into()));
                         };
                         if field.is_empty() {
                             return Err(AppError::Message("--local 的字段不能为空".into()));
@@ -870,8 +865,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                     outcome.name,
                     outcome.filled.len()
                 );
-                let pending =
-                    outcome.missing_secrets.len() + outcome.missing_local_paths.len();
+                let pending = outcome.missing_secrets.len() + outcome.missing_local_paths.len();
                 if pending > 0 {
                     println!("  待填写 {pending} 项");
                 }
