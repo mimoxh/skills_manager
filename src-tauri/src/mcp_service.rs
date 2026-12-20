@@ -63,7 +63,10 @@ impl McpService {
     }
 
     /// 为 Custom 类型 agent 根据 adapterConfig.mcpFormat 路由到对应适配器
-    fn get_adapter_for_agent(&self, agent: &AgentProfile) -> Option<&(dyn McpAdapter + Send + Sync)> {
+    fn get_adapter_for_agent(
+        &self,
+        agent: &AgentProfile,
+    ) -> Option<&(dyn McpAdapter + Send + Sync)> {
         adapter_for_agent(&self.adapters, agent)
     }
 

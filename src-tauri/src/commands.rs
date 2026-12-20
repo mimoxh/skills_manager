@@ -505,7 +505,7 @@ pub mod migration_mode {
     use super::run_blocking;
     use crate::{
         error::{AppError, AppResult},
-        legacy_migration::{LegacyLocations, MigrationStartup, prepare_preview},
+        legacy_migration::{prepare_preview, LegacyLocations, MigrationStartup},
     };
     use std::sync::Arc;
 
