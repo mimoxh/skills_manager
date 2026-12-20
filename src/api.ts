@@ -40,6 +40,8 @@ import type {
   MigrationStartup,
   ConfirmOutcome,
   MigrationStatus,
+  ImportOutcome,
+  ImportScan,
   LibraryHistory,
   LibraryListing,
   LibraryRecommendOutcome,
@@ -121,6 +123,16 @@ export const api = {
   setLibraryRecommended(name: string, variant: string, version: string, revision: string) {
     return command<LibraryRecommendOutcome>("set_library_recommended", { name, variant, version, revision }, () => {
       throw new Error("Setting the recommended version is available in the desktop app");
+    });
+  },
+  scanLibraryImport(source: string) {
+    return command<ImportScan>("scan_library_import", { source }, () => {
+      throw new Error("Library import scan is available in the desktop app");
+    });
+  },
+  importLibrarySkills(source: string, paths: string[]) {
+    return command<ImportOutcome>("import_library_skills", { source, paths }, () => {
+      throw new Error("Library import is available in the desktop app");
     });
   },
   getInitialData() {

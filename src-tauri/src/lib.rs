@@ -208,6 +208,8 @@ pub fn run() {
             read_library_revision_file,
             get_library_skill_history,
             set_library_recommended,
+            scan_library_import,
+            import_library_skills,
             request_migration_rollback
         ])
         .run(context)

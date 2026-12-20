@@ -452,6 +452,8 @@ export interface MigrationBackupInfo {
 export interface PreviewSource {
   sourceUrl: string;
   relativePath?: string | null;
+  ref?: string | null;
+  commit?: string | null;
 }
 
 export interface PreviewSkill {
@@ -568,6 +570,7 @@ export interface LibraryOrigin {
   legacyDir?: string | null;
   source?: PreviewSource | null;
   folder?: string | null;
+  archive?: { path: string; entry?: string | null } | null;
 }
 
 export interface LibraryRevisionEntry {
@@ -655,4 +658,44 @@ export interface LibraryRecommendOutcome {
   variant: string;
   previous: LibraryRecommendation | null;
   recommended: LibraryRecommendation;
+}
+
+export interface ImportSource {
+  kind: string;
+  input: string;
+  location: string;
+  ref?: string | null;
+  subpath?: string | null;
+  commit?: string | null;
+}
+
+export interface ImportCandidate {
+  path: string;
+  name: string;
+  description?: string | null;
+  version?: string | null;
+  location: string;
+  selected: boolean;
+  existingSkill?: string | null;
+}
+
+export interface ImportScan {
+  source: ImportSource;
+  skills: ImportCandidate[];
+}
+
+export interface ImportedSkill {
+  path: string;
+  status: string;
+  skill: string;
+  variant: string;
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  newSkill: boolean;
+}
+
+export interface ImportOutcome {
+  source: ImportSource;
+  imported: ImportedSkill[];
 }

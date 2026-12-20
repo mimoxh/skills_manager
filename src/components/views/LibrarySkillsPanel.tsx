@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { handleCardActivation } from "../../lib/utils";
 import type {
+  ImportScan,
   LibraryHistory,
   LibraryListing,
   LibraryOrigin,
@@ -22,6 +23,23 @@ function readDetailCollapsed(): boolean {
   return window.localStorage.getItem(DETAIL_COLLAPSED_KEY) === "1";
 }
 
+async function pickImportFolder(): Promise<string | null> {
+  if (!("__TAURI_INTERNALS__" in window)) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({ directory: true, multiple: false });
+  return typeof selected === "string" ? selected : null;
+}
+
+async function pickImportZip(): Promise<string | null> {
+  if (!("__TAURI_INTERNALS__" in window)) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    multiple: false,
+    filters: [{ name: "ZIP", extensions: ["zip"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
 function allRevisions(skill: LibrarySkillEntry): LibraryRevisionEntry[] {
   return skill.variants.flatMap((variant) =>
     variant.versions.flatMap((version) => version.revisions),
@@ -36,14 +54,19 @@ function revisionWarning(revisions: LibraryRevisionEntry[]): string | null {
 
 function originLabel(origin: LibraryOrigin): string {
   const legacy = origin.legacyDir ? `旧版目录 ${origin.legacyDir}` : null;
-  const git = origin.source
-    ? `Git ${origin.source.sourceUrl}${origin.source.relativePath ? ` · ${origin.source.relativePath}` : ""}`
-    : null;
-  if (legacy && git) return `${legacy} · ${git}`;
-  if (legacy) return legacy;
-  if (origin.folder) return `文件夹 ${origin.folder}`;
-  if (git) return git;
-  return "来源未知";
+  let git: string | null = null;
+  if (origin.source) {
+    const relative = origin.source.relativePath ?? ".";
+    git = `Git ${origin.source.sourceUrl} · ${relative}`;
+    if (origin.source.ref || origin.source.commit) {
+      const reference = origin.source.ref ?? "默认分支";
+      const commit = origin.source.commit ? origin.source.commit.slice(0, 12) : "未知提交";
+      git += `（${reference} @ ${commit}）`;
+    }
+  }
+  const zip = origin.archive ? `ZIP ${origin.archive.path} · ${origin.archive.entry ?? "."}` : null;
+  const parts = [legacy, origin.folder ? `文件夹 ${origin.folder}` : null, git, zip].filter(Boolean);
+  return parts.length ? parts.join("、") : "来源未知";
 }
 
 function integrityBadge(revision: LibraryRevisionEntry) {
@@ -54,7 +77,7 @@ function integrityBadge(revision: LibraryRevisionEntry) {
   return <span className="badge badge-warning">修订缺失 · 不可分发</span>;
 }
 
-export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
+export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryListing; onImported: () => Promise<void> | void }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [detail, setDetail] = useState<LibrarySkillEntry | null>(null);
@@ -66,6 +89,14 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
   const [recommendError, setRecommendError] = useState<string | null>(null);
   const [recommending, setRecommending] = useState<string | null>(null);
   const [detailReloadToken, setDetailReloadToken] = useState(0);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importSource, setImportSource] = useState("");
+  const [importScan, setImportScan] = useState<ImportScan | null>(null);
+  const [selectedImportPaths, setSelectedImportPaths] = useState<string[]>([]);
+  const [scanningImport, setScanningImport] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
 
   const filteredSkills = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -129,6 +160,89 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
     window.localStorage.setItem(DETAIL_COLLAPSED_KEY, collapsed ? "1" : "0");
   }
 
+  function resetImportScan() {
+    setImportScan(null);
+    setSelectedImportPaths([]);
+  }
+
+  function changeImportSource(source: string) {
+    setImportSource(source);
+    resetImportScan();
+    setImportError(null);
+    setImportNotice(null);
+  }
+
+  async function chooseImportFolder() {
+    const selected = await pickImportFolder();
+    if (selected) changeImportSource(selected);
+  }
+
+  async function chooseImportZip() {
+    const selected = await pickImportZip();
+    if (selected) changeImportSource(selected);
+  }
+
+  function scanImportSource() {
+    const source = importSource.trim();
+    if (!source) {
+      setImportError("请输入文件夹路径、ZIP 文件或 Git URL");
+      return;
+    }
+    setScanningImport(true);
+    setImportError(null);
+    setImportNotice(null);
+    api.scanLibraryImport(source)
+      .then((scan) => {
+        setImportScan(scan);
+        setSelectedImportPaths([]);
+      })
+      .catch((error) => {
+        resetImportScan();
+        setImportError(String(error));
+      })
+      .finally(() => {
+        setScanningImport(false);
+      });
+  }
+
+  function toggleImportPath(path: string, checked: boolean) {
+    setSelectedImportPaths((current) => (
+      checked ? [...current, path] : current.filter((item) => item !== path)
+    ));
+  }
+
+  function importSelectedSkills() {
+    const source = importSource.trim();
+    if (!source || !selectedImportPaths.length) return;
+    setImporting(true);
+    setImportError(null);
+    setImportNotice(null);
+    api.importLibrarySkills(source, selectedImportPaths)
+      .then(async (outcome) => {
+        setImportNotice(`已导入 ${outcome.imported.length} 个技能`);
+        setSelectedImportPaths([]);
+        await onImported();
+        try {
+          setImportScan(await api.scanLibraryImport(source));
+        } catch {
+          resetImportScan();
+        }
+      })
+      .catch((error) => {
+        setImportError(String(error));
+      })
+      .finally(() => {
+        setImporting(false);
+      });
+  }
+
+  function importKindLabel(kind: string): string {
+    if (kind === "folder") return "文件夹";
+    if (kind === "zip") return "ZIP";
+    if (kind === "git") return "Git";
+    return kind;
+  }
+
   function loadFilePreview(revision: string, path: string) {
     const key = `${revision}\n${path}`;
     if (filePreviews[key]?.status === "loading" || filePreviews[key]?.status === "loaded") return;
@@ -149,6 +263,9 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
           <div className="card-title">资源库</div>
           <div className="card-desc">集中保存的 Skill、版本与修订</div>
         </div>
+        <button className="btn btn-secondary" onClick={() => setImportOpen((open) => !open)} type="button">
+          导入技能
+        </button>
         <input
           aria-label="搜索资源库 Skill"
           className="library-search"
@@ -158,6 +275,81 @@ export function LibrarySkillsPanel({ listing }: { listing: LibraryListing }) {
           value={searchQuery}
         />
       </div>
+      {importOpen && (
+        <section className="library-import" aria-label="导入技能">
+          <div className="library-import-controls">
+            <input
+              aria-label="导入来源"
+              className="library-import-input"
+              onChange={(event) => changeImportSource(event.target.value)}
+              placeholder="文件夹路径、ZIP 文件或 Git URL（可用 …/tree/<分支>/<子目录> 指定仓库子目录）"
+              type="text"
+              value={importSource}
+            />
+            <button className="btn btn-secondary" onClick={() => void chooseImportFolder()} type="button">
+              选择文件夹
+            </button>
+            <button className="btn btn-secondary" onClick={() => void chooseImportZip()} type="button">
+              选择 ZIP
+            </button>
+            <button
+              className="btn btn-primary"
+              disabled={scanningImport || !importSource.trim()}
+              onClick={scanImportSource}
+              type="button"
+            >
+              {scanningImport ? "扫描中…" : "扫描"}
+            </button>
+          </div>
+          {importError && <div className="library-error">{importError}</div>}
+          {importNotice && <div className="library-import-notice">{importNotice}</div>}
+          {importScan && (
+            <div className="library-import-result">
+              <div className="library-import-source">
+                来源：{importKindLabel(importScan.source.kind)} · {importScan.source.location}
+                {importScan.source.kind === "git" && (
+                  <span>
+                    {" · "}{importScan.source.ref ?? "默认分支"} · {importScan.source.subpath ?? "仓库根"} ·{" "}
+                    {(importScan.source.commit ?? "").slice(0, 12) || "未知提交"}
+                  </span>
+                )}
+              </div>
+              <div className="library-import-items">
+                {importScan.skills.map((skill) => {
+                  const checked = selectedImportPaths.includes(skill.path);
+                  const disabled = Boolean(skill.existingSkill);
+                  return (
+                    <label className={`library-import-item${disabled ? " disabled" : ""}`} key={skill.path}>
+                      <input
+                        checked={checked}
+                        disabled={disabled}
+                        onChange={(event) => toggleImportPath(skill.path, event.target.checked)}
+                        type="checkbox"
+                      />
+                      <span className="library-import-name">{skill.name}</span>
+                      <span className="library-muted">{skill.description ?? "无简介"}</span>
+                      <span className="library-import-location">{skill.location}</span>
+                      {skill.existingSkill && (
+                        <span className="library-import-existing">
+                          资源库已有同名 Skill「{skill.existingSkill}」，暂不能导入（不会自动合并）
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+              <button
+                className="btn btn-primary"
+                disabled={importing || selectedImportPaths.length === 0}
+                onClick={importSelectedSkills}
+                type="button"
+              >
+                {importing ? "导入中…" : `导入所选（${selectedImportPaths.length}）`}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
       <div className="library-body">
         <div className="library-list" aria-label="资源库 Skill 列表">
           {filteredSkills.map((skill) => {

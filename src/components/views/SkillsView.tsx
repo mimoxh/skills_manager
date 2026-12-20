@@ -70,6 +70,14 @@ export function SkillsView({ skills, agents, busy, noFullCoverageTitles, initial
     };
   }, []);
 
+  function reloadLibraryListing() {
+    return api.listLibrarySkills()
+      .then((listing) => {
+        if (listing.initialized) setLibraryListing(listing);
+      })
+      .catch(() => undefined);
+  }
+
   const updateByTitle = useMemo(() => {
     const map = new Map<string, SkillUpdateInfo>();
     for (const info of skillUpdates ?? []) map.set(info.title.trim().toLowerCase(), info);
@@ -253,7 +261,7 @@ export function SkillsView({ skills, agents, busy, noFullCoverageTitles, initial
     return (
       <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: 16 }}>
         {sourceToggle}
-        <LibrarySkillsPanel listing={libraryListing} />
+        <LibrarySkillsPanel listing={libraryListing} onImported={reloadLibraryListing} />
       </div>
     );
   }

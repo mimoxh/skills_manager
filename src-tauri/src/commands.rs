@@ -2,6 +2,7 @@ use crate::{
     error::{AppError, AppResult},
     custom_harness::HarnessVerification,
     harness::HarnessPreset,
+    library_import::{ImportOutcome, ImportScan},
     library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     models::{
         AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
@@ -787,6 +788,37 @@ pub async fn set_library_recommended(
         )
     })
     .await
+}
+
+/// 正常模式下扫描统一导入来源。
+#[tauri::command]
+pub async fn scan_library_import(
+    source: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<ImportScan> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || crate::library_import::scan_import(&locations, &source)).await
+}
+
+/// 正常模式下导入统一来源中勾选的技能。
+#[tauri::command]
+pub async fn import_library_skills(
+    source: String,
+    paths: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<ImportOutcome> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || crate::library_import::import_selected(&locations, &source, &paths)).await
 }
 
 /// 请求重启后执行回退；先只读验证计划，成功后只写一次性请求文件。
