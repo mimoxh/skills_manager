@@ -454,7 +454,7 @@ fn both_instances_converge_to_the_union_of_revisions() {
     }
 
     let r1 = add_skill(&iso_a, "pdf-tools-a", "pdf-tools", "1.2.0", "s2-r1");
-    let r2 = add_skill(&iso_b, "pdf-tools-b", "pdf-tools", "1.3.0", "s2-r2");
+    let r2 = add_skill(&iso_b, "pdf-tools-b", "pdf-reader", "1.3.0", "s2-r2");
     let r3 = add_skill(&iso_b, "note-taker-b", "note-taker", "1.0.0", "s2-r3");
     assert_ne!(r1, r2);
 
@@ -477,7 +477,7 @@ fn both_instances_converge_to_the_union_of_revisions() {
             r1.clone(),
         ),
         (
-            "pdf-tools".to_string(),
+            "pdf-reader".to_string(),
             "general".to_string(),
             "1.3.0".to_string(),
             r2.clone(),
