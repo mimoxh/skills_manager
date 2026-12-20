@@ -1021,3 +1021,86 @@ fn trial_variant_for_unmatched_harness_requires_verification_first() {
     assert_eq!(installs[0]["selection"], "trial");
     assert_eq!(installs[0]["variant"], "trae-only");
 }
+
+#[test]
+fn better_dedicated_variant_after_install_only_hints() {
+    let fix = cursor_trae_fixture();
+    migrate(&fix.iso);
+    let general = general_revision(&fix.iso, "pdf-tools");
+    let verify_output = run(
+        &[
+            "library-verify",
+            &general,
+            "--target",
+            "cursor",
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(
+        json_stdout(&verify_output, "library-verify general cursor")["status"],
+        "passed"
+    );
+
+    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let installed = json_stdout(&output, "library-install initial general");
+    assert_eq!(installed["items"][0]["status"], "installed");
+    assert_eq!(installed["items"][0]["variant"], "general");
+    let install_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let installed_snapshot = full_snapshot(&install_dir, &[]);
+    let installs_path = fix.iso.join("data/library-installs.json");
+    let installs_bytes = fs::read(&installs_path).expect("installs record bytes");
+
+    let (_cursor_revision, _cursor_marker) =
+        promote_edited_draft(&fix.iso, &general, "cursor-only", "cursor", "CURSOR-ONLY");
+
+    let list_output = run(&["library-installs", "--json"], &fix.iso);
+    let listing = json_stdout(&list_output, "library-installs better variant");
+    let installs = listing["installs"].as_array().expect("installs");
+    assert_eq!(installs.len(), 1);
+    let record = &installs[0];
+    assert_eq!(record["variant"], "general");
+    let hints = record["hints"].as_array().expect("hints");
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0]["kind"], "betterVariant");
+    assert_eq!(hints[0]["variants"], json!(["cursor-only"]));
+    let message = hints[0]["message"].as_str().expect("hint message");
+    assert!(
+        message.contains("现有安装未改动"),
+        "hint message 不符合：{message}"
+    );
+
+    let output = run_owned(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let again = json_stdout(&output, "library-install alreadyInstalled");
+    let item = &again["items"][0];
+    assert_eq!(item["status"], "alreadyInstalled");
+    assert_eq!(item["variant"], "general");
+    let hints = item["hints"].as_array().expect("item hints");
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0]["variants"], json!(["cursor-only"]));
+    assert_eq!(
+        full_snapshot(&install_dir, &[]),
+        installed_snapshot,
+        "再次出现安装命令不得改已安装目录"
+    );
+    assert_eq!(
+        fs::read(&installs_path).expect("installs record bytes after"),
+        installs_bytes,
+        "再次出现安装命令不得改安装记录"
+    );
+
+    let human_output = run(&["library-installs"], &fix.iso);
+    assert!(
+        human_output.status.success(),
+        "library-installs 人类输出应成功：{}",
+        String::from_utf8_lossy(&human_output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&human_output.stdout);
+    assert!(stdout.contains("提示："), "人类输出应含提示：{stdout}");
+    assert!(
+        stdout.contains("cursor-only"),
+        "人类输出应含 cursor-only：{stdout}"
+    );
+}
