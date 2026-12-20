@@ -783,3 +783,228 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
     assert_eq!(full_snapshot(&fix.iso, &[]), before);
     assert!(!fix.iso.join("data/library").exists());
 }
+
+
+// ---------- C4：旧技能标签成为锁定分类；Agent 标签只留在本机 ----------
+
+struct C4Fixture {
+    _temp: tempfile::TempDir,
+    iso: PathBuf,
+    codex_id: String,
+    claude_id: String,
+}
+
+fn c4_fixture() -> C4Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    write_hub_skill(&iso, "pdf-tools", PDF_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
+    write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
+
+    let codex_skills = iso.join("home/.codex/skills");
+    let claude_skills = iso.join("home/.claude/skills");
+    fs::create_dir_all(&codex_skills).unwrap();
+    fs::create_dir_all(&claude_skills).unwrap();
+    let codex_id = format!("codex:{}", codex_skills.display());
+    let claude_id = format!("claudeCode:{}", claude_skills.display());
+    let state = json!({
+        "agents": [
+            {"id": codex_id, "name": "Codex", "type": "codex", "skillsPath": codex_skills.to_string_lossy()},
+            {"id": claude_id, "name": "Claude Code", "type": "claudeCode", "skillsPath": claude_skills.to_string_lossy()},
+        ],
+        "skillTags": {
+            "pdf-tools": ["文档", "效率"],
+            "orphan-skill": ["归档"],
+        },
+        "agentTags": {
+            codex_id.clone(): ["工作"],
+            claude_id.clone(): ["个人", "工作"],
+        },
+        "syncConfig": {
+            "enabled": true,
+            "endpoint": format!("local://{}", iso.join("remote").display()),
+            "bucket": "",
+            "region": "us-east-1",
+            "pathStyle": true,
+            "accessKeyId": "",
+            "pollSecs": 5,
+            "encrypt": false,
+        },
+    });
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    C4Fixture {
+        iso,
+        codex_id,
+        claude_id,
+        _temp: temp,
+    }
+}
+
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+/// 收集远端对象的明文内容；zip blob 同时解码条目，使明文搜索对压缩内容也有意义。
+fn remote_plaintext_parts(remote: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut parts = Vec::new();
+    for (path, entry) in full_snapshot(remote, &[]) {
+        let SnapEntry::File(bytes) = entry else {
+            continue;
+        };
+        parts.push((format!("{path}#object"), bytes.clone()));
+        if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+            for index in 0..archive.len() {
+                if let Ok(mut file) = archive.by_index(index) {
+                    let mut decoded = Vec::new();
+                    use std::io::Read as _;
+                    if file.read_to_end(&mut decoded).is_ok() {
+                        parts.push((format!("{path}#zip:{}", file.name()), decoded));
+                    }
+                }
+            }
+        }
+    }
+    parts
+}
+
+#[test]
+fn legacy_tags_become_locked_categories_and_agent_tags_stay_local() {
+    let fix = c4_fixture();
+    let state_before = fs::read(fix.iso.join("data/state.json")).unwrap();
+    let preview = preview_for(&fix.iso);
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    let output = run(
+        &["migration-confirm", "--preview-id", &preview_id, "--json"],
+        &fix.iso,
+    );
+    let confirm = json_stdout(&output, "migration-confirm");
+    assert_eq!(confirm["status"], "migrated");
+
+    let library_path = fix.iso.join("data/library/library.json");
+    let library_text = fs::read_to_string(&library_path).unwrap();
+    let library: Value = serde_json::from_str(&library_text).unwrap();
+    let categories: Vec<String> = library["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|category| category.as_str().unwrap().to_string())
+        .collect();
+    let mut sorted = categories.clone();
+    sorted.sort();
+    assert_eq!(categories, sorted, "顶层 categories 应排序");
+    assert_eq!(categories, ["归档", "效率", "文档"]);
+
+    let pdf = skill_by_name(&library, "pdf-tools");
+    let pdf_categories = pdf["categories"].as_array().unwrap();
+    let mut pdf_names: Vec<&str> = pdf_categories
+        .iter()
+        .map(|category| category["name"].as_str().unwrap())
+        .collect();
+    pdf_names.sort();
+    assert_eq!(pdf_names, ["效率", "文档"]);
+    assert!(
+        pdf_categories
+            .iter()
+            .all(|category| category["locked"] == true)
+    );
+    let note = skill_by_name(&library, "note-taker");
+    assert_eq!(note["categories"], json!([]));
+    for forbidden in [
+        fix.codex_id.as_str(),
+        fix.claude_id.as_str(),
+        "工作",
+        "个人",
+        "agentTags",
+    ] {
+        assert!(
+            !library_text.contains(forbidden),
+            "library.json 不应包含 {forbidden}"
+        );
+    }
+
+    let harness_text = fs::read_to_string(fix.iso.join("data/harness-tags.json")).unwrap();
+    let harness: Value = serde_json::from_str(&harness_text).unwrap();
+    assert_eq!(harness["formatVersion"], 1);
+    let entries = harness["harnessTags"].as_array().unwrap();
+    let harness_ids: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry["harness"].as_str().unwrap())
+        .collect();
+    let mut sorted_ids = harness_ids.clone();
+    sorted_ids.sort();
+    assert_eq!(harness_ids, sorted_ids, "harnessTags 应按 harness 排序");
+    let codex_entry = entries
+        .iter()
+        .find(|entry| entry["harness"] == json!(fix.codex_id))
+        .expect("codex harnessTags");
+    assert_eq!(codex_entry["tags"], json!(["工作"]));
+    assert_eq!(codex_entry["localOnly"], true);
+    assert_eq!(codex_entry["linkedCategories"], json!([]));
+    let claude_entry = entries
+        .iter()
+        .find(|entry| entry["harness"] == json!(fix.claude_id))
+        .expect("claude harnessTags");
+    assert_eq!(claude_entry["tags"], json!(["个人", "工作"]));
+    assert_eq!(claude_entry["localOnly"], true);
+    assert_eq!(claude_entry["linkedCategories"], json!([]));
+
+    assert_eq!(
+        fs::read(fix.iso.join("data/state.json")).unwrap(),
+        state_before,
+        "旧 state.json（含 agentTags）必须原样保留"
+    );
+
+    // 旧版 sync 可上传旧中枢内容，但迁移产物绝不进入任何同步对象。
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let harness_before = fs::read(fix.iso.join("data/harness-tags.json")).unwrap();
+    let output = run(&["sync"], &fix.iso);
+    assert!(
+        output.status.success(),
+        "sync 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let remote = fix.iso.join("remote");
+    assert!(remote.is_dir(), "local 同步应创建远端目录");
+    let parts = remote_plaintext_parts(&remote);
+    assert!(!parts.is_empty(), "远端应有同步对象");
+    assert!(
+        parts
+            .iter()
+            .any(|(_, bytes)| bytes_contain(bytes, "正文。".as_bytes())),
+        "正对照：远端解码内容应含 hub 技能正文标记"
+    );
+    for (path, _) in &parts {
+        assert!(
+            !path.contains("harness-tags") && !path.contains("library"),
+            "远端对象路径不应含迁移产物：{path}"
+        );
+    }
+    for forbidden in [preview_id.as_str(), "localOnly", "linkedCategories"] {
+        assert!(
+            !parts
+                .iter()
+                .any(|(_, bytes)| bytes_contain(bytes, forbidden.as_bytes())),
+            "远端内容不应包含 {forbidden}"
+        );
+    }
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before,
+        "sync 不得改写资源库"
+    );
+    assert_eq!(
+        fs::read(fix.iso.join("data/harness-tags.json")).unwrap(),
+        harness_before,
+        "sync 不得改写本机 Harness 标签"
+    );
+}
