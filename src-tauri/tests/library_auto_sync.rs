@@ -1248,3 +1248,38 @@ fn mcp_status_reports_pending_uploads_like_cli() {
         "MCP 与 CLI 的 pendingUploads 数组应完全一致：mcp={mcp_status} cli={cli_status}"
     );
 }
+
+#[test]
+fn unconfigured_instance_reports_no_pending_uploads() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso = isolated_instance(temp.path(), "iso-a");
+    add_skill(&iso, "never-synced-skill", "never-synced-skill", "1.2.0", "sm25-never");
+
+    let status = status_json(&iso, "未配置状态");
+    assert_eq!(
+        status["pendingUploadCount"].as_u64(),
+        Some(0),
+        "未配置同步时待补传应为 0：{status}"
+    );
+    assert!(
+        status["pendingUploads"]
+            .as_array()
+            .expect("pendingUploads 应为数组")
+            .is_empty(),
+        "未配置同步时待补传数组应为空：{status}"
+    );
+
+    configure_ok(&iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+    let status = status_json(&iso, "配置后状态");
+    assert_eq!(
+        status["pendingUploadCount"].as_u64(),
+        Some(1),
+        "配置后未同步的修订应为待补传：{status}"
+    );
+}
