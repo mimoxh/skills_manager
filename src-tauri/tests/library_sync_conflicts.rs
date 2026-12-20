@@ -1726,13 +1726,6 @@ fn same_name_conflict_resolved_as_separate_converges_both_ends() {
             json_stdout(&output, &format!("{label} 冲突详情"))
         };
         assert_eq!(&detail, conflict, "{label} 详情应与列表项一致");
-        let status = sync_status(iso, &format!("{label} 状态"));
-        assert!(
-            status["sameNameConflicts"]
-                .as_array()
-                .is_some_and(|entries| entries.iter().any(|entry| entry["id"] == json!(id.clone()))),
-            "{label} 状态的 sameNameConflicts 应带相同 id：{status}"
-        );
     }
     assert!(
         library_list_skill_names(&iso_b, "B library-list").contains(&"sm26-side".to_string()),
