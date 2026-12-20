@@ -609,3 +609,48 @@ command = "extra-mcp"
     );
     assert_configs_untouched("全部结束后");
 }
+
+/// 本机路径标记为本机专属：资源库只有占位符，真实值只在 library-mcp-local.json（S5）。
+#[test]
+fn local_paths_are_marked_local_only_and_kept_out_of_the_library() {
+    let sb = sandbox();
+    init_library(&sb.root);
+
+    let config = r#"{"mcpServers":{"local-srv":{"command":"/opt/fake-sm21/bin/server","args":["--root","/home/fake-sm21/projects","--verbose"],"env":{"DATA_DIR":"C:\\fake-sm21\\data"}}}}"#;
+    let (ok, stdout, stderr) = cli(&sb.root, &["add-library-mcp", "--config", config]);
+    assert!(ok, "add-library-mcp 失败：\n{stdout}{stderr}");
+
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(sb.root.join("data/library/mcp/servers/local-srv.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["command"], json!("<local:command>"));
+    assert_eq!(file["args"][0], json!("--root"));
+    assert_eq!(file["args"][1], json!("<local:args[1]>"));
+    assert_eq!(file["args"][2], json!("--verbose"));
+    assert_eq!(file["env"]["DATA_DIR"], json!("<local:env.DATA_DIR>"));
+    assert_eq!(
+        file["localPaths"],
+        json!(["args[1]", "command", "env.DATA_DIR"]),
+        "localPaths 应按字段路径排序：{file}"
+    );
+
+    // 资源库目录内任何文件都不得出现 fake-sm21。
+    for (rel, content) in files_text_under(&sb.root.join("data/library")) {
+        assert!(
+            !content.contains("fake-sm21"),
+            "资源库文件 {rel} 不得包含本机路径真实值"
+        );
+    }
+
+    // 本机文件保存真实值。
+    let local: Value = serde_json::from_str(
+        &fs::read_to_string(sb.root.join("data/library-mcp-local.json"))
+            .expect("library-mcp-local.json 应存在"),
+    )
+    .unwrap();
+    let paths = &local["servers"]["local-srv"]["localPaths"];
+    assert_eq!(paths["command"], json!("/opt/fake-sm21/bin/server"));
+    assert_eq!(paths["args[1]"], json!("/home/fake-sm21/projects"));
+    assert_eq!(paths["env.DATA_DIR"], json!("C:\\fake-sm21\\data"));
+}
