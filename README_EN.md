@@ -114,11 +114,12 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # native desktop iso
 
 ### Legacy data backup and migration preview
 
-- When the desktop app starts with legacy data (a `state.json` in the data directory or skills in the hub) and the new library is not initialized yet, it first creates a complete backup in `<data directory>\migration\backups\<timestamp>-<id>\` (`data/`, `hub/` and `manifest.json` with per-file sha256 checksums and MCP config references; MCP configs are referenced by path and digest, never copied), then shows a **read-only** migration preview.
+- When the desktop app starts with legacy data (a `state.json` in the data directory or skills in the hub) and the new library is not initialized yet, it first creates a complete backup in `<data directory>\migration\backups\<timestamp>-<id>\` (`data/`, `hub/` and `manifest.json` with per-file sha256 checksums and MCP config references; MCP configs are referenced by path and digest, never copied), then shows a migration preview.
 - The preview maps legacy skills to Skill / variant / version / revision (byte-identical legacy copies merge into one revision by fingerprint), legacy skill tags to locked categories, keeps agent tags as local-only Harness tags (not linked to categories), and lists unrecognized items (kept as-is in the backup, never silently dropped).
-- Unchanged legacy data reuses the existing complete backup instead of backing up again; if the backup fails, no preview is produced and the reason is shown.
-- "Cancel and quit" leaves legacy data, the old hub and every Harness directory and config byte-identical; nothing is uploaded during preview. Confirming the migration will arrive in a later version.
-- CLI equivalent: `migration-preview` (`--json` for machine-readable output), see CLI Usage below.
+- Skills with the same title but different content are not merged automatically. They are listed as pending groups, and each group needs an explicit choice: `history` (historical versions of the same variant), `variant` (a new variant), or `separate` (independent Skills). The desktop preview shows member sources and line-level diffs for each choice; the CLI uses `--decide <group>=<history|variant|separate>`.
+- Confirming the migration is a one-time initialization: click "Confirm migration" in the desktop preview, or run `migration-confirm --preview-id <id> [--decide <group>=<history|variant|separate>] [--json]`. The new library is created at `<data directory>\library\`, and local Harness tags at `<data directory>\harness-tags.json`; migration runs only once and repeated confirmation does not migrate again. Use `migration-status [--json]` to check initialization, whether a preview is needed, and the source backup.
+- Unchanged legacy data reuses the existing complete backup instead of backing up again; if the backup fails, no preview is produced and the reason is shown. "Cancel and quit" leaves legacy data, the old hub and every Harness directory and config byte-identical; preview and confirmation never upload anything.
+- Rollback: use **Settings → Data & maintenance → Legacy data migration** in the desktop app to request rollback and restart, or run `migration-rollback [--yes] [--json]`. Without `--yes` it only shows the plan and writes nothing; with `--yes` it restores legacy data and the old hub from the backup. The new library and local Harness tags move into a rollback archive under `<data directory>\migration\rollbacks\` and the library is marked uninitialized. If any step fails, moves are undone in reverse order. Backups and rollback archives are never cleaned automatically; delete them yourself when they are no longer needed.
 
 ## External Agent Integration (MCP Server & CLI)
 
@@ -175,6 +176,13 @@ Add to your agent's MCP configuration file:
 
 # Back up legacy data and view the migration preview (read-only; --json prints machine-readable output)
 .\SkillsManager.exe migration-preview
+
+# Confirm the one-time migration (pass previewId; repeat --decide for pending groups)
+.\SkillsManager.exe migration-confirm --preview-id <id> --decide <group>=<history|variant|separate>
+
+# Show library migration status / show or execute rollback (without --yes it only plans)
+.\SkillsManager.exe migration-status
+.\SkillsManager.exe migration-rollback --yes
 ```
 
 ## Portable Release

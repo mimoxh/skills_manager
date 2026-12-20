@@ -117,11 +117,12 @@ pwsh scripts/desktop-isolation-smoke.ps1                    # 原生桌面隔离
 
 ### 旧版数据备份与迁移预览
 
-- 桌面启动时若检测到旧版数据（数据目录的 `state.json` 或中枢技能）且新版资源库尚未初始化，会先把旧版数据完整备份到 `<数据目录>\migration\backups\<时间>-<id>\`（`data/`、`hub/` 与 `manifest.json`：逐文件 sha256 校验与 MCP 配置引用；MCP 配置只引用路径与摘要，不复制本体），然后展示**只读**迁移预览。
+- 桌面启动时若检测到旧版数据（数据目录的 `state.json` 或中枢技能）且新版资源库尚未初始化，会先把旧版数据完整备份到 `<数据目录>\migration\backups\<时间>-<id>\`（`data/`、`hub/` 与 `manifest.json`：逐文件 sha256 校验与 MCP 配置引用；MCP 配置只引用路径与摘要，不复制本体），然后展示迁移预览。
 - 预览内容：旧技能到 Skill / 变体 / 版本 / 修订的映射（内容相同的旧副本按指纹合并为同一修订）、技能标签 → 锁定分类、Agent 标签保留为本机 Harness 标签（不关联分类），以及无法识别的项（原样保留在备份中，不静默丢弃）。
-- 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。
-- 「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览阶段不上传任何内容。确认迁移将在后续版本提供。
-- 命令行等价物：`migration-preview`（`--json` 输出机器可读结果），见下方 CLI 用法。
+- 同名但内容不同的技能不会自动合并，而是列为「同名待决定」组；每组必须单独选择：`history`（作为同一变体的历史版本）、`variant`（作为新变体）或 `separate`（作为独立 Skill）。桌面预览页可查看成员来源和行级差异并逐组选择；CLI 用 `--decide <组>=<history|variant|separate>`。
+- 确认迁移是一次性初始化：桌面点击「确认迁移」，或运行 `migration-confirm --preview-id <id> [--decide <组>=<history|variant|separate>] [--json]`。成功后新版资源库位于 `<数据目录>\library\`，本机 Harness 标签位于 `<数据目录>\harness-tags.json`；迁移只执行一次，重复确认不会重复迁移。可用 `migration-status [--json]` 查看是否已初始化、是否需要预览及来源备份。
+- 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览和确认阶段都不上传任何内容。
+- 回退：桌面「设置 → 数据与维护 → 旧版数据迁移」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
 
 ## 外部 Agent 接入 (MCP Server & CLI)
 
@@ -178,6 +179,13 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 
 # 备份旧版数据并查看迁移预览（不做任何改动；--json 输出机器可读结果）
 .\SkillsManager.exe migration-preview
+
+# 确认一次性迁移（先回传预览中的 previewId；有同名组时重复 --decide）
+.\SkillsManager.exe migration-confirm --preview-id <id> --decide <组>=<history|variant|separate>
+
+# 查看资源库迁移状态 / 显示或执行回退（不带 --yes 只显示计划）
+.\SkillsManager.exe migration-status
+.\SkillsManager.exe migration-rollback --yes
 ```
 
 ## 便携版发布包
