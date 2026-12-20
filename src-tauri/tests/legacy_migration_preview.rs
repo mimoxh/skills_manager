@@ -584,13 +584,14 @@ fn cancelling_preview_leaves_legacy_data_hub_and_harnesses_byte_identical() {
         .expect("backups 目录应存在")
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect();
-    assert!(
+    // S8 起旧版数据未变化时复用同一完整备份：两次预览（数据未变）共用恰好一个备份目录。
+    assert_eq!(
         entries
             .iter()
             .filter(|name| !name.starts_with(".partial-"))
-            .count()
-            >= 2,
-        "每次预览应各建一个备份：{entries:?}"
+            .count(),
+        1,
+        "数据未变的两次预览应复用同一备份：{entries:?}"
     );
     assert!(
         !entries.iter().any(|name| name.starts_with(".partial-")),
@@ -1103,15 +1104,26 @@ fn backup_records_skill_sources_and_mcp_config_references() {
     // MCP 配置：隔离下 codex → home/.codex/config.toml，claudeCode → home/.claude.json
     let codex_conf = iso.join("home/.codex/config.toml");
     fs::create_dir_all(codex_conf.parent().unwrap()).unwrap();
-    fs::write(&codex_conf, "[mcp_servers.demo]\ncommand = \"demo-server\"\n").unwrap();
+    fs::write(
+        &codex_conf,
+        "[mcp_servers.demo]\ncommand = \"demo-server\"\n",
+    )
+    .unwrap();
     let claude_conf = iso.join("home/.claude.json");
-    fs::write(&claude_conf, r#"{"mcpServers":{"demo":{"command":"demo-server"}}}"#).unwrap();
+    fs::write(
+        &claude_conf,
+        r#"{"mcpServers":{"demo":{"command":"demo-server"}}}"#,
+    )
+    .unwrap();
     let codex_conf_bytes = fs::read(&codex_conf).unwrap();
     let claude_conf_bytes = fs::read(&claude_conf).unwrap();
 
     let preview = migration_preview_json(&iso);
     let skills = preview["skills"].as_array().unwrap();
-    let pdf = skills.iter().find(|s| s["legacyDir"] == "pdf-tools").unwrap();
+    let pdf = skills
+        .iter()
+        .find(|s| s["legacyDir"] == "pdf-tools")
+        .unwrap();
     assert_eq!(
         pdf["source"],
         json!({
@@ -1120,7 +1132,10 @@ fn backup_records_skill_sources_and_mcp_config_references() {
         }),
         "pdf-tools.source"
     );
-    let note = skills.iter().find(|s| s["legacyDir"] == "note-taker").unwrap();
+    let note = skills
+        .iter()
+        .find(|s| s["legacyDir"] == "note-taker")
+        .unwrap();
     assert_eq!(note["source"], Value::Null, "note-taker.source 应为 null");
     let items = unrecognized_items(&preview);
     assert!(
@@ -1130,13 +1145,16 @@ fn backup_records_skill_sources_and_mcp_config_references() {
 
     // manifest.mcpConfigRefs：恰好 2 项，指向两个 Harness 配置文件
     let backup_path = PathBuf::from(preview["backup"]["path"].as_str().unwrap());
-    let manifest: Value = serde_json::from_str(
-        &fs::read_to_string(backup_path.join("manifest.json")).unwrap(),
-    )
-    .unwrap();
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(backup_path.join("manifest.json")).unwrap())
+            .unwrap();
     let refs = manifest["mcpConfigRefs"].as_array().expect("mcpConfigRefs");
     assert_eq!(refs.len(), 2, "应恰好两条 MCP 配置引用：{refs:?}");
-    let by_agent = |id: &str| refs.iter().find(|r| r["agentId"] == id).unwrap_or_else(|| panic!("应有 {id} 引用"));
+    let by_agent = |id: &str| {
+        refs.iter()
+            .find(|r| r["agentId"] == id)
+            .unwrap_or_else(|| panic!("应有 {id} 引用"))
+    };
     let codex_ref = by_agent(&codex_id);
     assert_eq!(codex_ref["agentType"], "codex");
     assert_eq!(
@@ -1209,8 +1227,97 @@ fn isolated_preview_refuses_legacy_paths_outside_root() {
         !iso.join("data/migration").exists(),
         "data/migration 不应存在（任何写入之前拒绝）"
     );
+    assert!(!outside.exists(), "outside 不应被创建");
+}
+
+// ---------- S8：旧版数据未变化时复用完整备份 ----------
+
+fn backup_entries(iso: &Path) -> Vec<String> {
+    let backups = iso.join("data/migration/backups");
+    match fs::read_dir(&backups) {
+        Ok(entries) => {
+            let mut names: Vec<String> = entries
+                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            names
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+#[test]
+fn unchanged_legacy_data_reuses_the_complete_backup() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = s5_fixture(&temp, "iso");
+
+    // 1. 连跑两次：同一路径；第一次 reused=false，第二次 reused=true；backups 恰好 1 项
+    let first = migration_preview_json(&iso);
+    let second = migration_preview_json(&iso);
+    let path1 = first["backup"]["path"].as_str().unwrap().to_string();
+    assert_eq!(first["backup"]["reused"], json!(false), "首次应为新建");
+    assert_eq!(second["backup"]["reused"], json!(true), "第二次应复用");
+    assert_eq!(second["backup"]["path"].as_str().unwrap(), path1);
+    assert_eq!(
+        backup_entries(&iso).len(),
+        1,
+        "应恰好一个备份目录：{:?}",
+        backup_entries(&iso)
+    );
+
+    // 2. 改动 state.json（加标签）→ 新备份，reused=false，2 项
+    let state_path = iso.join("data/state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    state["skillTags"]["pdf-tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("新增"));
+    fs::write(&state_path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+    // 快照基线：在改动之后取，结尾比较（排除 data/migration）
+    let baseline = full_snapshot(&iso, &["data/migration"]);
+
+    let third = migration_preview_json(&iso);
+    let path2 = third["backup"]["path"].as_str().unwrap().to_string();
+    assert_eq!(third["backup"]["reused"], json!(false), "变化后应新建");
+    assert_ne!(path2, path1, "变化后应为新路径");
+    assert_eq!(backup_entries(&iso).len(), 2);
+
+    // 3. 再跑一次：复用第二个备份
+    let fourth = migration_preview_json(&iso);
+    assert_eq!(fourth["backup"]["reused"], json!(true));
+    assert_eq!(fourth["backup"]["path"].as_str().unwrap(), path2);
+    assert_eq!(backup_entries(&iso).len(), 2);
+
+    // 4. 篡改第二个备份的 hub/pdf-tools/SKILL.md → 新备份（reused=false，3 项），篡改文件原样保留
+    let tampered = PathBuf::from(&path2).join("hub/pdf-tools/SKILL.md");
+    fs::write(&tampered, "tampered-by-test\n").unwrap();
+    let fifth = migration_preview_json(&iso);
+    assert_eq!(
+        fifth["backup"]["reused"],
+        json!(false),
+        "备份被篡改后不得复用"
+    );
+    assert_eq!(backup_entries(&iso).len(), 3);
+    assert_eq!(
+        fs::read(&tampered).unwrap(),
+        b"tampered-by-test\n",
+        "被篡改的备份不得修复或删除"
+    );
+
+    // 5. 人类可读输出首行：沿用已有完整备份
+    let output = run(&["migration-preview"], &iso);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout.lines().next().unwrap_or("");
     assert!(
-        !outside.exists(),
-        "outside 不应被创建"
+        first_line.starts_with("沿用已有完整备份："),
+        "首行应为沿用：{first_line}"
+    );
+
+    // 6. 除第 2 步的刻意改动外，一切逐字节一致
+    assert_eq!(
+        full_snapshot(&iso, &["data/migration"]),
+        baseline,
+        "预览不得改动旧版数据、中枢或 Harness"
     );
 }
