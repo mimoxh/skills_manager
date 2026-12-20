@@ -754,7 +754,8 @@ const SANDBOX_PROFILE: &str = r#"(version 1)
 (allow file-write* (subpath (param "RUN_DIR")) (subpath "/dev"))
 "#;
 
-fn isolated_command(binary: &Path, args: &[&str], run_dir: &Path) -> AppResult<Command> {
+/// 验证时运行 Harness 的隔离命令；测试用它确认 sandbox 生效。
+pub fn isolated_command(binary: &Path, args: &[&str], run_dir: &Path) -> AppResult<Command> {
     let home = run_dir.join("home");
     let tmp = run_dir.join("tmp");
     let work = run_dir.join("work");
