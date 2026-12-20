@@ -991,3 +991,66 @@ fn synced_mcp_server_becomes_writable_only_after_local_fill() {
         "B 的密钥不得出现在 A"
     );
 }
+
+/// 上传前扫描可分享的 MCP 服务（args、env、headers、url）：疑似密钥的服务被拦下并说明原因，
+/// 不进入桶，其他服务照常同步。
+#[test]
+fn suspicious_mcp_server_is_held_back_before_upload() {
+    let temp = tempfile::tempdir().unwrap();
+    let (s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
+
+    let leaked = format!("ghp_{}", "FAKE".repeat(9));
+    add_library_mcp(
+        &iso_a,
+        &json!({
+            "mcpServers": {
+                "sm24-leaky": {"command": "leaky-mcp", "args": ["serve", leaked]},
+                "sm24-clean": {"command": "clean-mcp", "args": ["--port", "8080"]}
+            }
+        }),
+    );
+    let servers_a = library_mcp_list(&iso_a, "A list-library-mcp");
+    assert_eq!(
+        server_named(&servers_a, "sm24-leaky")["args"][1],
+        leaked,
+        "前置：#24 规则不会把裸参数改成占位符"
+    );
+
+    let report_a = sync_json(&iso_a, "A 同步");
+    assert_eq!(report_a["status"], "needsReview", "{report_a}");
+    let blocked = report_a["mcpBlocked"]
+        .as_array()
+        .unwrap_or_else(|| panic!("报告应有 mcpBlocked：{report_a}"));
+    assert_eq!(blocked.len(), 1, "{report_a}");
+    assert_eq!(blocked[0]["server"], "sm24-leaky");
+    assert!(
+        blocked[0]["findings"]
+            .as_array()
+            .expect("findings 应为数组")
+            .iter()
+            .any(|finding| finding["path"] == "args[1]" && finding["rule"] == "githubToken"),
+        "应指出 args[1] 疑似 GitHub 令牌：{report_a}"
+    );
+    assert!(
+        !report_a.to_string().contains(&leaked),
+        "报告不得包含完整令牌：{report_a}"
+    );
+
+    let corpus = bucket_corpus(&s3.bucket_dir("nas-skills").join("skills-manager-v2"));
+    assert_corpus_lacks(&corpus, &leaked);
+    assert_corpus_lacks(&corpus, "sm24-leaky");
+    assert!(
+        corpus_contains(&corpus, "sm24-clean"),
+        "正控：干净服务应上传"
+    );
+
+    sync_json(&iso_b, "B 同步");
+    let servers_b = library_mcp_list(&iso_b, "B list-library-mcp");
+    assert!(
+        servers_b
+            .iter()
+            .all(|server| server["name"] != "sm24-leaky"),
+        "被拦下的服务不应到达 B：{servers_b:?}"
+    );
+    server_named(&servers_b, "sm24-clean");
+}
