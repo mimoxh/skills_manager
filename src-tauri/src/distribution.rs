@@ -451,9 +451,16 @@ fn replace_preview_items(
         .installs
         .iter()
         .find(|record| record.skill == skill_name && record.agent_id == agent_id);
+    let harness_path = install.skills_path.as_ref().map(|skills_path| {
+        PathBuf::from(skills_path)
+            .join(crate::library_install::sanitize_component(skill_name))
+            .to_string_lossy()
+            .to_string()
+    });
     let path = install
         .path
         .clone()
+        .or(harness_path)
         .or_else(|| record.map(|record| record.path.clone()));
     let mut install = install;
     if install.path.is_none() {
