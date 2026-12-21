@@ -45,22 +45,26 @@ pub struct LocalS3 {
     read_only: Arc<Mutex<HashSet<String>>>,
     delay_ms: Arc<AtomicU64>,
     records: Arc<Mutex<Vec<RecordedRequest>>>,
-    holds: Arc<Mutex<Vec<Arc<Hold>>>>,
+    holds: Holds,
     ignore_conditions: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
     address: std::net::SocketAddr,
     join: Option<JoinHandle<()>>,
 }
 
+type RequestFilter = Box<dyn Fn(&RecordedRequest) -> bool + Send + Sync>;
+type RequestsReached = Box<dyn Fn(&[RecordedRequest]) -> bool + Send + Sync>;
+type Holds = Arc<Mutex<Vec<Arc<Hold>>>>;
+
 /// 受控并发：命中 `when` 的请求停在处理之前，直到已收到的请求满足 `until` 或等待超时。
 struct Hold {
-    when: Box<dyn Fn(&RecordedRequest) -> bool + Send + Sync>,
-    until: Box<dyn Fn(&[RecordedRequest]) -> bool + Send + Sync>,
+    when: RequestFilter,
+    until: RequestsReached,
     patience: Duration,
 }
 
 struct RecordingAccess {
-    holds: Arc<Mutex<Vec<Arc<Hold>>>>,
+    holds: Holds,
     records: Arc<Mutex<Vec<RecordedRequest>>>,
     deny_all: HashSet<String>,
     read_only: Arc<Mutex<HashSet<String>>>,
@@ -165,7 +169,7 @@ struct ServerConfig {
     read_only: Arc<Mutex<HashSet<String>>>,
     delay_ms: Arc<AtomicU64>,
     records: Arc<Mutex<Vec<RecordedRequest>>>,
-    holds: Arc<Mutex<Vec<Arc<Hold>>>>,
+    holds: Holds,
     ignore_conditions: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
 }
