@@ -10,14 +10,15 @@ mod revision_guard;
 
 use local_s3::{LocalS3, Policy};
 use native_path::{is_link_install, native, COPY_ONLY};
-use revision_guard::strip_protection;
+use revision_guard::allow_tampering;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -307,7 +308,7 @@ fn library_add(iso: &Path, name: &str, version: &str, body: &str) -> String {
 /// 模拟绕过保护改坏修订（旧版程序、管理员或其他工具）。
 fn tamper(iso: &Path, revision: &str) {
     let dir = content_dir(iso, revision);
-    strip_protection(&dir);
+    allow_tampering(iso, &dir);
     fs::write(dir.join("SKILL.md"), "被改坏的内容\n").unwrap();
     fs::write(dir.join("extra.md"), "多出的文件\n").unwrap();
 }
@@ -583,7 +584,7 @@ fn existing_unprotected_revisions_are_protected_on_next_start_without_changing_b
     let fix = fixture();
     let intact = migrate(&fix.iso);
     let broken = library_add(&fix.iso, "broken-kit", "1.0.0", "旧内容");
-    strip_protection(&content_dir(&fix.iso, &intact));
+    allow_tampering(&fix.iso, &content_dir(&fix.iso, &intact));
     tamper(&fix.iso, &broken);
     let library = snapshot(&fix.iso.join("data/library"));
 
@@ -614,7 +615,7 @@ fn existing_unprotected_revisions_are_protected_on_next_start_without_changing_b
 fn startup_does_not_wait_for_a_running_sync_to_add_protection() {
     let fix = fixture();
     let revision = migrate(&fix.iso);
-    strip_protection(&content_dir(&fix.iso, &revision));
+    allow_tampering(&fix.iso, &content_dir(&fix.iso, &revision));
     let lock = fs::File::options()
         .read(true)
         .write(true)
@@ -624,7 +625,25 @@ fn startup_does_not_wait_for_a_running_sync_to_add_protection() {
         .unwrap();
     lock.lock().unwrap();
     // 其他进程占着锁时命令照常返回，并如实报告还没有保护。
-    let entry = shown(&fix.iso, "pdf-tools", &revision);
+    let mut child = Command::new(BIN)
+        .args(["library-show", "pdf-tools", "--json"])
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", &fix.iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove(FAIL_POINT)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("锁被占用时启动不应等待");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    let entry = revisions_in(&json_of(&output, "锁被占用时"))[0].clone();
     assert_eq!(entry["integrity"], "ok");
     assert_eq!(entry["writeProtected"], false);
     lock.unlock().unwrap();
@@ -644,11 +663,11 @@ fn protection_never_follows_links_out_of_the_revision() {
 
     // 修订里混进目录链接与硬链接；另一个修订的 content 整个换成指向外部的链接。
     let content = content_dir(&fix.iso, &revision);
-    strip_protection(&content);
+    allow_tampering(&fix.iso, &content);
     link_dir(&outside.join("dir"), &content.join("linked"));
     fs::hard_link(outside.join("hard.txt"), content.join("hard.txt")).unwrap();
     let moved = content_dir(&fix.iso, &elsewhere);
-    strip_protection(&moved);
+    allow_tampering(&fix.iso, &moved);
     write_skill(&outside.join("whole"), "moved-kit", "1.0.0", "外置");
     fs::remove_dir_all(&moved).unwrap();
     link_dir(&outside.join("whole"), &moved);
@@ -687,6 +706,40 @@ fn protection_never_follows_links_out_of_the_revision() {
     fs::write(outside.join("hard.txt"), "仍可写\n").unwrap();
     let kept = fs::read_to_string(outside.join("dir/file.txt")).unwrap();
     assert_eq!(kept, "改外部\n");
+}
+
+/// 夹具自检：只放开本测试资源库里的内容，真实位置在外面就拒绝，也不顺着链接出去。
+#[test]
+fn fixture_release_stays_inside_the_test_library() {
+    let fix = fixture();
+    let revision = migrate(&fix.iso);
+    let content = content_dir(&fix.iso, &revision);
+    let outside = fix.root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let file = outside.join("read-only.txt");
+    fs::write(&file, "外部\n").unwrap();
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&file, permissions).unwrap();
+    let still_read_only = || fs::metadata(&file).unwrap().permissions().readonly();
+
+    link_dir(&outside, &fix.iso.join("data/library/escape"));
+    for target in [
+        outside.clone(),
+        fix.iso.join("data/library/escape"),
+        fix.iso.join("hub/pdf-tools"),
+    ] {
+        let refused = std::panic::catch_unwind(|| allow_tampering(&fix.iso, &target));
+        assert!(refused.is_err(), "应拒绝：{}", target.display());
+    }
+    let refused = std::panic::catch_unwind(|| allow_tampering(&fix.root, &content));
+    assert!(refused.is_err(), "没有隔离标记的根应拒绝");
+    assert!(fs::write(content.join("SKILL.md"), "x").is_err());
+
+    allow_tampering(&fix.iso, &content);
+    link_dir(&outside, &content.join("linked"));
+    allow_tampering(&fix.iso, &content);
+    assert!(still_read_only(), "不得顺着链接改外部权限");
 }
 
 #[cfg(unix)]

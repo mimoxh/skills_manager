@@ -4,8 +4,11 @@
 mod local_s3;
 #[path = "support/native_path.rs"]
 mod native_path;
+#[path = "support/revision_guard.rs"]
+mod revision_guard;
 
 use native_path::{is_link_install, native, COPY_ONLY};
+use revision_guard::allow_tampering;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -900,6 +903,7 @@ fn guarded_states_expose_actionable_reasons_and_correct_labels() {
         .join("content/SKILL.md");
     let mut revision_text = fs::read_to_string(&revision_skill).unwrap();
     revision_text.push_str("直接改资源库\n");
+    allow_tampering(&fix.iso, &revision_skill);
     fs::write(revision_skill, revision_text).unwrap();
 
     let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
@@ -1619,6 +1623,7 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
     let linked_file = native(fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md"));
     let mut text = fs::read_to_string(&linked_file).unwrap();
     text.push_str("经链接修改资源库\n");
+    allow_tampering(&fix.iso, &linked_file);
     fs::write(&linked_file, text).unwrap();
     let modified_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
     assert_ne!(original_revision_snapshot, modified_revision_snapshot);
@@ -1858,6 +1863,7 @@ fn library_modified_revision_restores_from_intact_copy_install() {
     let linked_file = native(fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md"));
     let mut text = fs::read_to_string(&linked_file).unwrap();
     text.push_str("经 trae 链接修改\n");
+    allow_tampering(&fix.iso, &linked_file);
     fs::write(&linked_file, text).unwrap();
     let modified_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
     assert_ne!(original_revision_snapshot, modified_revision_snapshot);
@@ -2082,6 +2088,7 @@ fn library_modified_revision_pauses_sync_and_restores_from_remote() {
     let linked_file = native(fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md"));
     let mut text = fs::read_to_string(&linked_file).unwrap();
     text.push_str("经链接修改后同步应暂停\n");
+    allow_tampering(&fix.iso, &linked_file);
     fs::write(&linked_file, text).unwrap();
     let modified_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
     let other_revision = add_other_skill(&fix.iso);

@@ -4,8 +4,11 @@
 
 #[path = "support/native_path.rs"]
 mod native_path;
+#[path = "support/revision_guard.rs"]
+mod revision_guard;
 
 use native_path::native;
+use revision_guard::allow_tampering;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -547,6 +550,7 @@ fn revisions_are_immutable_changes_create_new_revision_or_are_refused() {
 
     fs::write(pdf_b.join("SKILL.md"), PDF_B_SKILL_MD).unwrap();
     use std::io::Write;
+    allow_tampering(&fix.iso, &b_dir.join("content/SKILL.md"));
     let mut tampered = fs::OpenOptions::new()
         .append(true)
         .open(b_dir.join("content/SKILL.md"))
@@ -820,6 +824,7 @@ fn tampered_revision_is_flagged_and_not_distributable() {
         .join("data/library/revisions")
         .join(b_revision.strip_prefix("sha256:").unwrap());
     use std::io::Write as _;
+    allow_tampering(&fix.iso, &b_dir.join("content/SKILL.md"));
     let mut tampered = fs::OpenOptions::new()
         .append(true)
         .open(b_dir.join("content/SKILL.md"))
@@ -830,6 +835,7 @@ fn tampered_revision_is_flagged_and_not_distributable() {
         .iso
         .join("data/library/revisions")
         .join(note_revision.strip_prefix("sha256:").unwrap());
+    allow_tampering(&fix.iso, &note_dir.join("content"));
     fs::remove_dir_all(note_dir.join("content")).unwrap();
 
     let output = run(&["library-list", "--json"], &fix.iso);

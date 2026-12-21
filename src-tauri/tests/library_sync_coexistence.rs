@@ -4,8 +4,11 @@
 
 #[path = "support/local_s3.rs"]
 mod local_s3;
+#[path = "support/revision_guard.rs"]
+mod revision_guard;
 
 use local_s3::{LocalS3, Policy};
+use revision_guard::allow_tampering;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -1073,6 +1076,7 @@ fn downloaded_revisions_coexist_with_integrity_and_same_name_import() {
         .join("data/library/revisions")
         .join(revision_hex(&revision_x))
         .join("content/SKILL.md");
+    allow_tampering(&iso_b, &tampered);
     fs::write(&tampered, "tampered local content\n").unwrap();
     let show_b_tampered = show_json(&iso_b, "pdf-tools", "B 篡改后 library-show");
     assert_eq!(

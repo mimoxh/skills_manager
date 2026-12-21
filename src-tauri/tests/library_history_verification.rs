@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序 CLI/MCP 调用；子进程只设置隔离根目录。
 
+#[path = "support/revision_guard.rs"]
+mod revision_guard;
+
+use revision_guard::allow_tampering;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -342,11 +346,14 @@ fn tampered_revision_is_not_passed_even_with_passed_record() {
     verify_library_manual(&fix.iso, &r0, "cursor", "passed");
 
     let hex = r0.strip_prefix("sha256:").expect("sha256 修订指纹");
+    let content_file = fix
+        .iso
+        .join("data/library/revisions")
+        .join(hex)
+        .join("content/SKILL.md");
+    allow_tampering(&fix.iso, &content_file);
     fs::write(
-        fix.iso
-            .join("data/library/revisions")
-            .join(hex)
-            .join("content/SKILL.md"),
+        &content_file,
         "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n被篡改。\n",
     )
     .unwrap();

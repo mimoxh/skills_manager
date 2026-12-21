@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；真实 Harness 只经产品的隔离命令启动。
 
+#[path = "support/revision_guard.rs"]
+mod revision_guard;
+
+use revision_guard::allow_tampering;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -1584,6 +1588,7 @@ fn revision_not_verified_for_target_is_not_installed() {
         .join("content/SKILL.md");
     let mut bytes = fs::read(&content_path).expect("revision SKILL.md bytes");
     bytes[0] ^= 1;
+    allow_tampering(&fix.iso, &content_path);
     fs::write(&content_path, bytes).unwrap();
     let installs_before =
         fs::read(&installs_path).expect("install records before tampered install");
@@ -1720,6 +1725,7 @@ fn install_choices_on_one_machine_do_not_change_another() {
         "B 的选择不得改动 A 的已安装目录"
     );
 
+    allow_tampering(&iso_b, &library_b.join("revisions"));
     fs::remove_dir_all(&library_b).unwrap();
     copy_dir_recursive(&fix.iso.join("data/library"), &library_b);
     let list_output = run(&["library-installs", "--json"], &iso_b);

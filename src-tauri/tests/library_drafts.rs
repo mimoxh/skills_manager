@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/revision_guard.rs"]
+mod revision_guard;
+
+use revision_guard::allow_tampering;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -460,6 +464,7 @@ fn draft_copy_matches_any_revision_and_editing_it_leaves_revision_untouched() {
         "编辑另一个草稿不得影响 note-taker 草稿与其修订的一致性"
     );
 
+    allow_tampering(&fix.iso, &note_revision_dir.join("content/SKILL.md"));
     fs::write(
         note_revision_dir.join("content/SKILL.md"),
         "---\nname: note-taker\ndescription: 笔记\n---\n\n# Tampered\n",
@@ -1795,6 +1800,7 @@ fn revision_is_not_distributable_to_targets_that_failed_verification() {
         .join("data/library/revisions")
         .join(revision_hex(&revision))
         .join("content/SKILL.md");
+    allow_tampering(&fix.iso, &content_file);
     fs::write(&content_file, b"tampered\n").unwrap();
     let entry = show_entry(&fix.iso);
     assert_eq!(entry["distributable"], json!(false));
