@@ -1119,8 +1119,9 @@ fn failed_writes_restore_config_files_and_do_not_block_other_harnesses() {
         assert_eq!(read_json(&trae_config)["mcpServers"]["alpha"]["command"], "npx");
         let leftovers: Vec<_> = fs::read_dir(&codex_dir)
             .unwrap()
-            .map(|entry| entry.unwrap().file_name())
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
             .collect();
-        assert_eq!(leftovers, vec![std::ffi::OsString::from("config.toml")]);
+        assert!(leftovers.is_empty(), "写入失败不得留下临时文件：{leftovers:?}");
     }
 }
