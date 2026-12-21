@@ -1131,6 +1131,10 @@ export interface LibrarySyncMetadataConflict {
   remoteDevice: string;
   remoteStampAt: string;
   detectedAt: string;
+  id?: string;
+  category?: string;
+  localClock?: Record<string, number>;
+  candidates?: unknown[];
 }
 
 export interface LibrarySyncReport {
@@ -1203,6 +1207,55 @@ export interface LibrarySyncStatusView {
   sameNameConflicts: LibrarySyncSameNameConflict[];
   metadataConflictCount?: number;
   metadataConflicts?: LibrarySyncMetadataConflict[];
+  libraryDeletions?: LibrarySyncDeletionView[];
+  mcpDecisions?: LibrarySyncMcpDecisionView[];
+}
+
+export interface LibrarySyncDeletionView {
+  kind: string;
+  skill: string;
+  revisions: string[];
+  deletedAt?: string;
+  source?: string;
+}
+
+export interface LibrarySyncMcpDecisionView {
+  server: string;
+  decision: string;
+  decidedAt: string;
+}
+
+export interface LibrarySyncConflictSide {
+  device: string;
+  value: unknown;
+  stampAt?: string | null;
+}
+
+export interface LibrarySyncConflict {
+  id: string;
+  category: string;
+  kind: string;
+  key?: string | null;
+  skill?: string | null;
+  local?: LibrarySyncConflictSide | null;
+  remote: LibrarySyncConflictSide[];
+  detectedAt: string;
+  resolutions: string[];
+}
+
+export interface LibrarySyncConflictList {
+  conflictCount: number;
+  conflicts: LibrarySyncConflict[];
+}
+
+export interface LibrarySyncConflictResolved {
+  id: string;
+  resolution: string;
+  value: unknown;
+  appliedAt?: string;
+  choice?: string;
+  name?: string;
+  effective?: string;
 }
 
 export interface LibrarySyncConnectionCheck {

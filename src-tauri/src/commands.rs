@@ -1192,6 +1192,51 @@ pub async fn decide_library_sync_revision(
     .await
 }
 
+/// 正常模式下列出统一同步冲突清单；离线计算，不连接远端。
+#[tauri::command]
+pub async fn list_library_sync_conflicts(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_sync_conflicts::SyncConflictList> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_sync_conflicts::list_conflicts(&locations)).await
+}
+
+/// 正常模式下解决一个同步冲突；任何拒绝都是零写入。
+#[tauri::command]
+pub async fn resolve_library_sync_conflict(
+    id: String,
+    resolution: String,
+    device: Option<String>,
+    decide: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || {
+        let parsed = match resolution.as_str() {
+            "local" => crate::library_sync_conflicts::ConflictResolution::Local,
+            "remote" => crate::library_sync_conflicts::ConflictResolution::Remote(device),
+            "keep" => crate::library_sync_conflicts::ConflictResolution::Keep,
+            "delete" => crate::library_sync_conflicts::ConflictResolution::Delete,
+            "decide" => {
+                let Some(decide) = decide else {
+                    return Err(AppError::Message(
+                        "decide 解决方式需要同时给出 decide 参数".to_string(),
+                    ));
+                };
+                crate::library_sync_conflicts::ConflictResolution::Decide(decide)
+            }
+            other => {
+                return Err(AppError::Message(format!(
+                    "resolution 必须是 local/remote/keep/delete/decide：{other}"
+                )))
+            }
+        };
+        let resolved = crate::library_sync_conflicts::resolve_conflict(&locations, &id, parsed)?;
+        serde_json::to_value(&resolved).map_err(AppError::from)
+    })
+    .await
+}
+
 /// 请求重启后执行回退；先只读验证计划，成功后只写一次性请求文件。
 #[tauri::command]
 pub async fn request_migration_rollback(

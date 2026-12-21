@@ -248,6 +248,8 @@ pub fn run() {
             test_library_sync_connection,
             run_library_sync,
             decide_library_sync_revision,
+            list_library_sync_conflicts,
+            resolve_library_sync_conflict,
             request_migration_rollback
         ])
         .run(context)

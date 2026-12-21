@@ -64,6 +64,8 @@ import type {
   LibrarySyncConfigInput,
   LibrarySyncConfigView,
   LibrarySyncConnectionReport,
+  LibrarySyncConflictList,
+  LibrarySyncConflictResolved,
   LibrarySyncDecisionView,
   LibrarySyncReport,
   LibrarySyncStatusView,
@@ -266,6 +268,17 @@ export const api = {
   decideLibrarySyncRevision(revision: string, decision: "exclude" | "notSensitive") {
     return command<LibrarySyncDecisionView>("decide_library_sync_revision", { revision, decision }, () => {
       throw new Error("Library sync decisions are available in the desktop app");
+    });
+  },
+  listLibrarySyncConflicts() {
+    return command<LibrarySyncConflictList>("list_library_sync_conflicts", {}, () => ({
+      conflictCount: 0,
+      conflicts: [],
+    }));
+  },
+  resolveLibrarySyncConflict(id: string, resolution: string, device?: string, decide?: string) {
+    return command<LibrarySyncConflictResolved>("resolve_library_sync_conflict", { id, resolution, device, decide }, () => {
+      throw new Error("Resolving library sync conflicts is available in the desktop app");
     });
   },
   getInitialData() {

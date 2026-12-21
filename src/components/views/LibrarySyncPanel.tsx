@@ -359,7 +359,7 @@ export function LibrarySyncPanel() {
         {metadataConflicts.length > 0 && (
           <div className="library-sync-review">
             <div className="settings-field-title">
-              元数据冲突待处理 {metadataConflicts.length} 项（处理方式见后续双端冲突处理）
+              同步冲突待处理 {metadataConflicts.length} 项，请在工作台处理
             </div>
             {metadataConflicts.map((conflict) => (
               <div className="library-sync-metadata-item" key={`${conflict.kind}-${conflict.key}-${conflict.remoteDevice}-${conflict.remoteStampAt}`}>
