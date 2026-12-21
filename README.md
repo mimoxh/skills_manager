@@ -247,14 +247,15 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 ### 新版同步（S3）
 
 - 新版同步可以复用同一个桶，但只读写独立的 `skills-manager-v2/` 前缀；旧版同步的 `blobs/`、`devices/`、`_format.json` 等对象保持原样，不会被读取或改动。
-- 同步的内容包括技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。#27 起还同步专用变体的目标、推荐版本与改选记录（`mode`、`setAt`）、分类清单（含预设改名/删除）与锁定状态、预设 Harness 的验证结果（`passed` / `failed`，按修订 × 目标），以及可分享的 MCP 服务。MCP 服务中的密钥与本机路径只以 `<secret:…>` / `<local:…>` 占位符同步；对端用 `library-mcp-fill` 填齐本机值后，服务才标记为可写入。元数据保存在 `skills-manager-v2/meta/<设备>.json|.bin`；启用客户端加密时元数据同样加密。推荐所指修订本机尚未就绪时会推迟应用，不会让推荐指向不存在的修订；含疑似密钥的 MCP 服务会在上传前拦下并列入 `mcpBlocked`（`status=needsReview`）；两端都修改同一元数据项时保留本机值，并在 `library-sync-status` / MCP `get_library_sync_status` 的 `metadataConflicts` 中列出，处理方式见后续双端冲突处理。
+- 同步的内容包括技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。#27 起还同步专用变体的目标、推荐版本与改选记录（`mode`、`setAt`）、分类清单（含预设改名/删除）与锁定状态、预设 Harness 的验证结果（`passed` / `failed`，按修订 × 目标），以及可分享的 MCP 服务。MCP 服务中的密钥与本机路径只以 `<secret:…>` / `<local:…>` 占位符同步；对端用 `library-mcp-fill` 填齐本机值后，服务才标记为可写入。元数据保存在 `skills-manager-v2/meta/<设备>.json|.bin`；启用客户端加密时元数据同样加密。推荐所指修订本机尚未就绪时会推迟应用，不会让推荐指向不存在的修订；含疑似密钥的 MCP 服务会在上传前拦下并列入 `mcpBlocked`（`status=needsReview`）；每个元数据项都带版本向量；两端修改同一元数据项时双方值都保留，且只有这一项在每一端（包括先同步的一端）暂停同步，其他内容照常同步。冲突项在 `library-sync-conflicts` / `library-sync-conflict <id>` / MCP 只读工具 `list_library_sync_conflicts` 与 `get_library_sync_conflict` / 桌面工作台中列出，用 `library-sync-resolve <id> --local | --remote [<设备>]` 解决后各端收敛；三个及以上设备并发修改时所有并发值都会列出。
 - 环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；自定义 Harness 的验证结果、验证备注里的本机路径、草稿、分发关系、Harness 设置、`harness-tags.json`、`library-mcp-local.json` 也不同步；验证运行目录、接管后待确认的登记，以及同步自己的配置、锁与待补传队列都只留在本机。
-- 下载时不自动归并同名 Skill：本机已有同名 Skill、且与远端某设备的同名项没有任何共同修订时，跳过该设备的这些修订，并在同步结果的 `skipped` 中注明「同名」，本机内容不变；同一 Skill 在其他设备上的后续修订（与本机有共同修订）照常并入。被跳过的项在 `library-sync-status` 与 MCP `get_library_sync_status` 中列为「同名冲突待处理」（`sameNameConflicts`：远端 Skill 名、本机 Skill 名、来源设备、涉及的修订、发现时间），每次成功同步后按当时情况刷新，同步失败时保留上一次的列表；处理方式由后续的双端冲突处理提供。
-- `envFile` 与 `privateKey` 属于硬排除；疑似密钥、令牌或本机路径的修订会先拦截为「待确认」，用户可查看脱敏摘录后选择「排除」或「确认非敏感」。含硬排除内容的修订不能确认为非敏感。
+- 下载时不自动归并同名 Skill：本机已有同名 Skill、且与远端某设备的同名项没有任何共同修订时，跳过该设备的这些修订，并在同步结果的 `skipped` 中注明「同名」，本机内容不变；同一 Skill 在其他设备上的后续修订（与本机有共同修订）照常并入。被跳过的项在 `library-sync-status` 与 MCP `get_library_sync_status` 中列为「同名冲突待处理」（`sameNameConflicts`：远端 Skill 名、本机 Skill 名、来源设备、涉及的修订、发现时间），每次成功同步后按当时情况刷新，同步失败时保留上一次的列表；同名冲突用 `library-sync-resolve <id> --decide history[:变体]|variant[:名称]|separate[:名称]` 处理（用词与 `library-import --decide` 相同），决定随同步传达到每一端，由持有方改名或合并后两端收敛——本机的 Skill 或变体可能被别处的决定改名。
+- 删除：`library-delete <Skill>` 只从资源库删除该 Skill——修订内容保留在本机磁盘，不改动任何 Harness 安装，暂无回收站（#30 提供）；`remove-library-mcp <服务>` 只删除服务文件，Harness 配置与已填写的本机值保留。删除以删除记录（墓碑）同步，其他设备上的旧数据不会回灌。一端删除而另一端修改时双方保留，用 `--keep | --delete` 解决。删除记录列在 `library-sync-status` 的 `libraryDeletions` 中，作为日后卸载建议的钩子。
+- `envFile` 与 `privateKey` 属于硬排除；疑似密钥、令牌或本机路径的修订会先拦截为「待确认」，用户可查看脱敏摘录后选择「排除」或「确认非敏感」。含硬排除内容的修订不能确认为非敏感。含疑似密钥的 MCP 服务可用 `library-sync-decide --mcp <服务> --not-sensitive` 确认非敏感；确认绑定当前配置内容，配置变更后需重新确认；私钥块属于硬规则，不能确认。
 - 可选客户端加密使用 Argon2id 派生密钥并以 ChaCha20-Poly1305 加密；每台设备必须使用相同口令，口令无法找回。口令不一致时同步会以「口令不一致」拒绝，且不写远端也不写本机资源库。
 - Access Key、Secret Access Key 与加密口令只保存到机密存储：正常运行使用操作系统钥匙串，隔离模式使用 `<隔离根目录>/secrets`；它们不会出现在状态文件、远端对象、stdout/stderr 或前端返回值中。
 - `library-sync-test` 分别报告地址、凭据、桶三项检查，便于区分网络不通、密钥错误、桶不存在、无权限或没有写权限。
-- 自动同步在启动后先同步一次；资源库变更后在 5 秒合并窗口内触发一次；按定时间隔定时同步（默认 15 分钟，可用 `library-sync-config --interval <1..1440|off>` 调整或关闭）；手动 `library-sync` 随时可用。桌面正常模式在后台线程运行同一运行时，CLI `library-sync-watch [--json]` 以前台长期运行方式提供同一能力（`--json` 每行一个事件 JSON）；stdio MCP 服务不做自动同步，只提供只读状态。
+- 自动同步在启动后先同步一次；资源库变更后在 5 秒合并窗口内触发一次（变更检测覆盖资源库索引、验证结果、MCP 服务、删除记录与同步决定）；按定时间隔定时同步（默认 15 分钟，可用 `library-sync-config --interval <1..1440|off>` 调整或关闭）；手动 `library-sync` 随时可用。桌面正常模式在后台线程运行同一运行时，CLI `library-sync-watch [--json]` 以前台长期运行方式提供同一能力（`--json` 每行一个事件 JSON）；stdio MCP 服务不做自动同步，只提供只读状态。
 - 离线期间的本地变更进入持久队列 `<数据目录>/library-sync-queue.json`（跨重启保留入队时间与重试次数）；恢复联网后自动补传，失败后按 30 秒起步、指数翻倍、上限 15 分钟的退避重试，补传失败的项留在队列中直到成功。
 - 同一时刻只有一个同步（含跨进程）：数据目录的 `library-sync.lock` 互斥，手动同步会等待进行中的自动同步结束后串行执行。
 - `library-sync-status --json` 与 MCP `get_library_sync_status` 报告 `pendingUploadCount`、`pendingUploads`（待补传修订、尝试次数、最近错误）与 `intervalMinutes`；桌面「新版同步」卡片可设置定时间隔并显示待补传数量，工作台有「待补传」统计卡。
@@ -312,6 +313,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
 - `scan_harness_skills`: 只读扫描各 Harness 中尚未管理的技能（按修订指纹合并）；结果与 CLI `harness-scan --json` 一致，不提供接管工具。
 - `get_library_sync_status`: 只读查看新版 S3 同步状态、待确认敏感内容与用户决定；结果与 CLI `library-sync-status --json` 一致。
+- `list_library_sync_conflicts`: 只读列出同步冲突清单；结果与 CLI `library-sync-conflicts --json` 一致。
+- `get_library_sync_conflict`: 按参数 `id` 只读查看单个同步冲突详情；结果与 CLI `library-sync-conflict <id> --json` 一致。
 
 ### 2. 命令行 CLI 用法
 
@@ -411,6 +414,21 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 对一个待确认修订记录排除或非敏感决定
 .\SkillsManager.exe library-sync-decide <修订> --exclude
 .\SkillsManager.exe library-sync-decide <修订> --not-sensitive
+
+# 确认被拦下的 MCP 服务为非敏感（确认绑定当前配置内容）
+.\SkillsManager.exe library-sync-decide --mcp <服务> --not-sensitive
+
+# 列出 / 查看 / 解决同步冲突（--decide 仅用于同名冲突）
+.\SkillsManager.exe library-sync-conflicts --json
+.\SkillsManager.exe library-sync-conflict <id> --json
+.\SkillsManager.exe library-sync-resolve <id> --local
+.\SkillsManager.exe library-sync-resolve <id> --remote
+.\SkillsManager.exe library-sync-resolve <id> --keep
+.\SkillsManager.exe library-sync-resolve <id> --delete
+.\SkillsManager.exe library-sync-resolve <id> --decide separate:<新名称>
+
+# 从资源库删除 Skill（不改动 Harness 安装，修订内容保留在本机）
+.\SkillsManager.exe library-delete <Skill>
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json
