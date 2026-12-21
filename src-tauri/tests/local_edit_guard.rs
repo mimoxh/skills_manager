@@ -1,5 +1,8 @@
 //! 工单 19：本机修改检测、保留、存回与目录冲突保护的公开验收测试。
 
+#[path = "support/local_s3.rs"]
+mod local_s3;
+
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -1991,4 +1994,180 @@ fn library_modified_revision_restores_from_intact_copy_install() {
         "恢复后不应再有 localEdit：{trae}"
     );
     assert_eq!(full_snapshot(&cursor_dir, &[]), cursor_before);
+}
+
+const S9_ACCESS_KEY: &str = "FAKEAKIDSM23TEST";
+const S9_SECRET_KEY: &str = "fake-secret-sm23-do-not-use";
+
+fn run_with_envs(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .env_remove("SKILLS_MANAGER_TEST_NOW");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("启动程序失败")
+}
+
+fn configure_library_sync(iso: &Path, endpoint: &str) {
+    let output = run_with_envs(
+        &[
+            "library-sync-config",
+            "--endpoint",
+            endpoint,
+            "--bucket",
+            "nas-skills",
+            "--access-key-id-env",
+            "SM23_AK",
+            "--secret-access-key-env",
+            "SM23_SK",
+            "--encrypt",
+            "off",
+            "--json",
+        ],
+        iso,
+        &[("SM23_AK", S9_ACCESS_KEY), ("SM23_SK", S9_SECRET_KEY)],
+    );
+    json_stdout(&output, "library-sync-config");
+}
+
+fn revision_remote_object(bucket: &Path, revision: &str) -> PathBuf {
+    bucket
+        .join("skills-manager-v2/revisions")
+        .join(format!("{}.zip", revision_hex(revision)))
+}
+
+#[test]
+fn library_modified_revision_pauses_sync_and_restores_from_remote() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = local_s3::LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(S9_ACCESS_KEY, S9_SECRET_KEY)],
+        local_s3::Policy::default(),
+    );
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    verify_revision(&fix.iso, &r1, "trae");
+    assert_eq!(
+        install_link_confirmed(&fix.iso, &["trae"])["executed"],
+        true
+    );
+    configure_library_sync(&fix.iso, &s3.endpoint);
+    let first_sync = run(&["library-sync", "--json"], &fix.iso);
+    let first_sync = json_stdout(&first_sync, "initial library-sync");
+    assert!(
+        first_sync["uploaded"]
+            .as_array()
+            .expect("uploaded")
+            .iter()
+            .any(|item| item["revision"] == r1),
+        "初次同步应上传 R1：{first_sync}"
+    );
+    let original_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
+
+    let linked_file = fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md");
+    let mut text = fs::read_to_string(&linked_file).unwrap();
+    text.push_str("经链接修改后同步应暂停\n");
+    fs::write(&linked_file, text).unwrap();
+    let modified_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
+    let other_revision = add_other_skill(&fix.iso);
+    let object = revision_remote_object(&s3.bucket_dir("nas-skills"), &r1);
+    let remote_bytes_before = fs::read(&object).expect("远端 R1 对象");
+
+    let second_sync = run(&["library-sync", "--json"], &fix.iso);
+    let second_sync = json_stdout(&second_sync, "modified library-sync");
+    assert!(
+        second_sync["skipped"]
+            .as_array()
+            .expect("skipped")
+            .iter()
+            .any(|item| item["revision"] == r1 && item["reason"] == "integrity"),
+        "R1 应因 integrity 跳过：{second_sync}"
+    );
+    assert!(
+        second_sync["uploaded"]
+            .as_array()
+            .expect("uploaded")
+            .iter()
+            .any(|item| item["revision"] == other_revision),
+        "其他 Skill 应继续上传：{second_sync}"
+    );
+    assert_eq!(
+        fs::read(&object).expect("远端 R1 对象"),
+        remote_bytes_before,
+        "同步不得覆盖远端 R1 对象"
+    );
+    assert_eq!(
+        revision_content_snapshot(&fix.iso, &r1),
+        modified_revision_snapshot,
+        "同步不得覆盖本机被修改修订"
+    );
+
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "remote restore listing");
+    let entry = &listing["revisions"][0];
+    assert_eq!(entry["restoreSources"], json!([{ "kind": "remote" }]));
+    assert_eq!(entry["restorable"], true);
+
+    let preview_output = run(&["library-revision-restore", &r1, "--json"], &fix.iso);
+    let preview = json_stdout(&preview_output, "remote restore preview");
+    assert_eq!(preview["source"]["kind"], "remote");
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
+    let confirm = run(
+        &[
+            "library-revision-restore",
+            &r1,
+            "--preview-id",
+            &preview_id,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let restored = json_stdout(&confirm, "remote restore confirm");
+    assert_eq!(restored["status"], "restored");
+    let backup_path = restored["backup"]["path"]
+        .as_str()
+        .expect("backup path")
+        .to_string();
+    assert_eq!(
+        full_snapshot(Path::new(&backup_path), &[]),
+        modified_revision_snapshot,
+        "远端恢复前必须备份被修改内容"
+    );
+    assert_eq!(
+        revision_content_snapshot(&fix.iso, &r1),
+        original_revision_snapshot,
+        "远端恢复后 R1 必须回到原内容"
+    );
+    assert_eq!(
+        fs::read_to_string(&linked_file).unwrap(),
+        fs::read_to_string(
+            fix.iso
+                .join("data/library/revisions")
+                .join(revision_hex(&r1))
+                .join("content/SKILL.md")
+        )
+        .unwrap(),
+        "trae 链接安装应读到恢复后的原文"
+    );
+
+    let third_sync = run(&["library-sync", "--json"], &fix.iso);
+    let third_sync = json_stdout(&third_sync, "post-restore library-sync");
+    assert!(
+        !third_sync["skipped"]
+            .as_array()
+            .expect("skipped")
+            .iter()
+            .any(|item| item["revision"] == r1),
+        "恢复后 R1 不应再跳过：{third_sync}"
+    );
 }
