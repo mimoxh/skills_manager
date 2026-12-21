@@ -1227,3 +1227,107 @@ fn replace_shows_diff_backs_up_local_content_and_restores_tracking() {
         "--replace 与 --target 同目标错误必须零写入"
     );
 }
+
+#[test]
+fn replace_without_backup_never_touches_local_content() {
+    let (fix, r1) = prepare_copy_installs();
+    hand_edit_trae(&fix.iso);
+    fs::write(
+        fix.iso.join("home/.trae/skills/pdf-tools/notes-local.txt"),
+        "local only\n",
+    )
+    .unwrap();
+    let r2 = make_r2(&fix.iso, &r1);
+    recommend_revision(&fix.iso, &r2);
+    for target in ["trae", "cursor"] {
+        verify_revision(&fix.iso, &r2, target);
+    }
+    let harness_root = fix.iso.join("home");
+    let harness_before = full_snapshot(&harness_root, &[]);
+
+    let listing = run(&["library-local-edits", "--json"], &fix.iso);
+    assert!(
+        listing.status.success(),
+        "列表应成功：{}",
+        String::from_utf8_lossy(&listing.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&harness_root, &[]),
+        harness_before,
+        "library-local-edits 不得写 Harness"
+    );
+
+    let preview_output = run_owned(&replace_args("trae"), &fix.iso);
+    let preview = json_stdout(&preview_output, "backup failure preview");
+    assert_eq!(
+        full_snapshot(&harness_root, &[]),
+        harness_before,
+        "--replace 预览不得写 Harness"
+    );
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
+
+    let mut rejected = replace_args("trae");
+    rejected.insert(2, preview_id.clone());
+    rejected.insert(2, "--preview-id".to_string());
+    let before_rejected = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let rejected_output = run_owned(&rejected, &fix.iso);
+    assert_zero_writes(
+        &rejected_output,
+        "未解决冲突的替换确认",
+        &fix.iso,
+        &before_rejected,
+    );
+    assert_eq!(
+        full_snapshot(&harness_root, &[]),
+        harness_before,
+        "被拒绝的替换确认不得写 Harness"
+    );
+
+    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let trae_before = full_snapshot(&trae_dir, &[]);
+    let installs_before = fs::read(fix.iso.join("data/library-installs.json")).unwrap();
+    let mut confirm = replace_args("trae");
+    confirm.insert(2, preview_id);
+    confirm.insert(2, "--preview-id".to_string());
+    confirm.push("--select".to_string());
+    confirm.push("pdf-tools@trae".to_string());
+    let output = run_owned_with_fail_point(&confirm, &fix.iso, "local-edit:backup");
+    assert!(
+        output.status.success(),
+        "备份失败的确认应整体退出 0：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = json_stdout(&output, "backup failure confirm");
+    let trae = item(&result, "pdf-tools@trae");
+    assert_eq!(trae["result"], "failed");
+    assert!(
+        trae["reason"]
+            .as_str()
+            .expect("failure reason")
+            .contains("备份"),
+        "失败原因应说明备份：{trae}"
+    );
+    assert_eq!(
+        full_snapshot(&trae_dir, &[]),
+        trae_before,
+        "备份失败时本机目录必须逐字节不变"
+    );
+    assert_eq!(
+        fs::read(fix.iso.join("data/library-installs.json")).unwrap(),
+        installs_before,
+        "备份失败时安装记录必须逐字节不变"
+    );
+    let backups_dir = fix.iso.join("data/local-edits/backups");
+    let backup_entries = fs::read_dir(&backups_dir)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(backup_entries, 0, "备份失败不得留下备份目录");
+    let state_path = fix.iso.join("data/local-edits/state.json");
+    if let Ok(text) = fs::read_to_string(state_path) {
+        let state: Value = serde_json::from_str(&text).expect("state json");
+        assert_eq!(state["backups"], json!([]), "备份失败不得登记 backups");
+    }
+}
