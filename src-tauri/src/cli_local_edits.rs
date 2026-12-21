@@ -28,7 +28,7 @@ pub fn library_local_edits(args: &[String]) -> AppResult<()> {
     let locations = LegacyLocations::from_env()?;
     let listing = crate::local_edits::list_local_edits(&locations, skill.as_deref())?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&listing)?);
+        crate::cli::print_json(&listing)?;
         return Ok(());
     }
     println!("本机修改（共 {} 项）：", listing.installs.len());
@@ -100,7 +100,7 @@ pub fn library_local_keep(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        crate::cli::print_json(&outcome)?;
     } else {
         println!(
             "已保留 {} → {} 为本机自管；之后分发不会覆盖它",
@@ -119,7 +119,7 @@ pub fn library_local_save(args: &[String]) -> AppResult<()> {
     let locations = LegacyLocations::from_env()?;
     let outcome = crate::local_edits::save_local_edit(&locations, &skill, &target)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        crate::cli::print_json(&outcome)?;
     } else {
         println!(
             "已把 {} → {} 的本机内容存回草稿 {}；验证通过后可入库",
@@ -182,7 +182,7 @@ pub fn library_revision_import(args: &[String]) -> AppResult<()> {
     let locations = LegacyLocations::from_env()?;
     let outcome = crate::local_edits::import_modified_revision(&locations, &revision)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        crate::cli::print_json(&outcome)?;
     } else {
         println!(
             "已导入为待验证草稿 {}（指纹 {}）",
@@ -221,7 +221,7 @@ pub fn library_revision_restore(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        crate::cli::print_json(&outcome)?;
     } else {
         println!("已恢复修订 {}", outcome.revision);
         if let Some(backup) = &outcome.backup {

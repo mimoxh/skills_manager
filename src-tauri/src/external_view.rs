@@ -1,6 +1,7 @@
-//! 交给外部 Agent 的 MCP 结果统一从这里出去：启动参数默认遮盖，只留明确安全的值。
+//! MCP 服务与命令行的结果统一从这里出去：启动参数默认遮盖，只留明确安全的值。
+//! 两者外部 Agent 都能调用，因此都不当作本人；完整内容只在桌面界面显示。
 //!
-//! 只改输出，不碰资源库、申请登记和 Harness 配置；本人在桌面与命令行仍看到完整内容。
+//! 只改输出，不碰资源库、申请登记和 Harness 配置。
 //! 遮盖后的占位交回来时由 资源库的写入检查 拒绝。
 
 use crate::{
@@ -13,7 +14,7 @@ use serde_json::{json, Map, Value};
 use std::{collections::BTreeSet, sync::OnceLock};
 
 /// 工具结果：正文与 metadata 里的 MCP 定义都换成外部视图，报错文字不带配置内容。
-pub(super) fn result(mut result: Value) -> Value {
+pub(crate) fn result(mut result: Value) -> Value {
     let failed = result["isError"] == json!(true);
     for part in result["content"].as_array_mut().into_iter().flatten() {
         let Some(text) = part["text"].as_str() else {
@@ -21,12 +22,8 @@ pub(super) fn result(mut result: Value) -> Value {
         };
         if failed {
             part["text"] = json!(error_text(text));
-        } else if let Ok(original) = serde_json::from_str::<Value>(text) {
-            let mut shown = original.clone();
-            value(&mut shown);
-            if shown != original {
-                part["text"] = json!(serde_json::to_string_pretty(&shown).unwrap_or_default());
-            }
+        } else if let Some(shown) = json_text(text) {
+            part["text"] = json!(shown);
         }
     }
     if let Some(metadata) = result.get_mut("metadata") {
@@ -35,8 +32,16 @@ pub(super) fn result(mut result: Value) -> Value {
     result
 }
 
+/// 含有要遮盖的内容时给出遮盖后的 JSON 文本；不需要改时返回 `None`，保留原来的排版与顺序。
+pub(crate) fn json_text(text: &str) -> Option<String> {
+    let original: Value = serde_json::from_str(text).ok()?;
+    let mut shown = original.clone();
+    value(&mut shown);
+    (shown != original).then(|| serde_json::to_string_pretty(&shown).unwrap_or_default())
+}
+
 /// 报错与警告：去掉 TOML 报错引用的原文行，以及「类型不对」时带出的那个值。
-pub(super) fn error_text(text: &str) -> String {
+pub(crate) fn error_text(text: &str) -> String {
     static RULES: OnceLock<[(Regex, &str); 3]> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
         [
@@ -55,7 +60,7 @@ pub(super) fn error_text(text: &str) -> String {
 }
 
 /// 任意层级里的 MCP 定义都换成外部视图。
-pub(super) fn value(node: &mut Value) {
+pub(crate) fn value(node: &mut Value) {
     match node {
         Value::Array(items) => items.iter_mut().for_each(value),
         Value::Object(map) => {

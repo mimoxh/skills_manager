@@ -1465,8 +1465,10 @@ fn requests_show_the_launch_command_and_expire_when_it_changes() {
     assert_eq!(pending["preview"]["command"], "C:/tools/direct.exe");
     assert_eq!(pending["preview"]["args"][0], "<local:args[0]>");
     let id = pending["approval"]["id"].as_str().unwrap();
-    let own = iso.json(&["change-request", id, "--json"]).to_string();
+    let own = desktop_requests(&iso).to_string();
     assert!(own.contains("C:/data/x"), "本人看不到真实参数：{own}");
+    let cli = iso.json(&["change-request", id, "--json"]);
+    assert_eq!(cli["preview"]["args"][0], "<local:args[0]>");
 }
 
 /// 同名不同配置不覆盖；直接改写已入库的定义会被拒绝，只能换新名称。
@@ -2221,7 +2223,7 @@ fn every_external_mcp_preview_hides_unclear_arguments_but_launches_the_real_ones
         &mcp.ok("list_change_requests", json!({})),
         "list_change_requests",
     );
-    let own = iso.json(&["change-request", &id, "--json"]).to_string();
+    let own = desktop_requests(&iso).to_string();
     for value in HIDDEN {
         assert!(own.contains(value), "本人核对时应看到 {value}：{own}");
     }
@@ -2303,6 +2305,197 @@ fn every_external_mcp_preview_hides_unclear_arguments_but_launches_the_real_ones
         "inspect_source",
         &mcp.ok("inspect_source", json!({ "source": source })),
     );
+}
+
+/// 桌面工作台读取申请所用的函数，另起本测试程序在同一隔离根里调用。
+fn desktop_requests(iso: &Iso) -> Value {
+    let result = tempfile::NamedTempFile::new().unwrap();
+    let run = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "desktop_view_process"])
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", &iso.root)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env("TEST_DESKTOP_VIEW", result.path())
+        .output()
+        .unwrap();
+    serde_json::from_slice(&fs::read(result.path()).unwrap())
+        .unwrap_or_else(|_| panic!("桌面没有读到申请：{}", text(&run)))
+}
+
+#[test]
+fn desktop_view_process() {
+    let Ok(result) = std::env::var("TEST_DESKTOP_VIEW") else {
+        return;
+    };
+    use skill_sync_manager_lib::{change_gate, isolation, legacy_migration::LegacyLocations};
+    isolation::enter_from_env().unwrap();
+    let loc = LegacyLocations::from_env().unwrap();
+    let view = change_gate::list_requests(&loc, false).unwrap();
+    fs::write(result, view.to_string()).unwrap();
+}
+
+/// 命令行的一次真实调用：正文与报错都不带看不懂的参数，返回两者合起来的文字。
+fn cli_hidden(iso: &Iso, args: &[&str]) -> String {
+    let shown = text(&iso.run(args));
+    assert_hidden(&shown, &args.join(" "));
+    assert!(!shown.contains(SECRET), "{args:?} 交出了密钥：{shown}");
+    shown
+}
+
+/// 同一条命令的 JSON 与文本都检查；JSON 里仍能看到安全的包名。
+fn cli_hidden_both(iso: &Iso, args: &[&str]) -> Value {
+    cli_hidden(iso, args);
+    let shown = cli_hidden(iso, &[args, &["--json"]].concat());
+    assert!(
+        shown.contains("@demo/notes-server@1.2.0"),
+        "{args:?} 应保留安全的包名：{shown}"
+    );
+    serde_json::from_str(&shown).unwrap_or_else(|error| panic!("{args:?}：{error}：{shown}"))
+}
+
+/// 维护 Skill 也会调用命令行，所以命令行同样默认遮盖；本人只在桌面核对新旧原值，实际启动的参数不变。
+#[test]
+fn command_line_hides_unclear_arguments_but_launches_the_real_ones() {
+    let iso = Iso::new();
+    let (claude, original) = claude_config(&iso, json!({"notes": unclear_service()}));
+    let scan = cli_hidden_both(&iso, &["scan-mcp"]);
+    let shown = scan["candidates"][0]["args"].to_string();
+    for kept in VISIBLE.into_iter().filter(|kept| *kept != "npx") {
+        assert!(shown.contains(kept), "应保留 {kept}：{shown}");
+    }
+    let approve_cli = |request: &Value| {
+        let id = request["approval"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("应等待本人批准：{request}"));
+        cli_hidden(&iso, &["change-requests"]);
+        cli_hidden(&iso, &["change-requests", "--json"]);
+        cli_hidden_both(&iso, &["change-request", id]);
+        let own = desktop_requests(&iso).to_string();
+        for value in HIDDEN {
+            assert!(own.contains(value), "本人核对时应看到 {value}：{own}");
+        }
+        let pending = json!({"content": [{"text": json!({"status": "pendingApproval", "approval": {"id": id}}).to_string()}]});
+        approve(&iso, &pending);
+        cli_hidden(&iso, &["change-request", id, "--json"]);
+    };
+
+    approve_cli(&cli_hidden_both(&iso, &["import-mcp", "--select", "notes"]));
+    cli_hidden_both(&iso, &["list-library-mcp"]);
+    cli_hidden_both(&iso, &["library-state-history", "--mcp", "notes"]);
+    let write = ["library-mcp-distribute", "--target", "notes=trae"];
+    let submit = |args: &[&str]| {
+        let preview = cli_hidden_both(&iso, args);
+        let id = preview["previewId"].as_str().unwrap();
+        approve_cli(&cli_hidden_both(
+            &iso,
+            &[args, &["--preview-id", id]].concat(),
+        ));
+    };
+    submit(&write);
+
+    let written: Value = serde_json::from_str(&trae_mcp_config(&iso)).unwrap();
+    assert_eq!(written["mcpServers"]["notes"]["command"], "npx");
+    assert_eq!(
+        written["mcpServers"]["notes"]["args"],
+        json!(unclear_args())
+    );
+    assert_eq!(fs::read_to_string(&claude).unwrap(), original);
+
+    cli_hidden_both(&iso, &write);
+    let remove = [
+        "library-mcp-distribute",
+        "--remove",
+        "notes=trae",
+        "--select",
+        "notes@trae",
+    ];
+    submit(&remove);
+    let written: Value = serde_json::from_str(&trae_mcp_config(&iso)).unwrap();
+    assert!(written["mcpServers"]["notes"].is_null(), "{written}");
+    approve_cli(&cli_hidden_both(&iso, &["remove-library-mcp", "notes"]));
+    cli_hidden(&iso, &["library-trash"]);
+    cli_hidden(&iso, &["library-trash", "--json"]);
+
+    let source = iso.root.join("src/with-mcp");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("mcp.json"), unclear_service().to_string()).unwrap();
+    fs::write(source.join("SKILL.md"), skill_md("with-mcp", "1.0.0", "x")).unwrap();
+    let shown = cli_hidden(&iso, &["inspect", source.to_str().unwrap()]);
+    assert!(
+        shown.contains("npx") && shown.contains("@demo/notes-server@1.2.0"),
+        "{shown}"
+    );
+}
+
+/// 命令行的报错、警告与同步冲突也不带配置内容；占位从命令行交回来同样拒绝。
+#[test]
+fn command_line_errors_and_conflicts_do_not_echo_configuration_values() {
+    let iso = Iso::new();
+    iso.write(&["add-agent", "codex", "--json"]);
+    let codex = iso.root.join("home/.codex/config.toml");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    let broken =
+        format!("[mcp_servers.notes]\ncommand = \"npx\"\nargs = [\"{BARE}\" \"{PAIRED}\"]\n");
+    fs::write(&codex, &broken).unwrap();
+    for args in [&["scan-mcp"][..], &["scan-mcp", "--json"]] {
+        let shown = cli_hidden(&iso, args);
+        assert!(
+            shown.contains("Codex") && shown.contains("line 3"),
+            "应说明哪里坏了：{shown}"
+        );
+    }
+    let bad_type = json!({"mcpServers": {"x": {"command": "npx", "type": BARE}}}).to_string();
+    let bad_shape = json!(BARE).to_string();
+    let file = iso.root.join("src/bad.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, &bad_type).unwrap();
+    for args in [
+        &["add-library-mcp", "--config", &bad_type][..],
+        &["add-library-mcp", "--config", &bad_shape],
+        &["add-library-mcp", "--file", file.to_str().unwrap()],
+    ] {
+        let shown = cli_hidden(&iso, args);
+        assert!(shown.contains("错误"), "{shown}");
+        cli_hidden(&iso, &[args, &["--json"]].concat());
+    }
+
+    let plain = json!({"mcpServers": {"plain": {"command": "npx", "args": ["-y", "pkg"]}}});
+    iso.write(&["add-library-mcp", "--config", &plain.to_string(), "--json"]);
+    let write = ["library-mcp-distribute", "--target", "plain=codex"];
+    let shown = cli_hidden(&iso, &write);
+    assert!(shown.contains("无法解析"), "{shown}");
+    let shown = cli_hidden(&iso, &[&write[..], &["--json"]].concat());
+    assert!(shown.contains("无法解析"), "{shown}");
+
+    for masked in ["<hidden:args[1]>", "--key=<secret:args[1]>"] {
+        let config = json!({"mcpServers": {"copy": {"command": "npx", "args": ["pkg", masked]}}});
+        let reason = iso.refused(&["add-library-mcp", "--config", &config.to_string()]);
+        assert!(reason.contains("遮盖"), "{reason}");
+    }
+
+    // 两台电脑改了同一个服务，冲突双方的定义都遮盖。
+    let state = iso.root.join("data/library-sync.json");
+    let side = |last: &str| json!({"name": "plain", "transport": "stdio", "command": "npx", "args": ["-y", "@demo/notes-server@1.2.0", last]});
+    let mut stored: Value = fs::read_to_string(&state)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({"formatVersion": 1, "endpoint": null, "bucket": null, "region": "us-east-1", "encrypt": false, "deviceId": "local"}));
+    stored["metadataConflicts"] = json!([{
+        "id": "mcp-1", "kind": "mcp", "key": "mcp:plain", "localValue": side(BARE), "remoteValue": side(FOLLOWING),
+        "remoteDevice": "other", "remoteStampAt": "2026-01-01T00:00:00.000Z", "detectedAt": "2026-01-01T00:00:00.000Z",
+    }]);
+    fs::write(&state, stored.to_string()).unwrap();
+    cli_hidden_both(&iso, &["library-sync-conflicts"]);
+    cli_hidden_both(&iso, &["library-sync-conflict", "mcp-1"]);
+
+    let file = iso.root.join("data/library/mcp/servers/plain.json");
+    let mut stored: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    stored["args"] = json!(BARE);
+    fs::write(&file, stored.to_string()).unwrap();
+    for args in [&["list-library-mcp"][..], &["list-library-mcp", "--json"]] {
+        let shown = cli_hidden(&iso, args);
+        assert!(shown.contains("plain.json"), "应指出是哪个文件：{shown}");
+    }
+    assert_eq!(fs::read_to_string(&codex).unwrap(), broken);
 }
 
 /// 遮盖后的占位不是真实值：从任何入口交回来都拒绝，且什么都不写。

@@ -11,6 +11,7 @@ mod commands;
 pub mod custom_harness;
 pub mod distribution;
 pub mod error;
+mod external_view;
 pub mod hash;
 pub mod harness;
 pub mod harness_category_links;

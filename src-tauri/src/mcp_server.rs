@@ -1,4 +1,5 @@
 use crate::{
+    external_view,
     error::{AppError, AppResult},
     models::{ConflictPolicy, McpServerConfig, McpTransport, RemoteInstallOptions, RemoteMcpInstallOptions},
     service::{AppService, LEGACY_SYNC_RETIRED_MESSAGE},
@@ -10,7 +11,6 @@ use std::{
     io::{self, BufRead, Write},
 };
 
-mod external_view;
 mod write_tools;
 
 #[derive(Debug, Deserialize)]

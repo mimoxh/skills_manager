@@ -9,6 +9,9 @@ use confirm::Entry;
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
+#[path = "support/mcp_launch.rs"]
+mod mcp_launch;
+
 use local_s3::{LocalS3, Policy};
 use serde_json::{json, Value};
 use std::{
@@ -2213,20 +2216,11 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
         "只剩私钥服务被拦：{report_a2}"
     );
     sync_json(&iso_b, "B 同步");
-    let servers_b = {
-        let output = run(&["list-library-mcp", "--json"], &iso_b);
-        json_stdout(&output, "B list-library-mcp")
-    };
-    let tok_b = servers_b
-        .as_array()
-        .expect("数组")
-        .iter()
-        .find(|server| server["name"] == json!("sm26-tok"))
-        .unwrap_or_else(|| panic!("B 应列出 sm26-tok：{servers_b}"));
+    mcp_launch::assert_listed_masked(&iso_b, "sm26-tok", 1, &token_v1);
     assert_eq!(
-        tok_b["args"][1],
-        json!(token_v1),
-        "B 应拿到已确认的值：{tok_b}"
+        mcp_launch::launched_args(&iso_b, "sm26-tok")[1],
+        token_v1,
+        "B 应拿到已确认的值"
     );
     sync_json(&iso_b, "B 再同步");
     sync_json(&iso_a, "A 再同步");
@@ -2251,19 +2245,19 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
         blocked3.contains(&"sm26-tok".to_string()),
         "确认绑定配置内容，改动后应再次被拦：{report_a3}"
     );
-    let servers_b2 = {
-        let output = run(&["list-library-mcp", "--json"], &iso_b);
-        json_stdout(&output, "B list-library-mcp 2")
-    };
-    let tok_b2 = servers_b2
-        .as_array()
-        .expect("数组")
-        .iter()
-        .find(|server| server["name"] == json!("sm26-tok"))
-        .expect("B 仍应有 sm26-tok");
+    mcp_launch::assert_listed_masked(&iso_b, "sm26-tok", 1, &token_v1);
+    mcp_launch::assert_listed_masked(&iso_a, "sm26-tok", 1, &token_v2);
     assert_eq!(
-        tok_b2["args"][1],
-        json!(token_v1),
-        "B 应保留此前上传的值：{tok_b2}"
+        mcp_launch::launched_args(&iso_b, "sm26-tok")[1],
+        token_v1,
+        "B 应保留此前上传的值"
+    );
+    // 原步骤到此为止；B 再同步一次，被拦下的新值也不能覆盖旧值。
+    sync_json(&iso_b, "A 被拦后 B 同步");
+    mcp_launch::assert_listed_masked(&iso_b, "sm26-tok", 1, &token_v1);
+    assert_eq!(
+        mcp_launch::launched_args(&iso_b, "sm26-tok")[1],
+        token_v1,
+        "被拦下的新值不应覆盖 B 的旧值"
     );
 }

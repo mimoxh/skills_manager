@@ -1361,7 +1361,7 @@ fn print_human(output: &McpDistributionOutput) {
                 item.reason.as_ref()
             };
             if let Some(reason) = reason {
-                println!("    {reason}");
+                println!("    {}", crate::external_view::error_text(reason));
             }
         }
     }
@@ -1445,7 +1445,7 @@ pub fn cli_library_mcp_distribute(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if request.json {
-        println!("{}", serde_json::to_string_pretty(&output)?);
+        crate::cli::print_json(&output)?;
     } else {
         print_human(&output);
     }

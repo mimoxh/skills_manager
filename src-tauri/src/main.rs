@@ -46,7 +46,7 @@ fn main() {
 
     if command == Some("migration-preview") {
         if let Err(e) = cli::migration_preview(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -54,7 +54,7 @@ fn main() {
 
     if command == Some("migration-confirm") {
         if let Err(e) = cli::migration_confirm(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -62,7 +62,7 @@ fn main() {
 
     if command == Some("migration-status") {
         if let Err(e) = cli::migration_status(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -70,7 +70,7 @@ fn main() {
 
     if command == Some("migration-rollback") {
         if let Err(e) = cli::migration_rollback(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -84,7 +84,7 @@ fn main() {
 
     if command == Some("change-requests") {
         if let Err(e) = cli::change_requests(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -92,7 +92,7 @@ fn main() {
 
     if command == Some("change-request") {
         if let Err(e) = cli::change_request(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -100,7 +100,7 @@ fn main() {
 
     if command == Some("library-list") {
         if let Err(e) = cli::library_list(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -108,7 +108,7 @@ fn main() {
 
     if command == Some("library-show") {
         if let Err(e) = cli::library_show(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -116,7 +116,7 @@ fn main() {
 
     if command == Some("library-add") {
         if let Err(e) = cli::library_add(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -124,7 +124,7 @@ fn main() {
 
     if command == Some("library-verify") {
         if let Err(e) = cli::library_verify(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -132,7 +132,7 @@ fn main() {
 
     if command == Some("library-history") {
         if let Err(e) = cli::library_history(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -140,7 +140,7 @@ fn main() {
 
     if command == Some("library-recommend") {
         if let Err(e) = cli::library_recommend(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -148,7 +148,7 @@ fn main() {
 
     if command == Some("library-scan") {
         if let Err(e) = cli::library_scan(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -156,7 +156,7 @@ fn main() {
 
     if command == Some("library-import") {
         if let Err(e) = cli::library_import(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -164,7 +164,7 @@ fn main() {
 
     if command == Some("library-compare") {
         if let Err(e) = cli::library_compare(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -172,7 +172,7 @@ fn main() {
 
     if command == Some("harness-scan") {
         if let Err(e) = cli::harness_scan(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -180,7 +180,7 @@ fn main() {
 
     if command == Some("harness-takeover") {
         if let Err(e) = cli::harness_takeover(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -188,7 +188,7 @@ fn main() {
 
     if command == Some("library-categories") {
         if let Err(e) = cli::library_categories(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -196,7 +196,7 @@ fn main() {
 
     if command == Some("library-category-add") {
         if let Err(e) = cli::library_category_add(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -204,7 +204,7 @@ fn main() {
 
     if command == Some("library-category-rename") {
         if let Err(e) = cli::library_category_rename(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -212,7 +212,7 @@ fn main() {
 
     if command == Some("library-category-delete") {
         if let Err(e) = cli::library_category_delete(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -220,7 +220,7 @@ fn main() {
 
     if command == Some("library-category-set") {
         if let Err(e) = cli::library_category_set(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -228,7 +228,7 @@ fn main() {
 
     if command == Some("library-category-unlock") {
         if let Err(e) = cli::library_category_unlock(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -236,7 +236,7 @@ fn main() {
 
     if command == Some("library-delete") {
         if let Err(e) = cli::library_delete(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -244,7 +244,7 @@ fn main() {
 
     if command == Some("draft-import") {
         if let Err(e) = cli::draft_import(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -252,7 +252,7 @@ fn main() {
 
     if command == Some("draft-list") {
         if let Err(e) = cli::draft_list(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -260,7 +260,7 @@ fn main() {
 
     if command == Some("draft-show") {
         if let Err(e) = cli::draft_show(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -268,7 +268,7 @@ fn main() {
 
     if command == Some("draft-create") {
         if let Err(e) = cli::draft_create(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -276,7 +276,7 @@ fn main() {
 
     if command == Some("draft-verify") {
         if let Err(e) = cli::draft_verify(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -284,7 +284,7 @@ fn main() {
 
     if command == Some("draft-promote") {
         if let Err(e) = cli::draft_promote(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -292,7 +292,7 @@ fn main() {
 
     if command == Some("library-sync-config") {
         if let Err(e) = cli::library_sync_config(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -300,7 +300,7 @@ fn main() {
 
     if command == Some("library-sync-test") {
         if let Err(e) = cli::library_sync_test(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -308,7 +308,7 @@ fn main() {
 
     if command == Some("library-sync") {
         if let Err(e) = cli::library_sync(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -316,7 +316,7 @@ fn main() {
 
     if command == Some("library-sync-status") {
         if let Err(e) = cli::library_sync_status(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -324,7 +324,7 @@ fn main() {
 
     if command == Some("library-sync-decide") {
         if let Err(e) = cli::library_sync_decide(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -332,7 +332,7 @@ fn main() {
 
     if command == Some("library-sync-watch") {
         if let Err(e) = cli::library_sync_watch(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -340,7 +340,7 @@ fn main() {
 
     if command == Some("library-install") {
         if let Err(e) = cli::library_install(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -348,7 +348,7 @@ fn main() {
 
     if command == Some("library-installs") {
         if let Err(e) = cli::library_installs(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -356,7 +356,7 @@ fn main() {
 
     if command == Some("library-distribute") {
         if let Err(e) = cli::library_distribute(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -364,7 +364,7 @@ fn main() {
 
     if command == Some("harness-category-link") {
         if let Err(e) = skill_sync_manager_lib::cli_harness_links::harness_category_link(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -372,7 +372,7 @@ fn main() {
 
     if command == Some("harness-category-unlink") {
         if let Err(e) = skill_sync_manager_lib::cli_harness_links::harness_category_unlink(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -380,7 +380,7 @@ fn main() {
 
     if command == Some("harness-category-links") {
         if let Err(e) = skill_sync_manager_lib::cli_harness_links::harness_category_links(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -388,7 +388,7 @@ fn main() {
 
     if command == Some("library-link-distribute") {
         if let Err(e) = skill_sync_manager_lib::cli_harness_links::library_link_distribute(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -396,7 +396,7 @@ fn main() {
 
     if command == Some("library-install-keep") {
         if let Err(e) = skill_sync_manager_lib::cli_harness_links::library_install_keep(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -404,7 +404,7 @@ fn main() {
 
     if command == Some("library-install-unkeep") {
         if let Err(e) = skill_sync_manager_lib::cli_harness_links::library_install_unkeep(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -412,7 +412,7 @@ fn main() {
 
     if command == Some("library-pin") {
         if let Err(e) = cli::library_pin(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -420,7 +420,7 @@ fn main() {
 
     if command == Some("library-update") {
         if let Err(e) = cli::library_update(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -428,7 +428,7 @@ fn main() {
 
     if command == Some("library-unpin") {
         if let Err(e) = cli::library_unpin(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -436,7 +436,7 @@ fn main() {
 
     if command == Some("library-rollback") {
         if let Err(e) = cli::library_rollback(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -444,7 +444,7 @@ fn main() {
 
     if command == Some("library-devices") {
         if let Err(e) = cli::library_devices(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -452,7 +452,7 @@ fn main() {
 
     if command == Some("library-device-retire") {
         if let Err(e) = cli::library_device_retire(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -460,7 +460,7 @@ fn main() {
 
     if command == Some("library-trash") {
         if let Err(e) = cli::library_trash(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -468,7 +468,7 @@ fn main() {
 
     if command == Some("library-purge") {
         if let Err(e) = cli::library_purge(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -476,7 +476,7 @@ fn main() {
 
     if command == Some("library-trash-restore") {
         if let Err(e) = cli::library_trash_restore(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -484,7 +484,7 @@ fn main() {
 
     if command == Some("library-state-history") {
         if let Err(e) = cli::library_state_history(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -492,7 +492,7 @@ fn main() {
 
     if command == Some("library-state-restore") {
         if let Err(e) = cli::library_state_restore(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -500,7 +500,7 @@ fn main() {
 
     if command == Some("library-sync-conflicts") {
         if let Err(e) = cli::library_sync_conflicts(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -508,7 +508,7 @@ fn main() {
 
     if command == Some("library-sync-conflict") {
         if let Err(e) = cli::library_sync_conflict(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -516,7 +516,7 @@ fn main() {
 
     if command == Some("library-sync-resolve") {
         if let Err(e) = cli::library_sync_resolve(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -524,7 +524,7 @@ fn main() {
 
     if command == Some("library-ai-config") {
         if let Err(e) = skill_sync_manager_lib::cli_ai_classify::library_ai_config(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -532,7 +532,7 @@ fn main() {
 
     if command == Some("library-ai-review") {
         if let Err(e) = skill_sync_manager_lib::cli_ai_classify::library_ai_review(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -540,7 +540,7 @@ fn main() {
 
     if command == Some("library-ai-approve") {
         if let Err(e) = skill_sync_manager_lib::cli_ai_classify::library_ai_approve(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -548,7 +548,7 @@ fn main() {
 
     if command == Some("library-ai-dismiss") {
         if let Err(e) = skill_sync_manager_lib::cli_ai_classify::library_ai_dismiss(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -556,7 +556,7 @@ fn main() {
 
     if command == Some("library-ai-classify") {
         if let Err(e) = skill_sync_manager_lib::cli_ai_classify::library_ai_classify(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -564,7 +564,7 @@ fn main() {
 
     if command == Some("library-local-edits") {
         if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_local_edits(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -572,7 +572,7 @@ fn main() {
 
     if command == Some("library-local-keep") {
         if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_local_keep(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -580,7 +580,7 @@ fn main() {
 
     if command == Some("library-local-save") {
         if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_local_save(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -589,7 +589,7 @@ fn main() {
     if command == Some("library-revision-import") {
         if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_revision_import(&args[1..])
         {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -599,7 +599,7 @@ fn main() {
         if let Err(e) =
             skill_sync_manager_lib::cli_local_edits::library_revision_restore(&args[1..])
         {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -607,7 +607,7 @@ fn main() {
 
     if command == Some("library-upstream-check") {
         if let Err(e) = cli::library_upstream_check(&args[1..]) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -625,7 +625,7 @@ fn main() {
     ] {
         if command == Some(name) {
             if let Err(e) = run(&args[1..]) {
-                eprintln!("[skills-manager] 错误: {}", e);
+                cli::print_error(&e);
                 std::process::exit(1);
             }
             return;
@@ -636,7 +636,7 @@ fn main() {
         if let Err(e) =
             skill_sync_manager_lib::mcp_distribution::cli_library_mcp_distribute(&args[1..])
         {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;
@@ -653,7 +653,7 @@ fn main() {
         };
 
         if let Err(e) = cli::run(service, &args) {
-            eprintln!("[skills-manager] 错误: {}", e);
+            cli::print_error(&e);
             std::process::exit(1);
         }
         return;

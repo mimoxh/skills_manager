@@ -761,7 +761,7 @@ pub fn cli_list(args: &[String]) -> AppResult<()> {
     };
     let list = list(&LegacyLocations::from_env()?)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&list)?);
+        crate::cli::print_json(&list)?;
         return Ok(());
     }
     for skill in &list.skills {
@@ -835,7 +835,7 @@ pub fn cli_distribute(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&output)?);
+        crate::cli::print_json(&output)?;
     } else {
         print_human(&output);
     }

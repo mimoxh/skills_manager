@@ -1,5 +1,6 @@
 use crate::{
     error::{AppError, AppResult},
+    external_view,
     models::{ConflictPolicy, RemoteInstallOptions},
     service::AppService,
 };
@@ -138,6 +139,19 @@ const GATED_COMMANDS: &[&str] = &[
     "verify-harness",
 ];
 
+/// 命令行 JSON 结果的唯一出口：外部 Agent 也会调用命令行，MCP 启动参数默认遮盖。
+pub(crate) fn print_json(value: &impl serde::Serialize) -> AppResult<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    println!("{}", external_view::json_text(&text).unwrap_or(text));
+    Ok(())
+}
+
+/// 命令行报错的唯一出口：不带出配置里的内容。
+pub fn print_error(error: &AppError) {
+    let text = external_view::error_text(&error.to_string());
+    eprintln!("[skills-manager] 错误: {text}");
+}
+
 static CONFIRM_CODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// 取出写命令的 `--confirm-code <码>`；其余参数原样返回。
@@ -171,7 +185,7 @@ pub(crate) fn submit_with<T: crate::change_gate::ChangeOp>(
         Outcome::Done(out) => Ok(Some(out)),
         Outcome::Pending(value) => {
             if json {
-                println!("{}", serde_json::to_string_pretty(&value)?);
+                print_json(&value)?;
             } else {
                 show()?;
                 print_pending(&value);
@@ -190,7 +204,8 @@ pub(crate) fn submit<T: crate::change_gate::ChangeOp>(
 }
 
 fn print_pending(value: &serde_json::Value) {
-    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    let text =
+        |value: &serde_json::Value| external_view::error_text(value.as_str().unwrap_or_default());
     if value["title"].is_string() {
         println!("预览（未执行）：{}", text(&value["title"]));
         for change in value["preview"]["changes"].as_array().into_iter().flatten() {
@@ -231,7 +246,7 @@ pub fn change_requests(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let list = crate::change_gate::list_requests(&locations, false)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&list)?);
+        print_json(&list)?;
         return Ok(());
     }
     let requests = list["requests"].as_array().cloned().unwrap_or_default();
@@ -258,7 +273,7 @@ pub fn change_request(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let request = crate::change_gate::get_request(&locations, &id)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&request)?);
+        print_json(&request)?;
         return Ok(());
     }
     println!(
@@ -271,7 +286,7 @@ pub fn change_request(args: &[String]) -> AppResult<()> {
         println!("  原因：{}", reason.as_str().unwrap_or(""));
     }
     if let Some(error) = request["error"].as_str() {
-        println!("  结果：{error}");
+        println!("  结果：{}", external_view::error_text(error));
     }
     Ok(())
 }
@@ -298,7 +313,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             let agents = service.list_agents()?;
             if rest.iter().any(|arg| arg == "--json") {
                 let list: Vec<_> = agents.iter().map(crate::harness::agent_summary).collect();
-                println!("{}", serde_json::to_string_pretty(&list)?);
+                print_json(&list)?;
             } else {
                 println!("已配置的 Agent 列表 (共 {} 个):", agents.len());
                 println!("{:<15} {:<25} {:<10} {:<30}", "ID", "名称", "中枢状态", "Skills 路径");
@@ -410,7 +425,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 return Ok(());
             };
             if json_output {
-                println!("{}", serde_json::to_string_pretty(&saved)?);
+                print_json(&saved)?;
             } else {
                 println!(
                     "已添加 {}（{}）",
@@ -506,7 +521,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 return Ok(());
             };
             if json_output {
-                println!("{}", serde_json::to_string_pretty(&saved)?);
+                print_json(&saved)?;
             } else {
                 println!(
                     "已保存 {}（{}）",
@@ -544,7 +559,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
         "harness-presets" | "presets" => {
             let presets = service.list_harness_presets()?;
             if rest.iter().any(|arg| arg == "--json") {
-                println!("{}", serde_json::to_string_pretty(&presets)?);
+                print_json(&presets)?;
             } else {
                 let main: Vec<_> = presets.iter().filter(|preset| preset.in_main_list).collect();
                 let menu: Vec<_> = presets.iter().filter(|preset| !preset.in_main_list).collect();
@@ -596,7 +611,9 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             }
             if !insp.mcp_servers.is_empty() {
                 println!("\n包含 MCP 服务 ({} 个):", insp.mcp_servers.len());
-                for m in &insp.mcp_servers {
+                let mut shown = serde_json::to_value(&insp.mcp_servers)?;
+                external_view::value(&mut shown);
+                for m in serde_json::from_value::<Vec<crate::models::DetectedMcpInfo>>(shown)? {
                     println!("  - {} (命令: {:?} {:?})", m.name, m.command, m.args);
                 }
             }
@@ -760,7 +777,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 service.harness_verification(agent_id, skill.as_deref())?
             };
             if json_output {
-                println!("{}", serde_json::to_string_pretty(&verification)?);
+                print_json(&verification)?;
             } else {
                 println!("人工验收步骤（{}）:", verification.harness_name);
                 for (index, step) in verification.steps.iter().enumerate() {
@@ -871,7 +888,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                     candidates: candidates.iter().map(Into::into).collect(),
                     warnings,
                 };
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                print_json(&result)?;
             } else {
                 println!("扫描到的 MCP 服务候选（共 {} 个）:", candidates.len());
                 for candidate in &candidates {
@@ -903,7 +920,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                     println!("    资源库状态: {status}");
                 }
                 for warning in &warnings {
-                    println!("! {warning}");
+                    println!("! {}", external_view::error_text(warning));
                 }
             }
         }
@@ -935,7 +952,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 return Ok(());
             };
             if json_output {
-                println!("{}", serde_json::to_string_pretty(&outcome)?);
+                print_json(&outcome)?;
             } else {
                 if !outcome.imported.is_empty() {
                     println!("已导入: {}", outcome.imported.join(", "));
@@ -989,7 +1006,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 return Ok(());
             };
             if json_output {
-                println!("{}", serde_json::to_string_pretty(&outcome)?);
+                print_json(&outcome)?;
             } else {
                 if !outcome.imported.is_empty() {
                     println!("已添加: {}", outcome.imported.join(", "));
@@ -1003,7 +1020,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             let json_output = rest.iter().any(|arg| arg == "--json");
             let servers = service.list_library_mcp_servers()?;
             if json_output {
-                println!("{}", serde_json::to_string_pretty(&servers)?);
+                print_json(&servers)?;
             } else {
                 println!("资源库中的 MCP 服务（共 {} 个）:", servers.len());
                 for server in &servers {
@@ -1090,7 +1107,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 return Ok(());
             };
             if json_output {
-                println!("{}", serde_json::to_string_pretty(&outcome)?);
+                print_json(&outcome)?;
             } else {
                 println!(
                     "✓ 已填写 MCP 服务 '{}' 的 {} 项本机配置",
@@ -1120,7 +1137,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 return Ok(());
             };
             if json_output {
-                println!("{}", serde_json::to_string_pretty(&removed)?);
+                print_json(&removed)?;
             } else {
                 println!(
                     "已从资源库删除 MCP 服务 {}（未改动任何 Harness 配置）",
@@ -1157,7 +1174,7 @@ pub fn enforce_migration_gate(command: Option<&str>) -> Option<i32> {
                 return match crate::mcp_server::run_stdio_pending_migration() {
                     Ok(()) => Some(0),
                     Err(e) => {
-                        eprintln!("[skills-manager] 错误: {e}");
+                        print_error(&e);
                         Some(1)
                     }
                 };
@@ -1171,7 +1188,7 @@ pub fn enforce_migration_gate(command: Option<&str>) -> Option<i32> {
         }
         Err(e) => {
             attach_console_if_needed(command);
-            eprintln!("[skills-manager] 错误: {e}");
+            print_error(&e);
             Some(1)
         }
     }
@@ -1432,7 +1449,7 @@ pub fn library_list(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let listing = crate::library_categories::list_library_filtered(&locations, &filter)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&listing)?);
+        print_json(&listing)?;
         return Ok(());
     }
     println!(
@@ -1507,7 +1524,7 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let detail = crate::library_revisions::show_library_skill(&locations, &name)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&detail)?);
+        print_json(&detail)?;
         return Ok(());
     }
     let categories = if detail.categories.is_empty() {
@@ -1692,7 +1709,7 @@ pub fn library_add(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
         return Ok(());
     }
     let crate::maintenance::Classified {
@@ -1790,7 +1807,7 @@ pub fn library_verify(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
         return Ok(());
     }
 
@@ -1904,7 +1921,7 @@ pub fn library_history(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let history = crate::library_recommend::library_history(&locations, &name, variant.as_deref())?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&history)?);
+        print_json(&history)?;
         return Ok(());
     }
     println!("{} 的版本历史：", history.skill);
@@ -2019,7 +2036,7 @@ pub fn library_recommend(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else if outcome.status == "unchanged" {
         println!(
             "推荐已是 {} {}，未做任何改动",
@@ -2061,7 +2078,7 @@ pub fn library_scan(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let scan = crate::library_import::scan_import(&locations, &source)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&scan)?);
+        print_json(&scan)?;
         return Ok(());
     }
     for skill in &scan.skills {
@@ -2122,7 +2139,7 @@ pub fn library_compare(args: &[String]) -> AppResult<()> {
         (!selected.is_empty()).then_some(selected.as_slice()),
     )?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
         return Ok(());
     }
     if outcome.items.is_empty() {
@@ -2186,7 +2203,7 @@ pub fn harness_scan(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let scan = crate::harness_takeover::scan_harness(&locations)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&scan)?);
+        print_json(&scan)?;
         return Ok(());
     }
     println!("Harness：");
@@ -2297,7 +2314,7 @@ pub fn harness_takeover(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         for item in &outcome.imported {
             println!(
@@ -2380,7 +2397,7 @@ pub fn library_import(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     }
     let crate::maintenance::Classified {
         outcome,
@@ -2465,7 +2482,7 @@ pub fn library_categories(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let listing = crate::library_categories::list_categories(&locations)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&listing)?);
+        print_json(&listing)?;
         return Ok(());
     }
     println!("分类（共 {} 个）：", listing.categories.len());
@@ -2520,7 +2537,7 @@ pub fn library_category_add(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         println!(
             "已添加分类「{}」",
@@ -2562,7 +2579,7 @@ pub fn library_category_rename(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         let skills: Vec<&str> = outcome["skills"]
             .as_array()
@@ -2616,7 +2633,7 @@ pub fn library_category_delete(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
         return Ok(());
     }
     let category = outcome["category"].as_str().unwrap_or("");
@@ -2679,7 +2696,7 @@ pub fn library_delete(args: &[String]) -> AppResult<()> {
                 return Ok(());
             };
             if json {
-                println!("{}", serde_json::to_string_pretty(&outcome)?);
+                print_json(&outcome)?;
             } else {
                 println!(
                     "已将 {} / {} 变体移入回收站（修订 {} 个；未改动任何 Harness 安装）",
@@ -2699,7 +2716,7 @@ pub fn library_delete(args: &[String]) -> AppResult<()> {
             return Ok(());
         };
         if json {
-            println!("{}", serde_json::to_string_pretty(&outcome)?);
+            print_json(&outcome)?;
         } else {
             println!(
                 "已将 {} / {} / {} 移入回收站（修订 {} 个；未改动任何 Harness 安装）",
@@ -2723,7 +2740,7 @@ pub fn library_delete(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         println!(
             "已从资源库删除 Skill {}（修订 {} 个；未改动任何 Harness 安装，修订内容保留在本机）",
@@ -2746,7 +2763,7 @@ pub fn library_devices(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let view = crate::library_usage::devices_view(&locations)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&view)?);
+        print_json(&view)?;
     } else {
         let empty = Vec::new();
         let devices = view["devices"].as_array().unwrap_or(&empty);
@@ -2800,7 +2817,7 @@ pub fn library_device_retire(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         println!(
             "已退役设备 {}。",
@@ -2822,7 +2839,7 @@ pub fn library_trash(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let view = crate::library_trash::list_trash(&locations)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&view)?);
+        print_json(&view)?;
     } else {
         let empty = Vec::new();
         let items = view["items"].as_array().unwrap_or(&empty);
@@ -2874,7 +2891,7 @@ pub fn library_purge(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         println!("清理完成。");
     }
@@ -2914,7 +2931,7 @@ pub fn library_state_history(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let view = crate::library_history::state_history(&locations, skill.as_deref(), mcp.as_deref())?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&view)?);
+        print_json(&view)?;
     } else {
         let empty = Vec::new();
         let entries = view["entries"].as_array().unwrap_or(&empty);
@@ -2948,7 +2965,7 @@ pub fn library_state_restore(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else if outcome["changed"] == true {
         println!("已恢复到历史状态");
     } else {
@@ -2990,7 +3007,7 @@ pub fn library_trash_restore(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         println!("已恢复回收站项 {id}。");
     }
@@ -3046,7 +3063,7 @@ pub fn library_category_set(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
         return Ok(());
     }
     let names: Vec<&str> = outcome["categories"]
@@ -3084,7 +3101,7 @@ pub fn library_category_unlock(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
         return Ok(());
     }
     let skill_name = outcome["skill"].as_str().unwrap_or("");
@@ -3133,7 +3150,7 @@ pub fn draft_list(args: &[String]) -> AppResult<()> {
     let outcome =
         crate::library_drafts::list_drafts(&locations, crate::library_drafts::draft_now(), sweep)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         for draft in &outcome.drafts {
             println!(
@@ -3180,7 +3197,7 @@ pub fn draft_show(args: &[String]) -> AppResult<()> {
     let outcome =
         crate::library_drafts::show_draft(&locations, &id, crate::library_drafts::draft_now())?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
         return Ok(());
     }
     println!("草稿 {}（{}）：{}", outcome.id, outcome.name, outcome.path);
@@ -3244,7 +3261,7 @@ pub fn draft_import(args: &[String]) -> AppResult<()> {
     sweep_before_draft_command(&locations, true);
     let outcome = crate::library_drafts::import_folder(&locations, std::path::Path::new(&folder))?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         println!("已创建草稿 {}：{}", outcome.id, outcome.path);
     }
@@ -3280,7 +3297,7 @@ pub fn draft_create(args: &[String]) -> AppResult<()> {
     sweep_before_draft_command(&locations, true);
     let outcome = crate::library_drafts::create_from_revision(&locations, &revision)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         println!("已创建草稿 {}：{}", outcome.id, outcome.path);
     }
@@ -3349,7 +3366,7 @@ pub fn draft_verify(args: &[String]) -> AppResult<()> {
         manual.map(|result| crate::variant_verification::ManualVerdict { result, note }),
     )?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
         return Ok(());
     }
     let record = &outcome.record;
@@ -3437,7 +3454,7 @@ pub fn draft_promote(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
     } else {
         let crate::maintenance::Classified {
             outcome,
@@ -3525,7 +3542,7 @@ pub fn library_sync_config(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&view)?);
+        print_json(&view)?;
     } else {
         println!(
             "新版同步：endpoint {} / bucket {} / region {} / 加密 {} / 前缀 {}",
@@ -3557,7 +3574,7 @@ pub fn library_sync_test(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let report = crate::library_sync::test_connection(&locations, None)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        print_json(&report)?;
     } else {
         let label = |status: &str| match status {
             "ok" => "正常",
@@ -3590,7 +3607,7 @@ pub fn library_sync(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let report = crate::library_sync::run_library_sync(&locations)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        print_json(&report)?;
     } else {
         println!(
             "新版同步{}：上传 {} 项，下载 {} 项，拦截 {} 项，排除 {} 项，跳过 {} 项",
@@ -3617,7 +3634,7 @@ pub fn library_sync_status(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let view = crate::library_sync::library_sync_status(&locations)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&view)?);
+        print_json(&view)?;
     } else {
         println!(
             "新版同步状态：配置{} / 待确认 {} 项 / 已排除 {} 项 / 决定 {} 项 / 待补传 {} 项",
@@ -3707,7 +3724,7 @@ pub fn library_sync_decide(args: &[String]) -> AppResult<()> {
             return Ok(());
         };
         if json {
-            println!("{}", serde_json::to_string_pretty(&decision)?);
+            print_json(&decision)?;
         } else {
             println!(
                 "已记录新版同步决定：MCP {} → {}",
@@ -3735,7 +3752,7 @@ pub fn library_sync_decide(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&decision)?);
+        print_json(&decision)?;
     } else {
         println!(
             "已记录新版同步决定：{} → {}",
@@ -3757,7 +3774,7 @@ pub fn library_sync_conflicts(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let list = crate::library_sync_conflicts::list_conflicts(&locations)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&list)?);
+        print_json(&list)?;
     } else {
         println!("同步冲突 {} 项", list.conflict_count);
         for conflict in &list.conflicts {
@@ -3796,7 +3813,7 @@ pub fn library_sync_conflict(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let view = crate::library_sync_conflicts::conflict_detail(&locations, &id)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&view)?);
+        print_json(&view)?;
     } else {
         println!(
             "冲突 {}（{}，{}）：本机 {} vs 远端 {}，可选项 {}",
@@ -3870,7 +3887,7 @@ pub fn library_sync_resolve(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&resolved)?);
+        print_json(&resolved)?;
     } else {
         println!("已解决冲突 {}：采用 {}", resolved.id, resolved.resolution);
     }
@@ -3897,13 +3914,12 @@ pub fn library_sync_watch(args: &[String]) -> AppResult<()> {
     let stop = std::sync::atomic::AtomicBool::new(false);
     use std::io::Write;
     crate::library_auto_sync::run_loop(&locations, &timing, &stop, |event| {
+        let mut event = event.clone();
+        external_view::value(&mut event);
         if json {
-            println!(
-                "{}",
-                serde_json::to_string(event).unwrap_or_else(|_| event.to_string())
-            );
+            println!("{event}");
         } else {
-            println!("{}", crate::library_auto_sync::describe_event(event));
+            println!("{}", crate::library_auto_sync::describe_event(&event));
         }
         let _ = std::io::stdout().flush();
     })
@@ -4211,7 +4227,7 @@ fn run_distribution_cli(args: &[String], install_command: bool) -> AppResult<()>
         return Ok(());
     };
     if parsed.json {
-        println!("{}", serde_json::to_string_pretty(&preview)?);
+        print_json(&preview)?;
     } else {
         print_distribution_preview(&preview);
     }
@@ -4454,7 +4470,7 @@ fn run_version_cli(
         return Ok(());
     };
     if parsed.json {
-        println!("{}", serde_json::to_string_pretty(&preview)?);
+        print_json(&preview)?;
     } else {
         print_version_preview(&preview);
     }
@@ -4669,7 +4685,7 @@ pub fn library_upstream_check(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if parsed.json {
-        println!("{}", serde_json::to_string_pretty(&preview)?);
+        print_json(&preview)?;
     } else {
         print_upstream_preview(&preview);
     }
@@ -4704,7 +4720,7 @@ pub fn library_installs(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let listing = crate::library_install::list_installs(&locations, skill.as_deref())?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&listing)?);
+        print_json(&listing)?;
         return Ok(());
     }
     println!("本机 Harness（共 {} 个）：", listing.harnesses.len());
@@ -4770,7 +4786,7 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let preview = crate::legacy_migration::prepare_preview(&locations)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&preview)?);
+        print_json(&preview)?;
         return Ok(());
     }
     if preview.backup.reused {
@@ -4955,7 +4971,7 @@ pub fn migration_confirm(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
         return Ok(());
     }
     match outcome {
@@ -4983,7 +4999,7 @@ pub fn migration_status(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let status = crate::library::migration_status(&locations);
     if json {
-        println!("{}", serde_json::to_string_pretty(&status)?);
+        print_json(&status)?;
         return Ok(());
     }
     if let Some(library) = &status.library {
@@ -5061,7 +5077,7 @@ pub fn migration_rollback(args: &[String]) -> AppResult<()> {
         if json {
             let mut value = serde_json::to_value(&plan)?;
             value["status"] = serde_json::json!("planned");
-            println!("{}", serde_json::to_string_pretty(&value)?);
+            print_json(&value)?;
         } else {
             println!(
                 "回退计划：将用备份 {} 恢复旧版数据目录与旧中枢；新版资源库会被移到 data/migration/rollbacks/ 下并标记为未初始化。",
@@ -5086,7 +5102,7 @@ pub fn migration_rollback(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        print_json(&outcome)?;
         return Ok(());
     }
     match outcome {

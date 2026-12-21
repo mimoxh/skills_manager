@@ -12,7 +12,7 @@ fn print_json_or(
     human: impl FnOnce(&serde_json::Value),
 ) -> AppResult<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(value)?);
+        crate::cli::print_json(value)?;
     } else {
         human(value);
     }

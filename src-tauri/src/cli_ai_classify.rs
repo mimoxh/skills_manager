@@ -35,7 +35,7 @@ pub fn library_ai_config(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&view)?);
+        crate::cli::print_json(&view)?;
     } else {
         println!(
             "AI 自动分类：{}",
@@ -99,7 +99,7 @@ pub fn library_ai_review(args: &[String]) -> AppResult<()> {
     let locations = LegacyLocations::from_env()?;
     let listing = crate::library_ai_classify::list_reviews(&locations)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&listing)?);
+        crate::cli::print_json(&listing)?;
     } else {
         let items = listing["items"].as_array().cloned().unwrap_or_default();
         println!("AI 待审（共 {} 项）：", items.len());
@@ -124,7 +124,7 @@ pub fn library_ai_approve(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        crate::cli::print_json(&outcome)?;
     } else {
         let categories = outcome["categories"]
             .as_array()
@@ -150,7 +150,7 @@ pub fn library_ai_dismiss(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        crate::cli::print_json(&outcome)?;
     } else {
         println!("已忽略 {} 的 AI 待审项", outcome["skill"]);
     }
@@ -176,7 +176,7 @@ pub fn library_ai_classify(args: &[String]) -> AppResult<()> {
         return Ok(());
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        crate::cli::print_json(&report)?;
     } else {
         for result in &report.results {
             match result.outcome.as_str() {

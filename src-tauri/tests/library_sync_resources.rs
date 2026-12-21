@@ -9,6 +9,9 @@ use confirm::Entry;
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
+#[path = "support/mcp_launch.rs"]
+mod mcp_launch;
+
 use local_s3::{LocalS3, Policy};
 use serde_json::{json, Value};
 use std::{
@@ -1029,9 +1032,9 @@ fn suspicious_mcp_server_is_held_back_before_upload() {
             }
         }),
     );
-    let servers_a = library_mcp_list(&iso_a, "A list-library-mcp");
+    mcp_launch::assert_listed_masked(&iso_a, "sm24-leaky", 1, &leaked);
     assert_eq!(
-        server_named(&servers_a, "sm24-leaky")["args"][1],
+        mcp_launch::launched_args(&iso_a, "sm24-leaky")[1],
         leaked,
         "前置：#24 规则不会把裸参数改成占位符"
     );
