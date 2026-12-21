@@ -619,6 +619,25 @@ fn get_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "preview_mcp_distribution",
+            "description": "只读生成 MCP 分发预览，结果与 CLI library-mcp-distribute --json 相同；绝不执行或写入",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targets": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "安装/更新目标数组，每项为 <服务>=<目标>（可选）"
+                    },
+                    "removes": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "移除目标数组，每项为 <服务>=<目标>（可选）"
+                    }
+                }
+            }
+        }),
+        json!({
             "name": "list_harness_links",
             "description": "只读列出 Harness 分类持续关联，结果与 CLI harness-category-links --json 相同",
             "inputSchema": {
@@ -1191,6 +1210,21 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 },
             )
             .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&preview).unwrap_or_default(),
+            ))
+        }
+        "preview_mcp_distribution" => {
+            let targets = parse_targets(args, "targets")?.unwrap_or_default();
+            let removes = parse_targets(args, "removes")?.unwrap_or_default();
+            if targets.is_empty() && removes.is_empty() {
+                return Ok(tool_error(
+                    "参数 'targets' 与 'removes' 不能都为空".to_string(),
+                ));
+            }
+            let preview =
+                crate::mcp_distribution::preview_mcp_distribution(service, &targets, &removes)
+                    .map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&preview).unwrap_or_default(),
             ))

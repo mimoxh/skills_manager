@@ -252,13 +252,14 @@ fn parse_cli(args: &[String]) -> AppResult<CliRequest> {
 fn normalize_request(
     loc: &LegacyLocations,
     stored: &[StoredServer],
-    request: &CliRequest,
+    target_pairs: &[PairRequest],
+    remove_pairs: &[PairRequest],
 ) -> AppResult<(Vec<PairRequest>, Vec<PairRequest>)> {
     let mut targets = Vec::new();
     let mut removes = Vec::new();
     let mut seen_targets = BTreeSet::new();
     let mut seen_removes = BTreeSet::new();
-    for pair in &request.targets {
+    for pair in target_pairs {
         let Some(server) = mcp_library::find_stored(stored, &pair.server) else {
             return Err(AppError::Message(format!(
                 "资源库中没有名为「{}」的 MCP 服务",
@@ -274,7 +275,7 @@ fn normalize_request(
             });
         }
     }
-    for pair in &request.removes {
+    for pair in remove_pairs {
         let target = canonical_target(loc, &pair.target)?;
         let key = format!("{}\u{0}{target}", pair.server.to_lowercase());
         if seen_targets.contains(&key) {
@@ -883,13 +884,14 @@ fn finish_preview(
 fn generate_preview(
     service: &AppService,
     loc: &LegacyLocations,
-    request: &CliRequest,
+    target_pairs: &[PairRequest],
+    remove_pairs: &[PairRequest],
 ) -> AppResult<McpDistributionOutput> {
     mcp_library::require_library(service)?;
     let stored = mcp_library::list_stored_servers(&service.data_dir())?;
     let local = mcp_library::read_local_file(&service.data_dir())?;
     let records = read_records(&service.data_dir())?;
-    let (targets, removes) = normalize_request(loc, &stored, request)?;
+    let (targets, removes) = normalize_request(loc, &stored, target_pairs, remove_pairs)?;
     let agents = service.list_agents()?;
     let mut items = Vec::new();
     for pair in &targets {
@@ -1271,11 +1273,28 @@ fn print_human(output: &McpDistributionOutput) {
     }
 }
 
+pub fn preview_mcp_distribution(
+    service: &AppService,
+    targets: &[String],
+    removes: &[String],
+) -> AppResult<McpDistributionOutput> {
+    let mut target_pairs = Vec::new();
+    for value in targets {
+        target_pairs.push(parse_pair(Some(value), "--target")?);
+    }
+    let mut remove_pairs = Vec::new();
+    for value in removes {
+        remove_pairs.push(parse_pair(Some(value), "--remove")?);
+    }
+    let locations = LegacyLocations::from_env()?;
+    generate_preview(service, &locations, &target_pairs, &remove_pairs)
+}
+
 pub fn cli_library_mcp_distribute(args: &[String]) -> AppResult<()> {
     let request = parse_cli(args)?;
     let service = AppService::new()?;
     let locations = LegacyLocations::from_env()?;
-    let preview = generate_preview(&service, &locations, &request)?;
+    let preview = generate_preview(&service, &locations, &request.targets, &request.removes)?;
     let output = if let Some(preview_id) = &request.preview_id {
         if preview_id != &preview.preview_id {
             return Err(AppError::Message(format!(
