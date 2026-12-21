@@ -3,8 +3,9 @@
 use serde_json::{json, Value};
 use std::{
     fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -1147,4 +1148,222 @@ fn unverified_new_version_does_not_advance_and_old_version_keeps_serving() {
     );
     assert_eq!(recommended(&fix.iso, "notes-kit")["revision"], json!(r1));
     assert_points_to_revision(&fix.iso, &install_path, &r1);
+}
+
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(iso: &Path) -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        let stdin = child.stdin.take().expect("MCP stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+        let mut session = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        session.call(json!({
+            "method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"library-upstream-test","version":"0"}}
+        }));
+        session
+    }
+
+    fn call(&mut self, mut request: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        request["jsonrpc"] = json!("2.0");
+        request["id"] = json!(id);
+        writeln!(self.stdin, "{request}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call(json!({
+            "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        }))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn check_never_modifies_library_or_harness_and_mcp_matches_cli() {
+    let fix = fixture();
+    let before_premigration = full_snapshot(&fix.iso, &[]);
+    let output = run(&["library-upstream-check", "--json"], &fix.iso);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("迁移"),
+        "迁移前 stderr：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut premigration_mcp = McpSession::start(&fix.iso);
+    let premigration_response = premigration_mcp.call_tool("check_library_upstream", json!({}));
+    assert_eq!(
+        premigration_response["result"]["isError"],
+        json!(true),
+        "迁移前 MCP 工具应返回错误结果：{premigration_response}"
+    );
+    drop(premigration_mcp);
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before_premigration,
+        "迁移前拒绝不得写入隔离根"
+    );
+
+    migrate(&fix.iso);
+    let update_repo = fix.iso.join("inbox/s7-update-repo");
+    init_git_repo(&update_repo, &fix.git_home);
+    write_repo_file(
+        &update_repo,
+        "skills/u-kit/SKILL.md",
+        &kit_skill_md("u-kit", "1.0.0", "U1"),
+    );
+    commit_git_repo(&update_repo, &fix.git_home);
+    let update_url = file_url(&update_repo);
+    let u1 = import_git_skill(&fix.iso, &format!("{update_url}/tree/main/skills"), "u-kit");
+    verify_manual(&fix.iso, &u1, "opencode", "passed");
+    let installed = install_skill_confirmed(&fix.iso, "u-kit", &["opencode"]);
+    assert_eq!(installed["executed"], true);
+    assert_points_to_revision(
+        &fix.iso,
+        &fix.iso.join("home/.config/opencode/skills/u-kit"),
+        &u1,
+    );
+    write_repo_file(
+        &update_repo,
+        "skills/u-kit/SKILL.md",
+        &kit_skill_md("u-kit", "1.1.0", "U2"),
+    );
+    commit_git_repo(&update_repo, &fix.git_home);
+
+    let same_repo = fix.iso.join("inbox/s7-same-repo");
+    init_git_repo(&same_repo, &fix.git_home);
+    write_repo_file(
+        &same_repo,
+        "skills/s-kit/SKILL.md",
+        &kit_skill_md("s-kit", "1.0.0", "S1"),
+    );
+    commit_git_repo(&same_repo, &fix.git_home);
+    let same_url = file_url(&same_repo);
+    import_git_skill(&fix.iso, &format!("{same_url}/tree/main/skills"), "s-kit");
+
+    let failed_repo = fix.iso.join("inbox/s7-failed-repo");
+    init_git_repo(&failed_repo, &fix.git_home);
+    write_repo_file(
+        &failed_repo,
+        "skills/f-kit/SKILL.md",
+        &kit_skill_md("f-kit", "1.0.0", "F1"),
+    );
+    commit_git_repo(&failed_repo, &fix.git_home);
+    let failed_url = file_url(&failed_repo);
+    import_git_skill(&fix.iso, &format!("{failed_url}/tree/main/skills"), "f-kit");
+    fs::remove_dir_all(&failed_repo).unwrap();
+
+    let excludes = ["inbox", "githome"];
+    let before = full_snapshot(&fix.iso, &excludes);
+    let cli_output = run(&["library-upstream-check", "--json"], &fix.iso);
+    assert!(
+        cli_output.status.success(),
+        "CLI 检查应成功：{}",
+        String::from_utf8_lossy(&cli_output.stderr)
+    );
+    let cli_text = String::from_utf8_lossy(&cli_output.stdout).to_string();
+    let cli_json: Value = serde_json::from_str(&cli_text).expect("CLI --json 应为 JSON");
+    let item = |skill: &str| preview_item(&cli_json, &format!("{skill}/general"));
+    assert_eq!(item("u-kit")["status"], "updateAvailable");
+    assert_eq!(item("s-kit")["status"], "upToDate");
+    assert_eq!(item("f-kit")["status"], "failed");
+
+    let human_output = run(&["library-upstream-check"], &fix.iso);
+    assert!(
+        human_output.status.success(),
+        "人类输出检查应成功：{}",
+        String::from_utf8_lossy(&human_output.stderr)
+    );
+    let human_text = String::from_utf8_lossy(&human_output.stdout);
+    for word in ["可更新", "已最新", "失败"] {
+        assert!(
+            human_text.contains(word),
+            "人类输出缺少 {word}：{human_text}"
+        );
+    }
+
+    let stale_output = run(
+        &[
+            "library-upstream-check",
+            "--preview-id",
+            "up-00000000000000000000000000000000",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(stale_output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&stale_output.stderr).contains("预览编号已失效"),
+        "失效编号 stderr：{}",
+        String::from_utf8_lossy(&stale_output.stderr)
+    );
+
+    let mut mcp = McpSession::start(&fix.iso);
+    let tools = mcp.call(json!({"method":"tools/list"}));
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools/list tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        tool_names.contains(&"check_library_upstream"),
+        "tools/list 缺少 check_library_upstream：{tool_names:?}"
+    );
+    let response = mcp.call_tool("check_library_upstream", json!({}));
+    assert_eq!(response["result"]["isError"], json!(false), "{response}");
+    let mcp_text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP 文本结果");
+    assert_eq!(
+        mcp_text,
+        cli_text.trim_end(),
+        "MCP 文本 JSON 应与 CLI --json 相同"
+    );
+    let invalid_response = mcp.call_tool("check_library_upstream", json!({"skills":"x"}));
+    assert_eq!(
+        invalid_response["error"]["code"],
+        json!(-32602),
+        "非法 skills 应返回 JSON-RPC -32602：{invalid_response}"
+    );
+    drop(mcp);
+
+    assert_eq!(
+        full_snapshot(&fix.iso, &excludes),
+        before,
+        "所有只读检查与失效确认之后隔离根应逐字节不变"
+    );
 }
