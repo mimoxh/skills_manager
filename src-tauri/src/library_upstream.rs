@@ -9,6 +9,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
 };
@@ -430,6 +431,18 @@ fn evaluate(loc: &LegacyLocations, req: &UpstreamRequest) -> AppResult<Evaluatio
                             recommended.version,
                             revision
                         );
+                    }
+                    if item.selectable
+                        && crate::library_recommend::compare_versions(
+                            &version,
+                            &recommended.version,
+                        ) == Ordering::Less
+                    {
+                        item.default_selected = false;
+                        item.reason.push_str(&format!(
+                            "；上游版本 {} 低于当前推荐 {}，默认不勾选；确认采用请加 --select {}",
+                            version, recommended.version, id
+                        ));
                     }
                 }
                 item_upstream_dir = Some(directory);
