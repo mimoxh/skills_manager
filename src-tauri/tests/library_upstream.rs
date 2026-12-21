@@ -1379,3 +1379,97 @@ fn check_never_modifies_library_or_harness_and_mcp_matches_cli() {
         "所有只读检查与失效确认之后隔离根应逐字节不变"
     );
 }
+
+#[test]
+fn upstream_lower_than_current_recommendation_is_not_default_selected() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let repo = fix.iso.join("inbox/lower-repo");
+    init_git_repo(&repo, &fix.git_home);
+    write_repo_file(
+        &repo,
+        "skills/notes-kit/SKILL.md",
+        &notes_skill_md("1.2.0", "V1"),
+    );
+    commit_git_repo(&repo, &fix.git_home);
+    let url = file_url(&repo);
+    let r1 = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "notes-kit");
+    verify_manual(&fix.iso, &r1, "cursor", "passed");
+
+    write_repo_file(
+        &repo,
+        "skills/notes-kit/SKILL.md",
+        &notes_skill_md("1.1.0", "LOWER"),
+    );
+    commit_git_repo(&repo, &fix.git_home);
+
+    let first = check(&fix.iso, &[]);
+    let first_item = preview_item(&first, "notes-kit/general");
+    assert_eq!(first_item["status"], "updateAvailable");
+    assert_eq!(first_item["selectable"], true);
+    assert_eq!(
+        first_item["defaultSelected"], false,
+        "上游版本低于当前推荐时不得默认勾选：{first_item}"
+    );
+    assert!(
+        first_item["reason"]
+            .as_str()
+            .expect("first reason")
+            .contains("低于当前推荐"),
+        "reason 应说明低于当前推荐：{first_item}"
+    );
+    let r2 = first_item["upstream"]["revision"]
+        .as_str()
+        .expect("r2")
+        .to_string();
+    let first_id = first["previewId"].as_str().expect("previewId").to_string();
+
+    let unselected = confirm(&fix.iso, &first_id, &[]);
+    assert_eq!(
+        preview_item(&unselected, "notes-kit/general")["result"]["status"],
+        "skipped",
+        "不带 --select 确认应跳过低版本上游：{unselected}"
+    );
+    assert_eq!(
+        revision_count(&show(&fix.iso, "notes-kit")),
+        1,
+        "不带 --select 不得入库新修订"
+    );
+    assert_eq!(recommended(&fix.iso, "notes-kit")["revision"], json!(r1));
+
+    let selected = confirm(&fix.iso, &first_id, &["--select", "notes-kit/general"]);
+    assert_eq!(
+        preview_item(&selected, "notes-kit/general")["result"]["status"],
+        "imported",
+        "显式 --select 应允许采用低版本上游：{selected}"
+    );
+    assert_eq!(revision_count(&show(&fix.iso, "notes-kit")), 2);
+    assert_eq!(recommended(&fix.iso, "notes-kit")["revision"], json!(r1));
+
+    verify_manual(&fix.iso, &r2, "cursor", "passed");
+    let second = check(&fix.iso, &[]);
+    let second_item = preview_item(&second, "notes-kit/general");
+    assert_eq!(second_item["status"], "updateAvailable");
+    assert_eq!(second_item["upstream"]["inLibrary"], true);
+    assert_eq!(second_item["selectable"], true);
+    assert_eq!(
+        second_item["defaultSelected"], false,
+        "已入库并通过验证的低版本上游仍不得默认勾选：{second_item}"
+    );
+    assert!(
+        second_item["reason"]
+            .as_str()
+            .expect("second reason")
+            .contains("低于当前推荐"),
+        "第二次 reason 应说明低于当前推荐：{second_item}"
+    );
+    let second_id = second["previewId"].as_str().expect("previewId").to_string();
+    let advanced = confirm(&fix.iso, &second_id, &["--select", "notes-kit/general"]);
+    assert_eq!(
+        preview_item(&advanced, "notes-kit/general")["result"]["status"],
+        "advanced"
+    );
+    let recommended = recommended(&fix.iso, "notes-kit");
+    assert_eq!(recommended["revision"], json!(r2));
+    assert_eq!(recommended["version"], "1.1.0");
+}
