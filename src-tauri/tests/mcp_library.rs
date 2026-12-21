@@ -199,7 +199,7 @@ fn files_text_under(root: &Path) -> Vec<(String, String)> {
                         path.strip_prefix(root)
                             .unwrap()
                             .to_string_lossy()
-                            .to_string(),
+                            .replace('\\', "/"),
                         content,
                     ));
                 }
@@ -330,7 +330,6 @@ fn scan_and_import_from_codex_and_claude_code_keeps_only_placeholders_and_leaves
     for (rel, content) in files_text_under(&sb.root) {
         // 机密存储与 Harness 原始配置文件（密钥的合法来源）之外，任何地方不得出现真实值。
         if rel.starts_with("secrets/")
-            || rel.starts_with("secrets\\")
             || rel == "home/.codex/config.toml"
             || rel == "home/.claude.json"
         {

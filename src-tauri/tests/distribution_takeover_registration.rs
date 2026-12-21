@@ -1,5 +1,9 @@
 //! 工单 15/17：接管待确认副本出现在分发预览中，默认不勾选，勾选确认后才登记。
 
+#[path = "support/native_path.rs"]
+mod native_path;
+
+use native_path::native;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -292,7 +296,7 @@ fn seed_pending_takeover(fix: &Fixture) -> (PathBuf, Value, BTreeMap<String, Sna
     let general = recommended_revision(&initial, "general");
     verify_library_manual(&fix.iso, &general, "cursor");
 
-    let pending_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let pending_dir = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
     write_skill(
         &pending_dir,
         "pdf-tools",
@@ -356,8 +360,11 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
     verify_recommended_after_takeover(&fix, &["trae"]);
     let imported = &takeover["imported"][0];
     let register_id = "pdf-tools@cursor#pdf-tools";
-    let registry_path = fix.iso.join("data/harness-takeovers.json");
-    let cursor_agent_id = format!("cursor:{}", fix.iso.join("home/.cursor/skills").display());
+    let registry_path = native(fix.iso.join("data/harness-takeovers.json"));
+    let cursor_agent_id = format!(
+        "cursor:{}",
+        native(fix.iso.join("home/.cursor/skills")).display()
+    );
 
     let before_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
     let args = distribute_args(&["trae"]);
@@ -459,7 +466,7 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
         "登记记录应有 registeredAt：{record}"
     );
 
-    let installs_path = fix.iso.join("data/library-installs.json");
+    let installs_path = native(fix.iso.join("data/library-installs.json"));
     if installs_path.exists() {
         let store: Value = serde_json::from_slice(&fs::read(&installs_path).unwrap()).unwrap();
         assert!(
@@ -496,9 +503,9 @@ fn changed_takeover_copy_is_blocked_and_cannot_be_selected() {
     let (pending_dir, _takeover, _directory_before) = seed_pending_takeover(&fix);
     verify_recommended_after_takeover(&fix, &["trae"]);
     let register_id = "pdf-tools@cursor#pdf-tools";
-    let registry_path = fix.iso.join("data/harness-takeovers.json");
+    let registry_path = native(fix.iso.join("data/harness-takeovers.json"));
 
-    let script = pending_dir.join("scripts/run.txt");
+    let script = native(pending_dir.join("scripts/run.txt"));
     let mut text = fs::read_to_string(&script).unwrap();
     text.push_str("接管后改动\n");
     fs::write(&script, text).unwrap();

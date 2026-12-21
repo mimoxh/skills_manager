@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/native_path.rs"]
+mod native_path;
+
+use native_path::native;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -170,7 +174,7 @@ fn fixture() -> Fixture {
     );
     write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
 
-    let codex_skills = iso.join("home/.codex/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
     let codex_id = format!("codex:{}", codex_skills.display());
     let state = json!({
         "agents": [{
@@ -381,7 +385,7 @@ fn duplicate_content_yields_one_revision_and_same_version_different_content_stay
 fn same_name_without_skill_is_refused_and_new_name_creates_skill() {
     let fix = fixture();
     migrate(&fix.iso);
-    let library = fix.iso.join("data/library");
+    let library = native(fix.iso.join("data/library"));
 
     let inbox = fix.iso.join("inbox");
     let same_name = inbox.join("same-name");
@@ -468,7 +472,7 @@ fn revisions_are_immutable_changes_create_new_revision_or_are_refused() {
     let fix = fixture();
     migrate(&fix.iso);
 
-    let pdf_b = fix.iso.join("inbox/pdf-b");
+    let pdf_b = native(fix.iso.join("inbox/pdf-b"));
     write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
     let pdf_b_arg = pdf_b.to_string_lossy().to_string();
     let output = run(
@@ -550,7 +554,7 @@ fn revisions_are_immutable_changes_create_new_revision_or_are_refused() {
     writeln!(tampered, "篡改").unwrap();
     drop(tampered);
 
-    let library = fix.iso.join("data/library");
+    let library = native(fix.iso.join("data/library"));
     let before = full_snapshot(&library, &[]);
     let output = run(
         &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
@@ -585,7 +589,7 @@ fn expected_revision_files(skill_md: &str) -> Value {
 fn skill_detail_shows_categories_variants_versions_revisions_origins_and_files() {
     let fix = fixture();
     migrate(&fix.iso);
-    let pdf_b = fix.iso.join("inbox/pdf-b");
+    let pdf_b = native(fix.iso.join("inbox/pdf-b"));
     write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
     let pdf_b_arg = pdf_b.to_string_lossy().to_string();
     let output = run(
@@ -687,7 +691,7 @@ fn skill_detail_shows_categories_variants_versions_revisions_origins_and_files()
 fn mcp_lists_library_same_as_cli() {
     let fix = fixture();
     migrate(&fix.iso);
-    let pdf_b = fix.iso.join("inbox/pdf-b");
+    let pdf_b = native(fix.iso.join("inbox/pdf-b"));
     write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
     let pdf_b_arg = pdf_b.to_string_lossy().to_string();
     let output = run(
@@ -799,7 +803,7 @@ fn revision_by_id<'a>(skill: &'a Value, revision: &str) -> &'a Value {
 fn tampered_revision_is_flagged_and_not_distributable() {
     let fix = fixture();
     migrate(&fix.iso);
-    let pdf_b = fix.iso.join("inbox/pdf-b");
+    let pdf_b = native(fix.iso.join("inbox/pdf-b"));
     write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
     let pdf_b_arg = pdf_b.to_string_lossy().to_string();
     let output = run(
@@ -869,7 +873,7 @@ fn tampered_revision_is_flagged_and_not_distributable() {
 }
 
 fn write_pdf_b(iso: &Path) -> (PathBuf, String) {
-    let pdf_b = iso.join("inbox/pdf-b");
+    let pdf_b = native(iso.join("inbox/pdf-b"));
     write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
     let arg = pdf_b.to_string_lossy().to_string();
     (pdf_b, arg)
@@ -880,7 +884,7 @@ fn interrupted_add_leaves_no_partial_revision() {
     let fix = fixture();
     migrate(&fix.iso);
     let (_pdf_b, pdf_b_arg) = write_pdf_b(&fix.iso);
-    let library = fix.iso.join("data/library");
+    let library = native(fix.iso.join("data/library"));
 
     for point in [
         "library-add:staging",
@@ -949,7 +953,7 @@ fn add_fails_cleanly_when_revisions_dir_is_not_writable() {
     let fix = fixture();
     migrate(&fix.iso);
     let (_pdf_b, pdf_b_arg) = write_pdf_b(&fix.iso);
-    let library = fix.iso.join("data/library");
+    let library = native(fix.iso.join("data/library"));
     let revisions = library.join("revisions");
     let _guard = PermissionsGuard::set_readonly(revisions);
 
@@ -970,11 +974,11 @@ fn add_fails_cleanly_when_revisions_dir_is_not_writable() {
 fn leftover_staging_from_killed_process_is_ignored_and_cleaned() {
     let fix = fixture();
     migrate(&fix.iso);
-    let library = fix.iso.join("data/library");
+    let library = native(fix.iso.join("data/library"));
     let output = run(&["library-list", "--json"], &fix.iso);
     let before_list = json_stdout(&output, "放遗留 staging 前 library-list");
 
-    let leftover = library.join(".staging/deadbeef/rev/content");
+    let leftover = native(library.join(".staging/deadbeef/rev/content"));
     fs::create_dir_all(&leftover).unwrap();
     fs::write(leftover.join("half-file.txt"), "半截").unwrap();
     let output = run(&["library-list", "--json"], &fix.iso);
@@ -996,7 +1000,7 @@ fn leftover_staging_from_killed_process_is_ignored_and_cleaned() {
 #[test]
 fn library_commands_refuse_before_migration() {
     let fix = fixture();
-    let inbox_skill = fix.iso.join("inbox/pdf-b");
+    let inbox_skill = native(fix.iso.join("inbox/pdf-b"));
     write_skill(
         &inbox_skill,
         PDF_B_SKILL_MD,

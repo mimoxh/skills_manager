@@ -6,8 +6,11 @@
 
 #[path = "support/local_s3.rs"]
 mod local_s3;
+#[path = "support/native_path.rs"]
+mod native_path;
 
 use local_s3::{LocalS3, Policy};
+use native_path::native;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -261,7 +264,7 @@ fn codex_write_keeps_unrelated_entries_pauses_missing_secret_and_writes_the_othe
         }}}),
     );
 
-    let codex_config = iso_b.join("home/.codex/config.toml");
+    let codex_config = native(iso_b.join("home/.codex/config.toml"));
     write_file(&codex_config, CODEX_USER_CONFIG);
 
     let args = ["--target", "alpha=codex", "--target", "beta=codex"];
@@ -410,16 +413,16 @@ fn each_server_chooses_its_own_targets_and_is_written_in_each_real_format() {
         &claude_config,
         "{\n  \"numStartups\": 3,\n  \"mcpServers\": {}\n}\n",
     );
-    let opencode_config = home.join(".config/opencode/opencode.json");
+    let opencode_config = native(home.join(".config/opencode/opencode.json"));
     write_file(
         &opencode_config,
         "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"theme\": \"system\"\n}\n",
     );
-    let trae_config = app_config_dir(&iso).join("Trae/User/mcp.json");
+    let trae_config = native(app_config_dir(&iso).join("Trae/User/mcp.json"));
     write_file(&trae_config, "{\n  \"mcpServers\": {}\n}\n");
-    let generic_config = home.join("tools/generic/mcp.json");
+    let generic_config = native(home.join("tools/generic/mcp.json"));
     write_file(&generic_config, "{}\n");
-    let toml_config = home.join("tools/tomltool/config.toml");
+    let toml_config = native(home.join("tools/tomltool/config.toml"));
     write_file(&toml_config, "# 自定义 TOML 工具\n");
     fs::create_dir_all(home.join(".codex")).unwrap();
 
@@ -427,8 +430,8 @@ fn each_server_chooses_its_own_targets_and_is_written_in_each_real_format() {
     add_agent(&iso, &["opencode"]);
     add_agent(&iso, &["trae"]);
     add_agent(&iso, &["codex"]);
-    let generic_skills = home.join("tools/generic/skills");
-    let toml_skills = home.join("tools/tomltool/skills");
+    let generic_skills = native(home.join("tools/generic/skills"));
+    let toml_skills = native(home.join("tools/tomltool/skills"));
     fs::create_dir_all(&generic_skills).unwrap();
     fs::create_dir_all(&toml_skills).unwrap();
     add_agent(
@@ -653,11 +656,11 @@ fn writes_and_updates_leave_unrelated_bytes_comments_order_and_style_untouched()
 
     let claude_config = home.join(".claude.json");
     write_file(&claude_config, CLAUDE_USER_JSON);
-    let opencode_config = home.join(".config/opencode/opencode.jsonc");
+    let opencode_config = native(home.join(".config/opencode/opencode.jsonc"));
     write_file(&opencode_config, OPENCODE_USER_JSONC);
-    let trae_config = app_config_dir(&iso).join("Trae/User/mcp.json");
+    let trae_config = native(app_config_dir(&iso).join("Trae/User/mcp.json"));
     write_file(&trae_config, TRAE_USER_JSON);
-    let codex_config = home.join(".codex/config.toml");
+    let codex_config = native(home.join(".codex/config.toml"));
     write_file(&codex_config, CODEX_USER_TOML);
     for agent in ["claudeCode", "opencode", "trae", "codex"] {
         add_agent(&iso, &[agent]);
@@ -835,7 +838,7 @@ fn missing_local_path_and_secret_pause_until_filled_then_writing_continues() {
     sync(&iso_a, "A 同步");
     sync(&iso_b, "B 同步");
 
-    let claude_config = iso_b.join("home/.claude.json");
+    let claude_config = native(iso_b.join("home/.claude.json"));
     let claude_original = "{\n  \"numStartups\": 1\n}\n";
     write_file(&claude_config, claude_original);
     add_agent(&iso_b, &["claudeCode"]);
@@ -872,7 +875,7 @@ fn missing_local_path_and_secret_pause_until_filled_then_writing_continues() {
     assert_eq!(fs::read_to_string(&claude_config).unwrap(), claude_original);
 
     let secret_b = token("FAKE-sm22-gamma-b");
-    let command_b = iso_b.join("home/opt/gamma-server-b");
+    let command_b = native(iso_b.join("home/opt/gamma-server-b"));
     let local_arg = format!("command={}", command_b.to_string_lossy());
     let filled = run_with_env(
         &[
@@ -976,7 +979,7 @@ fn removing_written_servers_is_unchecked_by_default_and_restores_original_bytes(
     );
     let claude_config = home.join(".claude.json");
     write_file(&claude_config, CLAUDE_USER_JSON);
-    let codex_config = home.join(".codex/config.toml");
+    let codex_config = native(home.join(".codex/config.toml"));
     write_file(&codex_config, CODEX_USER_TOML);
     add_agent(&iso, &["claudeCode"]);
     add_agent(&iso, &["codex"]);
@@ -1107,9 +1110,9 @@ fn failed_writes_restore_config_files_and_do_not_block_other_harnesses() {
     );
     let claude_config = home.join(".claude.json");
     write_file(&claude_config, CLAUDE_USER_JSON);
-    let codex_config = home.join(".codex/config.toml");
+    let codex_config = native(home.join(".codex/config.toml"));
     write_file(&codex_config, CODEX_USER_TOML);
-    let trae_config = app_config_dir(&iso).join("Trae/User/mcp.json");
+    let trae_config = native(app_config_dir(&iso).join("Trae/User/mcp.json"));
     fs::create_dir_all(trae_config.parent().unwrap()).unwrap();
     for agent in ["claudeCode", "codex", "trae"] {
         add_agent(&iso, &[agent]);
@@ -1206,7 +1209,7 @@ fn external_change_after_preview_requires_reconfirmation() {
         &iso,
         &json!({"mcpServers": {"alpha": {"command": "npx", "args": ["-y", "alpha-mcp"]}}}),
     );
-    let codex_config = iso.join("home/.codex/config.toml");
+    let codex_config = native(iso.join("home/.codex/config.toml"));
     write_file(&codex_config, CODEX_USER_TOML);
     add_agent(&iso, &["codex"]);
     let args = ["--target", "alpha=codex"];
@@ -1701,7 +1704,7 @@ fn refilled_secret_marks_written_target_for_rewrite_without_recording_secret() {
     );
     fill_delta_secret(&iso, "SMINT10_DELTA_A", &secret_a);
 
-    let codex_config = iso.join("home/.codex/config.toml");
+    let codex_config = native(iso.join("home/.codex/config.toml"));
     write_file(&codex_config, "# 用户配置\nmodel = \"o3\"\n");
     add_agent(&iso, &["codex"]);
     let args = ["--target", "delta=codex"];
@@ -1754,7 +1757,7 @@ fn refilled_secret_marks_written_target_for_rewrite_without_recording_secret() {
     assert_eq!(delta["status"], "unchanged", "{delta}");
 
     let installs = fs::read_to_string(iso.join("data/library-mcp-installs.json")).unwrap();
-    let local_path = iso.join("data/library-mcp-local.json");
+    let local_path = native(iso.join("data/library-mcp-local.json"));
     let local = fs::read_to_string(&local_path).unwrap_or_default();
     for secret in [&secret_a, &secret_b] {
         for text in [&installs, &local] {

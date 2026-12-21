@@ -1,5 +1,9 @@
 //! 工单 12：推荐版本与历史版本管理。只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/native_path.rs"]
+mod native_path;
+
+use native_path::native;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -154,7 +158,7 @@ fn fixture() -> Fixture {
         &[],
     );
 
-    let codex_skills = iso.join("home/.codex/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
     let codex_id = format!("codex:{}", codex_skills.display());
     let state = json!({
         "agents": [{
@@ -204,7 +208,7 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
 
     let fmt_v1_md =
         "---\nname: fmt-helper\ndescription: 格式化\nversion: \"1.0.0\"\n---\n\n格式化 1.0\n";
-    let fmt_v1 = fix.iso.join("inbox/fmt-v1");
+    let fmt_v1 = native(fix.iso.join("inbox/fmt-v1"));
     write_skill(&fmt_v1, fmt_v1_md, &[]);
     let fmt_v1_revision = spec_fingerprint(&[("SKILL.md", fmt_v1_md.as_bytes())]);
     let fmt_v1_arg = fmt_v1.to_string_lossy().to_string();
@@ -215,7 +219,7 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
 
     let fmt_v09_md =
         "---\nname: fmt-helper\ndescription: 格式化\nversion: \"0.9.0\"\n---\n\n格式化 0.9\n";
-    let fmt_v09 = fix.iso.join("inbox/fmt-v09");
+    let fmt_v09 = native(fix.iso.join("inbox/fmt-v09"));
     write_skill(&fmt_v09, fmt_v09_md, &[]);
     let fmt_v09_revision = spec_fingerprint(&[("SKILL.md", fmt_v09_md.as_bytes())]);
     let fmt_v09_arg = fmt_v09.to_string_lossy().to_string();
@@ -390,7 +394,7 @@ fn first_version_of_each_new_variant_is_recommended_automatically() {
 
     // 新 Skill 首个入库版本自动推荐。
     let fresh_md = "---\nname: fresh-skill\ndescription: 新\nversion: \"0.1.0\"\n---\n\n全新\n";
-    let fresh_dir = fix.iso.join("inbox/fresh-skill");
+    let fresh_dir = native(fix.iso.join("inbox/fresh-skill"));
     write_skill(&fresh_dir, fresh_md, &[]);
     let fresh_revision = spec_fingerprint(&[("SKILL.md", fresh_md.as_bytes())]);
     let fresh_arg = fresh_dir.to_string_lossy().to_string();
@@ -431,7 +435,7 @@ fn manual_reselect_is_visible_in_list_detail_and_human_output_with_time() {
 
     let old_md =
         "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.0.0\"\n---\n\n早期版本\n";
-    let old_dir = fix.iso.join("inbox/pdf-1-0-0");
+    let old_dir = native(fix.iso.join("inbox/pdf-1-0-0"));
     write_skill(&old_dir, old_md, &[]);
     let old_revision = spec_fingerprint(&[("SKILL.md", old_md.as_bytes())]);
     let old_arg = old_dir.to_string_lossy().to_string();
@@ -571,7 +575,7 @@ fn backfilling_older_versions_or_revisions_never_moves_recommendation() {
     // 旧格式资源库：模拟 #12 之前创建的资源库（变体没有 recommended 键）。
     let old = fixture();
     migrate(&old.iso);
-    let library_path = old.iso.join("data/library/library.json");
+    let library_path = native(old.iso.join("data/library/library.json"));
     let mut stored: Value =
         serde_json::from_str(&fs::read_to_string(&library_path).expect("library.json"))
             .expect("library.json 应为 JSON");
@@ -641,7 +645,7 @@ fn history_lists_versions_by_time_with_revision_origin_and_verification_status()
 
     let v1_md =
         "---\nname: fmt-helper\ndescription: 格式化\nversion: \"1.0.0\"\n---\n\n格式化 1.0\n";
-    let v1_dir = fix.iso.join("inbox/fmt-v1");
+    let v1_dir = native(fix.iso.join("inbox/fmt-v1"));
     write_skill(&v1_dir, v1_md, &[]);
     let v1_revision = spec_fingerprint(&[("SKILL.md", v1_md.as_bytes())]);
     let v1_arg = v1_dir.to_string_lossy().to_string();
@@ -765,7 +769,7 @@ fn mcp_queries_match_cli_for_recommendation_and_history() {
 
     let v1_md =
         "---\nname: fmt-helper\ndescription: 格式化\nversion: \"1.0.0\"\n---\n\n格式化 1.0\n";
-    let v1_dir = fix.iso.join("inbox/fmt-v1");
+    let v1_dir = native(fix.iso.join("inbox/fmt-v1"));
     write_skill(&v1_dir, v1_md, &[]);
     let v1_arg = v1_dir.to_string_lossy().to_string();
     let output = run(&["library-add", &v1_arg, "--json"], &fix.iso);
@@ -910,7 +914,7 @@ fn recommending_missing_targets_is_refused_without_any_change() {
 
     let v1_md =
         "---\nname: fmt-helper\ndescription: 格式化\nversion: \"1.0.0\"\n---\n\n格式化 1.0\n";
-    let v1_dir = fix.iso.join("inbox/fmt-v1");
+    let v1_dir = native(fix.iso.join("inbox/fmt-v1"));
     write_skill(&v1_dir, v1_md, &[]);
     let v1_arg = v1_dir.to_string_lossy().to_string();
     let output = run(&["library-add", &v1_arg, "--json"], &fix.iso);

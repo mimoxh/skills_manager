@@ -1,5 +1,9 @@
 //! 工单 9：同名技能差异比较与归并。只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/native_path.rs"]
+mod native_path;
+
+use native_path::native;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -158,14 +162,14 @@ fn same_name_import_as_variant_creates_new_variant_and_keeps_original_recommenda
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
 
-    let base = fix.iso.join("inbox/pdf-tools");
+    let base = native(fix.iso.join("inbox/pdf-tools"));
     write_skill(&base, "pdf-tools", Some("1.0.0"), "原正文", &[]);
     let output = import_dir(&fix, &base, &[]);
     json_stdout(&output, "导入原 pdf-tools");
     let before = show(&fix, "pdf-tools");
     let original_recommended = variant(&before, "general")["recommended"].clone();
 
-    let alt = fix.iso.join("inbox/pdf-tools-alt");
+    let alt = native(fix.iso.join("inbox/pdf-tools-alt"));
     write_skill(
         &alt,
         "pdf-tools",
@@ -219,7 +223,7 @@ fn compare_shows_file_level_diff_against_latest_revision_of_each_variant_with_bo
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
 
-    let base = fix.iso.join("inbox/pdf-tools");
+    let base = native(fix.iso.join("inbox/pdf-tools"));
     write_skill(
         &base,
         "pdf-tools",
@@ -230,7 +234,7 @@ fn compare_shows_file_level_diff_against_latest_revision_of_each_variant_with_bo
     let output = import_dir(&fix, &base, &[]);
     json_stdout(&output, "导入 2.0.0");
 
-    let history = fix.iso.join("inbox/pdf-tools-history");
+    let history = native(fix.iso.join("inbox/pdf-tools-history"));
     write_skill(
         &history,
         "pdf-tools",
@@ -245,7 +249,7 @@ fn compare_shows_file_level_diff_against_latest_revision_of_each_variant_with_bo
         .expect("history revision")
         .to_string();
 
-    let alt = fix.iso.join("inbox/pdf-tools-alt");
+    let alt = native(fix.iso.join("inbox/pdf-tools-alt"));
     write_skill(
         &alt,
         "pdf-tools",
@@ -256,7 +260,7 @@ fn compare_shows_file_level_diff_against_latest_revision_of_each_variant_with_bo
     let output = import_dir(&fix, &alt, &["--decide", ".=variant"]);
     json_stdout(&output, "创建 pdf-tools-alt 变体");
 
-    let candidate = fix.iso.join("inbox/pdf-tools-next");
+    let candidate = native(fix.iso.join("inbox/pdf-tools-next"));
     write_skill(
         &candidate,
         "pdf-tools",
@@ -422,7 +426,7 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
 
-    let base = fix.iso.join("inbox/pdf-tools");
+    let base = native(fix.iso.join("inbox/pdf-tools"));
     write_skill(&base, "pdf-tools", Some("1.0.0"), "第一版正文", &[]);
     let output = import_dir(&fix, &base, &[]);
     let seed = json_stdout(&output, "导入 1.0.0");
@@ -432,7 +436,7 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
     assert_eq!(general_recommended["revision"], seed_revision);
     assert_eq!(general_recommended["mode"], "auto");
 
-    let v2 = fix.iso.join("inbox/pdf-tools-v2");
+    let v2 = native(fix.iso.join("inbox/pdf-tools-v2"));
     write_skill(&v2, "pdf-tools", Some("2.0.0"), "第二版正文", &[]);
     let output = import_dir(&fix, &v2, &["--decide", ".=history"]);
     let v2_import = json_stdout(&output, "history 导入 2.0.0");
@@ -454,7 +458,7 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
         "history 新版本不得移动推荐"
     );
 
-    let v1b = fix.iso.join("inbox/pdf-tools-v1b");
+    let v1b = native(fix.iso.join("inbox/pdf-tools-v1b"));
     write_skill(&v1b, "pdf-tools", Some("1.0.0"), "第一版另一正文", &[]);
     let output = import_dir(&fix, &v1b, &["--decide", ".=history"]);
     let v1b_import = json_stdout(&output, "history 导入另一 1.0.0");
@@ -477,7 +481,7 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
         "history 新修订不得移动推荐"
     );
 
-    let alt = fix.iso.join("inbox/pdf-tools-alt");
+    let alt = native(fix.iso.join("inbox/pdf-tools-alt"));
     write_skill(&alt, "pdf-tools", Some("2.5.0"), "变体首版正文", &[]);
     let output = import_dir(&fix, &alt, &["--decide", ".=variant"]);
     let alt_import = json_stdout(&output, "创建 pdf-tools-alt");
@@ -486,7 +490,7 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
     let alt_recommended = variant(&before_alt_history, "pdf-tools-alt")["recommended"].clone();
     assert_eq!(alt_recommended["revision"], alt_first_revision);
 
-    let alt_v11 = fix.iso.join("inbox/pdf-tools-alt-v11");
+    let alt_v11 = native(fix.iso.join("inbox/pdf-tools-alt-v11"));
     write_skill(&alt_v11, "pdf-tools", Some("1.1.0"), "变体历史正文", &[]);
     let output = import_dir(&fix, &alt_v11, &["--decide", ".=history:pdf-tools-alt"]);
     let alt_v11_import = json_stdout(&output, "history 导入变体 1.1.0");
@@ -506,7 +510,7 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
         "history 到指定变体不得移动该变体推荐"
     );
 
-    let missing = fix.iso.join("inbox/pdf-tools-missing-target");
+    let missing = native(fix.iso.join("inbox/pdf-tools-missing-target"));
     write_skill(&missing, "pdf-tools", Some("3.0.0"), "不应入库", &[]);
     let before_reject = full_snapshot(&fix.iso, &[]);
     let output = import_dir(&fix, &missing, &["--decide", ".=history:missing"]);
@@ -558,13 +562,13 @@ fn separate_choice_creates_new_skill_and_leaves_existing_skill_untouched() {
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
 
-    let base = fix.iso.join("inbox/pdf-tools");
+    let base = native(fix.iso.join("inbox/pdf-tools"));
     write_skill(&base, "pdf-tools", Some("1.0.0"), "原正文", &[]);
     let output = import_dir(&fix, &base, &[]);
     json_stdout(&output, "导入原 pdf-tools");
     let original_show = show(&fix, "pdf-tools");
 
-    let other = fix.iso.join("inbox/other/pdf-tools");
+    let other = native(fix.iso.join("inbox/other/pdf-tools"));
     write_skill(&other, "pdf-tools", Some("1.0.0"), "独立正文", &[]);
     let output = import_dir(&fix, &other, &["--decide", ".=separate"]);
     let outcome = json_stdout(&output, "同名导入为独立 Skill");
@@ -588,7 +592,7 @@ fn separate_choice_creates_new_skill_and_leaves_existing_skill_untouched() {
         "separate 不得改动已有 Skill 的展示 JSON"
     );
 
-    let named = fix.iso.join("inbox/named/pdf-tools");
+    let named = native(fix.iso.join("inbox/named/pdf-tools"));
     write_skill(&named, "pdf-tools", Some("1.0.0"), "命名独立正文", &[]);
     let output = import_dir(&fix, &named, &["--decide", ".=separate:pdf-notes"]);
     let outcome = json_stdout(&output, "显式命名 separate");
@@ -597,7 +601,7 @@ fn separate_choice_creates_new_skill_and_leaves_existing_skill_untouched() {
     let named_show = show(&fix, "pdf-notes");
     assert_eq!(named_show["name"], "pdf-notes");
 
-    let collision = fix.iso.join("inbox/collision/pdf-tools");
+    let collision = native(fix.iso.join("inbox/collision/pdf-tools"));
     write_skill(&collision, "pdf-tools", Some("1.0.0"), "拒绝正文", &[]);
     let before_reject = full_snapshot(&fix.iso, &[]);
     let output = import_dir(&fix, &collision, &["--decide", ".=separate:PDF-Tools"]);
@@ -628,12 +632,12 @@ fn identical_content_reports_existing_revision_without_new_revision() {
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
 
-    let base = fix.iso.join("inbox/pdf-tools");
+    let base = native(fix.iso.join("inbox/pdf-tools"));
     write_skill(&base, "pdf-tools", Some("1.0.0"), "原正文", &[]);
     let output = import_dir(&fix, &base, &[]);
     json_stdout(&output, "导入原 pdf-tools");
 
-    let source_a = fix.iso.join("inbox/pdf-tools-alt");
+    let source_a = native(fix.iso.join("inbox/pdf-tools-alt"));
     write_skill(
         &source_a,
         "pdf-tools",
@@ -646,7 +650,7 @@ fn identical_content_reports_existing_revision_without_new_revision() {
     let expected_revision = variant_import["imported"][0]["revision"].clone();
     assert_eq!(variant_import["imported"][0]["variant"], "pdf-tools-alt");
 
-    let source_a2 = fix.iso.join("inbox/pdf-tools-alt-copy");
+    let source_a2 = native(fix.iso.join("inbox/pdf-tools-alt-copy"));
     copy_dir_recursive(&source_a, &source_a2);
     let a2_arg = source_a2.to_string_lossy().to_string();
     let output = run(&["library-compare", &a2_arg, "--json"], &fix.iso);
@@ -661,7 +665,7 @@ fn identical_content_reports_existing_revision_without_new_revision() {
         })
     );
 
-    let revisions_root = fix.iso.join("data/library/revisions");
+    let revisions_root = native(fix.iso.join("data/library/revisions"));
     let revision_count_before = fs::read_dir(&revisions_root)
         .expect("revisions 目录")
         .count();
@@ -728,7 +732,7 @@ fn undecided_same_name_items_wait_individually_without_blocking_others() {
     }
     let beta_before = show(&fix, "beta");
 
-    let three = fix.iso.join("inbox/three");
+    let three = native(fix.iso.join("inbox/three"));
     write_skill(
         &three.join("alpha"),
         "alpha",
@@ -858,7 +862,7 @@ fn no_choice_rewrites_existing_revision_content() {
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
 
-    let base = fix.iso.join("inbox/pdf-tools");
+    let base = native(fix.iso.join("inbox/pdf-tools"));
     write_skill(
         &base,
         "pdf-tools",
@@ -868,7 +872,7 @@ fn no_choice_rewrites_existing_revision_content() {
     );
     let output = import_dir(&fix, &base, &[]);
     json_stdout(&output, "导入第一修订");
-    let second = fix.iso.join("inbox/pdf-tools-second");
+    let second = native(fix.iso.join("inbox/pdf-tools-second"));
     write_skill(
         &second,
         "pdf-tools",
@@ -887,25 +891,25 @@ fn no_choice_rewrites_existing_revision_content() {
         .sum();
     assert_eq!(revision_count, 2, "种子应有两个修订：{before_show}");
 
-    let revisions_root = fix.iso.join("data/library/revisions");
+    let revisions_root = native(fix.iso.join("data/library/revisions"));
     let before_revisions = full_snapshot(&revisions_root, &[]);
 
-    let history = fix.iso.join("inbox/pdf-tools-history-new");
+    let history = native(fix.iso.join("inbox/pdf-tools-history-new"));
     write_skill(&history, "pdf-tools", Some("1.0.0"), "历史新增正文", &[]);
     let output = import_dir(&fix, &history, &["--decide", ".=history"]);
     json_stdout(&output, "history 导入");
 
-    let variant = fix.iso.join("inbox/pdf-tools-variant-new");
+    let variant = native(fix.iso.join("inbox/pdf-tools-variant-new"));
     write_skill(&variant, "pdf-tools", Some("1.2.0"), "变体新增正文", &[]);
     let output = import_dir(&fix, &variant, &["--decide", ".=variant"]);
     json_stdout(&output, "variant 导入");
 
-    let separate = fix.iso.join("inbox/separate/pdf-tools");
+    let separate = native(fix.iso.join("inbox/separate/pdf-tools"));
     write_skill(&separate, "pdf-tools", Some("1.3.0"), "独立新增正文", &[]);
     let output = import_dir(&fix, &separate, &["--decide", ".=separate"]);
     json_stdout(&output, "separate 导入");
 
-    let duplicate = fix.iso.join("inbox/pdf-tools-duplicate");
+    let duplicate = native(fix.iso.join("inbox/pdf-tools-duplicate"));
     copy_dir_recursive(&variant, &duplicate);
     let output = import_dir(&fix, &duplicate, &[]);
     let duplicate_outcome = json_stdout(&output, "duplicate 导入");
@@ -927,7 +931,7 @@ fn compare_human_output_lists_files_and_both_sources() {
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
 
-    let base = fix.iso.join("inbox/pdf-tools-a");
+    let base = native(fix.iso.join("inbox/pdf-tools-a"));
     write_skill(
         &base,
         "pdf-tools",
@@ -938,7 +942,7 @@ fn compare_human_output_lists_files_and_both_sources() {
     let output = import_dir(&fix, &base, &[]);
     json_stdout(&output, "导入原 pdf-tools");
 
-    let candidate = fix.iso.join("inbox/pdf-tools-b");
+    let candidate = native(fix.iso.join("inbox/pdf-tools-b"));
     write_skill(
         &candidate,
         "pdf-tools",
@@ -972,12 +976,12 @@ fn separate_name_conflicting_with_batch_new_item_is_rejected_and_new_items_go_fi
     let fix = fixture();
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
-    let existing_x = fix.iso.join("inbox/existing-x");
+    let existing_x = native(fix.iso.join("inbox/existing-x"));
     write_skill(&existing_x, "x", Some("1.0.0"), "既有 X 正文", &[]);
     let output = import_dir(&fix, &existing_x, &[]);
     json_stdout(&output, "导入既有 x");
 
-    let batch = fix.iso.join("inbox/batch-a");
+    let batch = native(fix.iso.join("inbox/batch-a"));
     write_skill(
         &batch.join("alpha"),
         "alpha",
@@ -1017,7 +1021,7 @@ fn separate_name_conflicting_with_batch_new_item_is_rejected_and_new_items_go_fi
     let fix = fixture();
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
-    let existing_pdf = fix.iso.join("inbox/existing-pdf-tools");
+    let existing_pdf = native(fix.iso.join("inbox/existing-pdf-tools"));
     write_skill(
         &existing_pdf,
         "pdf-tools",
@@ -1028,7 +1032,7 @@ fn separate_name_conflicting_with_batch_new_item_is_rejected_and_new_items_go_fi
     let output = import_dir(&fix, &existing_pdf, &[]);
     json_stdout(&output, "导入既有 pdf-tools");
 
-    let batch = fix.iso.join("inbox/batch-b");
+    let batch = native(fix.iso.join("inbox/batch-b"));
     write_skill(
         &batch.join("pdf-tools"),
         "pdf-tools",

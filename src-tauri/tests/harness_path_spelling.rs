@@ -100,7 +100,13 @@ fn assert_single_cursor(spelling: impl Fn(&Path) -> String) {
         &iso,
     );
     let preview = json(
-        &["library-install", "notes-kit", "--target", "cursor", "--json"],
+        &[
+            "library-install",
+            "notes-kit",
+            "--target",
+            "cursor",
+            "--json",
+        ],
         &iso,
     );
     assert_eq!(
@@ -152,7 +158,13 @@ fn another_directory_stays_a_separate_harness() {
     let other = iso.join("home").join("work").join("skills");
     fs::create_dir_all(&other).unwrap();
     json(
-        &["add-agent", "cursor", "--path", &other.to_string_lossy(), "--json"],
+        &[
+            "add-agent",
+            "cursor",
+            "--path",
+            &other.to_string_lossy(),
+            "--json",
+        ],
         &iso,
     );
     let agents = json(&["list-agents", "--json"], &iso);

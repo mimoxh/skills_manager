@@ -1,5 +1,9 @@
 //! 工单 8：统一技能导入入口。只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/native_path.rs"]
+mod native_path;
+
+use native_path::native;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -112,7 +116,7 @@ fn three_skill_fixture() -> Fixture {
     fs::write(iso.join(MARKER), "").unwrap();
     isolation_scaffold(&iso);
 
-    let three = iso.join("inbox/three");
+    let three = native(iso.join("inbox/three"));
     let alpha = three.join("alpha");
     fs::create_dir_all(alpha.join("scripts")).unwrap();
     fs::write(
@@ -130,7 +134,7 @@ fn three_skill_fixture() -> Fixture {
     )
     .unwrap();
 
-    let gamma = three.join("nested/gamma");
+    let gamma = native(three.join("nested/gamma"));
     fs::create_dir_all(&gamma).unwrap();
     fs::write(
         gamma.join("SKILL.md"),
@@ -243,7 +247,7 @@ fn folder_import_takes_only_selected_skills_keeps_source_bytes_and_recommends_fi
 #[test]
 fn scan_lists_name_description_location_unselected_and_writes_nothing() {
     let fix = three_skill_fixture();
-    let existing_beta = fix.iso.join("inbox/existing-beta");
+    let existing_beta = native(fix.iso.join("inbox/existing-beta"));
     fs::create_dir_all(&existing_beta).unwrap();
     fs::write(
         existing_beta.join("SKILL.md"),
@@ -284,7 +288,9 @@ fn scan_lists_name_description_location_unselected_and_writes_nothing() {
 
     let alpha_location = fix.three.join("alpha").to_string_lossy().to_string();
     let beta_location = fix.three.join("beta").to_string_lossy().to_string();
-    let gamma_location = fix.three.join("nested/gamma").to_string_lossy().to_string();
+    let gamma_location = native(fix.three.join("nested/gamma"))
+        .to_string_lossy()
+        .to_string();
     assert_eq!(
         scan["skills"],
         json!([
@@ -428,7 +434,7 @@ fn zip_import_scans_like_folder_and_keeps_archive_bytes() {
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
 
-    let zip_path = fix.iso.join("inbox/pack.zip");
+    let zip_path = native(fix.iso.join("inbox/pack.zip"));
     let alpha_md =
         "---\nname: zalpha\ndescription: Z Alpha\nversion: \"2.0.0\"\n---\n\nZ Alpha 正文。\n";
     let beta_md = "---\nname: zbeta\n---\n\nZ Beta 正文。\n";
@@ -629,7 +635,7 @@ fn git_fixture() -> (Fixture, PathBuf, String, String) {
     let initial = run(&["library-list", "--json"], &fix.iso);
     json_stdout(&initial, "首次 library-list");
     let git_home = fix.iso.join("githome");
-    let repo = fix.iso.join("inbox/skills-repo");
+    let repo = native(fix.iso.join("inbox/skills-repo"));
     init_git_repo(&repo, &git_home);
     write_repo_file(
         &repo,
@@ -799,7 +805,7 @@ fn three_source_kinds_share_one_entry_and_one_scan_shape() {
     let skill_md =
         "---\nname: same-skill\ndescription: 同一份\nversion: \"1.1.0\"\n---\n\n同一正文。\n";
 
-    let folder_skill = fix.iso.join("inbox/folder-src/same");
+    let folder_skill = native(fix.iso.join("inbox/folder-src/same"));
     fs::create_dir_all(&folder_skill).unwrap();
     fs::write(folder_skill.join("SKILL.md"), skill_md).unwrap();
     fs::write(folder_skill.join("ref.md"), "reference\n").unwrap();
@@ -809,7 +815,7 @@ fn three_source_kinds_share_one_entry_and_one_scan_shape() {
         .to_string_lossy()
         .to_string();
 
-    let zip_path = fix.iso.join("inbox/same.zip");
+    let zip_path = native(fix.iso.join("inbox/same.zip"));
     write_zip_file(
         &zip_path,
         &[
@@ -820,7 +826,7 @@ fn three_source_kinds_share_one_entry_and_one_scan_shape() {
     let zip_arg = zip_path.to_string_lossy().to_string();
 
     let git_home = fix.iso.join("githome");
-    let repo = fix.iso.join("inbox/same-repo");
+    let repo = native(fix.iso.join("inbox/same-repo"));
     init_git_repo(&repo, &git_home);
     write_repo_file(&repo, "same/SKILL.md", skill_md);
     write_repo_file(&repo, "same/ref.md", "reference\n");
@@ -905,23 +911,23 @@ fn mcp_scan_matches_cli_for_folder_zip_and_git() {
     let skill_md =
         "---\nname: mcp-skill\ndescription: MCP 扫描\nversion: \"1.0.0\"\n---\n\n正文。\n";
 
-    let folder_root = fix.iso.join("inbox/mcp-folder");
+    let folder_root = native(fix.iso.join("inbox/mcp-folder"));
     fs::create_dir_all(folder_root.join("same")).unwrap();
     fs::write(folder_root.join("same/SKILL.md"), skill_md).unwrap();
     let folder_arg = folder_root.to_string_lossy().to_string();
 
-    let zip_path = fix.iso.join("inbox/mcp.zip");
+    let zip_path = native(fix.iso.join("inbox/mcp.zip"));
     write_zip_file(&zip_path, &[("same/SKILL.md", skill_md.as_bytes())]);
     let zip_arg = zip_path.to_string_lossy().to_string();
 
     let git_home = fix.iso.join("githome");
-    let repo = fix.iso.join("inbox/mcp-repo");
+    let repo = native(fix.iso.join("inbox/mcp-repo"));
     init_git_repo(&repo, &git_home);
     write_repo_file(&repo, "skills/same/SKILL.md", skill_md);
     commit_git_repo(&repo, &git_home);
     let git_arg = format!("{}/tree/main/skills", file_url(&repo));
 
-    let evil_zip = fix.iso.join("inbox/evil.zip");
+    let evil_zip = native(fix.iso.join("inbox/evil.zip"));
     write_zip_file(
         &evil_zip,
         &[
@@ -1106,15 +1112,15 @@ fn git_failure_or_no_skills_leaves_library_unchanged_with_reason() {
     json_stdout(&initial, "首次 library-list");
     let git_home = fix.iso.join("githome");
 
-    let readme_repo = fix.iso.join("inbox/readme-repo");
+    let readme_repo = native(fix.iso.join("inbox/readme-repo"));
     init_git_repo(&readme_repo, &git_home);
     write_repo_file(&readme_repo, "README.md", "readme\n");
     commit_git_repo(&readme_repo, &git_home);
     let readme_url = file_url(&readme_repo);
 
-    let empty_folder = fix.iso.join("inbox/empty-folder");
+    let empty_folder = native(fix.iso.join("inbox/empty-folder"));
     fs::create_dir_all(&empty_folder).unwrap();
-    let empty_zip = fix.iso.join("inbox/empty.zip");
+    let empty_zip = native(fix.iso.join("inbox/empty.zip"));
     write_zip_file(&empty_zip, &[("README.md", b"readme\n")]);
 
     let outside_repo = fix._temp.path().join("outside-repo");
@@ -1200,20 +1206,20 @@ fn import_never_touches_harness_directories() {
         fs::write(path, content).unwrap();
     }
 
-    let folder_root = fix.iso.join("inbox/harness-folder");
+    let folder_root = native(fix.iso.join("inbox/harness-folder"));
     fs::create_dir_all(folder_root.join("folder-one")).unwrap();
     fs::write(
         folder_root.join("folder-one/SKILL.md"),
         "---\nname: folder-one\n---\n\nfolder\n",
     )
     .unwrap();
-    let zip_path = fix.iso.join("inbox/harness.zip");
+    let zip_path = native(fix.iso.join("inbox/harness.zip"));
     write_zip_file(
         &zip_path,
         &[("zip-one/SKILL.md", b"---\nname: zip-one\n---\n\nzip\n")],
     );
     let git_home = fix.iso.join("githome");
-    let repo = fix.iso.join("inbox/harness-repo");
+    let repo = native(fix.iso.join("inbox/harness-repo"));
     init_git_repo(&repo, &git_home);
     write_repo_file(
         &repo,

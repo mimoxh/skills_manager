@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/native_path.rs"]
+mod native_path;
+
+use native_path::native;
 use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -70,11 +74,11 @@ fn fixture() -> Fixture {
     let iso = temp.path().join("iso");
     fs::write(iso_path_setup(&iso), "").unwrap();
     // 中枢技能
-    let pdf = iso.join("hub/pdf-tools");
+    let pdf = native(iso.join("hub/pdf-tools"));
     fs::create_dir_all(pdf.join("scripts")).unwrap();
     fs::write(pdf.join("SKILL.md"), PDF_SKILL_MD).unwrap();
     fs::write(pdf.join("scripts/run.txt"), PDF_RUN_TXT).unwrap();
-    let note = iso.join("hub/note-taker");
+    let note = native(iso.join("hub/note-taker"));
     fs::create_dir_all(&note).unwrap();
     fs::write(note.join("SKILL.md"), NOTE_SKILL_MD).unwrap();
 
@@ -83,9 +87,15 @@ fn fixture() -> Fixture {
         fs::create_dir_all(iso.join("home").join(scaffold)).unwrap();
     }
 
+    if cfg!(windows) {
+        for scaffold in ["AppData/Roaming", "AppData/Local"] {
+            fs::create_dir_all(iso.join("home").join(scaffold)).unwrap();
+        }
+    }
+
     // Harness：codex 用户目录中的技能副本与 MCP 配置
-    let harness = iso.join("home/.codex");
-    let harness_skill = harness.join("skills/pdf-tools");
+    let harness = native(iso.join("home/.codex"));
+    let harness_skill = native(harness.join("skills/pdf-tools"));
     fs::create_dir_all(harness_skill.join("scripts")).unwrap();
     fs::write(harness_skill.join("SKILL.md"), PDF_SKILL_MD).unwrap();
     fs::write(harness_skill.join("scripts/run.txt"), PDF_RUN_TXT).unwrap();
@@ -152,7 +162,7 @@ fn preview_backs_up_legacy_data_and_maps_skills_tags_without_touching_harnesses(
     // 备份目录
     let backup_path = PathBuf::from(preview["backup"]["path"].as_str().expect("backup.path"));
     assert!(backup_path.is_dir(), "备份目录应存在");
-    let backups_root = fix.iso.join("data/migration/backups");
+    let backups_root = native(fix.iso.join("data/migration/backups"));
     assert!(
         backup_path.starts_with(&backups_root),
         "备份应位于 data/migration/backups 内：{}",
@@ -504,8 +514,8 @@ fn s3_fixture() -> (tempfile::TempDir, PathBuf) {
     write_hub_skill(&iso, "pdf-tools", S3_PDF_MD, &[]);
     write_hub_skill(&iso, "note-taker", S3_NOTE_MD, &[]);
 
-    let codex_skills = iso.join("home/.codex/skills");
-    let claude_skills = iso.join("home/.claude/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
+    let claude_skills = native(iso.join("home/.claude/skills"));
     let codex_id = format!("codex:{}", codex_skills.display());
     let claude_id = format!("claudeCode:{}", claude_skills.display());
     let state = json!({
@@ -530,7 +540,7 @@ fn s3_fixture() -> (tempfile::TempDir, PathBuf) {
     .unwrap();
 
     // Harness：codex 为副本，claude 为指向中枢的符号链接（仅 unix）
-    let harness_skill = iso.join("home/.codex/skills/pdf-tools");
+    let harness_skill = native(iso.join("home/.codex/skills/pdf-tools"));
     fs::create_dir_all(&harness_skill).unwrap();
     fs::write(harness_skill.join("SKILL.md"), S3_PDF_MD).unwrap();
     #[cfg(unix)]
@@ -580,7 +590,7 @@ fn cancelling_preview_leaves_legacy_data_hub_and_harnesses_byte_identical() {
     assert_eq!(snap(), before, "JSON 预览后一切应逐字节一致");
 
     // 备份目录存在且无 partial 残留
-    let backups = iso.join("data/migration/backups");
+    let backups = native(iso.join("data/migration/backups"));
     let entries: Vec<String> = fs::read_dir(&backups)
         .expect("backups 目录应存在")
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
@@ -644,7 +654,7 @@ fn s4_fixture(temp: &tempfile::TempDir, name: &str, variant: &SyncFixture) -> Pa
     isolation_scaffold(&iso);
     write_hub_skill(&iso, "pdf-tools", S3_PDF_MD, &[]);
 
-    let codex_skills = iso.join("home/.codex/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
     let codex_id = format!("codex:{}", codex_skills.display());
     let harness_skill = codex_skills.join("pdf-tools");
     fs::create_dir_all(&harness_skill).unwrap();
@@ -800,7 +810,7 @@ fn s5_fixture(temp: &tempfile::TempDir, name: &str) -> PathBuf {
     fs::write(iso.join(MARKER), "").unwrap();
     isolation_scaffold(&iso);
     write_hub_skill(&iso, "pdf-tools", S3_PDF_MD, &[]);
-    let codex_skills = iso.join("home/.codex/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
     let harness_skill = codex_skills.join("pdf-tools");
     fs::create_dir_all(&harness_skill).unwrap();
     fs::write(harness_skill.join("SKILL.md"), S3_PDF_MD).unwrap();
@@ -865,7 +875,7 @@ fn backup_failure_stops_before_preview_and_explains_why() {
     {
         use std::os::unix::fs::PermissionsExt;
         let iso_b = s5_fixture(&temp, "iso-b");
-        let secret = iso_b.join("hub/pdf-tools/secret.txt");
+        let secret = native(iso_b.join("hub/pdf-tools/secret.txt"));
         fs::write(&secret, "secret-bytes").unwrap();
         // 快照在 chmod 之前取：快照只记录字节，不记录权限。
         let home_before = full_snapshot(&iso_b.join("home"), &[]);
@@ -887,7 +897,7 @@ fn backup_failure_stops_before_preview_and_explains_why() {
             stderr.contains("备份失败"),
             "(b) stderr 应含 备份失败：{stderr}"
         );
-        let backups = iso_b.join("data/migration/backups");
+        let backups = native(iso_b.join("data/migration/backups"));
         let leftover: Vec<_> = match fs::read_dir(&backups) {
             Ok(entries) => entries.collect(),
             Err(_) => Vec::new(),
@@ -938,7 +948,9 @@ fn corrupt_legacy_state_is_kept_and_unrecognized_items_are_listed() {
         .unwrap();
     assert_eq!(
         entry["path"],
-        json!(iso_a.join("data/state.json").to_string_lossy().to_string()),
+        json!(native(iso_a.join("data/state.json"))
+            .to_string_lossy()
+            .to_string()),
         "(a) path 应为原始 state.json 路径"
     );
     let reason = entry["reason"].as_str().unwrap();
@@ -987,7 +999,7 @@ fn corrupt_legacy_state_is_kept_and_unrecognized_items_are_listed() {
     )
     .unwrap();
     // hub：mystery/ 无 SKILL.md/skill.json；stray.txt 顶层文件；.skill-lock.json 点文件（静默忽略）
-    let mystery = iso_b.join("hub/mystery");
+    let mystery = native(iso_b.join("hub/mystery"));
     fs::create_dir_all(&mystery).unwrap();
     fs::write(mystery.join("notes.txt"), "not a skill\n").unwrap();
     fs::write(iso_b.join("hub/stray.txt"), "stray\n").unwrap();
@@ -1091,8 +1103,8 @@ fn backup_records_skill_sources_and_mcp_config_references() {
     write_hub_skill(&iso, "pdf-tools", S3_PDF_MD, &[]);
     write_hub_skill(&iso, "note-taker", S3_NOTE_MD, &[]);
 
-    let codex_skills = iso.join("home/.codex/skills");
-    let claude_skills = iso.join("home/.claude/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
+    let claude_skills = native(iso.join("home/.claude/skills"));
     let codex_id = format!("codex:{}", codex_skills.display());
     let claude_id = format!("claudeCode:{}", claude_skills.display());
     let state = json!({
@@ -1116,14 +1128,14 @@ fn backup_records_skill_sources_and_mcp_config_references() {
     .unwrap();
 
     // MCP 配置：隔离下 codex → home/.codex/config.toml，claudeCode → home/.claude.json
-    let codex_conf = iso.join("home/.codex/config.toml");
+    let codex_conf = native(iso.join("home/.codex/config.toml"));
     fs::create_dir_all(codex_conf.parent().unwrap()).unwrap();
     fs::write(
         &codex_conf,
         "[mcp_servers.demo]\ncommand = \"demo-server\"\n",
     )
     .unwrap();
-    let claude_conf = iso.join("home/.claude.json");
+    let claude_conf = native(iso.join("home/.claude.json"));
     fs::write(
         &claude_conf,
         r#"{"mcpServers":{"demo":{"command":"demo-server"}}}"#,
@@ -1247,7 +1259,7 @@ fn isolated_preview_refuses_legacy_paths_outside_root() {
 // ---------- S8：旧版数据未变化时复用完整备份 ----------
 
 fn backup_entries(iso: &Path) -> Vec<String> {
-    let backups = iso.join("data/migration/backups");
+    let backups = native(iso.join("data/migration/backups"));
     match fs::read_dir(&backups) {
         Ok(entries) => {
             let mut names: Vec<String> = entries
@@ -1280,7 +1292,7 @@ fn unchanged_legacy_data_reuses_the_complete_backup() {
     );
 
     // 2. 改动 state.json（加标签）→ 新备份，reused=false，2 项
-    let state_path = iso.join("data/state.json");
+    let state_path = native(iso.join("data/state.json"));
     let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
     state["skillTags"]["pdf-tools"]
         .as_array_mut()

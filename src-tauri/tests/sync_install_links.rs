@@ -5,8 +5,11 @@
 
 #[path = "support/local_s3.rs"]
 mod local_s3;
+#[path = "support/native_path.rs"]
+mod native_path;
 
 use local_s3::{LocalS3, Policy};
+use native_path::native;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -154,7 +157,7 @@ fn write_harness_state(iso: &Path, targets: &[&str]) {
                 "opencode" => ".config/opencode/skills",
                 other => panic!("未知测试 Harness：{other}"),
             };
-            let skills = iso.join("home").join(leaf);
+            let skills = native(iso.join("home").join(leaf));
             json!({
                 "id": format!("{}:{}", target, skills.display()),
                 "name": match *target {
@@ -332,7 +335,7 @@ fn skill_dir(iso: &Path, target: &str, skill: &str) -> PathBuf {
         "opencode" => ".config/opencode/skills",
         other => panic!("未知测试 Harness：{other}"),
     };
-    iso.join("home").join(leaf).join(skill)
+    native(iso.join("home").join(leaf).join(skill))
 }
 
 fn linked_installs(iso: &Path, target: &str) -> Vec<String> {
@@ -684,7 +687,7 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
     set_categories(&iso_a, "pdf-tools", &["开发"]);
 
     // 接管登记：手放副本到 cursor 并接管为 history（pendingConfirmation）。
-    let pending_dir = iso_a.join("home/.cursor/skills/pdf-tools");
+    let pending_dir = native(iso_a.join("home/.cursor/skills/pdf-tools"));
     write_skill(
         &pending_dir,
         "pdf-tools",
@@ -817,7 +820,7 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
 
     // 对端同步后：没有任何本机安装、关联或接管数据。
     sync_ok(&iso_b, "B 同步");
-    let installs_b = iso_b.join("data/library-installs.json");
+    let installs_b = native(iso_b.join("data/library-installs.json"));
     if installs_b.exists() {
         let text = fs::read_to_string(&installs_b).unwrap();
         let value: Value = serde_json::from_str(&text).unwrap();
@@ -829,7 +832,7 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
             "B 不应有任何安装记录：{text}"
         );
     }
-    let tags_b = iso_b.join("data/harness-tags.json");
+    let tags_b = native(iso_b.join("data/harness-tags.json"));
     if tags_b.exists() {
         let text = fs::read_to_string(&tags_b).unwrap();
         let value: Value = serde_json::from_str(&text).unwrap();

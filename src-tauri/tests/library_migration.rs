@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/native_path.rs"]
+mod native_path;
+
+use native_path::native;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -173,8 +177,8 @@ fn c1_fixture() -> C1Fixture {
     );
     write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
 
-    let harness = iso.join("home/.codex");
-    let harness_skill = harness.join("skills/pdf-tools");
+    let harness = native(iso.join("home/.codex"));
+    let harness_skill = native(harness.join("skills/pdf-tools"));
     fs::create_dir_all(harness_skill.join("scripts")).unwrap();
     fs::write(harness_skill.join("SKILL.md"), PDF_SKILL_MD).unwrap();
     fs::write(harness_skill.join("scripts/run.txt"), PDF_RUN_TXT).unwrap();
@@ -236,7 +240,7 @@ fn confirm_creates_library_matching_preview_and_never_migrates_twice() {
     );
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
-    let library_path = fix.iso.join("data/library");
+    let library_path = native(fix.iso.join("data/library"));
     assert_eq!(
         confirm["library"],
         json!(library_path.to_string_lossy().to_string())
@@ -723,7 +727,7 @@ fn each_non_anchor_member_is_decided_individually() {
     ];
     let output = run(&mixed_b_args, &fix.iso);
     assert_eq!(json_stdout(&output, "混合 B 确认")["status"], "migrated");
-    let library_path = fix.iso.join("data/library/library.json");
+    let library_path = native(fix.iso.join("data/library/library.json"));
     let mut library1: Value = serde_json::from_slice(&fs::read(&library_path).unwrap()).unwrap();
     strip_timestamp_keys(&mut library1);
     let revisions1 = full_snapshot(&fix.iso.join("data/library/revisions"), &[]);
@@ -1028,8 +1032,8 @@ fn c4_fixture() -> C4Fixture {
     );
     write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
 
-    let codex_skills = iso.join("home/.codex/skills");
-    let claude_skills = iso.join("home/.claude/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
+    let claude_skills = native(iso.join("home/.claude/skills"));
     fs::create_dir_all(&codex_skills).unwrap();
     fs::create_dir_all(&claude_skills).unwrap();
     let codex_id = format!("codex:{}", codex_skills.display());
@@ -1114,7 +1118,7 @@ fn legacy_tags_become_locked_categories_and_agent_tags_stay_local() {
     let confirm = json_stdout(&output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 
-    let library_path = fix.iso.join("data/library/library.json");
+    let library_path = native(fix.iso.join("data/library/library.json"));
     let library_text = fs::read_to_string(&library_path).unwrap();
     let library: Value = serde_json::from_str(&library_text).unwrap();
     let categories: Vec<String> = library["categories"]
@@ -1276,7 +1280,7 @@ fn c5_fixture(temp: &tempfile::TempDir, name: &str, variant: &C5SyncFixture) -> 
         &[("scripts/run.txt", PDF_RUN_TXT)],
     );
 
-    let codex_skills = iso.join("home/.codex/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
     let harness_skill = codex_skills.join("pdf-tools");
     fs::create_dir_all(harness_skill.join("scripts")).unwrap();
     fs::write(harness_skill.join("SKILL.md"), PDF_SKILL_MD).unwrap();
@@ -1407,7 +1411,7 @@ fn c6_fixture() -> C6Fixture {
         &[("scripts/run.txt", PDF_RUN_TXT)],
     );
     write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
-    let codex_skills = iso.join("home/.codex/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
     fs::create_dir_all(&codex_skills).unwrap();
     let codex_id = format!("codex:{}", codex_skills.display());
     let state = json!({
@@ -1565,7 +1569,7 @@ fn rollback_fixture(port: u16) -> RollbackFixture {
     );
     write_hub_skill(&iso, "note-taker", NOTE_SKILL_MD, &[]);
 
-    let codex_skills = iso.join("home/.codex/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
     let harness_skill = codex_skills.join("pdf-tools");
     fs::create_dir_all(harness_skill.join("scripts")).unwrap();
     fs::write(harness_skill.join("SKILL.md"), PDF_SKILL_MD).unwrap();
@@ -1622,7 +1626,7 @@ fn simulate_new_version_activity(iso: &Path) {
         &[],
     );
     fs::remove_dir_all(iso.join("hub/note-taker")).unwrap();
-    let state_path = iso.join("data/state.json");
+    let state_path = native(iso.join("data/state.json"));
     let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
     state["touchedAfterMigration"] = json!(true);
     fs::write(&state_path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
@@ -1754,7 +1758,7 @@ fn reconfirm_after_rollback_yields_the_same_library() {
         &fix.iso,
     );
     assert_eq!(json_stdout(&output, "第一次确认")["status"], "migrated");
-    let library_path = fix.iso.join("data/library/library.json");
+    let library_path = native(fix.iso.join("data/library/library.json"));
     let mut l1: Value = serde_json::from_slice(&fs::read(&library_path).unwrap()).unwrap();
     strip_timestamp_keys(&mut l1);
     let revisions1 = full_snapshot(&fix.iso.join("data/library/revisions"), &[]);
