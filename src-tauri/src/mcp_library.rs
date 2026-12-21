@@ -590,7 +590,7 @@ pub fn list_stored_servers(data_dir: &Path) -> AppResult<Vec<StoredServer>> {
     Ok(out)
 }
 
-fn find_stored<'a>(stored: &'a [StoredServer], name: &str) -> Option<&'a StoredServer> {
+pub(crate) fn find_stored<'a>(stored: &'a [StoredServer], name: &str) -> Option<&'a StoredServer> {
     stored
         .iter()
         .find(|s| s.name.to_lowercase() == name.to_lowercase())
@@ -1293,7 +1293,7 @@ fn secret_key(server_name: &str, field: &str) -> String {
     format!("mcp:{server_name}:{field}")
 }
 
-fn missing_fields(
+pub(crate) fn missing_fields(
     server: &StoredServer,
     secrets: &dyn crate::sync::secrets::SecretStore,
     local: &LocalFile,

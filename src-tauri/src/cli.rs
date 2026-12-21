@@ -1063,6 +1063,7 @@ pub fn print_help() {
     println!("  skills-manager list-library-mcp 列出 MCP 资源库中的服务（支持 --json）");
     println!("  skills-manager library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]... 填写 MCP 本机密钥与路径（支持 --json）");
     println!("  skills-manager remove-library-mcp <服务> 从资源库删除 MCP 服务（不改动 Harness 配置，支持 --json）");
+    println!("  skills-manager library-mcp-distribute (--target <服务>=<目标>)... [--preview-id <编号>] 预览并确认分发 MCP 服务（支持 --json）");
 }
 
 fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {

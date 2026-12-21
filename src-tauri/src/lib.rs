@@ -34,6 +34,8 @@ pub mod library_recommend;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_library;
+pub mod mcp_config_edit;
+pub mod mcp_distribution;
 pub mod mcp_claude;
 pub mod mcp_codex;
 pub mod mcp_opencode;
