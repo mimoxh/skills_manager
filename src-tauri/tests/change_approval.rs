@@ -597,6 +597,79 @@ fn expired_code_is_refused() {
     assert!(missing.contains("无效"), "{missing}");
 }
 
+/// 同一个 MCP 进程里确认码过期：拒绝且零写入，重新预览后才能执行。
+#[test]
+fn expired_code_is_refused_over_mcp_without_writing() {
+    let iso = Iso::empty();
+    let source = iso.source("notes", &PLAIN.replace("pdf-tools", "notes"), &[]);
+    let mut mcp = McpSession::start(&iso);
+    let request = json!({"source": source});
+    let with = |code: &str| json!({"source": source, "confirm_code": code});
+    let first = code(&mcp.ok("add_library_skill", request.clone()));
+    // 确认码只在这个进程里有效，不能换时钟重启；改登记的到期时间来模拟时间过去。
+    let path = iso.root.join("data/change-gate/codes.json");
+    let mut codes: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(codes["codes"].as_array().unwrap().len(), 2, "{codes}");
+    let last = codes["codes"].as_array_mut().unwrap().last_mut().unwrap();
+    assert_eq!(last["state"], "issued");
+    last["expiresAt"] = json!((chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339());
+    fs::write(&path, codes.to_string()).unwrap();
+
+    let before = iso.snapshot();
+    let reason = mcp.refused("add_library_skill", with(&first));
+    assert!(reason.contains("过期"), "{reason}");
+    assert_eq!(iso.snapshot(), before, "过期后不得写入");
+    let again = code(&mcp.ok("add_library_skill", request));
+    assert_eq!(mcp.ok("add_library_skill", with(&again))["skill"], "notes");
+}
+
+/// add_library_skill 正常入库：先预览零写入，确认后资源库里就是预览过的内容，来源文件夹不动。
+#[test]
+fn mcp_adds_a_skill_to_the_library_after_confirmation() {
+    let iso = Iso::new();
+    let body = PLAIN.replace("pdf-tools", "notes");
+    let source = iso.source("notes", &body, &[("docs/说明.md", "说明")]);
+    let mut mcp = McpSession::start(&iso);
+    let mut request = json!({"source": source});
+    let before = iso.snapshot();
+    let preview = mcp.ok("add_library_skill", request.clone());
+    assert_eq!(preview["status"], "needsConfirmation", "{preview}");
+    assert_eq!(preview["executed"], false);
+    assert_eq!(iso.snapshot(), before);
+
+    request["confirm_code"] = json!(code(&preview));
+    let done = mcp.ok("add_library_skill", request.clone());
+    assert_eq!(done["skill"], "notes", "{done}");
+    let revision = done["revision"].as_str().unwrap();
+    assert_eq!(
+        preview["preview"]["outcome"]["revision"], revision,
+        "{preview}"
+    );
+    let content = iso
+        .root
+        .join("data/library/revisions")
+        .join(revision.trim_start_matches("sha256:"));
+    assert_eq!(
+        fs::read_to_string(content.join("content/SKILL.md")).unwrap(),
+        body
+    );
+    assert_eq!(
+        fs::read_to_string(content.join("content/docs/说明.md")).unwrap(),
+        "说明"
+    );
+    let skill = mcp.ok("get_library_skill", json!({"name": "notes"}));
+    assert_eq!(find_revision(&skill), revision);
+    let after = iso.snapshot();
+    assert!(before
+        .iter()
+        .filter(|(path, _)| path.starts_with("src/") || path.starts_with("home/"))
+        .all(|(path, bytes)| after.get(path) == Some(bytes)));
+    assert!(!iso.installed("cursor", "notes") && !iso.installed("trae", "notes"));
+    let reason = mcp.refused("add_library_skill", request);
+    assert!(reason.contains("已使用"), "{reason}");
+    assert_eq!(iso.snapshot(), after);
+}
+
 #[test]
 fn code_only_works_at_the_entry_that_asked_for_it() {
     let iso = Iso::new();
