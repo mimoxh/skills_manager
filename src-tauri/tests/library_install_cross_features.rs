@@ -2,9 +2,12 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录与伪造的本地 S3 凭据。
 
+#[path = "support/native_path.rs"]
+mod native_path;
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
+use native_path::{COPY_ONLY, native};
 use local_s3::{LocalS3, Policy};
 use serde_json::{json, Value};
 use std::{
@@ -270,7 +273,7 @@ fn install_item<'a>(plan: &'a Value, target: &str) -> &'a Value {
 }
 
 fn import_alt_variant(iso: &Path) -> String {
-    let source = iso.join("inbox/pdf-tools-alt-source");
+    let source = native(iso.join("inbox/pdf-tools-alt-source"));
     write_skill(
         &source,
         "pdf-tools",
@@ -565,7 +568,7 @@ fn draft_promote_into_targetless_variant_is_treated_as_general() {
 }
 
 fn add_pdf_general(iso: &Path) -> String {
-    let source = iso.join("inbox/pdf-tools");
+    let source = native(iso.join("inbox/pdf-tools"));
     write_skill(
         &source,
         "pdf-tools",
@@ -670,11 +673,11 @@ fn registered_install_is_not_listed_as_unmanaged() {
             "--json",
         ],
         &fix.iso,
-        &[("SKILLS_MANAGER_TEST_FAIL_POINT", "distribution:link")],
+        &[("SKILLS_MANAGER_TEST_FAIL_POINT", COPY_ONLY)],
     );
     let installed = json_stdout(&output, "library-install registered-scan seed");
     assert_eq!(install_item(&installed, "cursor")["status"], "installed");
-    let install_path = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let install_path = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
 
     let scan = harness_scan(&fix.iso);
     assert!(
@@ -687,7 +690,7 @@ fn registered_install_is_not_listed_as_unmanaged() {
         "Cursor managed 计数应包含已登记安装：{scan}"
     );
 
-    let changed = install_path.join("scripts/run.txt");
+    let changed = native(install_path.join("scripts/run.txt"));
     let mut text = fs::read_to_string(&changed).unwrap();
     text.push_str("local edit\n");
     fs::write(&changed, text).unwrap();
@@ -701,7 +704,7 @@ fn registered_install_is_not_listed_as_unmanaged() {
 fn pending_takeover_directory_is_not_overwritten_by_install() {
     let (fix, general) = cursor_trae_pdf_fixture();
     verify_library_manual(&fix.iso, &general, "cursor");
-    let pending_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let pending_dir = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
     write_skill(
         &pending_dir,
         "pdf-tools",
@@ -747,7 +750,7 @@ fn pending_takeover_directory_is_not_overwritten_by_install() {
         takeover["imported"][0]["copies"][0]["status"],
         "pendingConfirmation"
     );
-    let registry_path = fix.iso.join("data/harness-takeovers.json");
+    let registry_path = native(fix.iso.join("data/harness-takeovers.json"));
     let registry_before = fs::read(&registry_path).expect("接管登记表");
 
     let show = show(&fix.iso, "pdf-tools");
@@ -784,7 +787,7 @@ fn pending_takeover_directory_is_not_overwritten_by_install() {
         registry_before,
         "安装不得改接管登记表"
     );
-    let installs_path = fix.iso.join("data/library-installs.json");
+    let installs_path = native(fix.iso.join("data/library-installs.json"));
     if installs_path.exists() {
         let store: Value = serde_json::from_slice(&fs::read(&installs_path).unwrap()).unwrap();
         assert!(
@@ -863,7 +866,7 @@ fn install_records_stay_out_of_new_sync() {
     );
     let install = json_stdout(&output, "A library-install");
     assert_eq!(install_item(&install, "cursor")["status"], "installed");
-    let install_path = iso_a.join("home/.cursor/skills/pdf-tools");
+    let install_path = native(iso_a.join("home/.cursor/skills/pdf-tools"));
     let store: Value = serde_json::from_slice(
         &fs::read(iso_a.join("data/library-installs.json")).expect("安装记录"),
     )
@@ -934,7 +937,7 @@ fn symlinked_revision_installs_links_verbatim_and_sync_skips_it() {
     let temp = tempfile::tempdir().unwrap();
     let iso = isolated_instance(temp.path(), "iso");
     write_harness_state(&iso, &["cursor"]);
-    let skill = iso.join("hub/link-skill");
+    let skill = native(iso.join("hub/link-skill"));
     fs::create_dir_all(skill.join("docs")).unwrap();
     fs::write(
         skill.join("SKILL.md"),
@@ -962,7 +965,7 @@ fn symlinked_revision_installs_links_verbatim_and_sync_skips_it() {
     );
     let installed = json_stdout(&output, "安装带符号链接修订");
     assert_eq!(install_item(&installed, "cursor")["status"], "installed");
-    let install_dir = iso.join("home/.cursor/skills/link-skill");
+    let install_dir = native(iso.join("home/.cursor/skills/link-skill"));
     assert_symlink(&install_dir.join("docs/alias.md"), "real.md");
     assert_symlink(&install_dir.join("outside.md"), "docs/real.md");
     assert_eq!(

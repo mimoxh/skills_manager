@@ -2,7 +2,10 @@
 
 #[path = "support/local_s3.rs"]
 mod local_s3;
+#[path = "support/native_path.rs"]
+mod native_path;
 
+use native_path::{is_link_install, native, COPY_ONLY};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -158,7 +161,7 @@ fn fixture() -> Fixture {
         ("trae", "Trae", ".trae/skills"),
         ("cursor", "Cursor", ".cursor/skills"),
     ] {
-        let skills = iso.join("home").join(leaf);
+        let skills = native(iso.join("home").join(leaf));
         agents.push(json!({
             "id": format!("{target}:{}", skills.display()),
             "name": name,
@@ -237,7 +240,7 @@ fn install_copy_confirmed(iso: &Path, targets: &[&str]) -> Value {
         args.push((*target).to_string());
     }
     args.push("--json".to_string());
-    let preview_output = run_owned_with_fail_point(&args, iso, "distribution:link");
+    let preview_output = run_owned_with_fail_point(&args, iso, COPY_ONLY);
     let preview = json_stdout(&preview_output, "library-install preview");
     let preview_id = preview["previewId"]
         .as_str()
@@ -245,7 +248,7 @@ fn install_copy_confirmed(iso: &Path, targets: &[&str]) -> Value {
         .to_string();
     args.insert(args.len() - 1, "--preview-id".to_string());
     args.insert(args.len() - 1, preview_id);
-    let confirm_output = run_owned_with_fail_point(&args, iso, "distribution:link");
+    let confirm_output = run_owned_with_fail_point(&args, iso, COPY_ONLY);
     json_stdout(&confirm_output, "library-install confirm")
 }
 
@@ -368,7 +371,7 @@ fn prepare_copy_installs() -> (Fixture, String) {
 }
 
 fn hand_edit_trae(iso: &Path) {
-    let skill_md = iso.join("home/.trae/skills/pdf-tools/SKILL.md");
+    let skill_md = native(iso.join("home/.trae/skills/pdf-tools/SKILL.md"));
     let mut text = fs::read_to_string(&skill_md).unwrap();
     text.push_str("本机手工修改\n");
     fs::write(skill_md, text).unwrap();
@@ -378,7 +381,7 @@ fn hand_edit_trae(iso: &Path) {
 fn locally_modified_install_is_paused_while_other_targets_update() {
     let (fix, r1) = prepare_copy_installs();
     hand_edit_trae(&fix.iso);
-    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let trae_dir = native(fix.iso.join("home/.trae/skills/pdf-tools"));
     let trae_after_edit = full_snapshot(&trae_dir, &[]);
     let records_before_output = run(&["library-installs", "--json"], &fix.iso);
     let records_before = json_stdout(&records_before_output, "library-installs before");
@@ -558,7 +561,7 @@ fn assert_zero_writes(
 fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
     let (fix, r1) = prepare_copy_installs();
     hand_edit_trae(&fix.iso);
-    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let trae_dir = native(fix.iso.join("home/.trae/skills/pdf-tools"));
     let trae_after_edit = full_snapshot(&trae_dir, &[]);
     let installs_json_before = fs::read(fix.iso.join("data/library-installs.json")).unwrap();
     let before_keep = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
@@ -716,7 +719,7 @@ fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
 fn save_copies_local_content_into_draft_that_must_pass_verification() {
     let (fix, r1) = prepare_copy_installs();
     hand_edit_trae(&fix.iso);
-    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let trae_dir = native(fix.iso.join("home/.trae/skills/pdf-tools"));
     let trae_after_edit = full_snapshot(&trae_dir, &[]);
     let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
     let before_listing = run(&["library-local-edits", "--json"], &fix.iso);
@@ -999,7 +1002,7 @@ fn prepare_replace_scenario() -> (Fixture, String, String, BTreeMap<String, Snap
 #[test]
 fn replace_shows_diff_backs_up_local_content_and_restores_tracking() {
     let (fix, _r1, r2, trae_before, local_fingerprint) = prepare_replace_scenario();
-    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let trae_dir = native(fix.iso.join("home/.trae/skills/pdf-tools"));
     let cursor_before = full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]);
     let before_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
 
@@ -1141,12 +1144,13 @@ fn replace_shows_diff_backs_up_local_content_and_restores_tracking() {
         .expect("trae record");
     assert_eq!(trae_record["revision"], json!(r2));
     assert_eq!(trae_record["fingerprint"], json!(r2));
-    assert_eq!(trae_record["method"], "link");
     assert!(
-        trae_record["linkTarget"]
-            .as_str()
-            .expect("linkTarget")
-            .ends_with(&format!("{}/content", revision_hex(&r2))),
+        is_link_install(trae_record["method"].as_str()),
+        "应恢复为链接安装：{trae_record}"
+    );
+    assert!(
+        Path::new(trae_record["linkTarget"].as_str().expect("linkTarget"))
+            .ends_with(Path::new(revision_hex(&r2)).join("content")),
         "linkTarget 应指向 R2 content：{trae_record}"
     );
 
@@ -1290,7 +1294,7 @@ fn replace_without_backup_never_touches_local_content() {
         "被拒绝的替换确认不得写 Harness"
     );
 
-    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let trae_dir = native(fix.iso.join("home/.trae/skills/pdf-tools"));
     let trae_before = full_snapshot(&trae_dir, &[]);
     let installs_before = fs::read(fix.iso.join("data/library-installs.json")).unwrap();
     let mut confirm = replace_args("trae");
@@ -1324,12 +1328,12 @@ fn replace_without_backup_never_touches_local_content() {
         installs_before,
         "备份失败时安装记录必须逐字节不变"
     );
-    let backups_dir = fix.iso.join("data/local-edits/backups");
+    let backups_dir = native(fix.iso.join("data/local-edits/backups"));
     let backup_entries = fs::read_dir(&backups_dir)
         .map(|entries| entries.count())
         .unwrap_or(0);
     assert_eq!(backup_entries, 0, "备份失败不得留下备份目录");
-    let state_path = fix.iso.join("data/local-edits/state.json");
+    let state_path = native(fix.iso.join("data/local-edits/state.json"));
     if let Ok(text) = fs::read_to_string(state_path) {
         let state: Value = serde_json::from_str(&text).expect("state json");
         assert_eq!(state["backups"], json!([]), "备份失败不得登记 backups");
@@ -1352,7 +1356,7 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
     migrate(&fix.iso);
     let r1 = general_revision(&fix.iso, "pdf-tools");
     verify_revision(&fix.iso, &r1, "cursor");
-    let cursor_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let cursor_dir = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
     fs::create_dir_all(&cursor_dir).unwrap();
     fs::write(
         cursor_dir.join("SKILL.md"),
@@ -1555,7 +1559,10 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
         .find(|record| record["target"] == "cursor")
         .expect("replace 后应有 cursor 安装记录");
     assert_eq!(record["revision"], json!(r1));
-    assert_eq!(record["method"], "link");
+    assert!(
+        is_link_install(record["method"].as_str()),
+        "应为链接安装：{record}"
+    );
     let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
     let listing = json_stdout(&listing_output, "occupied final listing");
     assert!(
@@ -1569,7 +1576,7 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
 }
 
 fn add_other_skill(iso: &Path) -> String {
-    let folder = iso.join("tmp/other-skill");
+    let folder = native(iso.join("tmp/other-skill"));
     fs::create_dir_all(&folder).unwrap();
     fs::write(
         folder.join("SKILL.md"),
@@ -1609,7 +1616,7 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
     verify_revision(&fix.iso, &other_revision, "cursor");
     let original_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
 
-    let linked_file = fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md");
+    let linked_file = native(fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md"));
     let mut text = fs::read_to_string(&linked_file).unwrap();
     text.push_str("经链接修改资源库\n");
     fs::write(&linked_file, text).unwrap();
@@ -1844,11 +1851,11 @@ fn library_modified_revision_restores_from_intact_copy_install() {
         install_copy_confirmed(&fix.iso, &["cursor"])["executed"],
         true
     );
-    let cursor_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let cursor_dir = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
     let cursor_before = full_snapshot(&cursor_dir, &[]);
     let original_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
 
-    let linked_file = fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md");
+    let linked_file = native(fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md"));
     let mut text = fs::read_to_string(&linked_file).unwrap();
     text.push_str("经 trae 链接修改\n");
     fs::write(&linked_file, text).unwrap();
@@ -1931,7 +1938,7 @@ fn library_modified_revision_restores_from_intact_copy_install() {
         modified_revision_snapshot,
         "备份失败时修订内容不得变化"
     );
-    let backups_dir = fix.iso.join("data/local-edits/backups");
+    let backups_dir = native(fix.iso.join("data/local-edits/backups"));
     assert_eq!(
         fs::read_dir(&backups_dir)
             .map(|entries| entries.count())
@@ -2072,7 +2079,7 @@ fn library_modified_revision_pauses_sync_and_restores_from_remote() {
     );
     let original_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
 
-    let linked_file = fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md");
+    let linked_file = native(fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md"));
     let mut text = fs::read_to_string(&linked_file).unwrap();
     text.push_str("经链接修改后同步应暂停\n");
     fs::write(&linked_file, text).unwrap();
@@ -2240,7 +2247,7 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
         &run_owned_with_fail_point(
             &link_distribution_args(Some(preview_id)),
             &fix.iso,
-            "distribution:link",
+            COPY_ONLY,
         ),
         "initial copy library-link-distribute confirm",
     );
@@ -2254,7 +2261,7 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
         assert_eq!(item["result"], "succeeded");
     }
 
-    let alpha_dir = fix.iso.join("home/.config/opencode/skills/alpha-skill");
+    let alpha_dir = native(fix.iso.join("home/.config/opencode/skills/alpha-skill"));
     let alpha_before_edit = full_snapshot(&alpha_dir, &[]);
     let mut alpha_text = fs::read_to_string(alpha_dir.join("SKILL.md")).unwrap();
     alpha_text.push_str("alpha 本机修改\n");
@@ -2306,7 +2313,7 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
         &run_owned_with_fail_point(
             &link_distribution_args(Some(preview_id)),
             &fix.iso,
-            "distribution:link",
+            COPY_ONLY,
         ),
         "paused library-link-distribute confirm",
     );
@@ -2542,7 +2549,7 @@ fn replace_on_occupied_path_with_unverified_revision_explains_verification() {
     let fix = fixture();
     migrate(&fix.iso);
     let _r1 = general_revision(&fix.iso, "pdf-tools");
-    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let trae_dir = native(fix.iso.join("home/.trae/skills/pdf-tools"));
     fs::create_dir_all(&trae_dir).unwrap();
     fs::write(
         trae_dir.join("SKILL.md"),
@@ -2591,7 +2598,7 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     opencode_text.push_str("X 本机修改\n");
     fs::write(&modified_opencode, opencode_text).unwrap();
 
-    let modified_cursor = fix.iso.join("home/.cursor/skills/pdf-tools/SKILL.md");
+    let modified_cursor = native(fix.iso.join("home/.cursor/skills/pdf-tools/SKILL.md"));
     let mut cursor_text = fs::read_to_string(&modified_cursor).unwrap();
     cursor_text.push_str("Z 本机修改\n");
     fs::write(&modified_cursor, cursor_text).unwrap();
@@ -2607,9 +2614,9 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     );
     assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
 
-    let opencode_dir = fix.iso.join("home/.config/opencode/skills/pdf-tools");
-    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
-    let cursor_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let opencode_dir = native(fix.iso.join("home/.config/opencode/skills/pdf-tools"));
+    let trae_dir = native(fix.iso.join("home/.trae/skills/pdf-tools"));
+    let cursor_dir = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
     let opencode_before = full_snapshot(&opencode_dir, &[]);
     let cursor_before = full_snapshot(&cursor_dir, &[]);
 

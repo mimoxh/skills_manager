@@ -1,5 +1,9 @@
 //! 工单 23：上游更新检查与批量更新（T2 CLI 验收）。
 
+#[path = "support/native_path.rs"]
+mod native_path;
+
+use native_path::COPY_ONLY;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -1485,7 +1489,7 @@ fn install_copy_skill_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Va
     let preview_output = Command::new(BIN)
         .args(&refs)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
-        .env("SKILLS_MANAGER_TEST_FAIL_POINT", "distribution:link")
+        .env("SKILLS_MANAGER_TEST_FAIL_POINT", COPY_ONLY)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_NOW")
         .output()
@@ -1500,7 +1504,7 @@ fn install_copy_skill_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Va
     let confirm_output = Command::new(BIN)
         .args(&refs)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
-        .env("SKILLS_MANAGER_TEST_FAIL_POINT", "distribution:link")
+        .env("SKILLS_MANAGER_TEST_FAIL_POINT", COPY_ONLY)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_NOW")
         .output()

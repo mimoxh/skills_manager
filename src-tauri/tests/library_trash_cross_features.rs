@@ -5,9 +5,12 @@
 mod local_openai;
 #[path = "support/local_s3.rs"]
 mod local_s3;
+#[path = "support/native_path.rs"]
+mod native_path;
 
 use local_openai::LocalOpenAi;
 use local_s3::{LocalS3, Policy};
+use native_path::COPY_ONLY;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -22,8 +25,6 @@ const MARKER: &str = ".skills-manager-isolation";
 const ACCESS_KEY: &str = "FAKEAKIDSMINT12X";
 const SECRET_KEY: &str = "fake-secret-sm-int12-cross-do-not-use";
 const BUCKET: &str = "nas-skills";
-/// 强制复制安装：Windows 上屏蔽符号链接后还会改建联接，两者都要屏蔽。
-const COPY_ONLY: &str = "distribution:link,distribution:junction";
 const AI_KEY: &str = "sk-FAKE-sm-int12-cross-ai-key";
 const AI_MODEL: &str = "fake-model-sm-int12-cross";
 

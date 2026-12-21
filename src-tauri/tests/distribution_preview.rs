@@ -357,10 +357,7 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
         );
         #[cfg(windows)]
         assert!(
-            matches!(
-                entry["method"].as_str(),
-                Some("link" | "junction" | "copy")
-            ),
+            matches!(entry["method"].as_str(), Some("link" | "junction" | "copy")),
             "{target} 初始安装方式：{installed}"
         );
     }
@@ -1450,7 +1447,10 @@ fn real_codex_and_claude_code_recognize_linked_distribution() {
 fn replace_installation_with_plain_dir(path: &Path) {
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
-            fs::remove_file(path).unwrap();
+            // Windows 上目录链接（含联接）要按目录移除；其他平台的符号链接按文件移除。
+            fs::remove_dir(path)
+                .or_else(|_| fs::remove_file(path))
+                .unwrap();
         } else {
             fs::remove_dir_all(path).unwrap();
         }
