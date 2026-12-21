@@ -83,13 +83,13 @@ impl AiConfigOptions {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoClassificationReport {
     pub results: Vec<ClassifyResult>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClassifyResult {
     pub skill: String,
