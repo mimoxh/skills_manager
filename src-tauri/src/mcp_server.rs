@@ -342,7 +342,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "list_mcp_servers",
-            "description": "列出当前系统中各 Agent 配置的 MCP 服务器列表",
+            "description": "列出当前系统中各 Agent 配置的 MCP 服务器列表（密钥已换成占位）",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -1032,7 +1032,10 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
         }
         "list_mcp_servers" => {
             let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-            let (servers, warnings) = service.mcp().scan_mcp_servers(&agents).map_err(to_jsonrpc_err)?;
+            let (mut servers, warnings) = service.mcp().scan_mcp_servers(&agents).map_err(to_jsonrpc_err)?;
+            for copy in servers.iter_mut().flat_map(|server| &mut server.copies) {
+                crate::mcp_library::mask_secrets(copy).map_err(to_jsonrpc_err)?;
+            }
             let text = format!(
                 "MCP 服务列表 (共 {} 项):\n{}\n{}",
                 servers.len(),

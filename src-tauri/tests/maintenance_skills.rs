@@ -1920,3 +1920,32 @@ fn upgrades_cover_all_five_and_can_be_picked_one_by_one() {
         assert_eq!(iso.status(name, "cursor")["status"], wanted, "{name}");
     }
 }
+
+/// 旧的列表工具也不能把 Harness 配置里的密钥交给外部 Agent；其余内容照旧给出。
+#[test]
+fn listing_harness_mcp_servers_over_mcp_masks_secrets() {
+    let iso = Iso::new();
+    let path = iso.root.join("home/.claude.json");
+    let config = json!({"mcpServers": {"notes": {
+        "type": "stdio",
+        "command": "C:/tools/notes.exe",
+        "args": ["--stdio", "--token", SECRET],
+        "env": {"API_KEY": SECRET, "LOG_LEVEL": "info"},
+    }}});
+    fs::write(&path, config.to_string()).unwrap();
+    let mut mcp = McpSession::start(&iso);
+    let text = mcp.ok("list_mcp_servers", json!({})).to_string();
+    assert!(!text.contains(SECRET), "{text}");
+    for kept in [
+        "notes",
+        "C:/tools/notes.exe",
+        "--stdio",
+        "LOG_LEVEL",
+        "info",
+        "<secret:env.API_KEY>",
+        "<secret:args[2]>",
+    ] {
+        assert!(text.contains(kept), "应保留 {kept}：{text}");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), config.to_string());
+}

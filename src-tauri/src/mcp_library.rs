@@ -1530,6 +1530,25 @@ fn set_resolved_field(config: &mut McpServerConfig, field: &str, value: &str) ->
     )))
 }
 
+/// 给外部 Agent 看的 Harness 配置：密钥换成占位，不附配置原文。
+pub(crate) fn mask_secrets(server: &mut crate::models::AgentMcpServer) -> AppResult<()> {
+    server.raw_config = None;
+    let config = &mut server.config;
+    let prepared = prepare_server(
+        &config.name,
+        transport_name(&config.transport),
+        config.command.as_deref(),
+        &config.args,
+        &config.env,
+        config.url.as_deref(),
+        &config.headers,
+    );
+    for field in &prepared.secrets {
+        set_resolved_field(config, field, &format!("<secret:{field}>"))?;
+    }
+    Ok(())
+}
+
 fn resolve_stored_server_for_write(
     data_dir: &Path,
     secrets: &dyn crate::sync::secrets::SecretStore,

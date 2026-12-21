@@ -384,10 +384,13 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 ### 内置维护 Skill
 
-程序自带两份给外部 Agent 用的操作说明，教它通过本程序的 MCP 工具完成维护，不直接改资源库或 Harness 目录：
+程序自带五份给外部 Agent 用的操作说明，教它通过本程序的 MCP 工具完成维护，不直接改资源库或 Harness 目录：
 
 - `skills-manager-variant`：从资源库的一个修订建草稿，改写、逐个目标验证，确认后存成变体；原版不变。
 - `skills-manager-import`：扫描文件夹、ZIP 或 Git 仓库，同名的逐个比较并等你决定归并方式，确认后导入。
+- `skills-manager-update`：检查上游、入库并验证新版本、批量更新安装，处理固定与回退；固定和本机改过的安装会跳过。
+- `skills-manager-classify`：查看待分类与待审，只能提出分类建议，不能改分类；再按 Harness 与分类的关联分发。
+- `skills-manager-mcp`：导入、新增和修改 MCP 服务，处理待补填，写入或移出 Harness；涉及启动命令的变更只能提交申请，密钥不经过 Agent。
 
 安装与升级：
 
@@ -397,7 +400,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 移除项默认不勾选，只删除所选 Harness 里的那一份，不影响资源库。
 - 本机改过的内容或同名的其他目录默认不动；明确勾选替换时先备份到 `local-edits/`。其他目录不会被移除。
 
-它们是系统工具：不进资源库，不出现在分类、待分类和接管扫描里，也不同步，安装记录只在本机。这两个名称不能用作资源库 Skill 的名称。
+它们是系统工具：不进资源库，不出现在分类、待分类和接管扫描里，也不同步，安装记录只在本机。这五个名称不能用作资源库 Skill 的名称。
 
 入库和安装到 Harness 各自预览、各自确认，涉及可执行文件等变化时仍须本人在桌面批准。需要的 MCP 工具缺少或报错时，Agent 应停止写入并说明原因。
 
@@ -429,7 +432,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `inspect_source`: 解析 GitHub / Git URL 或本地路径，预检其中的 Skills 与 MCP。
 - `install_skill`: 安装技能，先返回预览和确认码（显式传 `target_agent_ids: []` 表示只保存到中枢；省略该字段时返回候选 Agent 供确认）。
 - `uninstall_skill`: 从指定 Agent 卸载技能，先返回预览和确认码。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
-- `list_mcp_servers`: 查看所有 Agent 已配置的 MCP 服务器。
+- `list_mcp_servers`: 查看所有 Agent 已配置的 MCP 服务器；密钥换成 `<secret:字段名>` 占位，不附配置原文。
+- `scan_mcp_import`: 只读扫描各 Harness 中可导入资源库的 MCP 服务，同样不含密钥；结果与 CLI `scan-mcp --json` 一致。
 - `list_library_mcp_servers`: 列出 MCP 资源库中的服务（与 `list-library-mcp --json` 相同）。
 - `install_mcp_server`: 申请把 MCP 服务器写入目标 Agent，须本人在桌面批准。
 - `remove_mcp_server`: 申请从指定 Agent 移除 MCP 服务器，须本人在桌面批准。省略 `agent_ids` 时列出目标并请求确认，不执行删除。

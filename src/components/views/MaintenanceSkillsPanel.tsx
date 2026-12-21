@@ -133,7 +133,7 @@ export function MaintenanceSkillsPanel() {
         </button>
       </div>
       <div className="harness-links-note">
-        随程序提供，教 Agent 通过 Skills Manager 创建变体、导入 Skill。它们不进资源库，也不同步。
+        随程序提供，教 Agent 通过 Skills Manager 创建变体、导入、更新、分类 Skill 和维护 MCP 服务。它们不进资源库，也不同步。
       </div>
       {error && <div className="library-error" role="alert">{error}</div>}
       {(list?.skills ?? []).map((skill) => (

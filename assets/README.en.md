@@ -381,10 +381,13 @@ The desktop app, CLI and MCP share the same checks, so the same invalid input is
 
 ### Built-in maintenance Skills
 
-The app ships two sets of instructions for external agents. They teach an agent to do maintenance through this app's MCP tools instead of editing the library or harness folders directly:
+The app ships five sets of instructions for external agents. They teach an agent to do maintenance through this app's MCP tools instead of editing the library or harness folders directly:
 
 - `skills-manager-variant`: creates a draft from a library revision, edits it, verifies it for each target, and stores it as a variant once you confirm. The original stays unchanged.
 - `skills-manager-import`: scans a folder, ZIP or Git repository, compares same-name items one by one, waits for you to choose how to merge each, and imports them once you confirm.
+- `skills-manager-update`: checks upstream, adds and verifies new versions, updates installs in batches, and handles pinning and rollback. Pinned and locally edited installs are skipped.
+- `skills-manager-classify`: looks at uncategorized Skills and pending reviews and can only suggest categories, never change them. It then distributes by the links between harnesses and categories.
+- `skills-manager-mcp`: imports, adds and changes MCP servers, handles values that still need filling in, and writes servers to harnesses or removes them. Changes to launch commands can only be requested, and secrets never pass through the agent.
 
 Installing and upgrading:
 
@@ -394,7 +397,7 @@ Installing and upgrading:
 - Removals are not selected by default. They delete only the copy in the chosen harness and never affect the library.
 - Locally edited copies and other folders with the same name are left alone by default. If you explicitly select a replacement, the old content is backed up to `local-edits/` first. Other folders are never removed.
 
-These are system tools: they are not in the library, do not appear in categories, the uncategorized list or the takeover scan, and are not synced. Their install records stay on this computer. Library Skills cannot use these two names.
+These are system tools: they are not in the library, do not appear in categories, the uncategorized list or the takeover scan, and are not synced. Their install records stay on this computer. Library Skills cannot use these five names.
 
 Adding to the library and installing into a harness are previewed and confirmed separately, and changes that involve executable files still need your approval in the desktop app. If a required MCP tool is missing or fails, the agent should stop writing and explain why.
 
@@ -426,7 +429,8 @@ Add to your agent's MCP configuration file:
 - `inspect_source`: inspect a GitHub/Git URL or local folder for skills and MCP servers.
 - `install_skill`: install a skill; returns a preview and a confirmation code first (pass `target_agent_ids: []` for hub only; omitting the field returns candidate agents for confirmation).
 - `uninstall_skill`: uninstall a skill from specified agents; returns a preview and a confirmation code first. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
-- `list_mcp_servers`: list configured MCP servers across agents.
+- `list_mcp_servers`: list configured MCP servers across agents. Secrets are replaced with `<secret:field>` placeholders and the raw configuration is left out.
+- `scan_mcp_import`: read-only scan of the harnesses for MCP servers that can be imported into the library, also without secrets; the result matches CLI `scan-mcp --json`.
 - `list_library_mcp_servers`: list servers in the MCP library (same as `list-library-mcp --json`).
 - `install_mcp_server`: request writing an MCP server to target agents; you approve it in the desktop app.
 - `remove_mcp_server`: request removing an MCP server from specified agents; you approve it in the desktop app. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
