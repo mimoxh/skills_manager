@@ -19,7 +19,7 @@ use std::{
 };
 
 pub(crate) const FILE: &str = "maintenance-skills.json";
-const CONTENTS: [(&str, &str); 3] = [
+const CONTENTS: [(&str, &str); 4] = [
     (
         "skills-manager-variant",
         include_str!("../maintenance-skills/skills-manager-variant/SKILL.md"),
@@ -27,6 +27,10 @@ const CONTENTS: [(&str, &str); 3] = [
     (
         "skills-manager-import",
         include_str!("../maintenance-skills/skills-manager-import/SKILL.md"),
+    ),
+    (
+        "skills-manager-update",
+        include_str!("../maintenance-skills/skills-manager-update/SKILL.md"),
     ),
     (
         "skills-manager-mcp",

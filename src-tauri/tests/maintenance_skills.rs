@@ -263,7 +263,7 @@ fn chosen_skill_is_installed_recognized_and_stays_out_of_the_library_and_sync() 
         .iter()
         .map(|skill| skill["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, [VARIANT, IMPORT, MCP]);
+    assert_eq!(names, [VARIANT, IMPORT, UPDATE, MCP]);
     assert_eq!(iso.status(VARIANT, "claudeCode")["status"], "notInstalled");
 
     let pair = format!("{VARIANT}=claudeCode");
@@ -1495,4 +1495,216 @@ fn mcp_skill_flow_fills_missing_values_without_seeing_secrets() {
     let written = trae_mcp_config(&iso);
     assert!(written.contains("notes.exe"), "{written}");
     assert!(written.contains(SECRET), "密钥由程序在本机写入");
+}
+
+// ── 更新与回退 ────────────────────────────────────────────────────────
+
+const UPDATE: &str = "skills-manager-update";
+
+/// 隔离根里的本地 Git 上游，提交一个版本。
+fn publish(iso: &Iso, version: &str, extra: &[(&str, &str)]) -> PathBuf {
+    let repo = iso.root.join("src/upstream");
+    let skill = repo.join("skills/kit");
+    fs::create_dir_all(skill.join("scripts")).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        skill_md("kit", version, &format!("上游 {version}")),
+    )
+    .unwrap();
+    for (path, content) in extra {
+        fs::write(skill.join(path), content).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let config = iso.root.join("src/gitconfig");
+        fs::write(&config, "").unwrap();
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&repo)
+            .env("HOME", iso.root.join("src"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+    };
+    if !repo.join(".git").exists() {
+        git(&["init"]);
+    }
+    git(&["add", "."]);
+    git(&["commit", "-m", version]);
+    repo
+}
+
+fn accept_revision(iso: &Iso, revision: &str, target: &str) {
+    iso.write(&[
+        "library-verify",
+        revision,
+        "--target",
+        target,
+        "--manual",
+        "passed",
+        "--json",
+    ]);
+}
+
+/// 从上游导入 kit 1.0.0，装到 cursor（跟随）与 trae（固定）。
+fn installed_from_upstream(iso: &Iso) -> String {
+    let repo = publish(iso, "1.0.0", &[]);
+    let path = repo.to_string_lossy().replace('\\', "/");
+    let url = format!(
+        "file://{}{path}/tree/main/skills",
+        if path.starts_with('/') { "" } else { "/" }
+    );
+    let done = iso.write(&["library-import", &url, "--select", "kit", "--json"]);
+    let revision = done["imported"][0]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for target in ["cursor", "trae"] {
+        accept_revision(iso, &revision, target);
+        iso.write(&["library-distribute", "kit", "--target", target, "--json"]);
+    }
+    iso.write(&["library-pin", "kit", "--target", "trae", "--json"]);
+    revision
+}
+
+fn kit_version(iso: &Iso, target: &str) -> String {
+    fs::read_to_string(iso.installed(target, "kit").join("SKILL.md")).unwrap()
+}
+
+/// 检查上游 → 入库 → 逐个目标验证 → 推进推荐 → 批量更新（跳过固定）→ 回退并固定 → 取消固定。
+#[test]
+fn update_skill_flow_skips_pinned_installs_and_confirms_every_step() {
+    let iso = Iso::new();
+    iso.install(&[(UPDATE, "cursor")]);
+    let old = installed_from_upstream(&iso);
+    publish(&iso, "1.1.0", &[]);
+    let mut mcp = McpSession::start(&iso);
+    required_tools(&iso, &mut mcp, UPDATE, "cursor");
+
+    // 没有更新时也只读。
+    let before = iso.snapshot();
+    let check = mcp.ok("check_library_upstream", json!({"skills": ["kit"]}));
+    assert_eq!(check["items"][0]["status"], "updateAvailable", "{check}");
+    assert_same(&before, &iso.snapshot(), "检查上游不得写入");
+
+    let only_kit = json!({"skills": ["kit"]});
+    let stored = mcp.confirmed("apply_library_upstream", only_kit.clone());
+    assert_eq!(
+        stored["items"][0]["result"]["status"], "imported",
+        "{stored}"
+    );
+    let new = check["items"][0]["upstream"]["revision"].as_str().unwrap();
+    assert!(kit_version(&iso, "cursor").contains("上游 1.0.0"));
+    // 新修订没有验证：不能推进推荐，也没有可更新的安装。
+    let early = mcp.ok("update_library_installs", only_kit.clone());
+    assert_eq!(early["status"], "previewOnly", "{early}");
+    let request = json!({"revision": new, "target": "cursor"});
+    let step = mcp.ok("verify_library_revision", request);
+    assert_eq!(step["status"], "pending", "人工验收由本人完成：{step}");
+    accept_revision(&iso, new, "cursor");
+    accept_revision(&iso, new, "trae");
+    let advanced = mcp.confirmed("apply_library_upstream", only_kit.clone());
+    assert_eq!(
+        advanced["items"][0]["result"]["status"], "advanced",
+        "{advanced}"
+    );
+
+    // 批量更新：固定的那一处列为跳过；确认前两处都不变。
+    let before = iso.snapshot();
+    let preview = mcp.ok("preview_library_update", only_kit.clone());
+    let pinned = find(&preview["items"], "target", "trae");
+    assert_eq!(pinned["selectable"], false, "{pinned}");
+    let preview = mcp.ok("update_library_installs", only_kit.clone());
+    assert_eq!(preview["selected"], json!(["kit@cursor"]), "{preview}");
+    assert_same(&before, &iso.snapshot(), "确认前不得更新");
+    let mut forced = only_kit.clone();
+    forced["select"] = json!(["kit@trae"]);
+    let reason = mcp.refused("update_library_installs", forced);
+    assert!(reason.contains("不可执行"), "{reason}");
+    let confirm = with_mcp_code(&only_kit, &preview);
+    let done = mcp.ok("update_library_installs", confirm.clone());
+    assert_eq!(done["summary"]["succeeded"], 1, "{done}");
+    assert!(kit_version(&iso, "cursor").contains("上游 1.1.0"));
+    assert!(
+        kit_version(&iso, "trae").contains("上游 1.0.0"),
+        "固定的不动"
+    );
+    mcp.refused("update_library_installs", confirm);
+
+    // 回退：只动所选目标，回退后自动固定，批量更新不再碰它；取消固定也要确认。
+    let history = mcp.ok("get_library_skill_history", json!({"name": "kit"}));
+    assert!(history.to_string().contains(&old), "{history}");
+    let content = || {
+        let mut files = library_only(&iso);
+        files.retain(|path, _| path.starts_with("data/library/"));
+        files
+    };
+    let library = content();
+    let back = json!({"name": "kit", "targets": ["cursor"], "version": "1.0.0"});
+    mcp.confirmed("rollback_library_install", back);
+    assert!(kit_version(&iso, "cursor").contains("上游 1.0.0"));
+    let mode = |mcp: &mut McpSession| {
+        let installs = mcp.ok("list_library_installs", json!({"skill": "kit"}));
+        find(&installs["installs"], "target", "cursor")["mode"].clone()
+    };
+    assert_eq!(mode(&mut mcp), "pinned");
+    let none = mcp.ok("update_library_installs", only_kit.clone());
+    assert_eq!(none["status"], "previewOnly", "{none}");
+    let release = json!({"name": "kit", "targets": ["cursor"]});
+    mcp.confirmed("unpin_library_install", release.clone());
+    assert_ne!(mode(&mut mcp), "pinned");
+    mcp.confirmed("pin_library_install", release);
+    assert_eq!(mode(&mut mcp), "pinned");
+    assert_same(&library, &content(), "安装操作不改资源库");
+}
+
+/// 上游新增脚本：入库只能申请；本机改过的安装不会被批量更新覆盖。
+#[test]
+fn update_skill_flow_requests_approval_for_scripts_and_keeps_local_edits() {
+    let iso = Iso::new();
+    installed_from_upstream(&iso);
+    publish(&iso, "1.1.0", &[("scripts/run.sh", "#!/bin/sh\necho 1\n")]);
+    let mut mcp = McpSession::start(&iso);
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "apply_library_upstream",
+        json!({"skills": ["kit"]}),
+    );
+    approve(&iso, &request);
+
+    let check = mcp.ok("check_library_upstream", json!({"skills": ["kit"]}));
+    let new = check["items"][0]["upstream"]["revision"].as_str().unwrap();
+    for target in ["cursor", "trae"] {
+        accept_revision(&iso, new, target);
+    }
+    mcp.confirmed("apply_library_upstream", json!({"skills": ["kit"]}));
+    // 换上带脚本的内容同样只能申请。
+    let update = json!({"skills": ["kit"]});
+    only_requested(&iso, &mut mcp, "update_library_installs", update.clone());
+
+    let copy = iso.installed("cursor", "kit");
+    let edited = skill_md("kit", "1.0.0", "我在本机改过");
+    if fs::read_link(&copy).is_ok() {
+        // 链接安装指向只读修订：换成内容相同、改过的本机副本。
+        skill_sync_manager_lib::hash::remove_dir_or_symlink(&copy).unwrap();
+        fs::create_dir_all(&copy).unwrap();
+    }
+    fs::write(copy.join("SKILL.md"), &edited).unwrap();
+    let edits = mcp.ok("list_local_edits", json!({}));
+    assert!(edits.to_string().contains("kit"), "{edits}");
+    let preview = mcp.ok("update_library_installs", update);
+    assert_eq!(preview["status"], "previewOnly", "{preview}");
+    assert_eq!(kit_version(&iso, "cursor"), edited);
 }
