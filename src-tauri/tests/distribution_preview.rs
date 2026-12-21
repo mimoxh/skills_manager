@@ -357,7 +357,10 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
         );
         #[cfg(windows)]
         assert!(
-            matches!(entry["method"].as_str(), "link" | "junction" | "copy"),
+            matches!(
+                entry["method"].as_str(),
+                Some("link" | "junction" | "copy")
+            ),
             "{target} 初始安装方式：{installed}"
         );
     }
