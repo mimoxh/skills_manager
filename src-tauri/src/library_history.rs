@@ -204,7 +204,11 @@ fn live_index(loc: &LegacyLocations) -> AppResult<LibraryIndex> {
 }
 
 /// library-state-history：某 Skill 或 MCP 的状态历史，新到旧；只读。
-pub fn state_history(loc: &LegacyLocations, skill: Option<&str>, mcp: Option<&str>) -> AppResult<Value> {
+pub fn state_history(
+    loc: &LegacyLocations,
+    skill: Option<&str>,
+    mcp: Option<&str>,
+) -> AppResult<Value> {
     let (kind, name) = match (skill, mcp) {
         (Some(skill), None) => ("skill", crate::util::normalize_title(skill)),
         (None, Some(mcp)) => ("mcpServer", mcp.to_lowercase()),
@@ -258,10 +262,7 @@ pub fn state_history(loc: &LegacyLocations, skill: Option<&str>, mcp: Option<&st
     }))
 }
 
-fn restore_skill(
-    loc: &LegacyLocations,
-    entry: &HistoryEntry,
-) -> AppResult<(bool, Vec<Value>)> {
+fn restore_skill(loc: &LegacyLocations, entry: &HistoryEntry) -> AppResult<(bool, Vec<Value>)> {
     let mut index = live_index(loc)?;
     let normalized = entry.name.clone();
     let Some(skill_position) = index
@@ -542,7 +543,10 @@ pub fn state_restore(loc: &LegacyLocations, entry_id: &str) -> AppResult<Value> 
 }
 
 /// 删除早于 cutoff 的历史条目，返回删除条数（S4 清理用）。
-pub(crate) fn purge_expired(data_dir: &Path, cutoff: chrono::DateTime<chrono::Utc>) -> AppResult<usize> {
+pub(crate) fn purge_expired(
+    data_dir: &Path,
+    cutoff: chrono::DateTime<chrono::Utc>,
+) -> AppResult<usize> {
     let mut entries = read_entries(data_dir)?;
     let before = entries.len();
     entries.retain(|entry| {

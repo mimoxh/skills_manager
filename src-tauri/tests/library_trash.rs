@@ -356,7 +356,10 @@ fn expect_failure(output: &Output, label: &str, needle: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(message.contains(needle), "{label} 报错应含「{needle}」：{message}");
+    assert!(
+        message.contains(needle),
+        "{label} 报错应含「{needle}」：{message}"
+    );
 }
 
 fn parse_time(text: &str) -> chrono::DateTime<chrono::Utc> {
@@ -507,7 +510,10 @@ fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protectio
         &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
     );
     let preview = json_stdout(&output, "library-purge preview");
-    assert_eq!(preview["usage"]["readable"], true, "使用记录应可读：{preview}");
+    assert_eq!(
+        preview["usage"]["readable"], true,
+        "使用记录应可读：{preview}"
+    );
     let purge_item = purge_item(&preview, "version:pdf-tools/general/1.0.0");
     assert_eq!(purge_item["expired"], true, "31 天后应到期：{purge_item}");
     assert_eq!(purge_item["action"], "keep", "受保护项应保留：{purge_item}");
@@ -518,11 +524,15 @@ fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protectio
         .find(|entry| entry["revision"] == r1)
         .unwrap_or_else(|| panic!("protectedRevisions 应含 r1：{purge_item}"));
     assert!(
-        protected["reasons"].as_array().expect("reasons").iter().any(|reason| {
-            reason
-                .as_str()
-                .is_some_and(|text| text.contains("设备") && text.contains(device_prefix))
-        }),
+        protected["reasons"]
+            .as_array()
+            .expect("reasons")
+            .iter()
+            .any(|reason| {
+                reason
+                    .as_str()
+                    .is_some_and(|text| text.contains("设备") && text.contains(device_prefix))
+            }),
         "保护原因应含匿名设备标识：{protected}"
     );
     let preview_id = preview["previewId"].as_str().expect("previewId");
@@ -771,8 +781,7 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
     assert!(revisions.contains(&r1.as_str()), "r1 应回到 1.0.0：{shown}");
     let shown_doc = show_json(&iso, "doc-tools", "恢复后 library-show doc-tools");
     assert_eq!(
-        variant(&shown_doc, "cursor-only")
-            .expect("cursor-only 应恢复")["targets"],
+        variant(&shown_doc, "cursor-only").expect("cursor-only 应恢复")["targets"],
         json!(["cursor"]),
         "cursor-only targets 应保留：{shown_doc}"
     );
@@ -791,7 +800,10 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
         .find(|server| server["name"] == "sm30-mcp")
         .expect("sm30-mcp 应恢复");
     for key in ["command", "args", "env", "transport"] {
-        assert_eq!(mcp_after[key], mcp_before[key], "sm30-mcp {key} 应与删除前一致");
+        assert_eq!(
+            mcp_after[key], mcp_before[key],
+            "sm30-mcp {key} 应与删除前一致"
+        );
     }
 
     let output = run(&["library-trash", "--json"], &iso);
@@ -817,7 +829,11 @@ fn assert_content_absent(iso: &Path, label: &str) {
         .iter()
         .filter_map(|version| version["version"].as_str())
         .collect();
-    assert_eq!(versions, vec!["1.1.0"], "{label} pdf-tools 应只剩 1.1.0：{shown}");
+    assert_eq!(
+        versions,
+        vec!["1.1.0"],
+        "{label} pdf-tools 应只剩 1.1.0：{shown}"
+    );
     let shown_doc = show_json(iso, "doc-tools", label);
     assert!(
         variant(&shown_doc, "cursor-only").is_none(),
@@ -875,7 +891,10 @@ fn assert_content_present(iso: &Path, label: &str, r1: &str, mcp_before: &Value)
         .find(|server| server["name"] == "sm30-mcp")
         .unwrap_or_else(|| panic!("{label} sm30-mcp 应存在"));
     for key in ["command", "args", "env", "transport"] {
-        assert_eq!(server[key], mcp_before[key], "{label} sm30-mcp {key} 应一致");
+        assert_eq!(
+            server[key], mcp_before[key],
+            "{label} sm30-mcp {key} 应一致"
+        );
     }
 }
 
@@ -1179,7 +1198,11 @@ fn run_at(args: &[&str], iso: &Path, days: i64) -> Output {
     run_with_env(args, iso, &[("SKILLS_MANAGER_TEST_NOW", now.as_str())])
 }
 
-fn history_entry_at<'a>(entries: &'a [Value], predicate: impl Fn(&Value) -> bool, label: &str) -> &'a Value {
+fn history_entry_at<'a>(
+    entries: &'a [Value],
+    predicate: impl Fn(&Value) -> bool,
+    label: &str,
+) -> &'a Value {
     entries
         .iter()
         .find(|entry| predicate(*entry))
@@ -1230,32 +1253,57 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
 
     // +2：分类 开发；+3：推荐 r2；+4：分类 文档。
     let output = run_at(
-        &["library-category-set", "pdf-tools", "--category", "开发", "--json"],
+        &[
+            "library-category-set",
+            "pdf-tools",
+            "--category",
+            "开发",
+            "--json",
+        ],
         &iso,
         2,
     );
     json_stdout(&output, "category-set 开发");
     let output = run_at(
-        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &r2[..20],
+            "--json",
+        ],
         &iso,
         3,
     );
     json_stdout(&output, "recommend r2");
     let output = run_at(
-        &["library-category-set", "pdf-tools", "--category", "文档", "--json"],
+        &[
+            "library-category-set",
+            "pdf-tools",
+            "--category",
+            "文档",
+            "--json",
+        ],
         &iso,
         4,
     );
     json_stdout(&output, "category-set 文档");
 
     // 历史：新到旧、最新 current、四种状态各一条、at 递减。
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso,
+    );
     let history = json_stdout(&output, "state-history pdf-tools");
     assert_eq!(history["kind"], "skill");
     let entries = history["entries"].as_array().expect("entries");
     assert!(entries.len() >= 4, "应至少 4 条历史：{history}");
     assert_eq!(entries[0]["current"], true, "最新一条应 current=true");
-    assert_eq!(entry_categories(&entries[0]), vec!["文档"], "最新应为文档分类");
+    assert_eq!(
+        entry_categories(&entries[0]),
+        vec!["文档"],
+        "最新应为文档分类"
+    );
     assert_eq!(entry_revision(&entries[0]), r2, "最新应推荐 r2");
     let dev_r1 = history_entry_at(
         entries,
@@ -1272,7 +1320,10 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
         |entry| entry_categories(entry).is_empty() && entry_revision(entry) == r1,
         "无分类+r1",
     );
-    let times: Vec<&str> = entries.iter().filter_map(|entry| entry["at"].as_str()).collect();
+    let times: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| entry["at"].as_str())
+        .collect();
     let mut sorted = times.clone();
     sorted.sort_by(|a, b| b.cmp(a));
     assert_eq!(times, sorted, "entries 应按时间递减：{times:?}");
@@ -1293,8 +1344,14 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
     assert_eq!(categories, vec!["开发"], "恢复后分类应为开发：{shown}");
     let general = variant(&shown, "general").expect("general");
     assert_eq!(general["recommended"]["revision"], r1, "推荐应回到 r1");
-    assert_eq!(general["recommended"]["mode"], "manual", "恢复后推荐 mode 应为 manual");
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso);
+    assert_eq!(
+        general["recommended"]["mode"], "manual",
+        "恢复后推荐 mode 应为 manual"
+    );
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso,
+    );
     let history = json_stdout(&output, "恢复后 state-history");
     let newest = &history["entries"][0];
     assert_eq!(newest["current"], true, "恢复后最新一条应 current=true");
@@ -1339,7 +1396,10 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
     );
     json_stdout(&output, "add sm30-mcp --b");
 
-    let output = run(&["library-state-history", "--mcp", "sm30-mcp", "--json"], &iso);
+    let output = run(
+        &["library-state-history", "--mcp", "sm30-mcp", "--json"],
+        &iso,
+    );
     let mcp_history = json_stdout(&output, "state-history sm30-mcp");
     assert_eq!(mcp_history["kind"], "mcpServer");
     let mcp_entries = mcp_history["entries"].as_array().expect("entries");
@@ -1351,7 +1411,11 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
         mcp_entries.iter().any(|entry| entry["value"].is_null()),
         "应有 null 状态：{mcp_history}"
     );
-    assert_eq!(mcp_entries[0]["value"]["args"], json!(["--b"]), "最新应为 --b");
+    assert_eq!(
+        mcp_entries[0]["value"]["args"],
+        json!(["--b"]),
+        "最新应为 --b"
+    );
     assert_eq!(mcp_entries[0]["current"], true);
     let args_a_id = args_a["id"].as_str().expect("id").to_string();
     let null_id = mcp_entries
@@ -1370,14 +1434,21 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
         .iter()
         .find(|server| server["name"] == "sm30-mcp")
         .expect("sm30-mcp 应在");
-    assert_eq!(server["args"], json!(["--a"]), "恢复后 args 应为 --a：{server}");
+    assert_eq!(
+        server["args"],
+        json!(["--a"]),
+        "恢复后 args 应为 --a：{server}"
+    );
 
     // 拒绝：value 为 null 的条目。
     let data_before = full_snapshot(&iso.join("data"), &[]);
     let output = run_at(&["library-state-restore", &null_id, "--json"], &iso, 29);
     assert!(!output.status.success(), "恢复 null 条目应失败");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("回收站"), "null 条目提示应含回收站：{stderr}");
+    assert!(
+        stderr.contains("回收站"),
+        "null 条目提示应含回收站：{stderr}"
+    );
     assert_eq!(
         full_snapshot(&iso.join("data"), &[]),
         data_before,
@@ -1385,7 +1456,11 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
     );
 
     // 拒绝：未知 entryId。
-    let output = run_at(&["library-state-restore", "h-000000000000", "--json"], &iso, 29);
+    let output = run_at(
+        &["library-state-restore", "h-000000000000", "--json"],
+        &iso,
+        29,
+    );
     assert!(!output.status.success(), "未知 entryId 应失败");
     assert_eq!(
         full_snapshot(&iso.join("data"), &[]),
@@ -1395,12 +1470,23 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
 
     // 拒绝：推荐修订在回收站。先删 1.1.0（推荐已是 r1）。
     let output = run_at(
-        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.1.0", "--json"],
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.1.0",
+            "--json",
+        ],
         &iso,
         13,
     );
     json_stdout(&output, "删除 1.1.0");
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso,
+    );
     let history = json_stdout(&output, "删除后 state-history");
     let entries = history["entries"].as_array().expect("entries");
     let dev_r2 = history_entry_at(
@@ -1460,7 +1546,13 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s4-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s4-v2 正文", true);
     let output = run(
-        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &r2[..20],
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "recommend r2");
@@ -1472,7 +1564,13 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
         &json!({"mcpServers": {"sm30-mcp": {"command": "npx", "args": ["-y", "sm30-server"]}}}),
     );
     let output = run(
-        &["library-category-set", "pdf-tools", "--category", "开发", "--json"],
+        &[
+            "library-category-set",
+            "pdf-tools",
+            "--category",
+            "开发",
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "category-set 开发");
@@ -1482,14 +1580,28 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
 
     // A 删除四项，按 A、B、A 同步让两端都应用墓碑。
     let output = run(
-        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "删除 1.0.0");
     let output = run(&["library-delete", "old-tools", "--json"], &iso_a);
     json_stdout(&output, "删除 old-tools");
     let output = run(
-        &["library-delete", "doc-tools", "--variant", "cursor-only", "--json"],
+        &[
+            "library-delete",
+            "doc-tools",
+            "--variant",
+            "cursor-only",
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "删除 cursor-only");
@@ -1514,28 +1626,44 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
         &[("SKILLS_MANAGER_TEST_NOW", future29.as_str())],
     );
     let preview = json_stdout(&output, "+29 清理预览");
-    assert_eq!(preview["usage"]["readable"], true, "使用记录可读：{preview}");
-    assert_eq!(preview["history"]["expiredEntries"], 0, "+29 历史应无到期：{preview}");
+    assert_eq!(
+        preview["usage"]["readable"], true,
+        "使用记录可读：{preview}"
+    );
+    assert_eq!(
+        preview["history"]["expiredEntries"], 0,
+        "+29 历史应无到期：{preview}"
+    );
     for id in &expected_ids {
         let item = purge_item(&preview, id);
         assert_eq!(item["action"], "keep", "+29 {id} 应保留");
         assert_eq!(item["reason"], "未到期", "+29 {id} 原因");
     }
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_with_env(
         &["library-purge", "--preview-id", &preview_id, "--json"],
         &iso_a,
         &[("SKILLS_MANAGER_TEST_NOW", future29.as_str())],
     );
     let confirmed = json_stdout(&output, "+29 清理确认");
-    assert_eq!(confirmed["purged"], json!([]), "+29 不应清理任何项：{confirmed}");
+    assert_eq!(
+        confirmed["purged"],
+        json!([]),
+        "+29 不应清理任何项：{confirmed}"
+    );
     let output = run(&["library-trash", "--json"], &iso_a);
     let trash = json_stdout(&output, "+29 library-trash");
     for id in &expected_ids {
         trash_item(&trash, id);
     }
     for revision in [&r1, &r2, &r3, &r4] {
-        assert!(revision_dir_exists(&iso_a, revision), "+29 {revision} 目录应在");
+        assert!(
+            revision_dir_exists(&iso_a, revision),
+            "+29 {revision} 目录应在"
+        );
     }
 
     // +31 天：全部到期清理。
@@ -1551,10 +1679,16 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
         assert_eq!(item["action"], "purge", "+31 {id} 应清理：{item}");
     }
     assert!(
-        preview["history"]["expiredEntries"].as_u64().expect("expiredEntries") > 0,
+        preview["history"]["expiredEntries"]
+            .as_u64()
+            .expect("expiredEntries")
+            > 0,
         "+31 历史应有到期条目：{preview}"
     );
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_with_env(
         &["library-purge", "--preview-id", &preview_id, "--json"],
         &iso_a,
@@ -1571,11 +1705,17 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
         assert!(purged.contains(id), "purged 应含 {id}：{confirmed}");
     }
     assert!(
-        confirmed["removedRemoteObjects"].as_u64().expect("removedRemoteObjects") >= 3,
+        confirmed["removedRemoteObjects"]
+            .as_u64()
+            .expect("removedRemoteObjects")
+            >= 3,
         "应至少删除 3 个桶内对象：{confirmed}"
     );
     assert!(
-        confirmed["removedHistoryEntries"].as_u64().expect("removedHistoryEntries") > 0,
+        confirmed["removedHistoryEntries"]
+            .as_u64()
+            .expect("removedHistoryEntries")
+            > 0,
         "应删除历史条目：{confirmed}"
     );
 
@@ -1584,18 +1724,29 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
     assert_eq!(trash["items"], json!([]), "回收站应为空：{trash}");
 
     for revision in [&r1, &r3, &r4] {
-        assert!(!revision_dir_exists(&iso_a, revision), "{revision} 本机目录应删除");
-        assert!(!bucket_object_exists(&s3, revision), "{revision} 桶内对象应删除");
+        assert!(
+            !revision_dir_exists(&iso_a, revision),
+            "{revision} 本机目录应删除"
+        );
+        assert!(
+            !bucket_object_exists(&s3, revision),
+            "{revision} 桶内对象应删除"
+        );
     }
     assert!(revision_dir_exists(&iso_a, &r2), "r2 本机目录应保留");
     assert!(bucket_object_exists(&s3, &r2), "r2 桶内对象应保留");
 
     // 历史：没有早于 cutoff 的条目，current 仍是现状。
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_a,
+    );
     let history = json_stdout(&output, "清理后 state-history");
-    let cutoff = chrono::DateTime::parse_from_rfc3339(&future31).expect("now") - chrono::Duration::days(30);
+    let cutoff =
+        chrono::DateTime::parse_from_rfc3339(&future31).expect("now") - chrono::Duration::days(30);
     for entry in history["entries"].as_array().expect("entries") {
-        let at = chrono::DateTime::parse_from_rfc3339(entry["at"].as_str().expect("at")).expect("at");
+        let at =
+            chrono::DateTime::parse_from_rfc3339(entry["at"].as_str().expect("at")).expect("at");
         assert!(at >= cutoff, "历史条目不应早于 cutoff：{entry}");
     }
     assert!(
@@ -1605,7 +1756,11 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
 
     // 清理后恢复失败；墓碑永久挡住旧数据。
     let output = run(
-        &["library-trash-restore", "version:pdf-tools/general/1.0.0", "--json"],
+        &[
+            "library-trash-restore",
+            "version:pdf-tools/general/1.0.0",
+            "--json",
+        ],
         &iso_a,
     );
     assert!(!output.status.success(), "已清理项恢复应失败");
@@ -1709,10 +1864,16 @@ fn usage_records_identify_devices_only_by_anonymous_id() {
 
     let output = run(&["library-sync-status", "--json"], &iso_a);
     let status_a = json_stdout(&output, "A sync-status");
-    let device_a = status_a["deviceId"].as_str().expect("A deviceId").to_string();
+    let device_a = status_a["deviceId"]
+        .as_str()
+        .expect("A deviceId")
+        .to_string();
     let output = run(&["library-sync-status", "--json"], &iso_b);
     let status_b = json_stdout(&output, "B sync-status");
-    let device_b = status_b["deviceId"].as_str().expect("B deviceId").to_string();
+    let device_b = status_b["deviceId"]
+        .as_str()
+        .expect("B deviceId")
+        .to_string();
 
     // 桶内 usage/ 恰有 2 个对象，文件名即 deviceId，顶层键恰为设计的 5 个。
     let usage_dir = s3.bucket_dir(BUCKET).join("skills-manager-v2/usage");
@@ -1721,7 +1882,11 @@ fn usage_records_identify_devices_only_by_anonymous_id() {
         .map(|entry| entry.unwrap().path())
         .collect();
     usage_files.sort();
-    assert_eq!(usage_files.len(), 2, "usage 应恰有 2 个对象：{usage_files:?}");
+    assert_eq!(
+        usage_files.len(),
+        2,
+        "usage 应恰有 2 个对象：{usage_files:?}"
+    );
     let names: Vec<String> = usage_files
         .iter()
         .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
@@ -1742,7 +1907,13 @@ fn usage_records_identify_devices_only_by_anonymous_id() {
         keys.sort();
         assert_eq!(
             keys,
-            vec!["deviceId", "formatVersion", "retiredDevices", "revisions", "updatedAt"],
+            vec![
+                "deviceId",
+                "formatVersion",
+                "retiredDevices",
+                "revisions",
+                "updatedAt"
+            ],
             "顶层键应恰为设计的 5 个：{text}"
         );
     }
@@ -1840,7 +2011,13 @@ fn local_link_install_protects_its_revision_from_purge() {
     let r1 = add_pdf_at(&iso, "1.0.0", "s6-v1 正文", false);
     let r2 = add_pdf_at(&iso, "1.1.0", "s6-v2 正文", true);
     let output = run(
-        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &r2[..20],
+            "--json",
+        ],
         &iso,
     );
     json_stdout(&output, "recommend r2");
@@ -1873,10 +2050,9 @@ fn local_link_install_protects_its_revision_from_purge() {
     );
     assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
 
-    let installs: Value = serde_json::from_str(
-        &fs::read_to_string(iso.join("data/library-installs.json")).unwrap(),
-    )
-    .unwrap();
+    let installs: Value =
+        serde_json::from_str(&fs::read_to_string(iso.join("data/library-installs.json")).unwrap())
+            .unwrap();
     let record = installs["installs"]
         .as_array()
         .expect("installs")
@@ -1891,7 +2067,15 @@ fn local_link_install_protects_its_revision_from_purge() {
     };
 
     let output = run(
-        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
         &iso,
     );
     json_stdout(&output, "删除 1.0.0");
@@ -1904,7 +2088,10 @@ fn local_link_install_protects_its_revision_from_purge() {
         &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
     );
     let preview = json_stdout(&output, "+31 清理预览");
-    assert_eq!(preview["usage"]["source"], "local", "未配置同步应为本机来源");
+    assert_eq!(
+        preview["usage"]["source"], "local",
+        "未配置同步应为本机来源"
+    );
     assert_eq!(preview["usage"]["readable"], true);
     let planned = purge_item(&preview, "version:pdf-tools/general/1.0.0");
     assert_eq!(planned["action"], "keep", "受保护应保留：{planned}");
@@ -1926,28 +2113,46 @@ fn local_link_install_protects_its_revision_from_purge() {
             .any(|reason| reason.contains("本机") && reason.contains(expected_reason)),
         "原因应含本机与{expected_reason}：{reasons:?}（method={method}）"
     );
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_with_env(
         &["library-purge", "--preview-id", &preview_id, "--json"],
         &iso,
         &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
     );
     let confirmed = json_stdout(&output, "+31 确认");
-    assert_eq!(confirmed["purged"], json!([]), "受保护不应清理：{confirmed}");
+    assert_eq!(
+        confirmed["purged"],
+        json!([]),
+        "受保护不应清理：{confirmed}"
+    );
     assert!(revision_dir_exists(&iso, &r1), "r1 目录应在");
     let skill_link = iso.join("home/.cursor/skills/pdf-tools/SKILL.md");
     assert!(
-        fs::read_to_string(&skill_link).unwrap().contains("s6-v1 正文"),
+        fs::read_to_string(&skill_link)
+            .unwrap()
+            .contains("s6-v1 正文"),
         "Harness 链接应仍读到 r1 内容"
     );
 
     // 卸载后不再保护。
     let preview = distribute_preview(
         &iso,
-        &["library-distribute", "pdf-tools", "--remove", "cursor", "--json"],
+        &[
+            "library-distribute",
+            "pdf-tools",
+            "--remove",
+            "cursor",
+            "--json",
+        ],
         "卸载预览",
     );
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_owned(
         &vec![
             "library-distribute".to_string(),
@@ -1973,7 +2178,10 @@ fn local_link_install_protects_its_revision_from_purge() {
     let preview = json_stdout(&output, "卸载后 +31 预览");
     let planned = purge_item(&preview, "version:pdf-tools/general/1.0.0");
     assert_eq!(planned["action"], "purge", "卸载后应可清理：{planned}");
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_with_env(
         &["library-purge", "--preview-id", &preview_id, "--json"],
         &iso,
@@ -2014,7 +2222,13 @@ fn retired_device_no_longer_protects_old_revisions() {
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s7-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s7-v2 正文", true);
     let output = run(
-        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &r2[..20],
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "recommend r2");
@@ -2051,7 +2265,15 @@ fn retired_device_no_longer_protects_old_revisions() {
     sync_ok(&iso_b, "B 发布使用记录");
 
     let output = run(
-        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "删除 1.0.0");
@@ -2089,7 +2311,11 @@ fn retired_device_no_longer_protects_old_revisions() {
     let sync_state_path = iso_a.join("data/library-sync.json");
     let state_before = fs::read_to_string(&sync_state_path).unwrap();
     let output = run(
-        &["library-device-retire", "00000000-0000-0000-0000-000000000000", "--json"],
+        &[
+            "library-device-retire",
+            "00000000-0000-0000-0000-000000000000",
+            "--json",
+        ],
         &iso_a,
     );
     assert!(!output.status.success(), "未知 id 应失败");
@@ -2098,10 +2324,7 @@ fn retired_device_no_longer_protects_old_revisions() {
         state_before,
         "拒绝后 library-sync.json 不应变化"
     );
-    let output = run(
-        &["library-device-retire", &device_a, "--json"],
-        &iso_a,
-    );
+    let output = run(&["library-device-retire", &device_a, "--json"], &iso_a);
     assert!(!output.status.success(), "本机 id 应失败");
     assert_eq!(
         fs::read_to_string(&sync_state_path).unwrap(),
@@ -2110,13 +2333,13 @@ fn retired_device_no_longer_protects_old_revisions() {
     );
 
     // 用前 8 位退役 B。
-    let output = run(
-        &["library-device-retire", &device_b[..8], "--json"],
-        &iso_a,
-    );
+    let output = run(&["library-device-retire", &device_b[..8], "--json"], &iso_a);
     let retired = json_stdout(&output, "退役 B");
     assert_eq!(retired["deviceId"], json!(device_b));
-    assert!(retired["retiredAt"].as_str().is_some(), "应有 retiredAt：{retired}");
+    assert!(
+        retired["retiredAt"].as_str().is_some(),
+        "应有 retiredAt：{retired}"
+    );
 
     let output = run(&["library-devices", "--json"], &iso_a);
     let devices = json_stdout(&output, "library-devices");
@@ -2142,7 +2365,10 @@ fn retired_device_no_longer_protects_old_revisions() {
         json!([]),
         "退役后无保护：{planned}"
     );
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_with_env(
         &["library-purge", "--preview-id", &preview_id, "--json"],
         &iso_a,
@@ -2202,7 +2428,13 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s8-v1 正文", false);
     let _r2 = add_pdf_at(&iso_a, "1.1.0", "s8-v2 正文", true);
     let output = run(
-        &["library-recommend", "pdf-tools", "--revision", &_r2[..20], "--json"],
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &_r2[..20],
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "recommend r2");
@@ -2225,10 +2457,19 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
     // 卸载，使 r1 在删除后无人保护。
     let preview = distribute_preview(
         &iso_a,
-        &["library-distribute", "pdf-tools", "--remove", "cursor", "--json"],
+        &[
+            "library-distribute",
+            "pdf-tools",
+            "--remove",
+            "cursor",
+            "--json",
+        ],
         "卸载预览",
     );
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_owned(
         &vec![
             "library-distribute".to_string(),
@@ -2247,7 +2488,15 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
     assert_eq!(item(&removed, "pdf-tools@cursor")["result"], "succeeded");
 
     let output = run(
-        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "删除 1.0.0");
@@ -2282,7 +2531,10 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
     );
     let data_before = full_snapshot(&iso_a.join("data"), &[]);
     let bucket_before = full_snapshot(&s3.bucket_dir(BUCKET), &[]);
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_with_env(
         &["library-purge", "--preview-id", &preview_id, "--json"],
         &iso_a,
@@ -2324,7 +2576,10 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
     );
     let data_before = full_snapshot(&iso_a.join("data"), &[]);
     let bucket_before = full_snapshot(&s3.bucket_dir(BUCKET), &[]);
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_with_env(
         &["library-purge", "--preview-id", &preview_id, "--json"],
         &iso_a,
@@ -2350,10 +2605,17 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
         &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
     );
     let preview = json_stdout(&output, "恢复后预览");
-    assert_eq!(preview["usage"]["readable"], json!(true), "恢复后应可读：{preview}");
+    assert_eq!(
+        preview["usage"]["readable"],
+        json!(true),
+        "恢复后应可读：{preview}"
+    );
     let planned = purge_item(&preview, "version:pdf-tools/general/1.0.0");
     assert_eq!(planned["action"], "purge", "恢复后应可清理：{planned}");
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_with_env(
         &["library-purge", "--preview-id", &preview_id, "--json"],
         &iso_a,
@@ -2393,7 +2655,13 @@ fn restores_change_harness_only_after_distribution_preview() {
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s9-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s9-v2 正文", true);
     let output = run(
-        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &r2[..20],
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "recommend r2");
@@ -2417,7 +2685,10 @@ fn restores_change_harness_only_after_distribution_preview() {
     let home_baseline = full_snapshot(&iso_b.join("home"), &[]);
 
     // —— 历史恢复（对端发起）：A 恢复推荐 r1 的状态。
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_a,
+    );
     let history = json_stdout(&output, "A state-history");
     let entries = history["entries"].as_array().expect("entries");
     let r1_entry = entries
@@ -2442,13 +2713,16 @@ fn restores_change_harness_only_after_distribution_preview() {
 
     let output = run(&["library-installs", "--json"], &iso_b);
     let listing = json_stdout(&output, "B library-installs");
-    let suggestions = listing["updateSuggestions"].as_array().expect("updateSuggestions");
+    let suggestions = listing["updateSuggestions"]
+        .as_array()
+        .expect("updateSuggestions");
     let suggestion = suggestions
         .iter()
         .find(|entry| entry["skill"] == "pdf-tools" && entry["target"] == "cursor")
         .unwrap_or_else(|| panic!("应有 pdf-tools@cursor 更新建议：{listing}"));
     assert_eq!(
-        suggestion["revision"], json!(r1),
+        suggestion["revision"],
+        json!(r1),
         "建议目标应为 r1：{suggestion}"
     );
 
@@ -2476,7 +2750,10 @@ fn restores_change_harness_only_after_distribution_preview() {
     assert_eq!(record["revision"], json!(r1), "确认后应到 r1：{record}");
 
     // —— 历史恢复（本机）：B 恢复推荐 r2 的状态。
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_b);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_b,
+    );
     let history = json_stdout(&output, "B state-history");
     let entries = history["entries"].as_array().expect("entries");
     let r2_entry = entries
@@ -2508,7 +2785,11 @@ fn restores_change_harness_only_after_distribution_preview() {
         .iter()
         .find(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor")
         .expect("cursor 安装记录");
-    assert_eq!(record["revision"], json!(r1), "恢复本身不得改 Harness：{record}");
+    assert_eq!(
+        record["revision"],
+        json!(r1),
+        "恢复本身不得改 Harness：{record}"
+    );
     let output = run(&["library-update", "--json"], &iso_b);
     let update = json_stdout(&output, "B library-update 预览 2");
     let preview_id = update["previewId"].as_str().expect("previewId").to_string();
@@ -2548,7 +2829,10 @@ fn restores_change_harness_only_after_distribution_preview() {
         "预览不得改动 Harness"
     );
 
-    let output = run(&["library-trash-restore", "skill:pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-trash-restore", "skill:pdf-tools", "--json"],
+        &iso_a,
+    );
     json_stdout(&output, "A 恢复 pdf-tools");
     sync_ok(&iso_a, "A 恢复后同步");
     sync_ok(&iso_b, "B 应用恢复");
@@ -2558,7 +2842,13 @@ fn restores_change_harness_only_after_distribution_preview() {
         "回收站恢复同步不得改动 Harness"
     );
     let output = run(
-        &["library-distribute", "pdf-tools", "--target", "cursor", "--json"],
+        &[
+            "library-distribute",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--json",
+        ],
         &iso_b,
     );
     let distribute = json_stdout(&output, "B 恢复后 distribute 预览");
@@ -2593,7 +2883,13 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
     let _r1 = add_pdf_at(&iso_a, "1.0.0", "s5b-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s5b-v2 正文", true);
     let output = run(
-        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &r2[..20],
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "recommend r2");
@@ -2604,7 +2900,13 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
     fn top_level(data: &Path) -> BTreeSet<String> {
         fs::read_dir(data)
             .expect("data 目录")
-            .map(|entry| entry.expect("entry").file_name().to_string_lossy().to_string())
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .to_string()
+            })
             .collect()
     }
     let top_a_before = top_level(&iso_a.join("data"));
@@ -2612,15 +2914,30 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
 
     // 在 A 上跑遍 #30 的命令。
     for args in [
-        vec!["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        vec![
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
         vec!["library-trash", "--json"],
-        vec!["library-trash-restore", "version:pdf-tools/general/1.0.0", "--json"],
+        vec![
+            "library-trash-restore",
+            "version:pdf-tools/general/1.0.0",
+            "--json",
+        ],
         vec!["library-state-history", "--skill", "pdf-tools", "--json"],
     ] {
         let output = run(&args, &iso_a);
         assert!(output.status.success(), "{args:?} 应成功");
     }
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_a,
+    );
     let history = json_stdout(&output, "state-history");
     if let Some(entry) = history["entries"].as_array().and_then(|list| list.first()) {
         let entry_id = entry["id"].as_str().expect("entry id");
@@ -2629,10 +2946,21 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
     }
     let output = run(&["library-delete", "pdf-tools", "--json"], &iso_a);
     json_stdout(&output, "删除整个 pdf-tools");
-    let output = run(&["library-trash-restore", "skill:pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-trash-restore", "skill:pdf-tools", "--json"],
+        &iso_a,
+    );
     json_stdout(&output, "restore skill");
     let output = run(
-        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "再次删除 1.0.0");
@@ -2643,7 +2971,10 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
         &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
     );
     let preview = json_stdout(&output, "purge 预览");
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let output = run_with_env(
         &["library-purge", "--preview-id", &preview_id, "--json"],
         &iso_a,
@@ -2760,7 +3091,13 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s11-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s11-v2 正文", true);
     let output = run(
-        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &r2[..20],
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "recommend r2");
@@ -2800,7 +3137,15 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
     assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
     sync_ok(&iso_b, "B 发布使用记录");
     let output = run(
-        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "删除 1.0.0");
@@ -2822,7 +3167,10 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
         "应有受保护修订：{devices}"
     );
     // pdf-tools 至少两条历史。
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_a,
+    );
     let history = json_stdout(&output, "state-history");
     assert!(
         history["entries"].as_array().expect("entries").len() >= 2,
@@ -2842,8 +3190,15 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
 
     // tools/list：恰这 3 个只读工具，无任何变更类工具。
     let tools = responses[0]["result"]["tools"].as_array().expect("tools");
-    let names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    for required in ["list_library_trash", "get_library_state_history", "list_library_devices"] {
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    for required in [
+        "list_library_trash",
+        "get_library_state_history",
+        "list_library_devices",
+    ] {
         assert!(names.contains(&required), "tools/list 缺少 {required}");
     }
     for name in &names {
@@ -2869,9 +3224,16 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
     // 结果与 CLI 完全一致。
     let output = run(&["library-trash", "--json"], &iso_a);
     let cli_trash = json_stdout(&output, "CLI library-trash");
-    assert_eq!(tool_text_json(&responses[1]), cli_trash, "list_library_trash 应与 CLI 一致");
+    assert_eq!(
+        tool_text_json(&responses[1]),
+        cli_trash,
+        "list_library_trash 应与 CLI 一致"
+    );
 
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_a,
+    );
     let cli_history = json_stdout(&output, "CLI state-history skill");
     assert_eq!(
         tool_text_json(&responses[2]),
@@ -2879,7 +3241,10 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
         "get_library_state_history skill 应与 CLI 一致"
     );
 
-    let output = run(&["library-state-history", "--mcp", "sm30-mcp", "--json"], &iso_a);
+    let output = run(
+        &["library-state-history", "--mcp", "sm30-mcp", "--json"],
+        &iso_a,
+    );
     let cli_mcp_history = json_stdout(&output, "CLI state-history mcp");
     assert_eq!(
         tool_text_json(&responses[3]),

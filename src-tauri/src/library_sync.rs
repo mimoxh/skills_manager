@@ -1060,7 +1060,10 @@ pub(crate) fn purge_remote_objects(loc: &LegacyLocations, revisions: &[String]) 
     removed
 }
 
-pub(crate) fn revision_object_key(revision: &str, crypto: Option<&Crypto>) -> AppResult<Option<String>> {
+pub(crate) fn revision_object_key(
+    revision: &str,
+    crypto: Option<&Crypto>,
+) -> AppResult<Option<String>> {
     let Some(hex) = revision_hex(revision) else {
         return Ok(None);
     };

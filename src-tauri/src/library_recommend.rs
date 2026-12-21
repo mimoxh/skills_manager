@@ -521,7 +521,10 @@ pub(crate) fn set_recommended(
 
     // 回收站判定（#30）：版本/修订已不在索引中时，先查回收站再报「没有」。
     if let Some(version) = &request.version {
-        let in_index = variant.versions.iter().any(|entry| &entry.version == version);
+        let in_index = variant
+            .versions
+            .iter()
+            .any(|entry| &entry.version == version);
         if !in_index && version_in_trash(loc, &skill_name, &variant_name, version, "") {
             return Err(AppError::Message(
                 "该版本已进入回收站，不能设为推荐，未做任何改动".to_string(),

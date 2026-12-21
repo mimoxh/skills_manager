@@ -78,10 +78,7 @@ pub(crate) fn write_items(loc: &LegacyLocations, items: &[TrashItem]) -> AppResu
     write_items_in(&loc.data_dir, items)
 }
 
-pub(crate) fn write_items_in(
-    data_dir: &std::path::Path,
-    items: &[TrashItem],
-) -> AppResult<()> {
+pub(crate) fn write_items_in(data_dir: &std::path::Path, items: &[TrashItem]) -> AppResult<()> {
     let file = TrashFile {
         format_version: 1,
         items: items.to_vec(),
@@ -370,7 +367,9 @@ pub(crate) fn delete_variant(
         .iter()
         .position(|skill| crate::util::normalize_title(&skill.name) == normalized)
     else {
-        return Err(AppError::Message(format!("资源库中没有 Skill {skill_name}")));
+        return Err(AppError::Message(format!(
+            "资源库中没有 Skill {skill_name}"
+        )));
     };
     let Some(variant_position) = index.skills[skill_position]
         .variants
@@ -417,7 +416,9 @@ pub(crate) fn delete_variant(
     );
 
     let display = index.skills[skill_position].name.clone();
-    let variant = index.skills[skill_position].variants.remove(variant_position);
+    let variant = index.skills[skill_position]
+        .variants
+        .remove(variant_position);
     let mut entries = Vec::new();
     for version in &variant.versions {
         for revision in &version.revisions {
@@ -653,7 +654,9 @@ pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
             return Err(AppError::Message(format!("回收站中没有 {id}")));
         };
         if record.purged_at.is_some() {
-            return Err(AppError::Message(format!("回收站项 {id} 已被清理，不能恢复")));
+            return Err(AppError::Message(format!(
+                "回收站项 {id} 已被清理，不能恢复"
+            )));
         }
         if index
             .skills
@@ -667,8 +670,9 @@ pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
             .as_ref()
             .map(|state| state.meta_base.clone())
             .unwrap_or_default();
-        let restored = crate::library_deletions::restore_from_record(loc, &mut index, &mut base, normalized)
-            .map_err(|reason| AppError::Message(format!("恢复失败：{reason}")))?;
+        let restored =
+            crate::library_deletions::restore_from_record(loc, &mut index, &mut base, normalized)
+                .map_err(|reason| AppError::Message(format!("恢复失败：{reason}")))?;
         if !restored {
             return Err(AppError::Message(format!("回收站中没有 {id}")));
         }
@@ -707,7 +711,9 @@ pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
         return Err(AppError::Message(format!("回收站中没有 {id}")));
     };
     if items[position].purged_at.is_some() {
-        return Err(AppError::Message(format!("回收站项 {id} 已被清理，不能恢复")));
+        return Err(AppError::Message(format!(
+            "回收站项 {id} 已被清理，不能恢复"
+        )));
     }
     let item = items[position].clone();
 
@@ -764,7 +770,6 @@ pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
         "harnessImpact": impact,
     }))
 }
-
 
 /// 恢复对本机 Harness 的影响：该 Skill 的安装记录需要经分发预览确认才会变化。
 fn trash_harness_impact(loc: &LegacyLocations, skill_display: &str) -> Vec<Value> {
@@ -1066,7 +1071,6 @@ fn revision_hex(revision: &str) -> Option<&str> {
     revision.strip_prefix("sha256:")
 }
 
-
 /// library-purge 确认：现读使用记录重算计划，编号不一致则零写入。
 pub fn confirm_purge(loc: &LegacyLocations, preview_id: &str) -> AppResult<Value> {
     check_isolation_containment(loc)?;
@@ -1122,8 +1126,7 @@ pub fn confirm_purge(loc: &LegacyLocations, preview_id: &str) -> AppResult<Value
     }
 
     // 引用检查：本机索引、不在清理集合内的未清理回收站项与删除记录。
-    let purging: std::collections::BTreeSet<&str> =
-        purge_ids.iter().map(String::as_str).collect();
+    let purging: std::collections::BTreeSet<&str> = purge_ids.iter().map(String::as_str).collect();
     let referenced_elsewhere = |revision: &str| -> bool {
         let in_index = index.skills.iter().any(|skill| {
             skill.variants.iter().any(|variant| {
@@ -1150,7 +1153,10 @@ pub fn confirm_purge(loc: &LegacyLocations, preview_id: &str) -> AppResult<Value
             !purging.contains(format!("skill:{}", record.normalized).as_str())
                 && record.purged_at.is_none()
                 && !record.value.is_null()
-                && record.entries.iter().any(|entry| entry.revision == revision)
+                && record
+                    .entries
+                    .iter()
+                    .any(|entry| entry.revision == revision)
         })
     };
 
@@ -1262,7 +1268,12 @@ fn parse_partial_key(key: &str) -> Option<(bool, String, String, Option<String>)
     }
 }
 
-fn item_id_for_key(is_version: bool, normalized: &str, variant: &str, version: Option<&str>) -> String {
+fn item_id_for_key(
+    is_version: bool,
+    normalized: &str,
+    variant: &str,
+    version: Option<&str>,
+) -> String {
     if is_version {
         format!(
             "version:{}/{}/{}",
@@ -1435,7 +1446,12 @@ pub(crate) fn apply_partial_tombstone(
             .and_then(Value::as_array)
             .ok_or_else(|| "malformed".to_string())?
             .iter()
-            .filter_map(|entry| entry.get("revision").and_then(Value::as_str).map(str::to_string))
+            .filter_map(|entry| {
+                entry
+                    .get("revision")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
             .collect();
         let display = value
             .get("skill")

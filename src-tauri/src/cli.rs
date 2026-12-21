@@ -2329,8 +2329,7 @@ pub fn library_delete(args: &[String]) -> AppResult<()> {
             }
             return Ok(());
         };
-        let outcome =
-            crate::library_trash::delete_version(&locations, &skill, &variant, &version)?;
+        let outcome = crate::library_trash::delete_version(&locations, &skill, &variant, &version)?;
         if json {
             println!("{}", serde_json::to_string_pretty(&outcome)?);
         } else {
@@ -2421,7 +2420,10 @@ pub fn library_device_retire(args: &[String]) -> AppResult<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
     } else {
-        println!("已退役设备 {}。", outcome["deviceId"].as_str().unwrap_or_default());
+        println!(
+            "已退役设备 {}。",
+            outcome["deviceId"].as_str().unwrap_or_default()
+        );
     }
     Ok(())
 }
@@ -2485,7 +2487,10 @@ pub fn library_purge(args: &[String]) -> AppResult<()> {
     } else if preview_id.is_some() {
         println!("清理完成。");
     } else {
-        println!("清理预览：{}", outcome["previewId"].as_str().unwrap_or_default());
+        println!(
+            "清理预览：{}",
+            outcome["previewId"].as_str().unwrap_or_default()
+        );
     }
     Ok(())
 }

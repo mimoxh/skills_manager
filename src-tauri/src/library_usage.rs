@@ -297,11 +297,13 @@ pub(crate) fn protected_list(
 
 /// library-devices 只读视图（DESIGN §6）：离线读缓存。
 pub fn devices_view(loc: &LegacyLocations) -> AppResult<serde_json::Value> {
-    let state = crate::library_sync::load_state(loc)?.ok_or_else(|| {
-        crate::error::AppError::Message("尚未配置同步，没有设备记录".to_string())
-    })?;
+    let state = crate::library_sync::load_state(loc)?
+        .ok_or_else(|| crate::error::AppError::Message("尚未配置同步，没有设备记录".to_string()))?;
     let cache = state.usage_cache.clone();
-    let devices = cache.as_ref().map(|c| c.devices.clone()).unwrap_or_default();
+    let devices = cache
+        .as_ref()
+        .map(|c| c.devices.clone())
+        .unwrap_or_default();
     let retired = retired_set(Some(&state), &devices);
     let mut list = Vec::new();
     for device in &devices {
