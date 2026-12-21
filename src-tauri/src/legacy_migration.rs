@@ -66,6 +66,16 @@ pub struct PreviewSkill {
     pub revision: String,
     pub merged_with: Vec<String>,
     pub source: Option<PreviewSource>,
+    /// 迁移时复制成普通文件的技能内链接（仅 Windows）；路径相对技能目录。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub materialized_links: Vec<PreviewLink>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewLink {
+    pub path: String,
+    pub target: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +193,15 @@ struct ManifestFile {
 struct ManifestLink {
     path: String,
     target: String,
+    /// Windows 重建链接时要区分目录与文件；其他平台不需要，也不写出。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    directory: bool,
+    /// 备份里该路径存的是链接目标的普通文件副本，而不是链接。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    materialized: bool,
+    /// 不能安全实体化的原因；所属技能不迁移，原件不动。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -240,8 +259,20 @@ enum ScanEntry {
     },
     Link {
         target: String,
+        directory: bool,
     },
     Dir,
+}
+
+/// Windows 上链接（含目录联接）区分目录与文件两种；其他平台没有这种区别。
+#[cfg(windows)]
+fn is_directory_link(file_type: fs::FileType) -> bool {
+    std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type)
+}
+
+#[cfg(not(windows))]
+fn is_directory_link(_file_type: fs::FileType) -> bool {
+    false
 }
 
 /// 旧版数据只读扫描：同一 walker 产出 data/ 与 hub/ 的条目清单及 legacyFingerprint。
@@ -288,6 +319,7 @@ fn walk_scan_into(
                 rel,
                 ScanEntry::Link {
                     target: target.to_string_lossy().to_string(),
+                    directory: is_directory_link(file_type),
                 },
             );
         } else if file_type.is_dir() {
@@ -316,7 +348,7 @@ pub(crate) fn scan_legacy(loc: &LegacyLocations) -> AppResult<LegacyScan> {
     for (rel, entry) in &entries {
         let payload = match entry {
             ScanEntry::File { sha256, .. } => format!("file:{sha256}"),
-            ScanEntry::Link { target } => format!("link:{target}"),
+            ScanEntry::Link { target, .. } => format!("link:{target}"),
             ScanEntry::Dir => continue,
         };
         hasher.update(rel.as_bytes());
@@ -382,7 +414,8 @@ fn find_reusable_backup(backups_root: &Path, fingerprint: &str) -> Option<PathBu
                     let Some(target) = link.get("target").and_then(|v| v.as_str()) else {
                         return false;
                     };
-                    if !skill_internal_link(rel) {
+                    // Windows 的备份里没有链接：实体化的副本已在 files 中逐个校验，其余只记录在 manifest。
+                    if cfg!(windows) || !skill_internal_link(rel) {
                         return true;
                     }
                     let backup_link = path.join(rel);
@@ -469,6 +502,91 @@ fn skill_internal_link(rel: &str) -> bool {
         .is_some_and(|rest| rest.split('/').count() >= 2)
 }
 
+/// 旧中枢里各技能的链接处理结论（仅 Windows 使用）。
+fn plan_skill_links(
+    loc: &LegacyLocations,
+    scan: &LegacyScan,
+) -> BTreeMap<String, crate::legacy_links::SkillLinks> {
+    use crate::legacy_links::{LinkTree, Node};
+    let nodes = scan
+        .entries
+        .iter()
+        .filter(|(rel, _)| rel.starts_with("hub/"))
+        .map(|(rel, entry)| {
+            let node = match entry {
+                ScanEntry::Dir => Node::Dir,
+                ScanEntry::File { size, .. } => Node::File { size: *size },
+                ScanEntry::Link { target, .. } => Node::Link {
+                    target: target.clone(),
+                },
+            };
+            (rel.clone(), node)
+        })
+        .collect();
+    // 联接保存的是绝对路径，可能是配置里的写法，也可能是解析后的真实路径。
+    let mut hub_roots = vec![loc.hub_dir.to_string_lossy().to_string()];
+    if let Ok(real) = fs::canonicalize(&loc.hub_dir) {
+        hub_roots.push(real.to_string_lossy().to_string());
+    }
+    LinkTree::new(nodes, &hub_roots).plan()
+}
+
+/// 复制一个扫描到的文件：源内容必须仍与扫描时一致，写入后再校验副本。
+fn copy_scanned_file(abs: &Path, sha256: &str, rel: &str, dest: &Path) -> AppResult<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| backup_error(e))?;
+    }
+    let bytes = fs::read(abs).map_err(|e| backup_error(e))?;
+    if sha256_bytes(&bytes) != sha256 {
+        return Err(backup_error(format!("源文件在备份过程中发生变化：{rel}")));
+    }
+    fs::write(dest, &bytes).map_err(|e| backup_error(e))?;
+    let copied = fs::read(dest).map_err(|e| backup_error(e))?;
+    if sha256_bytes(&copied) != sha256 {
+        return Err(backup_error(format!("副本校验不一致：{rel}")));
+    }
+    Ok(())
+}
+
+/// 把一个安全链接的目标内容写成备份里的普通文件，并登记到 manifest.files。
+fn write_materialized_link(
+    partial: &Path,
+    scan: &LegacyScan,
+    items: &[crate::legacy_links::Materialized],
+    files: &mut Vec<ManifestFile>,
+) -> AppResult<()> {
+    use crate::legacy_links::Materialized;
+    for item in items {
+        match item {
+            Materialized::Dir { destination } => {
+                fs::create_dir_all(partial.join(destination)).map_err(|e| backup_error(e))?;
+            }
+            Materialized::File {
+                source,
+                destination,
+            } => {
+                let Some(ScanEntry::File { abs, sha256, size }) = scan.entries.get(source) else {
+                    return Err(backup_error(format!("链接目标不是普通文件：{source}")));
+                };
+                copy_scanned_file(abs, sha256, source, &partial.join(destination))?;
+                files.push(ManifestFile {
+                    path: destination.clone(),
+                    sha256: sha256.clone(),
+                    size: *size,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `hub/<技能>/…` 中的技能目录名；其他路径返回空串。
+fn legacy_skill_dir(rel: &str) -> &str {
+    rel.strip_prefix("hub/")
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or("")
+}
+
 /// 先写入 `.partial-<id>`，全部成功后 rename 为最终目录；失败删除 partial。
 /// 复制由扫描条目驱动：每个文件先校验源 sha256 仍等于扫描值（源中途变化即失败），写入后校验副本一致。
 fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf> {
@@ -485,6 +603,11 @@ fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf>
         fs::create_dir_all(partial.join("hub")).map_err(|e| backup_error(e))?;
         let mut files = Vec::new();
         let mut links = Vec::new();
+        let link_plans = if cfg!(windows) {
+            plan_skill_links(loc, scan)
+        } else {
+            BTreeMap::new()
+        };
 
         for (rel, entry) in &scan.entries {
             let dest = partial.join(rel);
@@ -492,44 +615,40 @@ fn create_backup(loc: &LegacyLocations, scan: &LegacyScan) -> AppResult<PathBuf>
                 ScanEntry::Dir => {
                     fs::create_dir_all(&dest).map_err(|e| backup_error(e))?;
                 }
-                ScanEntry::Link { target } => {
+                ScanEntry::Link { target, directory } => {
+                    let (items, refused) = match link_plans.get(legacy_skill_dir(rel)) {
+                        Some(crate::legacy_links::SkillLinks::Materialize(plans)) => {
+                            (plans.get(rel), None)
+                        }
+                        Some(crate::legacy_links::SkillLinks::Refuse(reasons)) => {
+                            (None, reasons.get(rel).cloned())
+                        }
+                        None => (None, None),
+                    };
                     links.push(ManifestLink {
                         path: rel.clone(),
                         target: target.clone(),
+                        directory: *directory,
+                        materialized: items.is_some(),
+                        refused,
                     });
+                    if let Some(items) = items {
+                        write_materialized_link(&partial, scan, items, &mut files)?;
+                    }
+                    #[cfg(unix)]
                     if skill_internal_link(rel) {
                         if let Some(parent) = dest.parent() {
                             fs::create_dir_all(parent).map_err(|e| backup_error(e))?;
                         }
-                        #[cfg(unix)]
-                        {
-                            std::os::unix::fs::symlink(target, &dest)
-                                .map_err(|e| backup_error(e))?;
-                            let copied_target =
-                                fs::read_link(&dest).map_err(|e| backup_error(e))?;
-                            if copied_target.to_string_lossy() != target.as_str() {
-                                return Err(backup_error(format!("副本校验不一致：{rel}")));
-                            }
+                        std::os::unix::fs::symlink(target, &dest).map_err(|e| backup_error(e))?;
+                        let copied_target = fs::read_link(&dest).map_err(|e| backup_error(e))?;
+                        if copied_target.to_string_lossy() != target.as_str() {
+                            return Err(backup_error(format!("副本校验不一致：{rel}")));
                         }
-                        #[cfg(not(unix))]
-                        return Err(backup_error(format!(
-                            "此平台暂不支持备份技能内的符号链接 {rel} → {target}，请把它换成普通文件后重新预览"
-                        )));
                     }
                 }
                 ScanEntry::File { abs, sha256, size } => {
-                    if let Some(parent) = dest.parent() {
-                        fs::create_dir_all(parent).map_err(|e| backup_error(e))?;
-                    }
-                    let bytes = fs::read(abs).map_err(|e| backup_error(e))?;
-                    if sha256_bytes(&bytes) != *sha256 {
-                        return Err(backup_error(format!("源文件在备份过程中发生变化：{rel}")));
-                    }
-                    fs::write(&dest, &bytes).map_err(|e| backup_error(e))?;
-                    let copied = fs::read(&dest).map_err(|e| backup_error(e))?;
-                    if sha256_bytes(&copied) != *sha256 {
-                        return Err(backup_error(format!("副本校验不一致：{rel}")));
-                    }
+                    copy_scanned_file(abs, sha256, rel, &dest)?;
                     files.push(ManifestFile {
                         path: rel.clone(),
                         sha256: sha256.clone(),
@@ -1239,6 +1358,44 @@ pub(crate) fn preview_from_backup(
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .unwrap_or_else(|| serde_json::json!({}));
+    let mut materialized: BTreeMap<String, Vec<PreviewLink>> = BTreeMap::new();
+    let mut refused: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for link in manifest_value
+        .get("links")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let (Some(path), Some(target)) = (
+            link.get("path").and_then(|value| value.as_str()),
+            link.get("target").and_then(|value| value.as_str()),
+        ) else {
+            continue;
+        };
+        let skill = legacy_skill_dir(path);
+        let Some(inner) = path
+            .strip_prefix("hub/")
+            .and_then(|rest| rest.strip_prefix(skill))
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            continue;
+        };
+        if link.get("materialized").and_then(|value| value.as_bool()) == Some(true) {
+            materialized
+                .entry(skill.to_string())
+                .or_default()
+                .push(PreviewLink {
+                    path: inner.to_string(),
+                    target: target.to_string(),
+                });
+        }
+        if let Some(reason) = link.get("refused").and_then(|value| value.as_str()) {
+            refused
+                .entry(skill.to_string())
+                .or_default()
+                .push(format!("{inner} {reason}"));
+        }
+    }
     let backup_hub = backup.join("hub");
     if backup_hub.is_dir() {
         let mut entries: Vec<PathBuf> = fs::read_dir(&backup_hub)?
@@ -1261,6 +1418,17 @@ pub(crate) fn preview_from_backup(
                     item: format!("hub/{name}"),
                     path: original,
                     reason: "不是技能目录".to_string(),
+                });
+                continue;
+            }
+            if let Some(reasons) = refused.get(&name) {
+                unrecognized.push(PreviewUnrecognized {
+                    item: format!("hub/{name}"),
+                    path: original,
+                    reason: format!(
+                        "技能内有不能安全复制的链接，未迁移：{}；原件未做改动，把这些链接换成普通文件后可重新预览",
+                        reasons.join("；")
+                    ),
                 });
                 continue;
             }
@@ -1316,6 +1484,7 @@ pub(crate) fn preview_from_backup(
                     .and_then(|v| v.as_object())
                     .and_then(|map| map.get(&legacy_dir))
                     .and_then(parse_source_record),
+                materialized_links: materialized.remove(&legacy_dir).unwrap_or_default(),
             });
         }
     }

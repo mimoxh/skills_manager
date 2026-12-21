@@ -478,6 +478,7 @@ export interface PreviewSkill {
   versionInferred: boolean;
   revision: string;
   mergedWith: string[];
+  materializedLinks?: Array<{ path: string; target: string }>;
   source?: PreviewSource | null;
 }
 

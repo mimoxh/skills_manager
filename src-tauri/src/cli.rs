@@ -4411,6 +4411,12 @@ pub fn migration_preview(args: &[String]) -> AppResult<()> {
                 merged
             );
         }
+        for link in &s.materialized_links {
+            println!(
+                "    链接 {} → {} 将复制成普通文件（旧中枢里的原链接不动）",
+                link.path, link.target
+            );
+        }
     }
     println!("分类映射（锁定）：");
     if preview.categories.is_empty() {
@@ -4631,10 +4637,17 @@ pub fn migration_rollback(args: &[String]) -> AppResult<()> {
         return Ok(());
     }
     match outcome {
-        crate::library::RollbackOutcome::RolledBack { backup, replaced } => {
+        crate::library::RollbackOutcome::RolledBack {
+            backup,
+            replaced,
+            restored_as_files,
+        } => {
             println!(
                 "已回退到备份 {backup} 时的旧版数据与旧中枢；新版资源库已移到 {replaced}/data/library，标记为未初始化。"
             );
+            for path in &restored_as_files {
+                println!("  {path}：原链接已不在且无权限重建，已恢复为内容相同的普通文件");
+            }
         }
     }
     Ok(())

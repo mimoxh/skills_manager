@@ -133,6 +133,11 @@ export function MigrationPreviewView({ preview, error, notice }: MigrationPrevie
                               与 {skill.mergedWith.join("、")} 内容相同，合并为同一修订
                             </div>
                           )}
+                          {skill.materializedLinks && skill.materializedLinks.length > 0 && (
+                            <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2, overflowWrap: "anywhere" }}>
+                              技能内链接将复制成普通文件（旧中枢里的原链接不动）：{skill.materializedLinks.map((link) => link.path).join("、")}
+                            </div>
+                          )}
                           {skill.source && (
                             <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
                               来源：{skill.source.sourceUrl}

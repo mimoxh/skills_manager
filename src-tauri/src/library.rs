@@ -1116,7 +1116,13 @@ pub struct RollbackPlan {
     rename_all_fields = "camelCase"
 )]
 pub enum RollbackOutcome {
-    RolledBack { backup: String, replaced: String },
+    RolledBack {
+        backup: String,
+        replaced: String,
+        /// 原链接已不在且无权限重建，只能以普通文件恢复的路径（仅 Windows）。
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        restored_as_files: Vec<String>,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -1139,6 +1145,18 @@ struct RollbackManifestFile {
 struct RollbackManifestLink {
     path: String,
     target: String,
+    #[serde(default)]
+    directory: bool,
+    #[serde(default)]
+    materialized: bool,
+}
+
+/// 备份链接的恢复安排。
+#[derive(Default)]
+struct RestoredLinks {
+    /// 原链接仍在当前数据里：换入备份后把它原样移回，不必重建（Windows 重建符号链接要特殊权限）。
+    reuse: Vec<String>,
+    as_files: Vec<String>,
 }
 
 fn rollback_refusal(reason: impl std::fmt::Display) -> AppError {
@@ -1240,10 +1258,11 @@ fn copy_file_verified(source: &Path, destination: &Path, expected_sha256: &str) 
 
 /// 把备份内容放入 staging/data 与 staging/hub：文件按 manifest 校验，空目录随备份树恢复，链接按 manifest 重建。
 fn stage_backup_contents(
+    loc: &LegacyLocations,
     backup: &Path,
     staging: &Path,
     manifest: &RollbackManifest,
-) -> AppResult<()> {
+) -> AppResult<RestoredLinks> {
     let expected: BTreeMap<&str, &str> = manifest
         .files
         .iter()
@@ -1283,6 +1302,7 @@ fn stage_backup_contents(
             }
         }
     }
+    let mut restored = RestoredLinks::default();
     for link in &manifest.links {
         let Some(staging_path) = safe_backup_file_path(staging, &link.path) else {
             return Err(AppError::Message(format!(
@@ -1290,7 +1310,7 @@ fn stage_backup_contents(
                 link.path
             )));
         };
-        if fs::symlink_metadata(&staging_path).is_ok() {
+        if !link.materialized && fs::symlink_metadata(&staging_path).is_ok() {
             return Err(AppError::Message(format!(
                 "备份链接与文件冲突：{}",
                 link.path
@@ -1299,22 +1319,80 @@ fn stage_backup_contents(
         if let Some(parent) = staging_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        restore_backup_link(&link.target, &staging_path, &link.path)?;
+        if cfg!(windows) && original_link_in_place(loc, link) {
+            if link.materialized {
+                remove_entry(&staging_path)?;
+            }
+            restored.reuse.push(link.path.clone());
+            continue;
+        }
+        if !link.materialized {
+            create_link(Path::new(&link.target), link.directory, &staging_path).map_err(|error| {
+                AppError::Message(format!(
+                    "无法重建链接 {} → {}：{error}",
+                    link.path, link.target
+                ))
+            })?;
+            continue;
+        }
+        // 先在旁边建好链接再替换普通文件副本，建不成时副本原样留用。
+        let probe = staging.join(".restored-link");
+        if create_link(Path::new(&link.target), link.directory, &probe).is_ok() {
+            remove_entry(&staging_path)?;
+            fs::rename(&probe, &staging_path)?;
+        } else {
+            restored.as_files.push(link.path.clone());
+        }
     }
-    Ok(())
+    Ok(restored)
+}
+
+/// 当前数据里同一位置的链接是否就是备份时记录的那一个。
+fn original_link_in_place(loc: &LegacyLocations, link: &RollbackManifestLink) -> bool {
+    live_path(loc, &link.path).is_some_and(|path| {
+        fs::read_link(path).is_ok_and(|target| target.to_string_lossy() == link.target.as_str())
+    })
+}
+
+/// `data/…`、`hub/…` 形式的备份路径对应的当前位置。
+fn live_path(loc: &LegacyLocations, relative: &str) -> Option<PathBuf> {
+    if let Some(rest) = relative.strip_prefix("data/") {
+        safe_backup_file_path(&loc.data_dir, rest)
+    } else {
+        safe_backup_file_path(&loc.hub_dir, relative.strip_prefix("hub/")?)
+    }
 }
 
 #[cfg(unix)]
-fn restore_backup_link(target: &str, destination: &Path, _label: &str) -> AppResult<()> {
-    std::os::unix::fs::symlink(target, destination)?;
-    Ok(())
+fn create_link(target: &Path, _directory: bool, destination: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, destination)
 }
 
-#[cfg(not(unix))]
-fn restore_backup_link(_target: &str, _destination: &Path, label: &str) -> AppResult<()> {
-    Err(AppError::Message(format!(
-        "暂不支持在此平台重建符号链接：{label}"
-    )))
+/// 目录链接在没有符号链接权限时改用目录联接；联接只能保存绝对路径。
+#[cfg(windows)]
+fn create_link(target: &Path, directory: bool, destination: &Path) -> std::io::Result<()> {
+    if !directory {
+        return std::os::windows::fs::symlink_file(target, destination);
+    }
+    match crate::hash::create_dir_symlink(target, destination) {
+        Err(_) if target.is_absolute() => crate::hash::create_dir_junction(target, destination),
+        result => result,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn create_link(_target: &Path, _directory: bool, _destination: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("此平台不支持链接"))
+}
+
+#[cfg(windows)]
+fn is_directory_link(meta: &fs::Metadata) -> bool {
+    std::os::windows::fs::FileTypeExt::is_symlink_dir(&meta.file_type())
+}
+
+#[cfg(not(windows))]
+fn is_directory_link(_meta: &fs::Metadata) -> bool {
+    false
 }
 
 #[derive(Debug)]
@@ -1343,6 +1421,8 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.is_dir() && !meta.file_type().is_symlink() {
         fs::remove_dir_all(path)
+    } else if is_directory_link(&meta) {
+        fs::remove_dir(path)
     } else {
         fs::remove_file(path)
     }
@@ -1352,10 +1432,7 @@ fn copy_entry_recursive(source: &Path, destination: &Path) -> std::io::Result<()
     let meta = fs::symlink_metadata(source)?;
     if meta.file_type().is_symlink() {
         let target = fs::read_link(source)?;
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, destination)?;
-        #[cfg(not(unix))]
-        return Err(std::io::Error::other("暂不支持复制符号链接"));
+        create_link(&target, is_directory_link(&meta), destination)?;
     } else if meta.is_dir() {
         fs::create_dir_all(destination)?;
         for entry in fs::read_dir(source)? {
@@ -1472,11 +1549,12 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
     let mut journal: Vec<MoveRecord> = Vec::new();
     let hub_preexisted = loc.hub_dir.exists();
 
-    let result = (|| -> AppResult<()> {
+    let result = (|| -> AppResult<Vec<String>> {
         fs::create_dir_all(&staging).map_err(rollback_failure)?;
         fs::create_dir_all(&replaced).map_err(rollback_failure)?;
         let manifest = read_rollback_manifest(&plan.backup_path)?;
-        stage_backup_contents(&plan.backup_path, &staging, &manifest).map_err(rollback_failure)?;
+        let links = stage_backup_contents(loc, &plan.backup_path, &staging, &manifest)
+            .map_err(rollback_failure)?;
         fail_point("rollback:staged").map_err(rollback_failure)?;
 
         swap_top_level(
@@ -1498,6 +1576,11 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
             &[],
             &mut journal,
         )?;
+        for relative in &links.reuse {
+            if let Some(destination) = live_path(loc, relative) {
+                journaled_move(&replaced.join(relative), &destination, &mut journal)?;
+            }
+        }
         fail_point("rollback:hub").map_err(rollback_failure)?;
 
         let record = serde_json::json!({
@@ -1511,13 +1594,14 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
         )
         .map_err(rollback_failure)?;
         fs::remove_dir_all(&staging).map_err(rollback_failure)?;
-        Ok(())
+        Ok(links.as_files)
     })();
 
     match result {
-        Ok(()) => Ok(RollbackOutcome::RolledBack {
+        Ok(restored_as_files) => Ok(RollbackOutcome::RolledBack {
             backup: plan.backup,
             replaced: replaced.to_string_lossy().to_string(),
+            restored_as_files,
         }),
         Err(error) => {
             let recovered = undo_journal(&journal);
