@@ -9,6 +9,7 @@ mod local_s3;
 
 use local_s3::{LocalS3, Policy};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -1661,4 +1662,110 @@ fn mcp_distribution_is_refused_before_migration_and_writes_nothing() {
     let refused = results[0].is_null() || results[0]["isError"] == json!(true);
     assert!(refused, "迁移前 MCP 预览应被拒绝：{}", results[0]);
     assert_eq!(tree_snapshot(&iso), before, "迁移前不得写入任何文件");
+}
+
+fn fill_delta_secret(iso: &Path, env_name: &str, secret: &str) {
+    let secret_arg = format!("env.DELTA_API_KEY={env_name}");
+    let output = run_with_env(
+        &[
+            "library-mcp-fill",
+            "delta",
+            "--secret",
+            &secret_arg,
+            "--json",
+        ],
+        iso,
+        &[(env_name, secret)],
+    );
+    assert_eq!(json_stdout(&output, "library-mcp-fill")["writable"], true);
+}
+
+fn sha256_hex(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+/// 重新填写密钥不改变可分享配置，但必须让已写入目标显示需要重写；记录文件不得落密钥或哈希。
+#[test]
+fn refilled_secret_marks_written_target_for_rewrite_without_recording_secret() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = single_instance(temp.path());
+    let secret_a = token("FAKE-sm-int10-refill-a");
+    let secret_b = token("FAKE-sm-int10-refill-b");
+    add_library_mcp(
+        &iso,
+        &json!({"mcpServers": {"delta": {
+            "command": "npx",
+            "args": ["-y", "delta-mcp"],
+            "env": {"DELTA_API_KEY": token("FAKE-sm-int10-initial")}
+        }}}),
+    );
+    fill_delta_secret(&iso, "SMINT10_DELTA_A", &secret_a);
+
+    let codex_config = iso.join("home/.codex/config.toml");
+    write_file(&codex_config, "# 用户配置\nmodel = \"o3\"\n");
+    add_agent(&iso, &["codex"]);
+    let args = ["--target", "delta=codex"];
+    let planned = preview(&iso, &args);
+    let done = confirm(&iso, &args, &planned, &[]);
+    assert_eq!(item(&done, "delta@codex")["result"], "succeeded", "{done}");
+
+    let unchanged = preview(&iso, &args);
+    let delta = item(&unchanged, "delta@codex");
+    assert_eq!(delta["action"], "keep", "{delta}");
+    assert_eq!(delta["status"], "unchanged", "{delta}");
+    assert_eq!(delta["selectable"], false, "{delta}");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fill_delta_secret(&iso, "SMINT10_DELTA_B", &secret_b);
+    let rewrite = preview(&iso, &args);
+    let delta = item(&rewrite, "delta@codex");
+    assert_eq!(
+        delta["action"], "update",
+        "重新填写密钥后应显示需要重写：{delta}"
+    );
+    assert_eq!(delta["status"], "ready", "{delta}");
+    assert_eq!(delta["selectable"], true, "{delta}");
+    assert_eq!(delta["defaultSelected"], true, "{delta}");
+    assert!(
+        delta["cause"]
+            .as_str()
+            .expect("rewrite cause")
+            .contains("重新填写"),
+        "cause 应说明重新填写：{delta}"
+    );
+
+    let rewritten = confirm(&iso, &args, &rewrite, &[]);
+    assert_eq!(
+        item(&rewritten, "delta@codex")["result"],
+        "succeeded",
+        "{rewritten}"
+    );
+    let parsed = read_toml(&codex_config);
+    assert_eq!(
+        parsed["mcp_servers"]["delta"]["env"]["DELTA_API_KEY"].as_str(),
+        Some(secret_b.as_str())
+    );
+    let written_text = fs::read_to_string(&codex_config).unwrap();
+    assert!(!written_text.contains(&secret_a), "旧密钥应被替换");
+
+    let settled = preview(&iso, &args);
+    let delta = item(&settled, "delta@codex");
+    assert_eq!(delta["action"], "keep", "{delta}");
+    assert_eq!(delta["status"], "unchanged", "{delta}");
+
+    let installs = fs::read_to_string(iso.join("data/library-mcp-installs.json")).unwrap();
+    let local_path = iso.join("data/library-mcp-local.json");
+    let local = fs::read_to_string(&local_path).unwrap_or_default();
+    for secret in [&secret_a, &secret_b] {
+        for text in [&installs, &local] {
+            assert!(
+                !text.contains(secret.as_str()),
+                "记录文件不得包含密钥明文 {secret}"
+            );
+            assert!(
+                !text.contains(&sha256_hex(secret)),
+                "记录文件不得包含密钥 sha256 {secret}"
+            );
+        }
+    }
 }
