@@ -220,6 +220,15 @@ fn trash_item<'a>(trash: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("回收站缺少 {id}：{trash}"))
 }
 
+fn purge_item<'a>(preview: &'a Value, id: &str) -> &'a Value {
+    preview["trash"]
+        .as_array()
+        .expect("trash 应为数组")
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .unwrap_or_else(|| panic!("清理预览缺少 {id}：{preview}"))
+}
+
 #[test]
 fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protection() {
     let temp = tempfile::tempdir().unwrap();
@@ -345,7 +354,7 @@ fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protectio
     );
     let preview = json_stdout(&output, "library-purge preview");
     assert_eq!(preview["usage"]["readable"], true, "使用记录应可读：{preview}");
-    let purge_item = trash_item(&preview, "version:pdf-tools/general/1.0.0");
+    let purge_item = purge_item(&preview, "version:pdf-tools/general/1.0.0");
     assert_eq!(purge_item["expired"], true, "31 天后应到期：{purge_item}");
     assert_eq!(purge_item["action"], "keep", "受保护项应保留：{purge_item}");
     let protected = purge_item["protectedRevisions"]

@@ -464,7 +464,6 @@ fn purge_plan(loc: &LegacyLocations) -> Result<Value, String> {
         "previewId": format!("purge-{}", &digest[..16]),
         "now": rfc3339(now),
         "usage": usage_view,
-        "items": items.clone(),
         "trash": items,
         "history": {"expiredEntries": 0},
     }))
