@@ -2536,3 +2536,39 @@ fn local_edit_commands_and_mcp_refused_before_migration() {
         "迁移前 CLI/MCP 本机修改命令不得写入"
     );
 }
+
+#[test]
+fn replace_on_occupied_path_with_unverified_revision_explains_verification() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let _r1 = general_revision(&fix.iso, "pdf-tools");
+    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    fs::create_dir_all(&trae_dir).unwrap();
+    fs::write(
+        trae_dir.join("SKILL.md"),
+        "---\nname: pdf-tools\ndescription: foreign\n---\n\n未验证目标上的外来实现。\n",
+    )
+    .unwrap();
+
+    let output = run_owned(&replace_args("trae"), &fix.iso);
+    let preview = json_stdout(&output, "unverified occupied replace preview");
+    let replace_item = item(&preview, "pdf-tools@trae");
+    assert_eq!(replace_item["action"], "replace");
+    assert_eq!(replace_item["status"], "blocked");
+    assert_eq!(replace_item["selectable"], false);
+    assert_eq!(replace_item["localEdit"]["state"], "occupied");
+    let reason = replace_item["reason"].as_str().expect("reason");
+    assert!(reason.contains("验证"), "reason 应说明验证门槛：{reason}");
+    assert!(
+        !reason.contains("替换目标不存在"),
+        "occupied 路径存在时不得误报替换目标不存在：{reason}"
+    );
+    assert!(
+        !preview["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|entry| entry["id"] == "pdf-tools@trae#local"),
+        "不可替换时不应出现 keepLocal 竞争项：{preview}"
+    );
+}
