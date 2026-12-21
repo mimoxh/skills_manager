@@ -100,7 +100,17 @@ function integrityBadge(revision: LibraryRevisionEntry) {
   return <span className="badge badge-warning">修订缺失 · 不可分发</span>;
 }
 
-
+function protectionBadge(revision: LibraryRevisionEntry) {
+  if (revision.writeProtected !== false || revision.integrity === "missing") return null;
+  return (
+    <span
+      className="badge badge-warning"
+      title="有文件或目录没能设为只读（例如所在磁盘不支持权限，或文件另有硬链接）。请不要直接修改，要改请新建草稿。"
+    >
+      未完全受只读保护
+    </span>
+  );
+}
 
 function verificationStatusBadge(status: string) {
   if (status === "passed") return <span className="badge badge-success">通过</span>;
@@ -1301,6 +1311,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                           <article className="library-revision" key={revision.revision}>
                             <div className="library-revision-top">
                               {integrityBadge(revision)}
+                              {protectionBadge(revision)}
                               <span className="library-muted" title={revision.importedAt}>
                                 入库 {new Date(revision.importedAt).toLocaleString()}
                               </span>

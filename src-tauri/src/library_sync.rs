@@ -1389,10 +1389,12 @@ fn install_revision(
             ));
         }
         fs::create_dir_all(library.join("revisions"))?;
+        // 先保护再提交；保护失败不影响拉取，下次启动重试。
+        let _ = crate::revision_guard::protect_revision(&staging_revision);
         fs::rename(&staging_revision, &target)?;
         Ok(())
     })();
-    let _ = fs::remove_dir_all(&staging_root);
+    let _ = crate::revision_guard::remove_tree(&staging_root);
     result
 }
 
@@ -2564,14 +2566,28 @@ fn saved_secret_values() -> Vec<String> {
 
 /// 跨进程互斥锁：手动同步与冲突解决等待进行中的同步结束后串行执行；进程退出由系统释放锁。
 pub(crate) fn lock_library_sync(loc: &LegacyLocations) -> AppResult<fs::File> {
+    let lock_file = open_library_sync_lock(loc)?;
+    lock_file.lock()?;
+    Ok(lock_file)
+}
+
+/// 同一把锁的不等待版本；已被占用时返回 None。
+pub(crate) fn try_lock_library_sync(loc: &LegacyLocations) -> AppResult<Option<fs::File>> {
+    let lock_file = open_library_sync_lock(loc)?;
+    match lock_file.try_lock() {
+        Ok(()) => Ok(Some(lock_file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn open_library_sync_lock(loc: &LegacyLocations) -> AppResult<fs::File> {
     fs::create_dir_all(&loc.data_dir)?;
-    let lock_file = fs::File::options()
+    Ok(fs::File::options()
         .read(true)
         .write(true)
         .create(true)
-        .open(loc.data_dir.join("library-sync.lock"))?;
-    lock_file.lock()?;
-    Ok(lock_file)
+        .open(loc.data_dir.join("library-sync.lock"))?)
 }
 
 pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {

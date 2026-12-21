@@ -649,6 +649,8 @@ export interface LibraryRevisionEntry {
   importedAt: string;
   origins: LibraryOrigin[];
   integrity: "ok" | "mismatch" | "missing";
+  /** 只读保护是否覆盖整个修订；只在详情中返回。 */
+  writeProtected?: boolean;
   distributable: boolean;
   files?: LibraryRevisionFile[];
   verifications?: LibraryRevisionVerification[];

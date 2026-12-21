@@ -72,6 +72,24 @@ pub fn hash_skill_content(path: &Path) -> AppResult<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// 复制一个文件并保证副本可写：来源可能是经链接安装的只读资源库修订。
+fn copy_file_writable(source: &Path, destination: &Path) -> AppResult<()> {
+    fs::copy(source, destination)?;
+    let mut permissions = fs::metadata(destination)?.permissions();
+    if permissions.readonly() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
+        #[allow(clippy::permissions_set_readonly_false)] // Windows 上只是清除只读属性
+        permissions.set_readonly(false);
+        fs::set_permissions(destination, permissions)?;
+    }
+    Ok(())
+}
+
 /// 复制 Skill 内容并跳过 `.git`，避免把仓库元数据带进中枢与同步包。
 pub fn copy_skill_content(source: &Path, target: &Path) -> AppResult<()> {
     let source = resolve_dir_source(source);
@@ -92,7 +110,7 @@ pub fn copy_skill_content(source: &Path, target: &Path) -> AppResult<()> {
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::copy(entry.path(), destination)?;
+            copy_file_writable(entry.path(), &destination)?;
         }
     }
     Ok(())
@@ -131,7 +149,7 @@ pub fn copy_dir_all(source: &Path, target: &Path) -> AppResult<()> {
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::copy(entry.path(), destination)?;
+            copy_file_writable(entry.path(), &destination)?;
         }
     }
     Ok(())
@@ -272,6 +290,29 @@ fn hash_value(hasher: &mut Sha256, value: &serde_json::Value) {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// 链接安装指向只读的资源库修订；从那里复制出来的内容归用户，必须可写。
+    #[test]
+    fn copies_of_read_only_files_are_writable() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let file = source.join("SKILL.md");
+        fs::write(&file, "只读\n").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+        for (name, copy) in [
+            ("all", copy_dir_all as fn(&Path, &Path) -> AppResult<()>),
+            ("skill", copy_skill_content),
+        ] {
+            let target = temp.path().join(name);
+            copy(&source, &target).unwrap();
+            fs::write(target.join("SKILL.md"), "可写\n").unwrap();
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "只读\n");
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+    }
 
     #[test]
     fn copy_dir_all_follows_symlink_source() {

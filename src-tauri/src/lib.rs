@@ -22,6 +22,7 @@ pub mod library_import;
 pub mod library_ai_classify;
 pub mod library_categories;
 pub mod library_revisions;
+pub mod revision_guard;
 pub mod library_drafts;
 pub mod library_sync;
 pub mod library_sync_conflicts;

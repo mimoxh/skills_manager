@@ -1142,6 +1142,18 @@ fn library_integrity_marker(
     }
 }
 
+fn library_protection_marker(
+    revision: &crate::library_revisions::LibraryRevisionEntry,
+) -> &'static str {
+    if revision.write_protected == Some(false)
+        && revision.integrity != crate::library_revisions::RevisionIntegrity::Missing
+    {
+        "  [未完全受只读保护，请勿直接修改]"
+    } else {
+        ""
+    }
+}
+
 /// 只读列出新版资源库；资源库未初始化时报错（迁移前由守卫先行拒绝，全新安装会先初始化空资源库）。
 pub fn library_list(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-list"));
@@ -1308,11 +1320,12 @@ pub fn library_show(args: &[String]) -> AppResult<()> {
                     ""
                 };
                 println!(
-                    "      修订 {}  入库 {}  来源 {}{}{}",
+                    "      修订 {}  入库 {}  来源 {}{}{}{}",
                     revision.revision,
                     revision.imported_at,
                     library_origin_text(&revision.origins),
                     library_integrity_marker(revision),
+                    library_protection_marker(revision),
                     recommended_marker
                 );
                 if let Some(files) = &revision.files {

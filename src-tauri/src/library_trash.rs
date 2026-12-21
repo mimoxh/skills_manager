@@ -1208,6 +1208,7 @@ pub fn confirm_purge(loc: &LegacyLocations, preview_id: &str) -> AppResult<Value
         })
     };
 
+    let library = loc.data_dir.join("library");
     let mut removed_revisions = Vec::new();
     for revisions in revisions_by_id.values() {
         for revision in revisions {
@@ -1215,9 +1216,9 @@ pub fn confirm_purge(loc: &LegacyLocations, preview_id: &str) -> AppResult<Value
                 continue;
             }
             if let Some(hex) = revision_hex(revision) {
-                let dir = loc.data_dir.join("library/revisions").join(hex);
+                let dir = library.join("revisions").join(hex);
                 if dir.exists() {
-                    std::fs::remove_dir_all(&dir)?;
+                    remove_revision(&library, &dir)?;
                 }
             }
             removed_revisions.push(revision.clone());
@@ -1271,6 +1272,23 @@ pub fn confirm_purge(loc: &LegacyLocations, preview_id: &str) -> AppResult<Value
         "removedRemoteObjects": removed_remote,
         "removedHistoryEntries": removed_history,
     }))
+}
+
+/// 清理一个修订：先整体移出资源库再删除。移不动（例如文件被占用）时原内容与保护都不变；
+/// 移出后没删干净的部分留在 .staging，下次写入资源库时继续清理。
+fn remove_revision(library: &std::path::Path, dir: &std::path::Path) -> AppResult<()> {
+    let staging_base = library.join(".staging");
+    let staging_root = staging_base.join(format!("purge-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&staging_root)?;
+    let moved = crate::library::fail_point("library-purge:move")
+        .and_then(|()| Ok(std::fs::rename(dir, staging_root.join("rev"))?));
+    crate::library_revisions::cleanup_staging(&staging_root, &staging_base);
+    moved.map_err(|error| {
+        AppError::Message(format!(
+            "清理修订失败，原内容未改动：{}：{error}",
+            dir.display()
+        ))
+    })
 }
 
 // ---- 变体/版本墓碑同步（DESIGN §3）----

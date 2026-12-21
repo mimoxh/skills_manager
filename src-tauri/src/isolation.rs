@@ -493,7 +493,7 @@ pub fn clean(root: &Path) -> AppResult<()> {
             root.display()
         )));
     }
-    fs::remove_dir_all(root)?;
+    crate::revision_guard::remove_tree(root)?;
     Ok(())
 }
 

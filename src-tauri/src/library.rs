@@ -877,6 +877,7 @@ pub fn service_gate(loc: &LegacyLocations) -> AppResult<ServiceGate> {
     if !library_initialized(loc) && !has_legacy_data(loc) {
         init_empty_library(loc)?;
     }
+    crate::revision_guard::protect_existing_revisions(loc);
     Ok(ServiceGate::Ready)
 }
 
@@ -1001,6 +1002,8 @@ pub fn confirm_migration(
                     "修订 {revision} 重建后指纹不一致"
                 )));
             }
+            // 随暂存目录一起提交；保护失败不影响迁移，下次启动重试。
+            let _ = crate::revision_guard::protect_revision(&revision_dir);
             if first_revision {
                 first_revision = false;
                 fail_point("confirm:revisions").map_err(migration_failure)?;
@@ -1074,7 +1077,7 @@ pub fn confirm_migration(
         }),
         Err(error) => {
             if library_committed {
-                let _ = fs::remove_dir_all(&library_target);
+                let _ = crate::revision_guard::remove_tree(&library_target);
             }
             if harness_committed {
                 let _ = fs::remove_file(&harness_target);
@@ -1084,7 +1087,7 @@ pub fn confirm_migration(
                 harness_restored = fs::rename(&harness_previous, &harness_target).is_ok();
             }
             if harness_restored {
-                let _ = fs::remove_dir_all(&staging_root);
+                let _ = crate::revision_guard::remove_tree(&staging_root);
                 Err(error)
             } else {
                 Err(AppError::Message(format!(
@@ -1529,7 +1532,8 @@ fn is_cross_device(error: &std::io::Error) -> bool {
 fn remove_entry(path: &Path) -> std::io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.is_dir() && !meta.file_type().is_symlink() {
-        fs::remove_dir_all(path)
+        // 跨卷移动资源库时，源目录里有受保护的修订。
+        crate::revision_guard::remove_tree(path)
     } else if is_directory_link(&meta) {
         fs::remove_dir(path)
     } else {
@@ -1708,12 +1712,16 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
     })();
 
     match result {
-        Ok(restored_as_files) => Ok(RollbackOutcome::RolledBack {
-            backup: plan.backup,
-            replaced: replaced.to_string_lossy().to_string(),
-            restored_as_files,
-            left_behind: plan.left_behind,
-        }),
+        Ok(restored_as_files) => {
+            // 存档不再是资源库：解除保护，方便用户查看后自行删除。
+            crate::revision_guard::unprotect_tree(&replaced.join("data/library/revisions"));
+            Ok(RollbackOutcome::RolledBack {
+                backup: plan.backup,
+                replaced: replaced.to_string_lossy().to_string(),
+                restored_as_files,
+                left_behind: plan.left_behind,
+            })
+        }
         Err(error) => {
             let recovered = undo_journal(&journal);
             if !hub_preexisted && loc.hub_dir.exists() {

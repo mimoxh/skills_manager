@@ -1107,12 +1107,8 @@ pub(crate) fn preview_revision_restore(
     })
 }
 
-fn cleanup_dir_or_symlink(path: &Path) {
-    let _ = crate::hash::remove_dir_or_symlink(path);
-}
-
 fn cleanup_restore_staging(staging_root: &Path) {
-    let _ = fs::remove_dir_all(staging_root);
+    let _ = crate::revision_guard::remove_tree(staging_root);
     if let Some(parent) = staging_root.parent() {
         if parent
             .read_dir()
@@ -1186,22 +1182,28 @@ fn execute_revision_restore(
         }
     };
     let revision_dir = revision_dir(loc, &preview.revision);
-    let old = revision_dir.join(format!(".content-old-{staging_id}"));
+    let old = revision_dir.join(format!(
+        "{}{staging_id}",
+        crate::revision_guard::OLD_CONTENT_PREFIX
+    ));
     let swap = (|| -> AppResult<()> {
         fs::rename(&content, &old)?;
-        if let Err(error) = fs::rename(&source_content, &content) {
+        let placed = crate::library::fail_point("revision-restore:swap")
+            .and_then(|()| Ok(fs::rename(&source_content, &content)?));
+        if let Err(error) = placed {
             let _ = fs::rename(&old, &content);
-            return Err(error.into());
+            return Err(error);
         }
-        crate::hash::remove_dir_or_symlink(&old)?;
-        cleanup_restore_staging(&staging_root);
         Ok(())
     })();
-    if swap.is_err() {
-        cleanup_dir_or_symlink(&source_content);
-        cleanup_restore_staging(&staging_root);
-    }
+    cleanup_restore_staging(&staging_root);
     swap?;
+    // 换上之后才能保护：受保护的目录在 macOS/Linux 上不能移到别的上级目录。
+    let _ = crate::revision_guard::protect_revision(&revision_dir);
+    // 新内容已经生效；旧内容没删干净不算恢复失败，下次启动再清理。
+    if crate::library::fail_point("revision-restore:cleanup").is_ok() {
+        let _ = crate::revision_guard::remove_tree(&old);
+    }
     Ok(backup)
 }
 
@@ -1211,6 +1213,8 @@ pub(crate) fn confirm_revision_restore(
     revision: &str,
     preview_id: &str,
 ) -> AppResult<RevisionRestorePreview> {
+    // 与同步、清理和启动时的补保护互斥。
+    let _lock_file = crate::library_sync::lock_library_sync(loc)?;
     let mut preview = preview_revision_restore(loc, revision)?;
     if preview.preview_id != preview_id {
         return Err(AppError::Message(format!(

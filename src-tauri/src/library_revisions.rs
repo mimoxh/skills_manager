@@ -77,6 +77,9 @@ pub struct LibraryRevisionEntry {
     pub(crate) imported_at: String,
     pub(crate) origins: Vec<LibraryOrigin>,
     pub(crate) integrity: RevisionIntegrity,
+    /// 只读保护是否覆盖整个修订；只在详情中核对。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) write_protected: Option<bool>,
     pub(crate) distributable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) distributable_to: Option<Vec<String>>,
@@ -169,6 +172,12 @@ fn revision_files(loc: &LegacyLocations, revision: &str) -> Vec<RevisionFile> {
         .unwrap_or_default()
 }
 
+fn revision_protected(loc: &LegacyLocations, revision: &str) -> bool {
+    revision_hex(revision).is_some_and(|hex| {
+        crate::revision_guard::is_fully_protected(&library_path(loc).join("revisions").join(hex))
+    })
+}
+
 fn revision_entry(
     loc: &LegacyLocations,
     revision: &LibraryRevision,
@@ -191,6 +200,7 @@ fn revision_entry(
         imported_at: revision.imported_at.clone(),
         origins: revision.origins.clone(),
         integrity,
+        write_protected: include_files.then(|| revision_protected(loc, &revision.revision)),
         distributable: integrity == RevisionIntegrity::Ok,
         distributable_to,
         files: include_files.then(|| revision_files(loc, &revision.revision)),
@@ -497,8 +507,8 @@ fn add_failure(reason: impl std::fmt::Display) -> AppError {
     AppError::Message(format!("入库失败：{reason}；已恢复，未留下不完整的修订"))
 }
 
-fn cleanup_staging(staging_root: &std::path::Path, staging_base: &std::path::Path) {
-    let _ = fs::remove_dir_all(staging_root);
+pub(crate) fn cleanup_staging(staging_root: &std::path::Path, staging_base: &std::path::Path) {
+    let _ = crate::revision_guard::remove_tree(staging_root);
     if staging_base
         .read_dir()
         .map(|mut entries| entries.next().is_none())
@@ -571,7 +581,7 @@ pub(crate) fn add_prepared_to_library_at(
     if staging_base.is_dir() {
         if let Ok(entries) = fs::read_dir(&staging_base) {
             for entry in entries.flatten() {
-                let _ = fs::remove_dir_all(entry.path());
+                let _ = crate::revision_guard::remove_tree(&entry.path());
             }
         }
     }
@@ -871,6 +881,8 @@ pub(crate) fn add_prepared_to_library_at(
         if copied != revision {
             return Err(add_failure("源内容在入库过程中发生变化"));
         }
+        // 先保护再提交，资源库里不出现未受保护的新修订；保护失败不影响入库，下次启动重试。
+        let _ = crate::revision_guard::protect_revision(&staging_revision);
         fs::create_dir_all(library.join("revisions")).map_err(add_failure)?;
         fs::rename(&staging_revision, &revision_dir).map_err(add_failure)?;
         created_revision = true;
@@ -912,7 +924,7 @@ pub(crate) fn add_prepared_to_library_at(
     cleanup_staging(&staging_root, &staging_base);
     if let Err(error) = result {
         if created_revision {
-            let _ = fs::remove_dir_all(&revision_dir);
+            let _ = crate::revision_guard::remove_tree(&revision_dir);
         }
         return Err(error);
     }
