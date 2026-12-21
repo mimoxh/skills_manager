@@ -1034,7 +1034,11 @@ mod tests {
             custom
         );
         let fallback = resolve_data_dir_from(Some(std::ffi::OsString::new()));
-        assert!(fallback.ends_with("skill-sync-manager"));
+        // 整套测试在隔离环境里跑时，默认位置改在隔离根内；两种环境都要精确落点。
+        match crate::isolation::root() {
+            Some(root) => assert_eq!(fallback, root.join("data")),
+            None => assert!(fallback.ends_with("skill-sync-manager")),
+        }
         let explicit = resolve_data_dir_from(Some(std::ffi::OsString::from("E:/x")));
         assert_eq!(explicit, PathBuf::from("E:/x"));
     }
