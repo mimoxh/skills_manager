@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -20,7 +24,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -45,7 +49,7 @@ fn confirmed(args: &[&str], iso: &Path) -> Value {
     let id = preview["previewId"].as_str().expect("previewId");
     let mut all = args.to_vec();
     all.extend(["--preview-id", id]);
-    run_json(&all, iso)
+    confirm::write(|| run_json(&all, iso))
 }
 
 /// 目录下全部内容（跟随链接读取），用来证明 Harness 逐字节不变。
@@ -100,7 +104,7 @@ fn migrated() -> Fixture {
     .unwrap();
     let preview = run_json(&["migration-preview", "--json"], &iso);
     let id = preview["previewId"].as_str().unwrap();
-    run_json(&["migration-confirm", "--preview-id", id, "--json"], &iso);
+    confirm::write(|| run_json(&["migration-confirm", "--preview-id", id, "--json"], &iso));
     Fixture { _temp: temp, iso }
 }
 
@@ -111,18 +115,20 @@ fn migrated_with_installs() -> Fixture {
     let revision = detail["variants"][0]["recommended"]["revision"]
         .as_str()
         .expect("推荐修订");
-    run_json(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            "cursor",
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    confirm::write(|| {
+        run_json(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                "cursor",
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let installed = confirmed(
         &[
             "library-install",
@@ -134,10 +140,12 @@ fn migrated_with_installs() -> Fixture {
         &fix.iso,
     );
     let config = json!({"name": "notes", "transport": "stdio", "command": "notes-mcp"});
-    run_json(
-        &["add-library-mcp", "--config", &config.to_string(), "--json"],
-        &fix.iso,
-    );
+    confirm::write(|| {
+        run_json(
+            &["add-library-mcp", "--config", &config.to_string(), "--json"],
+            &fix.iso,
+        )
+    });
     confirmed(
         &[
             "library-mcp-distribute",
@@ -211,7 +219,7 @@ fn rollback_plan_lists_installs_and_mcp_writes_and_rollback_leaves_harness_alone
     assert_eq!(snapshot(&fix.iso.join("home")), home, "计划必须只读");
 
     // 提醒不是门槛：用户仍可直接回退，但结果要再次列出留下的内容。
-    let rolled = run_json(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    let rolled = confirm::write(|| run_json(&["migration-rollback", "--yes", "--json"], &fix.iso));
     assert_eq!(rolled["status"], "rolledBack");
     assert_lists_left_behind(&rolled);
     let config = fs::read_to_string(fix.iso.join("home/.codex/config.toml")).unwrap();
@@ -238,7 +246,7 @@ fn suggested_commands_uninstall_everything_and_clear_the_reminder() {
         let item = preview["items"][0]["id"].as_str().unwrap();
         let id = preview["previewId"].as_str().unwrap();
         args.extend(["--preview-id", id, "--select", item]);
-        run_json(&args, &fix.iso);
+        confirm::write(|| run_json(&args, &fix.iso));
     }
     assert!(!fix.iso.join("home/.cursor/skills/pdf-tools").exists());
     assert_eq!(
@@ -251,7 +259,7 @@ fn suggested_commands_uninstall_everything_and_clear_the_reminder() {
     assert_eq!(planned["mcpWrites"], json!([]));
     let human = text(&run(&["migration-rollback"], &fix.iso).stdout);
     assert!(!human.contains("先卸载"), "没有安装时不应提醒：{human}");
-    let rolled = run_json(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    let rolled = confirm::write(|| run_json(&["migration-rollback", "--yes", "--json"], &fix.iso));
     assert_eq!(rolled["status"], "rolledBack");
 }
 
@@ -273,6 +281,6 @@ fn unreadable_records_are_reported_instead_of_claiming_nothing_is_installed() {
             && human.contains("自行检查"),
         "{human}"
     );
-    let rolled = run_json(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    let rolled = confirm::write(|| run_json(&["migration-rollback", "--yes", "--json"], &fix.iso));
     assert_eq!(rolled["status"], "rolledBack", "记录损坏不应挡住回退");
 }

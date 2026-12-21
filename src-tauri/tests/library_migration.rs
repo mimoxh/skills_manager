@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/native_path.rs"]
 mod native_path;
 
@@ -71,6 +75,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -112,7 +119,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -234,10 +241,12 @@ fn confirm_creates_library_matching_preview_and_never_migrates_twice() {
 
     // 2. 确认迁移：成功并只初始化资源库，不写 Harness。
     let home_before = full_snapshot(&fix.iso.join("home"), &[]);
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        &fix.iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            &fix.iso,
+        )
+    });
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
     let library_path = native(fix.iso.join("data/library"));
@@ -482,10 +491,12 @@ fn confirm_requires_the_shown_preview_and_refuses_after_legacy_data_changes() {
     let fresh = json_stdout(&fresh_output, "重新 migration-preview");
     let fresh_id = fresh["previewId"].as_str().unwrap().to_string();
     assert_ne!(fresh_id, old_preview_id, "旧版数据变化后预览编号应变化");
-    let output = run(
-        &["migration-confirm", "--preview-id", &fresh_id, "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", &fresh_id, "--json"],
+            &fix.iso,
+        )
+    });
     let confirm = json_stdout(&output, "新编号 migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -643,19 +654,21 @@ fn each_non_anchor_member_is_decided_individually() {
     assert_eq!(full_snapshot(&fix.iso, &[]), before);
     assert!(!fix.iso.join("data/library").exists());
 
-    let output = run(
-        &[
-            "migration-confirm",
-            "--preview-id",
-            &preview_id,
-            "--decide",
-            "pdf-tools-alt=history",
-            "--decide",
-            "pdf-tools-v2=separate",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "migration-confirm",
+                "--preview-id",
+                &preview_id,
+                "--decide",
+                "pdf-tools-alt=history",
+                "--decide",
+                "pdf-tools-v2=separate",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "混合 A 确认")["status"], "migrated");
     let library = library_json(&fix.iso);
     assert_eq!(
@@ -725,7 +738,7 @@ fn each_non_anchor_member_is_decided_individually() {
         "pdf-tools-v2=history",
         "--json",
     ];
-    let output = run(&mixed_b_args, &fix.iso);
+    let output = confirm::write(|| run(&mixed_b_args, &fix.iso));
     assert_eq!(json_stdout(&output, "混合 B 确认")["status"], "migrated");
     let library_path = native(fix.iso.join("data/library/library.json"));
     let mut library1: Value = serde_json::from_slice(&fs::read(&library_path).unwrap()).unwrap();
@@ -779,7 +792,7 @@ fn each_non_anchor_member_is_decided_individually() {
         .expect("pdf-tools-alt 1.2.0");
     assert_eq!(revision_list(alt_version), [r_a.clone()]);
 
-    let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["migration-rollback", "--yes", "--json"], &fix.iso));
     assert_eq!(json_stdout(&output, "混合 B 回退")["status"], "rolledBack");
     let preview2 = preview_for(&fix.iso);
     assert_eq!(
@@ -787,7 +800,7 @@ fn each_non_anchor_member_is_decided_individually() {
         preview_id,
         "回退后再预览编号应相同"
     );
-    let output = run(&mixed_b_args, &fix.iso);
+    let output = confirm::write(|| run(&mixed_b_args, &fix.iso));
     assert_eq!(json_stdout(&output, "混合 B 再确认")["status"], "migrated");
     let mut library2: Value = serde_json::from_slice(&fs::read(&library_path).unwrap()).unwrap();
     strip_timestamp_keys(&mut library2);
@@ -868,19 +881,21 @@ fn undecided_groups_block_confirm_and_each_choice_builds_the_expected_structure(
         let r_v = revision_of(&preview, "pdf-tools-v2");
         let decide_alt = format!("pdf-tools-alt={choice}");
         let decide_v2 = format!("pdf-tools-v2={choice}");
-        let output = run(
-            &[
-                "migration-confirm",
-                "--preview-id",
-                &preview_id,
-                "--decide",
-                &decide_alt,
-                "--decide",
-                &decide_v2,
-                "--json",
-            ],
-            &fix.iso,
-        );
+        let output = confirm::write(|| {
+            run(
+                &[
+                    "migration-confirm",
+                    "--preview-id",
+                    &preview_id,
+                    "--decide",
+                    &decide_alt,
+                    "--decide",
+                    &decide_v2,
+                    "--json",
+                ],
+                &fix.iso,
+            )
+        });
         let confirm = json_stdout(&output, "migration-confirm");
         assert_eq!(confirm["status"], "migrated", "{choice}");
         let library = library_json(&fix.iso);
@@ -1104,10 +1119,12 @@ fn legacy_tags_become_locked_categories_and_agent_tags_stay_local() {
     let state_before = fs::read(fix.iso.join("data/state.json")).unwrap();
     let preview = preview_for(&fix.iso);
     let preview_id = preview["previewId"].as_str().unwrap().to_string();
-    let output = run(
-        &["migration-confirm", "--preview-id", &preview_id, "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", &preview_id, "--json"],
+            &fix.iso,
+        )
+    });
     let confirm = json_stdout(&output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 
@@ -1323,10 +1340,12 @@ fn assert_confirm_never_uploads_or_touches_harnesses(
     let home_before = full_snapshot(&iso.join("home"), &[]);
     let preview = preview_for(iso);
     let preview_id = preview["previewId"].as_str().unwrap().to_string();
-    let output = run(
-        &["migration-confirm", "--preview-id", &preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", &preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated", "{label}");
     std::thread::sleep(std::time::Duration::from_secs(1));
@@ -1367,7 +1386,7 @@ fn run_with_fail_point(args: &[&str], iso: &Path, point: &str) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env("SKILLS_MANAGER_TEST_FAIL_POINT", point)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -1440,11 +1459,9 @@ fn assert_injected_failure_restored(iso: &Path, point: &str) {
     let preview = preview_for(iso);
     let preview_id = preview["previewId"].as_str().unwrap().to_string();
     let before = full_snapshot(iso, &[]);
-    let output = run_with_fail_point(
-        &["migration-confirm", "--preview-id", &preview_id, "--json"],
-        iso,
-        point,
-    );
+    let args = ["migration-confirm", "--preview-id", &preview_id, "--json"];
+    let code = confirm::code_of(&run_with_fail_point(&args, iso, point));
+    let output = run_with_fail_point(&confirm::with_code(&args, &code), iso, point);
     assert!(!output.status.success(), "{point} 应非零退出");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("迁移失败"), "{point} stderr：{stderr}");
@@ -1467,10 +1484,12 @@ fn assert_injected_failure_restored(iso: &Path, point: &str) {
     let status = json_stdout(&status_output, "migration-status");
     assert_eq!(status["libraryInitialized"], false, "{point}");
 
-    let output = run(
-        &["migration-confirm", "--preview-id", &preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", &preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&output, "无注入 migration-confirm");
     assert_eq!(confirm["status"], "migrated", "{point}");
     let replaced = replaced_harness_tag_bytes(iso);
@@ -1623,10 +1642,12 @@ fn rollback_restores_legacy_data_and_hub_and_marks_library_uninitialized() {
     let preview = preview_for(&fix.iso);
     let preview_id = preview["previewId"].as_str().unwrap().to_string();
     let backup_path = preview["backup"]["path"].as_str().unwrap().to_string();
-    let output = run(
-        &["migration-confirm", "--preview-id", &preview_id, "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", &preview_id, "--json"],
+            &fix.iso,
+        )
+    });
     let confirm = json_stdout(&output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
     simulate_new_version_activity(&fix.iso);
@@ -1648,7 +1669,7 @@ fn rollback_restores_legacy_data_and_hub_and_marks_library_uninitialized() {
         "JSON 计划不得写入"
     );
 
-    let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["migration-rollback", "--yes", "--json"], &fix.iso));
     let rolled = json_stdout(&output, "migration-rollback --yes --json");
     assert_eq!(rolled["status"], "rolledBack");
     assert_eq!(rolled["backup"], json!(backup_path));
@@ -1724,17 +1745,19 @@ fn reconfirm_after_rollback_yields_the_same_library() {
 
     let preview1 = preview_for(&fix.iso);
     let id1 = preview1["previewId"].as_str().unwrap().to_string();
-    let output = run(
-        &[
-            "migration-confirm",
-            "--preview-id",
-            &id1,
-            "--decide",
-            "pdf-tools-alt=variant",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "migration-confirm",
+                "--preview-id",
+                &id1,
+                "--decide",
+                "pdf-tools-alt=variant",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "第一次确认")["status"], "migrated");
     let library_path = native(fix.iso.join("data/library/library.json"));
     let mut l1: Value = serde_json::from_slice(&fs::read(&library_path).unwrap()).unwrap();
@@ -1742,24 +1765,26 @@ fn reconfirm_after_rollback_yields_the_same_library() {
     let revisions1 = full_snapshot(&fix.iso.join("data/library/revisions"), &[]);
 
     simulate_new_version_activity(&fix.iso);
-    let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["migration-rollback", "--yes", "--json"], &fix.iso));
     assert_eq!(json_stdout(&output, "rollback")["status"], "rolledBack");
 
     let preview2 = preview_for(&fix.iso);
     let id2 = preview2["previewId"].as_str().unwrap().to_string();
     assert_eq!(id2, id1, "恢复到同一旧版状态后预览编号应相同");
     assert_eq!(preview2["backup"]["reused"], true, "应复用原完整备份");
-    let output = run(
-        &[
-            "migration-confirm",
-            "--preview-id",
-            &id2,
-            "--decide",
-            "pdf-tools-alt=variant",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "migration-confirm",
+                "--preview-id",
+                &id2,
+                "--decide",
+                "pdf-tools-alt=variant",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "第二次确认")["status"], "migrated");
     let mut l2: Value = serde_json::from_slice(&fs::read(&library_path).unwrap()).unwrap();
     strip_timestamp_keys(&mut l2);
@@ -1775,10 +1800,12 @@ fn confirmed_fixture_with_activity(port: u16) -> (RollbackFixture, Value) {
     let fix = rollback_fixture(port);
     let preview = preview_for(&fix.iso);
     let preview_id = preview["previewId"].as_str().unwrap().to_string();
-    let output = run(
-        &["migration-confirm", "--preview-id", &preview_id, "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", &preview_id, "--json"],
+            &fix.iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "migration-confirm")["status"],
         "migrated"
@@ -1865,7 +1892,9 @@ fn failure_during_rollback_restores_the_pre_rollback_state() {
     for point in ["rollback:staged", "rollback:data", "rollback:hub"] {
         let (fix, _preview) = confirmed_fixture_with_activity(port);
         let before = full_snapshot(&fix.iso, &[]);
-        let output = run_with_fail_point(&["migration-rollback", "--yes"], &fix.iso, point);
+        let args = ["migration-rollback", "--yes"];
+        let code = confirm::code_of(&run_with_fail_point(&args, &fix.iso, point));
+        let output = run_with_fail_point(&confirm::with_code(&args, &code), &fix.iso, point);
         assert!(!output.status.success(), "{point} 应非零退出");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("回退失败"), "{point} stderr：{stderr}");
@@ -1887,7 +1916,7 @@ fn failure_during_rollback_restores_the_pre_rollback_state() {
             "{point} 资源库应保留"
         );
 
-        let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
+        let output = confirm::write(|| run(&["migration-rollback", "--yes", "--json"], &fix.iso));
         assert_eq!(
             json_stdout(&output, "无注入 migration-rollback")["status"],
             "rolledBack",

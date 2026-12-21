@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序 CLI 调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -51,7 +55,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -91,10 +95,12 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -144,7 +150,7 @@ fn general_revision(iso: &Path, skill: &str) -> String {
 }
 
 fn add_category(iso: &Path, name: &str) {
-    let output = run(&["library-category-add", name, "--json"], iso);
+    let output = confirm::write(|| run(&["library-category-add", name, "--json"], iso));
     assert_eq!(
         json_stdout(&output, "library-category-add")["status"],
         "added"
@@ -158,7 +164,7 @@ fn set_categories(iso: &Path, categories: &[&str]) {
         args.push((*category).to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     let outcome = json_stdout(&output, "library-category-set");
     assert!(matches!(
         outcome["status"].as_str(),
@@ -175,10 +181,12 @@ fn add_general_revision(iso: &Path, marker: &str) -> String {
         ),
     );
     let arg = dir.to_string_lossy().to_string();
-    let output = run(
-        &["library-add", &arg, "--skill", "pdf-tools", "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-add", &arg, "--skill", "pdf-tools", "--json"],
+            iso,
+        )
+    });
     let added = json_stdout(&output, "library-add general second");
     assert_eq!(added["status"], "added");
     added["revision"]
@@ -188,16 +196,18 @@ fn add_general_revision(iso: &Path, marker: &str) -> String {
 }
 
 fn recommend_revision(iso: &Path, revision: &str) -> Value {
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            revision,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                revision,
+                "--json",
+            ],
+            iso,
+        )
+    });
     json_stdout(&output, "library-recommend")
 }
 
@@ -243,7 +253,7 @@ fn promote_draft(iso: &Path, draft_id: &str, variant: &str, targets: &[&str]) ->
         args.push((*target).to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     json_stdout(&output, "draft-promote")
 }
 
@@ -455,7 +465,7 @@ fn rollback_archive_preserves_coexisting_index_and_reconfirm_reproduces_initial_
     build_coexistent_state(&fix.iso, "第一次共存");
     let before_rollback_bytes = fs::read(&library_path).expect("回退前 library.json");
 
-    let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["migration-rollback", "--yes", "--json"], &fix.iso));
     let rolled = json_stdout(&output, "migration-rollback --yes");
     assert_eq!(rolled["status"], "rolledBack");
     let replaced = PathBuf::from(rolled["replaced"].as_str().expect("replaced"));

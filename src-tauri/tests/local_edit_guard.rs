@@ -1,5 +1,9 @@
 //! 工单 19：本机修改检测、保留、存回与目录冲突保护的公开验收测试。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 #[path = "support/native_path.rs"]
@@ -66,6 +70,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -99,7 +106,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run_owned(args: &[String], iso: &Path) -> Output {
@@ -116,7 +123,7 @@ fn run_owned_with_fail_point(args: &[String], iso: &Path, fail_point: &str) -> O
         .env("SKILLS_MANAGER_TEST_FAIL_POINT", fail_point)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn json_stdout(output: &Output, label: &str) -> Value {
@@ -188,10 +195,12 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     assert_eq!(
         json_stdout(&confirm_output, "migration-confirm")["status"],
         "migrated"
@@ -232,7 +241,7 @@ fn verify_revision(iso: &Path, revision: &str, target: &str) {
         "passed",
         "--json",
     ];
-    let output = run(&args, iso);
+    let output = confirm::write(|| run(&args, iso));
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 }
 
@@ -251,7 +260,7 @@ fn install_copy_confirmed(iso: &Path, targets: &[&str]) -> Value {
         .to_string();
     args.insert(args.len() - 1, "--preview-id".to_string());
     args.insert(args.len() - 1, preview_id);
-    let confirm_output = run_owned_with_fail_point(&args, iso, COPY_ONLY);
+    let confirm_output = confirm::write(|| run_owned_with_fail_point(&args, iso, COPY_ONLY));
     json_stdout(&confirm_output, "library-install confirm")
 }
 
@@ -281,10 +290,12 @@ fn make_r2(iso: &Path, r1: &str) -> String {
         let output = run(&args, iso);
         assert_eq!(json_stdout(&output, "draft-verify")["status"], "passed");
     }
-    let promote_output = run(
-        &["draft-promote", &draft_id, "--variant", "general", "--json"],
-        iso,
-    );
+    let promote_output = confirm::write(|| {
+        run(
+            &["draft-promote", &draft_id, "--variant", "general", "--json"],
+            iso,
+        )
+    });
     let promoted = json_stdout(&promote_output, "draft-promote");
     assert_eq!(promoted["status"], "added");
     promoted["revision"]
@@ -294,18 +305,20 @@ fn make_r2(iso: &Path, r1: &str) -> String {
 }
 
 fn recommend_revision(iso: &Path, revision: &str) {
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            revision,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                revision,
+                "--json",
+            ],
+            iso,
+        )
+    });
     json_stdout(&output, "library-recommend");
 }
 
@@ -421,7 +434,8 @@ fn locally_modified_install_is_paused_while_other_targets_update() {
     assert_eq!(cursor["status"], "ready");
 
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run_owned(&confirm_args(distribute_args(), preview_id, &[]), &fix.iso);
+    let confirm_output =
+        confirm::write(|| run_owned(&confirm_args(distribute_args(), preview_id, &[]), &fix.iso));
     let confirmed = json_stdout(&confirm_output, "library-distribute confirm");
     let cursor_result = item(&confirmed, "pdf-tools@cursor");
     assert_eq!(cursor_result["result"], "succeeded");
@@ -569,16 +583,18 @@ fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
     let installs_json_before = fs::read(fix.iso.join("data/library-installs.json")).unwrap();
     let before_keep = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
 
-    let keep = run(
-        &[
-            "library-local-keep",
-            "pdf-tools",
-            "--target",
-            "trae",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let keep = confirm::write(|| {
+        run(
+            &[
+                "library-local-keep",
+                "pdf-tools",
+                "--target",
+                "trae",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let kept = json_stdout(&keep, "library-local-keep");
     assert_eq!(kept["status"], "kept");
     let after_keep = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
@@ -637,7 +653,8 @@ fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
     );
     assert_zero_writes(&invalid, "选择本机自管项", &fix.iso, &before_invalid);
 
-    let confirm_output = run_owned(&confirm_args(distribute_args(), preview_id, &[]), &fix.iso);
+    let confirm_output =
+        confirm::write(|| run_owned(&confirm_args(distribute_args(), preview_id, &[]), &fix.iso));
     let confirmed = json_stdout(&confirm_output, "kept distribution confirm");
     assert_eq!(item(&confirmed, "pdf-tools@cursor")["result"], "succeeded");
     assert_eq!(
@@ -793,7 +810,7 @@ fn save_copies_local_content_into_draft_that_must_pass_verification() {
         &fix.iso,
     );
     assert_eq!(json_stdout(&verify, "draft-verify")["status"], "passed");
-    let promote = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    let promote = confirm::write(|| run(&["draft-promote", &draft_id, "--json"], &fix.iso));
     let promoted = json_stdout(&promote, "draft-promote");
     assert_eq!(promoted["status"], "added");
     assert_eq!(promoted["revision"], json!(current_fingerprint));
@@ -869,7 +886,7 @@ fn install_link_confirmed(iso: &Path, targets: &[&str]) -> Value {
         .to_string();
     args.insert(args.len() - 1, "--preview-id".to_string());
     args.insert(args.len() - 1, preview_id);
-    let confirm_output = run_owned(&args, iso);
+    let confirm_output = confirm::write(|| run_owned(&args, iso));
     json_stdout(&confirm_output, "library-install link confirm")
 }
 
@@ -937,16 +954,18 @@ fn guarded_states_expose_actionable_reasons_and_correct_labels() {
         );
     }
 
-    let keep = run(
-        &[
-            "library-local-keep",
-            "pdf-tools",
-            "--target",
-            "opencode",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let keep = confirm::write(|| {
+        run(
+            &[
+                "library-local-keep",
+                "pdf-tools",
+                "--target",
+                "opencode",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&keep, "correction keep")["status"], "kept");
     let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
     let listing = json_stdout(&listing_output, "corrections kept listing");
@@ -1105,15 +1124,17 @@ fn replace_shows_diff_backs_up_local_content_and_restores_tracking() {
         "被拒绝的确认必须零写入"
     );
 
-    let confirmed_output = run_owned(
-        &confirm_args(
-            replace_args("trae"),
-            &preview_id,
-            &["--select", "pdf-tools@trae"],
-        ),
-        &fix.iso,
-    );
-    let confirmed = json_stdout(&confirmed_output, "replace confirm");
+    let entry_output = confirm::write(|| {
+        run_owned(
+            &confirm_args(
+                replace_args("trae"),
+                &preview_id,
+                &["--select", "pdf-tools@trae"],
+            ),
+            &fix.iso,
+        )
+    });
+    let confirmed = json_stdout(&entry_output, "replace confirm");
     let replaced = item(&confirmed, "pdf-tools@trae");
     assert_eq!(replaced["result"], "succeeded");
     assert_eq!(replaced["status"], "replaced");
@@ -1306,7 +1327,8 @@ fn replace_without_backup_never_touches_local_content() {
     confirm.insert(2, "--preview-id".to_string());
     confirm.push("--select".to_string());
     confirm.push("pdf-tools@trae".to_string());
-    let output = run_owned_with_fail_point(&confirm, &fix.iso, "local-edit:backup");
+    let output =
+        confirm::write(|| run_owned_with_fail_point(&confirm, &fix.iso, "local-edit:backup"));
     assert!(
         output.status.success(),
         "备份失败的确认应整体退出 0：{}",
@@ -1452,7 +1474,7 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
     keep_args.insert(2, "--preview-id".to_string());
     keep_args.push("--select".to_string());
     keep_args.push("pdf-tools@cursor#local".to_string());
-    let keep_output = run_owned(&keep_args, &fix.iso);
+    let keep_output = confirm::write(|| run_owned(&keep_args, &fix.iso));
     let kept_result = json_stdout(&keep_output, "occupied keepLocal confirm");
     assert_eq!(
         item(&kept_result, "pdf-tools@cursor#local")["status"],
@@ -1532,7 +1554,7 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
     confirm.insert(2, "--preview-id".to_string());
     confirm.push("--select".to_string());
     confirm.push("pdf-tools@cursor".to_string());
-    let confirm_output = run_owned(&confirm, &fix.iso);
+    let confirm_output = confirm::write(|| run_owned(&confirm, &fix.iso));
     let confirmed = json_stdout(&confirm_output, "occupied replace confirm");
     let replaced = item(&confirmed, "pdf-tools@cursor");
     assert_eq!(replaced["status"], "replaced");
@@ -1587,7 +1609,7 @@ fn add_other_skill(iso: &Path) -> String {
         "---\nname: other-skill\ndescription: other\nversion: \"1.0.0\"\n---\n\nother\n",
     )
     .unwrap();
-    let output = run(&["library-add", folder.to_str().unwrap(), "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", folder.to_str().unwrap(), "--json"], iso));
     let added = json_stdout(&output, "library-add other-skill");
     assert_eq!(added["status"], "added");
     general_revision(iso, "other-skill")
@@ -1821,18 +1843,20 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
         "ready"
     );
     let preview_id = other_preview["previewId"].as_str().expect("previewId");
-    let confirm = run(
-        &[
-            "library-distribute",
-            "other-skill",
-            "--target",
-            "cursor",
-            "--preview-id",
-            preview_id,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let confirm = confirm::write(|| {
+        run(
+            &[
+                "library-distribute",
+                "other-skill",
+                "--target",
+                "cursor",
+                "--preview-id",
+                preview_id,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let confirmed = json_stdout(&confirm, "other-skill confirm");
     assert_eq!(
         item(&confirmed, "other-skill@cursor")["status"],
@@ -1917,17 +1941,16 @@ fn library_modified_revision_restores_from_intact_copy_install() {
         .to_string();
 
     let before_failed = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
-    let failed = run_owned_with_fail_point(
-        &[
-            "library-revision-restore".to_string(),
-            r1.clone(),
-            "--preview-id".to_string(),
-            preview_id.clone(),
-            "--json".to_string(),
-        ],
-        &fix.iso,
-        "local-edit:backup",
-    );
+    let mut args = vec![
+        "library-revision-restore".to_string(),
+        r1.clone(),
+        "--preview-id".to_string(),
+        preview_id.clone(),
+        "--json".to_string(),
+    ];
+    let first = run_owned_with_fail_point(&args, &fix.iso, "local-edit:backup");
+    args.extend(["--confirm-code".to_string(), confirm::code_of(&first)]);
+    let failed = run_owned_with_fail_point(&args, &fix.iso, "local-edit:backup");
     assert_eq!(failed.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&failed.stderr).contains("备份"),
@@ -1952,16 +1975,18 @@ fn library_modified_revision_restores_from_intact_copy_install() {
         0
     );
 
-    let confirm = run(
-        &[
-            "library-revision-restore",
-            &r1,
-            "--preview-id",
-            &preview_id,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let confirm = confirm::write(|| {
+        run(
+            &[
+                "library-revision-restore",
+                &r1,
+                "--preview-id",
+                &preview_id,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let restored = json_stdout(&confirm, "copy restore confirm");
     assert_eq!(restored["status"], "restored");
     let backup_path = restored["backup"]["path"]
@@ -2024,28 +2049,30 @@ fn run_with_envs(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn configure_library_sync(iso: &Path, endpoint: &str) {
-    let output = run_with_envs(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            "nas-skills",
-            "--access-key-id-env",
-            "SM23_AK",
-            "--secret-access-key-env",
-            "SM23_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[("SM23_AK", S9_ACCESS_KEY), ("SM23_SK", S9_SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_envs(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                "nas-skills",
+                "--access-key-id-env",
+                "SM23_AK",
+                "--secret-access-key-env",
+                "SM23_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[("SM23_AK", S9_ACCESS_KEY), ("SM23_SK", S9_SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
@@ -2137,16 +2164,18 @@ fn library_modified_revision_pauses_sync_and_restores_from_remote() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let confirm = run(
-        &[
-            "library-revision-restore",
-            &r1,
-            "--preview-id",
-            &preview_id,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let confirm = confirm::write(|| {
+        run(
+            &[
+                "library-revision-restore",
+                &r1,
+                "--preview-id",
+                &preview_id,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let restored = json_stdout(&confirm, "remote restore confirm");
     assert_eq!(restored["status"], "restored");
     let backup_path = restored["backup"]["path"]
@@ -2196,23 +2225,25 @@ fn add_structured_skill(iso: &Path, skill: &str) -> String {
     )
     .unwrap();
     fs::write(folder.join("scripts/run.txt"), format!("{skill}-run\n")).unwrap();
-    let output = run(&["library-add", folder.to_str().unwrap(), "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", folder.to_str().unwrap(), "--json"], iso));
     let added = json_stdout(&output, "library-add structured skill");
     assert_eq!(added["status"], "added");
     general_revision(iso, skill)
 }
 
 fn set_category(iso: &Path, skill: &str, category: &str) {
-    let output = run(
-        &[
-            "library-category-set",
-            skill,
-            "--category",
-            category,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                skill,
+                "--category",
+                category,
+                "--json",
+            ],
+            iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "library-category-set")["status"],
         "updated"
@@ -2239,10 +2270,12 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
     set_category(&fix.iso, "beta-skill", "开发");
     verify_revision(&fix.iso, &alpha_r1, "opencode");
     verify_revision(&fix.iso, &beta_r1, "opencode");
-    let output = run(
-        &["harness-category-link", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-link");
 
     let preview = json_stdout(
@@ -2251,11 +2284,13 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
     );
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let confirm = json_stdout(
-        &run_owned_with_fail_point(
-            &link_distribution_args(Some(preview_id)),
-            &fix.iso,
-            COPY_ONLY,
-        ),
+        &confirm::write(|| {
+            run_owned_with_fail_point(
+                &link_distribution_args(Some(preview_id)),
+                &fix.iso,
+                COPY_ONLY,
+            )
+        }),
         "initial copy library-link-distribute confirm",
     );
     for skill in ["alpha-skill", "beta-skill"] {
@@ -2275,18 +2310,20 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
     fs::write(alpha_dir.join("SKILL.md"), alpha_text).unwrap();
     let alpha_after_edit = full_snapshot(&alpha_dir, &[]);
     let beta_r2 = make_r2(&fix.iso, &beta_r1);
-    let output = run(
-        &[
-            "library-recommend",
-            "beta-skill",
-            "--variant",
-            "general",
-            "--revision",
-            &beta_r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "beta-skill",
+                "--variant",
+                "general",
+                "--revision",
+                &beta_r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "beta library-recommend R2");
     verify_revision(&fix.iso, &beta_r2, "opencode");
     let alpha_record_before = install_records_json(&fix.iso)["installs"]
@@ -2317,11 +2354,13 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
 
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let confirm = json_stdout(
-        &run_owned_with_fail_point(
-            &link_distribution_args(Some(preview_id)),
-            &fix.iso,
-            COPY_ONLY,
-        ),
+        &confirm::write(|| {
+            run_owned_with_fail_point(
+                &link_distribution_args(Some(preview_id)),
+                &fix.iso,
+                COPY_ONLY,
+            )
+        }),
         "paused library-link-distribute confirm",
     );
     let beta = confirm["items"]
@@ -2609,16 +2648,18 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     let mut cursor_text = fs::read_to_string(&modified_cursor).unwrap();
     cursor_text.push_str("Z 本机修改\n");
     fs::write(&modified_cursor, cursor_text).unwrap();
-    let keep = run(
-        &[
-            "library-local-keep",
-            "pdf-tools",
-            "--target",
-            "cursor",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let keep = confirm::write(|| {
+        run(
+            &[
+                "library-local-keep",
+                "pdf-tools",
+                "--target",
+                "cursor",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
 
     let opencode_dir = native(fix.iso.join("home/.config/opencode/skills/pdf-tools"));
@@ -2627,7 +2668,7 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     let opencode_before = full_snapshot(&opencode_dir, &[]);
     let cursor_before = full_snapshot(&cursor_dir, &[]);
 
-    let delete = run(&["library-delete", "pdf-tools", "--json"], &fix.iso);
+    let delete = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &fix.iso));
     json_stdout(&delete, "library-delete");
 
     let args = vec![
@@ -2709,11 +2750,13 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
         "second deleted distribution preview",
     );
     let second_preview_id = second_preview["previewId"].as_str().expect("previewId");
-    let confirmed_output = run_owned(
-        &confirm_args(args, second_preview_id, &["--select", "pdf-tools@trae"]),
-        &fix.iso,
-    );
-    let confirmed = json_stdout(&confirmed_output, "deleted distribution confirm");
+    let entry_output = confirm::write(|| {
+        run_owned(
+            &confirm_args(args, second_preview_id, &["--select", "pdf-tools@trae"]),
+            &fix.iso,
+        )
+    });
+    let confirmed = json_stdout(&entry_output, "deleted distribution confirm");
     assert_eq!(
         item(&confirmed, "pdf-tools@trae")["result"],
         "succeeded",
@@ -2750,7 +2793,7 @@ fn deleted_skill_modified_install_offers_only_keep_or_save_not_replace() {
     opencode_text.push_str("X 本机修改\n");
     fs::write(&modified_opencode, opencode_text).unwrap();
 
-    let delete = run(&["library-delete", "pdf-tools", "--json"], &fix.iso);
+    let delete = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &fix.iso));
     json_stdout(&delete, "library-delete");
 
     let preview_output = run(&["library-distribute", "pdf-tools", "--json"], &fix.iso);
@@ -2801,16 +2844,18 @@ fn deleted_skill_modified_install_offers_only_keep_or_save_not_replace() {
         "saved",
         "deleted skill 的 save 选项应可执行"
     );
-    let keep = run(
-        &[
-            "library-local-keep",
-            "pdf-tools",
-            "--target",
-            "opencode",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let keep = confirm::write(|| {
+        run(
+            &[
+                "library-local-keep",
+                "pdf-tools",
+                "--target",
+                "opencode",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(
         json_stdout(&keep, "library-local-keep")["status"],
         "kept",
@@ -2821,16 +2866,18 @@ fn deleted_skill_modified_install_offers_only_keep_or_save_not_replace() {
 #[test]
 fn replace_with_other_items_write_failure_keeps_local_managed_mark_and_reports_backup() {
     let (fix, _r1, _r2, trae_before, _fp) = prepare_replace_scenario();
-    let keep = run(
-        &[
-            "library-local-keep",
-            "pdf-tools",
-            "--target",
-            "trae",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let keep = confirm::write(|| {
+        run(
+            &[
+                "library-local-keep",
+                "pdf-tools",
+                "--target",
+                "trae",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
 
     let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
@@ -2861,7 +2908,8 @@ fn replace_with_other_items_write_failure_keeps_local_managed_mark_and_reports_b
         preview_id,
         &["--select", "pdf-tools@trae", "--select", "pdf-tools@cursor"],
     );
-    let confirm_output = run_owned_with_fail_point(&confirm, &fix.iso, "library-installs:write");
+    let confirm_output =
+        confirm::write(|| run_owned_with_fail_point(&confirm, &fix.iso, "library-installs:write"));
     let confirmed = json_stdout(&confirm_output, "replace+update write-failure confirm");
 
     let trae_result = item(&confirmed, "pdf-tools@trae");
@@ -2954,7 +3002,8 @@ fn pin_and_rollback_of_locally_modified_install_reuse_local_edit_reason() {
         .to_string();
     pin_cursor_args.insert(pin_cursor_args.len() - 1, "--preview-id".to_string());
     pin_cursor_args.insert(pin_cursor_args.len() - 1, pin_preview_id);
-    let pin_confirm_output = run_owned_with_fail_point(&pin_cursor_args, &fix.iso, COPY_ONLY);
+    let pin_confirm_output =
+        confirm::write(|| run_owned_with_fail_point(&pin_cursor_args, &fix.iso, COPY_ONLY));
     let pin_confirmed = json_stdout(&pin_confirm_output, "library-pin confirm");
     assert_eq!(
         item(&pin_confirmed, "pdf-tools@cursor")["result"],
@@ -3059,16 +3108,18 @@ fn deleted_skill_kept_items_and_local_edits_listing_offer_no_replace() {
     let mut cursor_text = fs::read_to_string(&modified_cursor).unwrap();
     cursor_text.push_str("Z 本机修改\n");
     fs::write(&modified_cursor, cursor_text).unwrap();
-    let keep = run(
-        &[
-            "library-local-keep",
-            "pdf-tools",
-            "--target",
-            "cursor",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let keep = confirm::write(|| {
+        run(
+            &[
+                "library-local-keep",
+                "pdf-tools",
+                "--target",
+                "cursor",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
 
     let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
@@ -3084,14 +3135,16 @@ fn deleted_skill_kept_items_and_local_edits_listing_offer_no_replace() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let confirm_output = run_owned(
-        &confirm_args(
-            replace_args("trae"),
-            &preview_id,
-            &["--select", "pdf-tools@trae#local"],
-        ),
-        &fix.iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run_owned(
+            &confirm_args(
+                replace_args("trae"),
+                &preview_id,
+                &["--select", "pdf-tools@trae#local"],
+            ),
+            &fix.iso,
+        )
+    });
     let confirmed = json_stdout(&confirm_output, "occupied trae keepLocal confirm");
     assert_eq!(
         item(&confirmed, "pdf-tools@trae#local")["result"],
@@ -3099,7 +3152,7 @@ fn deleted_skill_kept_items_and_local_edits_listing_offer_no_replace() {
         "{confirmed}"
     );
 
-    let delete = run(&["library-delete", "pdf-tools", "--json"], &fix.iso);
+    let delete = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &fix.iso));
     json_stdout(&delete, "library-delete");
 
     let preview_output = run(&["library-distribute", "pdf-tools", "--json"], &fix.iso);
@@ -3214,15 +3267,17 @@ fn replace_placement_failure_reports_kept_backup_location() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let confirm_output = run_owned_with_fail_point(
-        &confirm_args(
-            replace_args("trae"),
-            &preview_id,
-            &["--select", "pdf-tools@trae"],
-        ),
-        &fix.iso,
-        "distribution:update-swap",
-    );
+    let confirm_output = confirm::write(|| {
+        run_owned_with_fail_point(
+            &confirm_args(
+                replace_args("trae"),
+                &preview_id,
+                &["--select", "pdf-tools@trae"],
+            ),
+            &fix.iso,
+            "distribution:update-swap",
+        )
+    });
     let confirmed = json_stdout(&confirm_output, "replace swap-failure confirm");
 
     let trae_result = item(&confirmed, "pdf-tools@trae");

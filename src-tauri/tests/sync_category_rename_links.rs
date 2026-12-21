@@ -1,5 +1,9 @@
 //! #27/#22 附带修补：同步来的分类改名应带着本机 Harness 分类关联。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
@@ -56,7 +60,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -74,24 +78,26 @@ fn json_stdout(output: &Output, label: &str) -> Value {
 }
 
 fn configure_sync(iso: &Path, endpoint: &str, bucket: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            bucket,
-            "--access-key-id-env",
-            "SM23_AK",
-            "--secret-access-key-env",
-            "SM23_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                bucket,
+                "--access-key-id-env",
+                "SM23_AK",
+                "--secret-access-key-env",
+                "SM23_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
@@ -118,7 +124,7 @@ fn sync_json(iso: &Path, label: &str) {
 }
 
 fn rename_category(iso: &Path, from: &str, to: &str) {
-    let output = run(&["library-category-rename", from, to, "--json"], iso);
+    let output = confirm::write(|| run(&["library-category-rename", from, to, "--json"], iso));
     assert_eq!(
         json_stdout(&output, "library-category-rename")["status"],
         "renamed"
@@ -126,10 +132,12 @@ fn rename_category(iso: &Path, from: &str, to: &str) {
 }
 
 fn link_category(iso: &Path, category: &str) {
-    let output = run(
-        &["harness-category-link", "opencode", category, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", category, "--json"],
+            iso,
+        )
+    });
     json_stdout(&output, "harness-category-link");
 }
 
@@ -182,7 +190,7 @@ fn synced_category_rename_updates_local_harness_link() {
 fn chained_synced_category_renames_converge_local_harness_link_to_final_name() {
     let temp = tempfile::tempdir().unwrap();
     let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
-    let output = run(&["library-category-add", "甲类", "--json"], &iso_a);
+    let output = confirm::write(|| run(&["library-category-add", "甲类", "--json"], &iso_a));
     json_stdout(&output, "A 新增甲类");
     sync_json(&iso_a, "A 同步甲类");
     sync_json(&iso_b, "B 接收甲类");

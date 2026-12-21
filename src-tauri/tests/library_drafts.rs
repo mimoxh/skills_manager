@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/revision_guard.rs"]
 mod revision_guard;
 
@@ -70,6 +74,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -117,7 +124,7 @@ fn run_with_env(args: &[&str], iso: &Path, extra_env: &[(&str, &str)]) -> Output
     for (key, value) in extra_env {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -210,10 +217,10 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
+    let confirm_output = confirm::write(|| run(
         &["migration-confirm", "--preview-id", preview_id, "--json"],
         iso,
-    );
+    ));
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -374,10 +381,10 @@ fn draft_copy_matches_any_revision_and_editing_it_leaves_revision_untouched() {
     // 从仍含链接的旧中枢目录建立带符号链接的 pdf-tools 修订。若迁移日后保留链接，这会变成 duplicate，
     // 但 revision 仍是同一个内容寻址指纹。
     let hub_pdf = fix.iso.join("hub/pdf-tools").to_string_lossy().to_string();
-    let add_output = run(
+    let add_output = confirm::write(|| run(
         &["library-add", &hub_pdf, "--skill", "pdf-tools", "--json"],
         &fix.iso,
-    );
+    ));
     let added = json_stdout(&add_output, "library-add pdf-tools symlink");
     assert!(matches!(
         added["status"].as_str(),
@@ -564,7 +571,7 @@ fn external_folder_imports_as_draft_and_promotes_after_verification() {
     assert_eq!(manual["method"], "manual");
     assert_eq!(manual["revision"], json!(draft_fingerprint));
 
-    let promote_output = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    let promote_output = confirm::write(|| run(&["draft-promote", &draft_id, "--json"], &fix.iso));
     let promoted = json_stdout(&promote_output, "draft-promote mac-helper");
     assert_eq!(promoted["status"], "added");
     assert_eq!(promoted["skill"], "mac-helper");
@@ -654,7 +661,7 @@ fn external_folder_imports_as_draft_and_promotes_after_verification() {
         "pdf-tools".to_string(),
         "--json".to_string(),
     ];
-    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promote_output = confirm::write(|| run_owned(&promote_args, &fix.iso));
     let collision_promoted = json_stdout(&promote_output, "draft-promote pdf-alt");
     assert_eq!(collision_promoted["status"], "added");
     assert_eq!(collision_promoted["skill"], "pdf-tools");
@@ -840,7 +847,7 @@ fn verify_library_manual(iso: &Path, revision: &str, target: &str, result: &str)
         result.to_string(),
         "--json".to_string(),
     ];
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     let verified = json_stdout(&output, "library-verify manual");
     assert_eq!(verified["status"], json!(result));
     verified
@@ -1093,7 +1100,7 @@ fn promotion_requires_at_least_one_passed_target_and_explains_why() {
         json_stdout(&pass_output, "draft-verify cursor passed again")["status"],
         json!("passed")
     );
-    let promote_output = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    let promote_output = confirm::write(|| run(&["draft-promote", &draft_id, "--json"], &fix.iso));
     let promoted = json_stdout(&promote_output, "draft-promote fixed draft");
     assert_eq!(promoted["status"], "added");
     assert_eq!(promoted["skill"], "broken-skill");
@@ -1107,7 +1114,7 @@ fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
 
     let skills_path = fix.iso.join("home/mytool/skills");
     let skills_path_text = skills_path.to_string_lossy().to_string();
-    let add_agent_output = run(
+    let add_agent_output = confirm::write(|| run(
         &[
             "add-agent",
             "custom",
@@ -1118,7 +1125,7 @@ fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
             "--json",
         ],
         &fix.iso,
-    );
+    ));
     let add_agent = json_stdout(&add_agent_output, "add-agent custom");
     let custom_id = add_agent["id"].as_str().expect("custom id").to_string();
 
@@ -1157,10 +1164,10 @@ fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
         &library_before,
     );
 
-    let promote_a = run_owned(
+    let promote_a = confirm::write(|| run_owned(
         &promote_variant_args(&a_id, "desk", &["trae", "cursor", &custom_id, "cursor"]),
         &fix.iso,
-    );
+    ));
     let promoted_a = json_stdout(&promote_a, "draft-promote A desk");
     assert_eq!(promoted_a["status"], json!("added"));
     let expected_targets = json!(["cursor", format!("custom:{custom_id}"), "trae"]);
@@ -1190,10 +1197,10 @@ fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
         &library_before,
     );
     let canonical_custom = format!("custom:{custom_id}");
-    let promote_b = run_owned(
+    let promote_b = confirm::write(|| run_owned(
         &promote_variant_args(&b_id, "desk", &[&canonical_custom, "trae", "cursor"]),
         &fix.iso,
-    );
+    ));
     let promoted_b = json_stdout(&promote_b, "draft-promote B desk");
     assert_eq!(promoted_b["status"], json!("added"));
     assert_eq!(promoted_b["targets"], expected_targets);
@@ -1205,7 +1212,7 @@ fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
     c_skill.push_str("\nC 专用变体内容。\n");
     fs::write(c_path.join("SKILL.md"), c_skill).unwrap();
     verify_manual_passed(&fix.iso, &c_id, "trae");
-    let promote_c = run_owned(&promote_variant_args(&c_id, "desk", &[]), &fix.iso);
+    let promote_c = confirm::write(|| run_owned(&promote_variant_args(&c_id, "desk", &[]), &fix.iso));
     let promoted_c = json_stdout(&promote_c, "draft-promote C desk");
     assert_eq!(promoted_c["status"], json!("added"));
     assert_eq!(promoted_c["targets"], expected_targets);
@@ -1230,7 +1237,7 @@ fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
         "cursor".to_string(),
         "--json".to_string(),
     ];
-    let promote_e = run_owned(&promote_e_args, &fix.iso);
+    let promote_e = confirm::write(|| run_owned(&promote_e_args, &fix.iso));
     let promoted_e = json_stdout(&promote_e, "draft-promote E default desk");
     assert_eq!(promoted_e["status"], json!("added"));
     assert_eq!(promoted_e["variant"], json!("desk"));
@@ -1242,7 +1249,7 @@ fn dedicated_variants_target_one_or_more_harnesses_and_general_has_none() {
     d_skill.push_str("\nD 通用变体内容。\n");
     fs::write(d_path.join("SKILL.md"), d_skill).unwrap();
     verify_manual_passed(&fix.iso, &d_id, "cursor");
-    let promote_d = run_owned(&promote_variant_args(&d_id, "general", &[]), &fix.iso);
+    let promote_d = confirm::write(|| run_owned(&promote_variant_args(&d_id, "general", &[]), &fix.iso));
     let promoted_d = json_stdout(&promote_d, "draft-promote D general");
     assert_eq!(promoted_d["status"], json!("added"));
     assert_eq!(promoted_d["targets"], json!([]));
@@ -1311,9 +1318,20 @@ fn mcp_list_drafts_matches_cli_and_never_cleans_or_writes() {
         .collect();
     assert_eq!(
         draft_tools,
-        vec!["list_drafts"],
-        "MCP 只能有一个草稿工具：{tool_names:?}"
+        vec![
+            "list_drafts",
+            "create_draft",
+            "import_draft",
+            "get_draft",
+            "read_draft_file",
+            "write_draft_file",
+            "delete_draft_file",
+            "verify_draft",
+            "promote_draft"
+        ],
+        "MCP 只能有列出与隔离草稿工具：{tool_names:?}"
     );
+    confirm::assert_gated(&tools, "promote_draft");
     let response = mcp.call_tool("list_drafts", json!({}));
     assert_ne!(response["result"]["isError"], json!(true), "{response}");
     let mcp_list = mcp_result_json(&response);
@@ -1377,7 +1395,7 @@ fn new_revision_needs_reverification_while_old_revision_stays_distributable() {
     fs::write(draft_a_path.join("SKILL.md"), &skill_md).unwrap();
     verify_manual_passed(&fix.iso, &draft_a_id, "cursor");
     let promote_args = promote_variant_args(&draft_a_id, "desk", &["cursor", "trae"]);
-    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promote_output = confirm::write(|| run_owned(&promote_args, &fix.iso));
     let promoted_a = json_stdout(&promote_output, "draft-promote A desk");
     let revision_one = promoted_a["revision"].as_str().unwrap().to_string();
     assert_eq!(promoted_a["version"], json!("1.2.0"));
@@ -1419,7 +1437,7 @@ fn new_revision_needs_reverification_while_old_revision_stays_distributable() {
     );
 
     verify_manual_passed(&fix.iso, &draft_b_id, "trae");
-    let promote_output = run(&["draft-promote", &draft_b_id, "--json"], &fix.iso);
+    let promote_output = confirm::write(|| run(&["draft-promote", &draft_b_id, "--json"], &fix.iso));
     let promoted_b = json_stdout(&promote_output, "draft-promote B default variant");
     let revision_two = promoted_b["revision"].as_str().unwrap().to_string();
     assert_eq!(promoted_b["variant"], json!("desk"));
@@ -1491,10 +1509,10 @@ fn new_revision_needs_reverification_while_old_revision_stays_distributable() {
     .unwrap();
     fs::write(inbox.join("notes.txt"), "library-add 新修订\n").unwrap();
     let inbox_text = inbox.to_string_lossy().to_string();
-    let add_output = run(
+    let add_output = confirm::write(|| run(
         &["library-add", &inbox_text, "--skill", "pdf-tools", "--json"],
         &fix.iso,
-    );
+    ));
     let added = json_stdout(&add_output, "library-add changed pdf-tools");
     assert_eq!(added["status"], json!("added"));
     assert_eq!(added["variant"], json!("general"));
@@ -1532,7 +1550,7 @@ fn promoted_revision_shows_pending_targets_and_accepts_supplementary_verificatio
 
     let skills_path = fix.iso.join("home/mytool/skills");
     let skills_path_text = skills_path.to_string_lossy().to_string();
-    let add_agent_output = run(
+    let add_agent_output = confirm::write(|| run(
         &[
             "add-agent",
             "custom",
@@ -1543,7 +1561,7 @@ fn promoted_revision_shows_pending_targets_and_accepts_supplementary_verificatio
             "--json",
         ],
         &fix.iso,
-    );
+    ));
     let custom_id = json_stdout(&add_agent_output, "add-agent custom")["id"]
         .as_str()
         .expect("custom id")
@@ -1562,7 +1580,7 @@ fn promoted_revision_shows_pending_targets_and_accepts_supplementary_verificatio
         "desk",
         &["cursor", "trae", "opencode", &custom_id],
     );
-    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promote_output = confirm::write(|| run_owned(&promote_args, &fix.iso));
     let promoted = json_stdout(&promote_output, "draft-promote desk pending");
     let revision = promoted["revision"].as_str().unwrap().to_string();
 
@@ -1601,7 +1619,7 @@ fn promoted_revision_shows_pending_targets_and_accepts_supplementary_verificatio
         "passed".to_string(),
         "--json".to_string(),
     ];
-    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
     assert_eq!(
         json_stdout(&verify_output, "A library-verify trae")["status"],
         json!("passed")
@@ -1656,7 +1674,7 @@ fn promoted_revision_shows_pending_targets_and_accepts_supplementary_verificatio
         "passed".to_string(),
         "--json".to_string(),
     ];
-    let verify_output = run_owned(&verify_args, &iso_b);
+    let verify_output = confirm::write(|| run_owned(&verify_args, &iso_b));
     assert_eq!(
         json_stdout(&verify_output, "B library-verify opencode")["status"],
         json!("passed")
@@ -1698,7 +1716,7 @@ fn promoted_revision_shows_pending_targets_and_accepts_supplementary_verificatio
         "passed".to_string(),
         "--json".to_string(),
     ];
-    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
     assert_eq!(
         json_stdout(&verify_output, "A library-verify custom")["status"],
         json!("passed")
@@ -1738,7 +1756,7 @@ fn revision_is_not_distributable_to_targets_that_failed_verification() {
         json!("failed")
     );
     let promote_args = promote_variant_args(&draft_id, "desk", &["cursor", "trae"]);
-    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promote_output = confirm::write(|| run_owned(&promote_args, &fix.iso));
     let promoted = json_stdout(&promote_output, "draft-promote distribution guard");
     let revision = promoted["revision"].as_str().unwrap().to_string();
 
@@ -1752,7 +1770,7 @@ fn revision_is_not_distributable_to_targets_that_failed_verification() {
             result.to_string(),
             "--json".to_string(),
         ];
-        let output = run_owned(&verify_args, iso);
+        let output = confirm::write(|| run_owned(&verify_args, iso));
         assert_eq!(
             json_stdout(&output, "library-verify manual")["status"],
             json!(result)
@@ -1855,7 +1873,7 @@ fn drafts_expire_after_seven_days_with_prior_notice_and_cleanup_keeps_promoted_r
         json_stdout(&verify_a, "draft-verify A")["status"],
         json!("passed")
     );
-    let promote_a = run_at(&["draft-promote", &a_id, "--json"], &fix.iso, T0);
+    let promote_a = confirm::write(|| run_at(&["draft-promote", &a_id, "--json"], &fix.iso, T0));
     let promoted_a = json_stdout(&promote_a, "draft-promote A");
     assert_eq!(promoted_a["status"], json!("added"));
     let promoted_revision = promoted_a["revision"].as_str().unwrap().to_string();

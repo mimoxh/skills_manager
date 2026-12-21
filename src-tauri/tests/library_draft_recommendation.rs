@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序 CLI 调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -51,7 +55,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -90,10 +94,12 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -194,7 +200,7 @@ fn promote_draft(iso: &Path, draft_id: &str, variant: &str, targets: &[&str]) ->
         args.push((*target).to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     json_stdout(&output, "draft-promote")
 }
 
@@ -329,18 +335,20 @@ fn draft_promotion_initializes_new_variant_but_never_moves_existing_recommendati
     let show = show_skill(&fix.iso, "pdf-tools");
     assert_recommended(show_variant(&show, "general"), &r0, "auto");
 
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "cursor-only",
-            "--revision",
-            second_revision,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "cursor-only",
+                "--revision",
+                second_revision,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let manual = json_stdout(&output, "library-recommend cursor-only second");
     assert_eq!(manual["status"], "changed");
     assert_eq!(manual["recommended"]["revision"], second_revision);

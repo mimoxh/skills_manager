@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use skill_sync_manager_lib::harness::{preset_locations, PlatformRoots};
 use std::{
@@ -65,6 +69,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -114,7 +121,7 @@ fn run_with_env(args: &[&str], iso: &Path, extra_env: &[(&str, &str)]) -> Output
     for (key, value) in extra_env {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -176,10 +183,12 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -213,15 +222,17 @@ fn codex_verification_flags_executable_does_not_run_script_and_records_result() 
     }
 
     let source = skill_dir.to_string_lossy().to_string();
-    let add_output = run(&["library-add", &source, "--json"], &fix.iso);
+    let add_output = confirm::write(|| run(&["library-add", &source, "--json"], &fix.iso));
     let add = json_stdout(&add_output, "library-add exec-skill");
     assert_eq!(add["status"], "added");
     let revision = add["revision"].as_str().expect("revision").to_string();
 
-    let verify_output = run(
-        &["library-verify", &revision, "--target", "codex", "--json"],
-        &fix.iso,
-    );
+    let verify_output = confirm::write(|| {
+        run(
+            &["library-verify", &revision, "--target", "codex", "--json"],
+            &fix.iso,
+        )
+    });
     let out = json_stdout(&verify_output, "library-verify codex");
 
     assert!(!fix.iso.join("SCRIPT_RAN").exists(), "附带脚本不应执行");
@@ -297,15 +308,17 @@ fn add_skill(iso: &Path, dir: &Path, skill: Option<&str>) -> Value {
         args.extend(["--skill", skill]);
     }
     args.push("--json");
-    let output = run(&args, iso);
+    let output = confirm::write(|| run(&args, iso));
     json_stdout(&output, "library-add")
 }
 
 fn verify_revision(iso: &Path, revision: &str, target: &str) -> Value {
-    let output = run(
-        &["library-verify", revision, "--target", target, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-verify", revision, "--target", target, "--json"],
+            iso,
+        )
+    });
     json_stdout(&output, "library-verify")
 }
 
@@ -408,10 +421,12 @@ fn structure_check_fails_and_lists_reasons() {
         json!({"ok":false,"reasons":["元数据缺少 name","元数据缺少 description"]}),
     );
 
-    let human_output = run(
-        &["library-verify", &revision, "--target", "codex"],
-        &fix.iso,
-    );
+    let human_output = confirm::write(|| {
+        run(
+            &["library-verify", &revision, "--target", "codex"],
+            &fix.iso,
+        )
+    });
     assert!(
         human_output.status.success(),
         "人类输出 library-verify 应成功：{}",
@@ -629,7 +644,11 @@ fn spawn_product(args: &[&str], iso: &Path) -> std::process::Child {
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT");
+    // 先原样调用取得确认码，真正的验证仍然并行运行。
+    let code = confirm::code_of(&command.output().expect("启动程序失败"));
+    command
+        .args(["--confirm-code", &code])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -792,18 +811,20 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
 
     let skills_path = fix.iso.join("home/mytool/skills");
     let skills_path_text = skills_path.to_string_lossy().to_string();
-    let add_agent_output = run(
-        &[
-            "add-agent",
-            "custom",
-            "--name",
-            "MyTool",
-            "--path",
-            &skills_path_text,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let add_agent_output = confirm::write(|| {
+        run(
+            &[
+                "add-agent",
+                "custom",
+                "--name",
+                "MyTool",
+                "--path",
+                &skills_path_text,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let add_agent = json_stdout(&add_agent_output, "add-agent custom");
     let id = add_agent["id"]
         .as_str()
@@ -854,20 +875,22 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
     assert!(verification_entries(&fix.iso, "manual-skill", &revision).is_empty());
 
     let target_key = format!("custom:{id}");
-    let passed_output = run(
-        &[
-            "library-verify",
-            &revision,
-            "--target",
-            &target_key,
-            "--manual",
-            "passed",
-            "--note",
-            "已在 MyTool 中确认",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let passed_output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &revision,
+                "--target",
+                &target_key,
+                "--manual",
+                "passed",
+                "--note",
+                "已在 MyTool 中确认",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let passed = json_stdout(&passed_output, "manual passed");
     assert_eq!(passed["status"], "passed");
     assert_eq!(passed["method"], "manual");
@@ -917,7 +940,7 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
     assert!(!preset_output.status.success());
     assert!(String::from_utf8_lossy(&preset_output.stderr).contains("人工验收只用于自定义 Harness"));
 
-    let remove_output = run(&["remove-agent", &id, "--yes"], &fix.iso);
+    let remove_output = confirm::write(|| run(&["remove-agent", &id, "--yes"], &fix.iso));
     assert!(
         remove_output.status.success(),
         "remove-agent 应成功：{}",
@@ -1021,20 +1044,22 @@ fn verification_results_visible_in_cli_and_mcp_details() {
     let revision = add["revision"].as_str().expect("revision").to_string();
     let cli_verify = verify_revision(&fix.iso, &revision, "cursor");
     assert_eq!(cli_verify["status"], "pending");
-    let manual_output = run(
-        &[
-            "library-verify",
-            &revision,
-            "--target",
-            "cursor",
-            "--manual",
-            "passed",
-            "--note",
-            "人工确认",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let manual_output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &revision,
+                "--target",
+                "cursor",
+                "--manual",
+                "passed",
+                "--note",
+                "人工确认",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let manual = json_stdout(&manual_output, "library-verify cursor manual");
     assert_eq!(manual["recorded"], true);
 
@@ -1089,11 +1114,13 @@ fn verify_revision_with_env(
     target: &str,
     env: &[(&str, &str)],
 ) -> Value {
-    let output = run_with_env(
-        &["library-verify", revision, "--target", target, "--json"],
-        iso,
-        env,
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &["library-verify", revision, "--target", target, "--json"],
+            iso,
+            env,
+        )
+    });
     json_stdout(&output, "library-verify")
 }
 
@@ -1499,38 +1526,42 @@ fn manual_presets_show_steps_and_record_manual_result() {
         "待人工验收不应记录"
     );
 
-    let passed_output = run(
-        &[
-            "library-verify",
-            &revision,
-            "--target",
-            "cursor",
-            "--manual",
-            "passed",
-            "--note",
-            "已在 Cursor 中确认",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let passed_output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &revision,
+                "--target",
+                "cursor",
+                "--manual",
+                "passed",
+                "--note",
+                "已在 Cursor 中确认",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let passed = json_stdout(&passed_output, "library-verify cursor manual");
     assert_eq!(passed["status"], "passed");
     assert_eq!(passed["method"], "manual");
     assert_eq!(passed["recorded"], true);
     assert_eq!(passed["note"], "已在 Cursor 中确认");
 
-    let failed_output = run(
-        &[
-            "library-verify",
-            &revision,
-            "--target",
-            "trae",
-            "--manual",
-            "failed",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let failed_output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &revision,
+                "--target",
+                "trae",
+                "--manual",
+                "failed",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let failed = json_stdout(&failed_output, "library-verify trae manual");
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["method"], "manual");

@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -67,6 +71,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -147,7 +154,7 @@ fn run(root: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", root)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -306,7 +313,7 @@ fn pending_allowed_commands_still_work_and_migration_unlocks_ordinary_commands()
         "预览不得改动 data/migration 之外的任何内容"
     );
 
-    let output = run(root, &["migration-confirm", "--preview-id", &preview_id]);
+    let output = confirm::write(|| run(root, &["migration-confirm", "--preview-id", &preview_id]));
     assert!(
         output.status.success(),
         "migration-confirm：\n{}",

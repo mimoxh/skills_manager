@@ -1,5 +1,9 @@
 //! 工单 12：推荐版本与历史版本管理。只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/native_path.rs"]
 mod native_path;
 
@@ -63,6 +67,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -109,7 +116,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn json_stdout(output: &Output, label: &str) -> Value {
@@ -183,10 +190,10 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
+    let confirm_output = confirm::write(|| run(
         &["migration-confirm", "--preview-id", preview_id, "--json"],
         iso,
-    );
+    ));
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -212,7 +219,7 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
     write_skill(&fmt_v1, fmt_v1_md, &[]);
     let fmt_v1_revision = spec_fingerprint(&[("SKILL.md", fmt_v1_md.as_bytes())]);
     let fmt_v1_arg = fmt_v1.to_string_lossy().to_string();
-    let output = run(&["library-add", &fmt_v1_arg, "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-add", &fmt_v1_arg, "--json"], &fix.iso));
     let added = json_stdout(&output, "library-add fmt-v1");
     assert_eq!(added["status"], "added");
     assert_eq!(added["newSkill"], true);
@@ -223,7 +230,7 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
     write_skill(&fmt_v09, fmt_v09_md, &[]);
     let fmt_v09_revision = spec_fingerprint(&[("SKILL.md", fmt_v09_md.as_bytes())]);
     let fmt_v09_arg = fmt_v09.to_string_lossy().to_string();
-    let output = run(
+    let output = confirm::write(|| run(
         &[
             "library-add",
             &fmt_v09_arg,
@@ -232,7 +239,7 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
             "--json",
         ],
         &fix.iso,
-    );
+    ));
     let added = json_stdout(&output, "library-add fmt-v09");
     assert_eq!(added["status"], "added");
 
@@ -249,7 +256,7 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
     let before = full_snapshot(&fix.iso, &["data/library/library.json", "data/library/history.json"]);
     let t0 = chrono::Utc::now();
 
-    let output = run(
+    let output = confirm::write(|| run(
         &[
             "library-recommend",
             "fmt-helper",
@@ -258,7 +265,7 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
             "--json",
         ],
         &fix.iso,
-    );
+    ));
     let outcome = json_stdout(&output, "library-recommend fmt-helper");
     let t1 = chrono::Utc::now();
     assert_eq!(outcome["status"], "changed", "改选输出：{outcome}");
@@ -298,7 +305,7 @@ fn migrate_with_decisions(iso: &Path, decisions: &[&str]) {
         args.push(decision);
     }
     args.push("--json");
-    let confirm_output = run(&args, iso);
+    let confirm_output = confirm::write(|| run(&args, iso));
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -398,7 +405,7 @@ fn first_version_of_each_new_variant_is_recommended_automatically() {
     write_skill(&fresh_dir, fresh_md, &[]);
     let fresh_revision = spec_fingerprint(&[("SKILL.md", fresh_md.as_bytes())]);
     let fresh_arg = fresh_dir.to_string_lossy().to_string();
-    let output = run(&["library-add", &fresh_arg, "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-add", &fresh_arg, "--json"], &fix.iso));
     let added = json_stdout(&output, "library-add fresh-skill");
     assert_eq!(added["status"], "added");
     let show = show_skill(&fix.iso, "fresh-skill");
@@ -439,15 +446,15 @@ fn manual_reselect_is_visible_in_list_detail_and_human_output_with_time() {
     write_skill(&old_dir, old_md, &[]);
     let old_revision = spec_fingerprint(&[("SKILL.md", old_md.as_bytes())]);
     let old_arg = old_dir.to_string_lossy().to_string();
-    let output = run(
+    let output = confirm::write(|| run(
         &["library-add", &old_arg, "--skill", "pdf-tools", "--json"],
         &fix.iso,
-    );
+    ));
     assert_eq!(json_stdout(&output, "library-add 1.0.0")["status"], "added");
 
     // 用修订 hex 前 12 位作为唯一前缀改选。
     let prefix12 = &old_revision.strip_prefix("sha256:").expect("hex")[..12];
-    let output = run(
+    let output = confirm::write(|| run(
         &[
             "library-recommend",
             "pdf-tools",
@@ -456,7 +463,7 @@ fn manual_reselect_is_visible_in_list_detail_and_human_output_with_time() {
             "--json",
         ],
         &fix.iso,
-    );
+    ));
     let outcome = json_stdout(&output, "library-recommend pdf-tools");
     assert_eq!(outcome["status"], "changed");
     assert_eq!(outcome["recommended"]["version"], "1.0.0");
@@ -539,10 +546,10 @@ fn add_pdf_tool(iso: &Path, dir: &str, version: &str, body: &str) -> String {
     write_skill(&path, &md, &[]);
     let revision = spec_fingerprint(&[("SKILL.md", md.as_bytes())]);
     let arg = path.to_string_lossy().to_string();
-    let output = run(
+    let output = confirm::write(|| run(
         &["library-add", &arg, "--skill", "pdf-tools", "--json"],
         iso,
-    );
+    ));
     assert_eq!(json_stdout(&output, "library-add")["status"], "added");
     revision
 }
@@ -630,10 +637,10 @@ fn add_fmt_helper(iso: &Path, dir: &str, version: &str, body: &str) -> (String, 
     write_skill(&path, &md, &[]);
     let revision = spec_fingerprint(&[("SKILL.md", md.as_bytes())]);
     let arg = path.to_string_lossy().to_string();
-    let output = run(
+    let output = confirm::write(|| run(
         &["library-add", &arg, "--skill", "fmt-helper", "--json"],
         iso,
-    );
+    ));
     assert_eq!(json_stdout(&output, "library-add")["status"], "added");
     (revision, arg)
 }
@@ -649,7 +656,7 @@ fn history_lists_versions_by_time_with_revision_origin_and_verification_status()
     write_skill(&v1_dir, v1_md, &[]);
     let v1_revision = spec_fingerprint(&[("SKILL.md", v1_md.as_bytes())]);
     let v1_arg = v1_dir.to_string_lossy().to_string();
-    let output = run(&["library-add", &v1_arg, "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-add", &v1_arg, "--json"], &fix.iso));
     assert_eq!(json_stdout(&output, "library-add v1")["status"], "added");
 
     let (v09_revision, v09_arg) = add_fmt_helper(&fix.iso, "fmt-v09", "0.9.0", "格式化 0.9");
@@ -772,10 +779,10 @@ fn mcp_queries_match_cli_for_recommendation_and_history() {
     let v1_dir = native(fix.iso.join("inbox/fmt-v1"));
     write_skill(&v1_dir, v1_md, &[]);
     let v1_arg = v1_dir.to_string_lossy().to_string();
-    let output = run(&["library-add", &v1_arg, "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-add", &v1_arg, "--json"], &fix.iso));
     assert_eq!(json_stdout(&output, "library-add v1")["status"], "added");
     add_fmt_helper(&fix.iso, "fmt-v09", "0.9.0", "格式化 0.9");
-    let output = run(
+    let output = confirm::write(|| run(
         &[
             "library-recommend",
             "fmt-helper",
@@ -784,7 +791,7 @@ fn mcp_queries_match_cli_for_recommendation_and_history() {
             "--json",
         ],
         &fix.iso,
-    );
+    ));
     assert_eq!(
         json_stdout(&output, "library-recommend")["status"],
         "changed"
@@ -917,7 +924,7 @@ fn recommending_missing_targets_is_refused_without_any_change() {
     let v1_dir = native(fix.iso.join("inbox/fmt-v1"));
     write_skill(&v1_dir, v1_md, &[]);
     let v1_arg = v1_dir.to_string_lossy().to_string();
-    let output = run(&["library-add", &v1_arg, "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-add", &v1_arg, "--json"], &fix.iso));
     assert_eq!(json_stdout(&output, "library-add v1")["status"], "added");
     let (v09a_revision, _) = add_fmt_helper(&fix.iso, "fmt-v09a", "0.9.0", "格式化 0.9 甲");
     add_fmt_helper(&fix.iso, "fmt-v09b", "0.9.0", "格式化 0.9 乙");

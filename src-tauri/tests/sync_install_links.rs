@@ -3,6 +3,10 @@
 //!
 //! 只通过真实程序子进程与进程内回环 S3（127.0.0.1）验收；子进程 PATH 不含任何真实 Harness CLI，凭据均为假值。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 #[path = "support/native_path.rs"]
@@ -71,6 +75,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
@@ -111,7 +118,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -184,10 +191,12 @@ fn migrate(iso: &Path) {
     let output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "migration-confirm")["status"],
         "migrated"
@@ -203,7 +212,7 @@ fn add_pdf(iso: &Path, version: &str, marker: &str) -> String {
     let source = iso.join("inbox").join(format!("pdf-tools-{marker}"));
     write_skill(&source, "pdf-tools", version, marker);
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(&["library-add", &source_arg, "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", &source_arg, "--json"], iso));
     let added = json_stdout(&output, "library-add pdf-tools");
     assert_eq!(added["status"], "added", "library-add 结果：{added}");
     added["revision"]
@@ -213,40 +222,44 @@ fn add_pdf(iso: &Path, version: &str, marker: &str) -> String {
 }
 
 fn verify_revision(iso: &Path, revision: &str, target: &str) {
-    let output = run(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 }
 
 fn configure_sync(iso: &Path, endpoint: &str, bucket: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            bucket,
-            "--access-key-id-env",
-            "SM23_AK",
-            "--secret-access-key-env",
-            "SM23_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                bucket,
+                "--access-key-id-env",
+                "SM23_AK",
+                "--secret-access-key-env",
+                "SM23_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
@@ -284,7 +297,7 @@ fn confirmed(args: Vec<String>, iso: &Path, label: &str) -> Value {
         .as_str()
         .unwrap_or_else(|| panic!("{label} 预览应含 previewId"))
         .to_string();
-    let confirm_output = run_owned(&confirm_args(args, &preview_id, &[]), iso);
+    let confirm_output = confirm::write(|| run_owned(&confirm_args(args, &preview_id, &[]), iso));
     json_stdout(&confirm_output, &format!("{label} confirm"))
 }
 
@@ -309,12 +322,13 @@ fn set_categories(iso: &Path, skill: &str, categories: &[&str]) {
         args.push((*category).to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     json_stdout(&output, "library-category-set");
 }
 
 fn link_target(iso: &Path, target: &str, category: &str) {
-    let output = run(&["harness-category-link", target, category, "--json"], iso);
+    let output =
+        confirm::write(|| run(&["harness-category-link", target, category, "--json"], iso));
     json_stdout(&output, "harness-category-link");
 }
 
@@ -388,7 +402,7 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
     let home_before = full_snapshot(&iso.join("home"), &[]);
     let installs_before = fs::read(iso.join("data/library-installs.json")).unwrap();
 
-    let output = run(&["library-delete", "pdf-tools", "--json"], &iso);
+    let output = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &iso));
     json_stdout(&output, "library-delete");
 
     assert_eq!(
@@ -476,18 +490,20 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
     );
 
     // 用编号确认但不 --select：默认不勾选，不移除。
-    let noop = run_owned(
-        &confirm_args(
-            vec![
-                "library-distribute".to_string(),
-                "pdf-tools".to_string(),
-                "--json".to_string(),
-            ],
-            &preview_id,
-            &[],
-        ),
-        &iso,
-    );
+    let noop = confirm::write(|| {
+        run_owned(
+            &confirm_args(
+                vec![
+                    "library-distribute".to_string(),
+                    "pdf-tools".to_string(),
+                    "--json".to_string(),
+                ],
+                &preview_id,
+                &[],
+            ),
+            &iso,
+        )
+    });
     json_stdout(&noop, "不带勾选的确认");
     assert!(cursor_dir.exists(), "未勾选不得移除 cursor 安装");
     assert!(opencode_dir.exists());
@@ -502,18 +518,20 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let confirmed = run_owned(
-        &confirm_args(
-            vec![
-                "library-distribute".to_string(),
-                "pdf-tools".to_string(),
-                "--json".to_string(),
-            ],
-            &preview_id,
-            &["--select", "pdf-tools@cursor"],
-        ),
-        &iso,
-    );
+    let confirmed = confirm::write(|| {
+        run_owned(
+            &confirm_args(
+                vec![
+                    "library-distribute".to_string(),
+                    "pdf-tools".to_string(),
+                    "--json".to_string(),
+                ],
+                &preview_id,
+                &["--select", "pdf-tools@cursor"],
+            ),
+            &iso,
+        )
+    });
     let confirmed = json_stdout(&confirmed, "勾选 cursor 的确认");
     assert_eq!(item(&confirmed, "pdf-tools@cursor")["result"], "succeeded");
     assert!(!cursor_dir.exists(), "勾选确认后 cursor 安装应被移除");
@@ -545,14 +563,16 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let confirmed = run_owned(
-        &confirm_args(
-            vec!["library-link-distribute".to_string(), "--json".to_string()],
-            &link_preview_id,
-            &["--select", "pdf-tools@opencode"],
-        ),
-        &iso,
-    );
+    let confirmed = confirm::write(|| {
+        run_owned(
+            &confirm_args(
+                vec!["library-link-distribute".to_string(), "--json".to_string()],
+                &link_preview_id,
+                &["--select", "pdf-tools@opencode"],
+            ),
+            &iso,
+        )
+    });
     let confirmed = json_stdout(&confirmed, "关联勾选 opencode 的确认");
     assert_eq!(
         item(&confirmed, "pdf-tools@opencode")["result"],
@@ -601,7 +621,7 @@ fn synced_deletion_keeps_peer_installs_and_suggests_uninstall() {
     let home_before = full_snapshot(&iso_b.join("home"), &[]);
     let installs_before = fs::read(iso_b.join("data/library-installs.json")).unwrap();
 
-    let output = run(&["library-delete", "pdf-tools", "--json"], &iso_a);
+    let output = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &iso_a));
     json_stdout(&output, "A library-delete");
     sync_ok(&iso_a, "A 删除后同步");
     sync_ok(&iso_b, "B 删除后同步");
@@ -713,17 +733,19 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
         .expect("扫描 id")
         .to_string();
     let decision = format!("{skill_id}=history");
-    let output = run(
-        &[
-            "harness-takeover",
-            "--select",
-            &skill_id,
-            "--decide",
-            &decision,
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "harness-takeover",
+                "--select",
+                &skill_id,
+                "--decide",
+                &decision,
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     let takeover = json_stdout(&output, "harness-takeover");
     assert_eq!(takeover["imported"][0]["status"], "added");
     assert!(
@@ -753,16 +775,18 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
     assert_eq!(item(&pinned, "pdf-tools@trae")["result"], "succeeded");
 
     // 手动保留（keptInstalls）。
-    let output = run(
-        &[
-            "library-install-keep",
-            "pdf-tools",
-            "--target",
-            "trae",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-install-keep",
+                "pdf-tools",
+                "--target",
+                "trae",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "library-install-keep");
     let tags = fs::read_to_string(iso_a.join("data/harness-tags.json")).unwrap();
     assert!(tags.contains("linkedCategories"), "前置：{tags}");
@@ -888,10 +912,12 @@ fn promote_higher_revision(
         );
         assert_eq!(json_stdout(&output, "draft-verify")["status"], "passed");
     }
-    let output = run(
-        &["draft-promote", &draft_id, "--variant", "general", "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["draft-promote", &draft_id, "--variant", "general", "--json"],
+            iso,
+        )
+    });
     let promoted = json_stdout(&output, "draft-promote");
     assert_eq!(promoted["status"], "added");
     promoted["revision"].as_str().expect("新修订").to_string()
@@ -899,18 +925,20 @@ fn promote_higher_revision(
 
 fn recommend(iso: &Path, skill: &str, variant: &str, revision: &str) {
     let prefix = &revision_hex(revision)[..12];
-    let output = run(
-        &[
-            "library-recommend",
-            skill,
-            "--variant",
-            variant,
-            "--revision",
-            prefix,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                skill,
+                "--variant",
+                variant,
+                "--revision",
+                prefix,
+                "--json",
+            ],
+            iso,
+        )
+    });
     json_stdout(&output, "library-recommend");
 }
 
@@ -1109,15 +1137,17 @@ fn recommendation_conflict_pauses_update_suggestions() {
         );
     }
 
-    let output = run_owned(
-        &[
-            "library-sync-resolve".to_string(),
-            conflict_key.to_string(),
-            "--remote".to_string(),
-            "--json".to_string(),
-        ],
-        &iso_b,
-    );
+    let output = confirm::write(|| {
+        run_owned(
+            &[
+                "library-sync-resolve".to_string(),
+                conflict_key.to_string(),
+                "--remote".to_string(),
+                "--json".to_string(),
+            ],
+            &iso_b,
+        )
+    });
     json_stdout(&output, "B 解决推荐冲突");
     sync_ok(&iso_b, "B 解决后同步");
     sync_ok(&iso_a, "A 解决后同步");

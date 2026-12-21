@@ -1,6 +1,10 @@
 //! 集成 12（Win2）：同一技能目录换一种写法添加，不得被当成第二个 Harness。
 //! 只驱动真实程序子进程；全部路径在测试临时目录的隔离根内。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::Value;
 use std::{
     fs,
@@ -16,7 +20,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -53,7 +57,7 @@ fn assert_single_cursor(spelling: impl Fn(&Path) -> String) {
     .unwrap();
 
     let path = spelling(&home);
-    json(&["add-agent", "cursor", "--path", &path, "--json"], &iso);
+    confirm::write(|| json(&["add-agent", "cursor", "--path", &path, "--json"], &iso));
 
     let agents = json(&["list-agents", "--json"], &iso);
     let cursors: Vec<_> = agents
@@ -82,23 +86,25 @@ fn assert_single_cursor(spelling: impl Fn(&Path) -> String) {
         .sum();
     assert_eq!(copies, 1, "同一副本不得列两次：{scan}");
 
-    json(&["library-add", &source.to_string_lossy(), "--json"], &iso);
+    confirm::write(|| json(&["library-add", &source.to_string_lossy(), "--json"], &iso));
     let shown = json(&["library-show", "notes-kit", "--json"], &iso);
     let revision = shown["variants"][0]["recommended"]["revision"]
         .as_str()
         .unwrap_or_else(|| panic!("应有推荐修订：{shown}"));
-    json(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            "cursor",
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        &iso,
-    );
+    confirm::write(|| {
+        json(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                "cursor",
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let preview = json(
         &[
             "library-install",
@@ -157,16 +163,18 @@ fn another_directory_stays_a_separate_harness() {
     fs::write(iso.join(".skills-manager-isolation"), "").unwrap();
     let other = iso.join("home").join("work").join("skills");
     fs::create_dir_all(&other).unwrap();
-    json(
-        &[
-            "add-agent",
-            "cursor",
-            "--path",
-            &other.to_string_lossy(),
-            "--json",
-        ],
-        &iso,
-    );
+    confirm::write(|| {
+        json(
+            &[
+                "add-agent",
+                "cursor",
+                "--path",
+                &other.to_string_lossy(),
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let agents = json(&["list-agents", "--json"], &iso);
     let cursors = agents
         .as_array()

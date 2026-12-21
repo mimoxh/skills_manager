@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序子进程与进程内回环 S3（127.0.0.1）验收；子进程 PATH 不含任何真实 Harness CLI，凭据均为假值。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
@@ -65,7 +69,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -88,24 +92,26 @@ fn json_stdout(output: &Output, label: &str) -> Value {
 }
 
 fn configure_ok(iso: &Path, endpoint: &str, bucket: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            bucket,
-            "--access-key-id-env",
-            "SM23_AK",
-            "--secret-access-key-env",
-            "SM23_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                bucket,
+                "--access-key-id-env",
+                "SM23_AK",
+                "--secret-access-key-env",
+                "SM23_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
@@ -142,7 +148,7 @@ fn add_skill_with_override(
         args.push(target_skill.to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     let added = json_stdout(&output, "library-add");
     assert_eq!(added["status"], "added", "library-add 结果：{added}");
     added["revision"]
@@ -217,36 +223,40 @@ fn variant<'a>(show: &'a Value, name: &str) -> &'a Value {
 
 fn recommend(iso: &Path, skill: &str, variant_name: &str, revision: &str) -> Value {
     let prefix = &revision_hex(revision)[..12];
-    let output = run(
-        &[
-            "library-recommend",
-            skill,
-            "--variant",
-            variant_name,
-            "--revision",
-            prefix,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                skill,
+                "--variant",
+                variant_name,
+                "--revision",
+                prefix,
+                "--json",
+            ],
+            iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-recommend");
     assert_eq!(outcome["recommended"]["mode"], "manual", "{outcome}");
     outcome
 }
 
 fn add_category_locked(iso: &Path, skill: &str, category: &str) {
-    let output = run(&["library-category-add", category, "--json"], iso);
+    let output = confirm::write(|| run(&["library-category-add", category, "--json"], iso));
     json_stdout(&output, "library-category-add");
-    let output = run(
-        &[
-            "library-category-set",
-            skill,
-            "--category",
-            category,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                skill,
+                "--category",
+                category,
+                "--json",
+            ],
+            iso,
+        )
+    });
     let set = json_stdout(&output, "library-category-set");
     assert_eq!(set["locked"], true, "手动设置分类即锁定：{set}");
 }
@@ -501,7 +511,8 @@ fn resolving_metadata_conflicts_converges_both_instances() {
         String::from_utf8_lossy(&missing.stdout)
     );
 
-    let resolved = run_owned(&resolve_args(&recommended_id, "--remote", None), &iso_b);
+    let resolved =
+        confirm::write(|| run_owned(&resolve_args(&recommended_id, "--remote", None), &iso_b));
     let outcome = json_stdout(&resolved, "B 解决推荐冲突");
     assert_eq!(outcome["id"], json!(recommended_id), "{outcome}");
     let show_b = show_json(&iso_b, skill, "B 解决后 library-show");
@@ -515,7 +526,8 @@ fn resolving_metadata_conflicts_converges_both_instances() {
         1
     );
 
-    let resolved = run_owned(&resolve_args(&categories_id, "--local", None), &iso_a);
+    let resolved =
+        confirm::write(|| run_owned(&resolve_args(&categories_id, "--local", None), &iso_a));
     json_stdout(&resolved, "A 解决分类冲突");
     let list_a = conflicts_json(&iso_a, "A 解决后冲突列表");
     assert_eq!(
@@ -886,7 +898,8 @@ fn three_concurrent_edits_keep_every_value_visible_until_resolved() {
         String::from_utf8_lossy(&no_device.stdout)
     );
     let prefix = &device_a[..8];
-    let with_device = run_owned(&resolve_args(&id, "--remote", Some(prefix)), &iso_c);
+    let with_device =
+        confirm::write(|| run_owned(&resolve_args(&id, "--remote", Some(prefix)), &iso_c));
     json_stdout(&with_device, "C 指定设备解决");
 
     for (iso, label) in [
@@ -917,7 +930,7 @@ fn three_concurrent_edits_keep_every_value_visible_until_resolved() {
 
 fn add_library_mcp(iso: &Path, config: &Value) {
     let text = config.to_string();
-    let output = run(&["add-library-mcp", "--config", &text, "--json"], iso);
+    let output = confirm::write(|| run(&["add-library-mcp", "--config", &text, "--json"], iso));
     json_stdout(&output, "add-library-mcp");
 }
 
@@ -962,7 +975,7 @@ fn removed_mcp_server_is_deleted_everywhere_and_never_restored_by_stale_peers() 
     }
 
     // C 保持陈旧，直到第 5 步才同步。
-    let removed = run(&["remove-library-mcp", "sm26-gone", "--json"], &iso_a);
+    let removed = confirm::write(|| run(&["remove-library-mcp", "sm26-gone", "--json"], &iso_a));
     json_stdout(&removed, "A 删除 sm26-gone");
     assert!(
         !library_mcp_names(&iso_a, "A 删除后列表").contains(&"sm26-gone".to_string()),
@@ -1111,7 +1124,7 @@ fn deleted_skill_is_removed_everywhere_keeps_installs_and_is_never_restored() {
     let before = snapshot_tree(&iso_b.join("home"));
 
     // C 保持陈旧，直到第 6 步才同步。
-    let deleted = run(&["library-delete", skill, "--json"], &iso_a);
+    let deleted = confirm::write(|| run(&["library-delete", skill, "--json"], &iso_a));
     let outcome = json_stdout(&deleted, "A library-delete");
     assert_eq!(outcome["skill"], json!(skill), "{outcome}");
     let mut expected = vec![r1.clone(), r2.clone()];
@@ -1260,11 +1273,11 @@ fn mcp_delete_modify_conflict_keeps_both_sides_and_resolves_either_way() {
     sync_json(&iso_b, "B 初始同步");
 
     for name in ["sm26-dm1", "sm26-dm2"] {
-        let removed = run(&["remove-library-mcp", name, "--json"], &iso_a);
+        let removed = confirm::write(|| run(&["remove-library-mcp", name, "--json"], &iso_a));
         json_stdout(&removed, "A remove-library-mcp");
     }
     for name in ["sm26-dm1", "sm26-dm2"] {
-        let removed = run(&["remove-library-mcp", name, "--json"], &iso_b);
+        let removed = confirm::write(|| run(&["remove-library-mcp", name, "--json"], &iso_b));
         json_stdout(&removed, "B remove-library-mcp");
         add_library_mcp(
             &iso_b,
@@ -1345,14 +1358,15 @@ fn mcp_delete_modify_conflict_keeps_both_sides_and_resolves_either_way() {
         !library_mcp_names(&iso_a, "A 拒绝后列表").contains(&"sm26-dm1".to_string()),
         "被拒绝的解决不得有任何写入"
     );
-    let keep = run_owned(&resolve_args("mcp/sm26-dm1", "--keep", None), &iso_a);
+    let keep = confirm::write(|| run_owned(&resolve_args("mcp/sm26-dm1", "--keep", None), &iso_a));
     json_stdout(&keep, "A --keep sm26-dm1");
     assert_eq!(
         library_mcp_args(&iso_a, "sm26-dm1", "A keep 后列表"),
         vec!["-y".to_string(), "v2-b".to_string()],
         "A --keep 后应立即列出 v2-b 的 sm26-dm1"
     );
-    let delete = run_owned(&resolve_args("mcp/sm26-dm2", "--delete", None), &iso_b);
+    let delete =
+        confirm::write(|| run_owned(&resolve_args("mcp/sm26-dm2", "--delete", None), &iso_b));
     json_stdout(&delete, "B --delete sm26-dm2");
     assert!(
         !library_mcp_names(&iso_b, "B delete 后列表").contains(&"sm26-dm2".to_string()),
@@ -1382,7 +1396,7 @@ fn mcp_delete_modify_conflict_keeps_both_sides_and_resolves_either_way() {
 }
 
 fn library_delete_skill(iso: &Path, skill: &str, label: &str) -> Value {
-    let output = run(&["library-delete", skill, "--json"], iso);
+    let output = confirm::write(|| run(&["library-delete", skill, "--json"], iso));
     json_stdout(&output, label)
 }
 
@@ -1565,17 +1579,21 @@ fn skill_delete_modify_conflict_is_listed_on_both_ends_and_resolves() {
         }
     }
 
-    let keep = run_owned(
-        &resolve_args("tombstone/skill/sm26-dmk", "--keep", None),
-        &iso_a,
-    );
+    let keep = confirm::write(|| {
+        run_owned(
+            &resolve_args("tombstone/skill/sm26-dmk", "--keep", None),
+            &iso_a,
+        )
+    });
     json_stdout(&keep, "A --keep sm26-dmk");
     let show_a = show_json(&iso_a, "sm26-dmk", "A keep 后 library-show");
     revision_entry(&show_a, &r1);
-    let delete = run_owned(
-        &resolve_args("tombstone/skill/sm26-dmd", "--delete", None),
-        &iso_b,
-    );
+    let delete = confirm::write(|| {
+        run_owned(
+            &resolve_args("tombstone/skill/sm26-dmd", "--delete", None),
+            &iso_b,
+        )
+    });
     json_stdout(&delete, "B --delete sm26-dmd");
     assert!(
         !library_list_skill_names(&iso_b, "B delete 后 library-list")
@@ -1666,15 +1684,19 @@ fn skill_delete_modify_other_resolution_paths_converge() {
     sync_json(&iso_a, "A 再同步");
     sync_json(&iso_b, "B 再同步");
 
-    let delete = run_owned(
-        &resolve_args("tombstone/skill/sm26-x", "--delete", None),
-        &iso_a,
-    );
+    let delete = confirm::write(|| {
+        run_owned(
+            &resolve_args("tombstone/skill/sm26-x", "--delete", None),
+            &iso_a,
+        )
+    });
     json_stdout(&delete, "A --delete sm26-x");
-    let keep = run_owned(
-        &resolve_args("tombstone/skill/sm26-y", "--keep", None),
-        &iso_b,
-    );
+    let keep = confirm::write(|| {
+        run_owned(
+            &resolve_args("tombstone/skill/sm26-y", "--keep", None),
+            &iso_b,
+        )
+    });
     json_stdout(&keep, "B --keep sm26-y");
 
     sync_json(&iso_a, "A 收尾同步 1");
@@ -1838,7 +1860,7 @@ fn same_name_conflict_resolved_as_separate_converges_both_ends() {
         "独立名称已被占用应被拒绝：{}",
         String::from_utf8_lossy(&taken.stdout)
     );
-    let decide = run_owned(&decide_args(&id, "separate:sm26-same-a"), &iso_b);
+    let decide = confirm::write(|| run_owned(&decide_args(&id, "separate:sm26-same-a"), &iso_b));
     let outcome = json_stdout(&decide, "B --decide separate");
     assert_eq!(outcome["choice"], json!("separate"), "{outcome}");
     assert_eq!(outcome["name"], json!("sm26-same-a"), "{outcome}");
@@ -1943,7 +1965,7 @@ fn same_name_conflict_resolved_as_variant_converges_both_ends() {
         "variant 目标已存在应被拒绝：{}",
         String::from_utf8_lossy(&existing.stdout)
     );
-    let decide = run_owned(&decide_args(&id, "variant:alt"), &iso_b);
+    let decide = confirm::write(|| run_owned(&decide_args(&id, "variant:alt"), &iso_b));
     let outcome = json_stdout(&decide, "B --decide variant");
     assert_eq!(outcome["choice"], json!("variant"), "{outcome}");
     assert_eq!(outcome["name"], json!("alt"), "{outcome}");
@@ -2022,7 +2044,7 @@ fn same_name_conflict_resolved_as_history_converges_both_ends() {
         "history 目标变体不存在应被拒绝：{}",
         String::from_utf8_lossy(&missing.stdout)
     );
-    let decide = run_owned(&decide_args(&id, "history"), &iso_b);
+    let decide = confirm::write(|| run_owned(&decide_args(&id, "history"), &iso_b));
     let outcome = json_stdout(&decide, "B --decide history");
     assert_eq!(outcome["choice"], json!("history"), "{outcome}");
     assert_eq!(outcome["name"], json!("general"), "{outcome}");
@@ -2148,16 +2170,18 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
         String::from_utf8_lossy(&missing_decide.stderr)
     );
 
-    let decide = run(
-        &[
-            "library-sync-decide",
-            "--mcp",
-            "sm26-tok",
-            "--not-sensitive",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let decide = confirm::write(|| {
+        run(
+            &[
+                "library-sync-decide",
+                "--mcp",
+                "sm26-tok",
+                "--not-sensitive",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     assert!(
         decide.status.success(),
         "确认非敏感应成功：{}",
@@ -2207,7 +2231,7 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
     sync_json(&iso_b, "B 再同步");
     sync_json(&iso_a, "A 再同步");
 
-    let removed = run(&["remove-library-mcp", "sm26-tok", "--json"], &iso_a);
+    let removed = confirm::write(|| run(&["remove-library-mcp", "sm26-tok", "--json"], &iso_a));
     assert!(removed.status.success(), "remove 应成功");
     add_library_mcp(
         &iso_a,

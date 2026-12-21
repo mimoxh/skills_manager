@@ -1,5 +1,9 @@
 //! P4 #11：--target 用在无目标变体上时，说明该变体按通用变体对待。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -59,6 +63,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
@@ -91,7 +98,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -179,10 +186,12 @@ fn migrate(iso: &Path) {
     let output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -218,18 +227,20 @@ fn import_alt_variant(iso: &Path) -> String {
         &[("notes.txt", "alt notes\n")],
     );
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "library-import",
-            &source_arg,
-            "--select",
-            ".",
-            "--decide",
-            ".=variant:alt",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &source_arg,
+                "--select",
+                ".",
+                "--decide",
+                ".=variant:alt",
+                "--json",
+            ],
+            iso,
+        )
+    });
     let outcome = json_stdout(&output, "导入 alt 变体");
     assert_eq!(outcome["imported"][0]["status"], "added");
     assert_eq!(outcome["imported"][0]["variant"], "alt");
@@ -303,7 +314,7 @@ fn target_on_targetless_variant_explains_it_is_general() {
         "失败的 draft-promote 不得写 data/library"
     );
 
-    let output = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["draft-promote", &draft_id, "--json"], &fix.iso));
     let promoted = json_stdout(&output, "不带 target 归入无目标变体");
     assert_eq!(promoted["status"], "added");
     assert_eq!(promoted["variant"], "alt");

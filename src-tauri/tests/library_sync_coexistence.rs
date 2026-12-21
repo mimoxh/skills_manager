@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序子进程和进程内回环 S3 验收；子进程 PATH 不含任何真实 Harness CLI。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 #[path = "support/revision_guard.rs"]
@@ -70,7 +74,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -93,24 +97,26 @@ fn json_stdout(output: &Output, label: &str) -> Value {
 }
 
 fn configure_ok(iso: &Path, endpoint: &str, bucket: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            bucket,
-            "--access-key-id-env",
-            "SM23_AK",
-            "--secret-access-key-env",
-            "SM23_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                bucket,
+                "--access-key-id-env",
+                "SM23_AK",
+                "--secret-access-key-env",
+                "SM23_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
@@ -147,7 +153,7 @@ fn add_skill_with_override(
         args.push(target_skill.to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     let added = json_stdout(&output, "library-add");
     assert_eq!(added["status"], "added", "library-add 结果：{added}");
     added["revision"]
@@ -380,18 +386,20 @@ fn collect_json_keys(value: &Value, keys: &mut BTreeSet<String>) {
 
 fn add_custom_harness(iso: &Path, name: &str, skills_dir: &Path) -> String {
     let path = skills_dir.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "add-agent",
-            "custom",
-            "--name",
-            name,
-            "--path",
-            &path,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "add-agent",
+                "custom",
+                "--name",
+                name,
+                "--path",
+                &path,
+                "--json",
+            ],
+            iso,
+        )
+    });
     let added = json_stdout(&output, "add-agent custom");
     added["id"].as_str().map(str::to_string).unwrap_or_else(|| {
         let output = run(&["list-agents", "--json"], iso);
@@ -459,7 +467,8 @@ fn create_takeover_registration(iso: &Path, harness_skills: &Path, marker: &str)
         .as_str()
         .expect("orphan id")
         .to_string();
-    let output = run(&["harness-takeover", "--select", &orphan_id, "--json"], iso);
+    let output =
+        confirm::write(|| run(&["harness-takeover", "--select", &orphan_id, "--json"], iso));
     let outcome = json_stdout(&output, "harness-takeover orphan-skill");
     assert_eq!(outcome["imported"].as_array().expect("imported").len(), 1);
 
@@ -510,7 +519,7 @@ fn sync_does_not_upload_local_only_data_or_metadata() {
         "cursor".to_string(),
         "--json".to_string(),
     ];
-    let output = run_owned(&promote_args, &iso_a);
+    let output = confirm::write(|| run_owned(&promote_args, &iso_a));
     let desk_promoted = json_stdout(&output, "draft-promote desk");
     let desk_revision = desk_promoted["revision"]
         .as_str()
@@ -543,7 +552,7 @@ fn sync_does_not_upload_local_only_data_or_metadata() {
     derived_skill.push('\n');
     fs::write(derived_path.join("SKILL.md"), derived_skill).unwrap();
     draft_verify_manual(&iso_a, &derived_draft_id, "cursor");
-    let output = run(&["draft-promote", &derived_draft_id, "--json"], &iso_a);
+    let output = confirm::write(|| run(&["draft-promote", &derived_draft_id, "--json"], &iso_a));
     let derived_promoted = json_stdout(&output, "draft-promote derived");
     let derived_revision = derived_promoted["revision"]
         .as_str()
@@ -570,52 +579,60 @@ fn sync_does_not_upload_local_only_data_or_metadata() {
         Some("coexist-base"),
     );
     let prefix12 = &revision_hex(&recommend_away_revision)[..12];
-    let output = run(
-        &[
-            "library-recommend",
-            "coexist-base",
-            "--revision",
-            prefix12,
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "coexist-base",
+                "--revision",
+                prefix12,
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     let recommended = json_stdout(&output, "library-recommend manual");
     assert_eq!(recommended["recommended"]["mode"], "manual");
 
     let category_marker = token("sync-category");
-    let output = run(
-        &["library-category-add", &category_marker, "--json"],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-add", &category_marker, "--json"],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "library-category-add");
-    let output = run(
-        &[
-            "library-category-set",
-            "coexist-base",
-            "--category",
-            &category_marker,
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "coexist-base",
+                "--category",
+                &category_marker,
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "library-category-set");
 
     let custom_skills = iso_a.join("home/tools/acme/skills");
     let custom_id = add_custom_harness(&iso_a, "Acme", &custom_skills);
     let custom_target = format!("custom:{custom_id}");
-    let output = run(
-        &[
-            "library-verify",
-            &base_revision,
-            "--target",
-            &custom_target,
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &base_revision,
+                "--target",
+                &custom_target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     let verified = json_stdout(&output, "library-verify custom manual");
     assert_eq!(verified["status"], "passed");
 
@@ -646,7 +663,7 @@ fn sync_does_not_upload_local_only_data_or_metadata() {
         }
     })
     .to_string();
-    let output = run(&["add-library-mcp", "--config", &mcp_config], &iso_a);
+    let output = confirm::write(|| run(&["add-library-mcp", "--config", &mcp_config], &iso_a));
     assert!(
         output.status.success(),
         "add-library-mcp 应成功：{}",
@@ -1029,18 +1046,20 @@ fn downloaded_revisions_coexist_with_integrity_and_same_name_import() {
         "未决同名导入应 pending：{undecided}"
     );
 
-    let output = run(
-        &[
-            "library-import",
-            &folder_z_arg,
-            "--select",
-            ".",
-            "--decide",
-            ".=history",
-            "--json",
-        ],
-        &iso_b,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &folder_z_arg,
+                "--select",
+                ".",
+                "--decide",
+                ".=history",
+                "--json",
+            ],
+            &iso_b,
+        )
+    });
     let decided = json_stdout(&output, "B history 导入 pdf-tools-z");
     let revision_z = decided["imported"][0]["revision"]
         .as_str()
@@ -1201,10 +1220,12 @@ fn same_name_conflicts_stay_visible_in_status_and_mcp() {
         "再次成功同步后冲突修订仍应可见：{status_b_second}"
     );
 
-    let output = run(
-        &["library-sync-config", "--interval", "30", "--json"],
-        &iso_b,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-sync-config", "--interval", "30", "--json"],
+            &iso_b,
+        )
+    });
     json_stdout(&output, "B library-sync-config --interval 30");
     let status_b_configured = sync_status_json(&iso_b, "B 配置后 library-sync-status");
     assert_eq!(

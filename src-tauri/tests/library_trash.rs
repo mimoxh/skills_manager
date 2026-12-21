@@ -1,6 +1,10 @@
 //! 工单 #30 验收：回收站、使用记录保护与到期清理。
 //! 只通过真实程序子进程与进程内回环 S3（127.0.0.1）验收。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
@@ -61,7 +65,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -134,47 +138,51 @@ fn add_pdf_at(iso: &Path, version: &str, marker: &str, skill_arg: bool) -> Strin
         args.push("pdf-tools".to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     let added = json_stdout(&output, "library-add pdf-tools");
     assert_eq!(added["status"], "added", "library-add 结果：{added}");
     added["revision"].as_str().expect("修订").to_string()
 }
 
 fn verify_revision(iso: &Path, revision: &str, target: &str) {
-    let output = run(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 }
 
 fn configure_sync(iso: &Path, endpoint: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            BUCKET,
-            "--access-key-id-env",
-            "SM27_AK",
-            "--secret-access-key-env",
-            "SM27_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[("SM27_AK", ACCESS_KEY), ("SM27_SK", SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                BUCKET,
+                "--access-key-id-env",
+                "SM27_AK",
+                "--secret-access-key-env",
+                "SM27_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[("SM27_AK", ACCESS_KEY), ("SM27_SK", SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
@@ -208,7 +216,7 @@ fn confirmed(args: Vec<String>, iso: &Path, label: &str) -> Value {
         .as_str()
         .unwrap_or_else(|| panic!("{label} 预览应含 previewId"))
         .to_string();
-    let confirm_output = run_owned(&confirm_args(args, &preview_id), iso);
+    let confirm_output = confirm::write(|| run_owned(&confirm_args(args, &preview_id), iso));
     json_stdout(&confirm_output, &format!("{label} confirm"))
 }
 
@@ -232,6 +240,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
@@ -261,7 +272,7 @@ fn add_skill_named(iso: &Path, skill: &str, version: &str, marker: &str) -> Stri
     let source = iso.join("inbox").join(format!("{skill}-{marker}"));
     write_skill(&source, skill, version, marker);
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(&["library-add", &source_arg, "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", &source_arg, "--json"], iso));
     let added = json_stdout(&output, "library-add");
     assert_eq!(added["status"], "added", "library-add 结果：{added}");
     added["revision"].as_str().expect("修订").to_string()
@@ -299,18 +310,20 @@ fn create_dedicated_variant(
     skill_md.push('\n');
     fs::write(draft_path.join("SKILL.md"), skill_md).unwrap();
     draft_verify_manual(iso, &draft_id, target);
-    let output = run(
-        &[
-            "draft-promote",
-            &draft_id,
-            "--variant",
-            variant_name,
-            "--target",
-            target,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "draft-promote",
+                &draft_id,
+                "--variant",
+                variant_name,
+                "--target",
+                target,
+                "--json",
+            ],
+            iso,
+        )
+    });
     let promoted = json_stdout(&output, "draft-promote 专用变体");
     promoted["revision"]
         .as_str()
@@ -320,7 +333,7 @@ fn create_dedicated_variant(
 
 fn add_library_mcp(iso: &Path, config: &Value) {
     let text = config.to_string();
-    let output = run(&["add-library-mcp", "--config", &text, "--json"], iso);
+    let output = confirm::write(|| run(&["add-library-mcp", "--config", &text, "--json"], iso));
     json_stdout(&output, "add-library-mcp");
 }
 
@@ -406,16 +419,18 @@ fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protectio
     let r1 = add_pdf_at(&iso_a, "1.0.0", "v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "v2 正文", true);
     let r2_prefix = &r2[..20];
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            r2_prefix,
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                r2_prefix,
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "library-recommend r2");
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
@@ -472,18 +487,20 @@ fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protectio
     assert_eq!(record["mode"], "pinned");
     sync_ok(&iso_b, "B 发布使用记录");
 
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     let deleted = json_stdout(&output, "A library-delete version");
     assert_eq!(deleted["kind"], "version");
     assert_eq!(deleted["trashId"], "version:pdf-tools/general/1.0.0");
@@ -536,11 +553,13 @@ fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protectio
         "保护原因应含匿名设备标识：{protected}"
     );
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run_with_env(
-        &["library-purge", "--preview-id", preview_id, "--json"],
-        &iso_a,
-        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &["library-purge", "--preview-id", preview_id, "--json"],
+            &iso_a,
+            &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+        )
+    });
     let confirmed = json_stdout(&output, "library-purge confirm");
     assert!(
         !confirmed["purged"]
@@ -587,16 +606,18 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
     let r1 = add_pdf_at(&iso, "1.0.0", "s2a-v1 正文", false);
     let r2 = add_pdf_at(&iso, "1.1.0", "s2a-v2 正文", true);
     let r2_prefix = &r2[..20];
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            r2_prefix,
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                r2_prefix,
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "library-recommend r2");
 
     // doc-tools：general + cursor-only 专用变体。
@@ -624,33 +645,37 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
     let home_before = full_snapshot(&iso.join("home"), &[]);
 
     // 四个删除。
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "删除 pdf-tools 1.0.0");
-    let output = run(
-        &[
-            "library-delete",
-            "doc-tools",
-            "--variant",
-            "cursor-only",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "doc-tools",
+                "--variant",
+                "cursor-only",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "删除 doc-tools cursor-only");
-    let output = run(&["library-delete", "old-tools", "--json"], &iso);
+    let output = confirm::write(|| run(&["library-delete", "old-tools", "--json"], &iso));
     json_stdout(&output, "删除 old-tools");
-    let output = run(&["remove-library-mcp", "sm30-mcp", "--json"], &iso);
+    let output = confirm::write(|| run(&["remove-library-mcp", "sm30-mcp", "--json"], &iso));
     json_stdout(&output, "删除 sm30-mcp");
 
     assert_eq!(
@@ -757,11 +782,13 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
         "skill:old-tools",
         "mcp:sm30-mcp",
     ] {
-        let output = run_with_env(
-            &["library-trash-restore", id, "--json"],
-            &iso,
-            &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
-        );
+        let output = confirm::write(|| {
+            run_with_env(
+                &["library-trash-restore", id, "--json"],
+                &iso,
+                &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+            )
+        });
         let restored = json_stdout(&output, "library-trash-restore");
         assert_eq!(restored["id"], id);
         assert_eq!(restored["restored"], true, "恢复结果：{restored}");
@@ -917,16 +944,18 @@ fn prepare_four_resources(iso: &Path) -> (String, Value) {
     let r1 = add_pdf_at(iso, "1.0.0", "s2b-v1 正文", false);
     let r2 = add_pdf_at(iso, "1.1.0", "s2b-v2 正文", true);
     let r2_prefix = &r2[..20];
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            r2_prefix,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                r2_prefix,
+                "--json",
+            ],
+            iso,
+        )
+    });
     json_stdout(&output, "library-recommend r2");
     let doc_base = add_skill_named(iso, "doc-tools", "1.0.0", "s2b-doc-base");
     create_dedicated_variant(iso, &doc_base, "cursor-only", "cursor", "s2b-doc-cursor");
@@ -950,39 +979,43 @@ fn prepare_four_resources(iso: &Path) -> (String, Value) {
 }
 
 fn delete_four_resources(iso: &Path) {
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            iso,
+        )
+    });
     json_stdout(&output, "删除 pdf-tools 1.0.0");
-    let output = run(
-        &[
-            "library-delete",
-            "doc-tools",
-            "--variant",
-            "cursor-only",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "doc-tools",
+                "--variant",
+                "cursor-only",
+                "--json",
+            ],
+            iso,
+        )
+    });
     json_stdout(&output, "删除 doc-tools cursor-only");
-    let output = run(&["library-delete", "old-tools", "--json"], iso);
+    let output = confirm::write(|| run(&["library-delete", "old-tools", "--json"], iso));
     json_stdout(&output, "删除 old-tools");
-    let output = run(&["remove-library-mcp", "sm30-mcp", "--json"], iso);
+    let output = confirm::write(|| run(&["remove-library-mcp", "sm30-mcp", "--json"], iso));
     json_stdout(&output, "删除 sm30-mcp");
 }
 
 fn restore_ids(iso: &Path, ids: &[&str], label: &str) {
     for id in ids {
-        let output = run(&["library-trash-restore", id, "--json"], iso);
+        let output = confirm::write(|| run(&["library-trash-restore", id, "--json"], iso));
         let restored = json_stdout(&output, label);
         assert_eq!(restored["restored"], true, "{label} 恢复 {id}：{restored}");
     }
@@ -1091,30 +1124,34 @@ fn recommending_a_version_in_trash_is_refused_until_restored() {
 
     let r1 = add_pdf_at(&iso, "1.0.0", "v1 正文", false);
     let r2 = add_pdf_at(&iso, "1.1.0", "v2 正文", true);
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "library-recommend r2");
 
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "删除 1.0.0");
 
     let data_before = full_snapshot(&iso.join("data"), &[]);
@@ -1165,26 +1202,30 @@ fn recommending_a_version_in_trash_is_refused_until_restored() {
         "拒绝后 data 目录不应变化"
     );
 
-    let output = run(
-        &[
-            "library-trash-restore",
-            "version:pdf-tools/general/1.0.0",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-trash-restore",
+                "version:pdf-tools/general/1.0.0",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "恢复 1.0.0");
 
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let value = json_stdout(&output, "恢复后推荐 1.0.0");
     assert_eq!(value["status"], "changed", "恢复后推荐应成功：{value}");
 }
@@ -1237,56 +1278,64 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
     let source = iso.join("inbox").join("pdf-tools-v1");
     write_skill(&source, "pdf-tools", "1.0.0", "s3-v1 正文");
     let source_arg = source.to_string_lossy().to_string();
-    let output = run_at(&["library-add", &source_arg, "--json"], &iso, 0);
+    let output = confirm::write(|| run_at(&["library-add", &source_arg, "--json"], &iso, 0));
     let added = json_stdout(&output, "library-add 1.0.0");
     let r1 = added["revision"].as_str().expect("r1").to_string();
     let source = iso.join("inbox").join("pdf-tools-v2");
     write_skill(&source, "pdf-tools", "1.1.0", "s3-v2 正文");
     let source_arg = source.to_string_lossy().to_string();
-    let output = run_at(
-        &["library-add", &source_arg, "--skill", "pdf-tools", "--json"],
-        &iso,
-        1,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &["library-add", &source_arg, "--skill", "pdf-tools", "--json"],
+            &iso,
+            1,
+        )
+    });
     let added = json_stdout(&output, "library-add 1.1.0");
     let r2 = added["revision"].as_str().expect("r2").to_string();
 
     // +2：分类 开发；+3：推荐 r2；+4：分类 文档。
-    let output = run_at(
-        &[
-            "library-category-set",
-            "pdf-tools",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &iso,
-        2,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &[
+                "library-category-set",
+                "pdf-tools",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &iso,
+            2,
+        )
+    });
     json_stdout(&output, "category-set 开发");
-    let output = run_at(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso,
-        3,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso,
+            3,
+        )
+    });
     json_stdout(&output, "recommend r2");
-    let output = run_at(
-        &[
-            "library-category-set",
-            "pdf-tools",
-            "--category",
-            "文档",
-            "--json",
-        ],
-        &iso,
-        4,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &[
+                "library-category-set",
+                "pdf-tools",
+                "--category",
+                "文档",
+                "--json",
+            ],
+            &iso,
+            4,
+        )
+    });
     json_stdout(&output, "category-set 文档");
 
     // 历史：新到旧、最新 current、四种状态各一条、at 递减。
@@ -1331,7 +1380,8 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
     let plain_r1_id = plain_r1["id"].as_str().expect("entry id").to_string();
 
     // +29：恢复「开发+r1」。
-    let output = run_at(&["library-state-restore", &dev_r1_id, "--json"], &iso, 29);
+    let output =
+        confirm::write(|| run_at(&["library-state-restore", &dev_r1_id, "--json"], &iso, 29));
     let restored = json_stdout(&output, "恢复 开发+r1");
     assert_eq!(restored["kind"], "skill");
     let shown = show_json(&iso, "pdf-tools", "恢复后 library-show");
@@ -1359,7 +1409,8 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
     assert_eq!(entry_revision(newest), r1);
 
     // 再恢复「无分类+r1」。
-    let output = run_at(&["library-state-restore", &plain_r1_id, "--json"], &iso, 29);
+    let output =
+        confirm::write(|| run_at(&["library-state-restore", &plain_r1_id, "--json"], &iso, 29));
     json_stdout(&output, "恢复 无分类+r1");
     let shown = show_json(&iso, "pdf-tools", "再次恢复后 library-show");
     let categories: Vec<&str> = shown["categories"]
@@ -1371,29 +1422,33 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
     assert!(categories.is_empty(), "恢复后应无分类：{shown}");
 
     // MCP：add(--a) → remove → add(--b)。
-    let output = run_at(
-        &[
-            "add-library-mcp",
-            "--config",
-            "{\"mcpServers\":{\"sm30-mcp\":{\"command\":\"npx\",\"args\":[\"--a\"]}}}",
-            "--json",
-        ],
-        &iso,
-        10,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &[
+                "add-library-mcp",
+                "--config",
+                "{\"mcpServers\":{\"sm30-mcp\":{\"command\":\"npx\",\"args\":[\"--a\"]}}}",
+                "--json",
+            ],
+            &iso,
+            10,
+        )
+    });
     json_stdout(&output, "add sm30-mcp --a");
-    let output = run_at(&["remove-library-mcp", "sm30-mcp", "--json"], &iso, 11);
+    let output = confirm::write(|| run_at(&["remove-library-mcp", "sm30-mcp", "--json"], &iso, 11));
     json_stdout(&output, "remove sm30-mcp");
-    let output = run_at(
-        &[
-            "add-library-mcp",
-            "--config",
-            "{\"mcpServers\":{\"sm30-mcp\":{\"command\":\"npx\",\"args\":[\"--b\"]}}}",
-            "--json",
-        ],
-        &iso,
-        12,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &[
+                "add-library-mcp",
+                "--config",
+                "{\"mcpServers\":{\"sm30-mcp\":{\"command\":\"npx\",\"args\":[\"--b\"]}}}",
+                "--json",
+            ],
+            &iso,
+            12,
+        )
+    });
     json_stdout(&output, "add sm30-mcp --b");
 
     let output = run(
@@ -1427,7 +1482,8 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
         .to_string();
 
     // 恢复 args --a。
-    let output = run_at(&["library-state-restore", &args_a_id, "--json"], &iso, 29);
+    let output =
+        confirm::write(|| run_at(&["library-state-restore", &args_a_id, "--json"], &iso, 29));
     json_stdout(&output, "恢复 mcp --a");
     let servers = list_library_mcp(&iso, "恢复后 list-library-mcp");
     let server = servers
@@ -1469,19 +1525,21 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
     );
 
     // 拒绝：推荐修订在回收站。先删 1.1.0（推荐已是 r1）。
-    let output = run_at(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.1.0",
-            "--json",
-        ],
-        &iso,
-        13,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.1.0",
+                "--json",
+            ],
+            &iso,
+            13,
+        )
+    });
     json_stdout(&output, "删除 1.1.0");
     let output = run(
         &["library-state-history", "--skill", "pdf-tools", "--json"],
@@ -1545,16 +1603,18 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
     // A 准备四类资源并产生一条历史。
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s4-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s4-v2 正文", true);
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "recommend r2");
     let r3 = add_skill_named(&iso_a, "old-tools", "1.0.0", "s4-old");
     let doc_base = add_skill_named(&iso_a, "doc-tools", "1.0.0", "s4-doc-base");
@@ -1563,49 +1623,55 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
         &iso_a,
         &json!({"mcpServers": {"sm30-mcp": {"command": "npx", "args": ["-y", "sm30-server"]}}}),
     );
-    let output = run(
-        &[
-            "library-category-set",
-            "pdf-tools",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "pdf-tools",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "category-set 开发");
 
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
 
     // A 删除四项，按 A、B、A 同步让两端都应用墓碑。
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "删除 1.0.0");
-    let output = run(&["library-delete", "old-tools", "--json"], &iso_a);
+    let output = confirm::write(|| run(&["library-delete", "old-tools", "--json"], &iso_a));
     json_stdout(&output, "删除 old-tools");
-    let output = run(
-        &[
-            "library-delete",
-            "doc-tools",
-            "--variant",
-            "cursor-only",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "doc-tools",
+                "--variant",
+                "cursor-only",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "删除 cursor-only");
-    let output = run(&["remove-library-mcp", "sm30-mcp", "--json"], &iso_a);
+    let output = confirm::write(|| run(&["remove-library-mcp", "sm30-mcp", "--json"], &iso_a));
     json_stdout(&output, "删除 sm30-mcp");
     sync_ok(&iso_a, "A 删除后同步");
     sync_ok(&iso_b, "B 应用墓碑");
@@ -1643,11 +1709,13 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_with_env(
-        &["library-purge", "--preview-id", &preview_id, "--json"],
-        &iso_a,
-        &[("SKILLS_MANAGER_TEST_NOW", future29.as_str())],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &["library-purge", "--preview-id", &preview_id, "--json"],
+            &iso_a,
+            &[("SKILLS_MANAGER_TEST_NOW", future29.as_str())],
+        )
+    });
     let confirmed = json_stdout(&output, "+29 清理确认");
     assert_eq!(
         confirmed["purged"],
@@ -1689,11 +1757,13 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_with_env(
-        &["library-purge", "--preview-id", &preview_id, "--json"],
-        &iso_a,
-        &[("SKILLS_MANAGER_TEST_NOW", future31.as_str())],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &["library-purge", "--preview-id", &preview_id, "--json"],
+            &iso_a,
+            &[("SKILLS_MANAGER_TEST_NOW", future31.as_str())],
+        )
+    });
     let confirmed = json_stdout(&output, "+31 清理确认");
     let purged: Vec<&str> = confirmed["purged"]
         .as_array()
@@ -2010,16 +2080,18 @@ fn local_link_install_protects_its_revision_from_purge() {
 
     let r1 = add_pdf_at(&iso, "1.0.0", "s6-v1 正文", false);
     let r2 = add_pdf_at(&iso, "1.1.0", "s6-v2 正文", true);
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "recommend r2");
     verify_revision(&iso, &r1, "cursor");
     verify_revision(&iso, &r2, "cursor");
@@ -2066,18 +2138,20 @@ fn local_link_install_protects_its_revision_from_purge() {
         _ => "链接",
     };
 
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "删除 1.0.0");
 
     // +31 天：受本机链接安装保护。
@@ -2117,11 +2191,13 @@ fn local_link_install_protects_its_revision_from_purge() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_with_env(
-        &["library-purge", "--preview-id", &preview_id, "--json"],
-        &iso,
-        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &["library-purge", "--preview-id", &preview_id, "--json"],
+            &iso,
+            &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+        )
+    });
     let confirmed = json_stdout(&output, "+31 确认");
     assert_eq!(
         confirmed["purged"],
@@ -2153,20 +2229,22 @@ fn local_link_install_protects_its_revision_from_purge() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_owned(
-        &vec![
-            "library-distribute".to_string(),
-            "pdf-tools".to_string(),
-            "--remove".to_string(),
-            "cursor".to_string(),
-            "--preview-id".to_string(),
-            preview_id.clone(),
-            "--select".to_string(),
-            "pdf-tools@cursor".to_string(),
-            "--json".to_string(),
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run_owned(
+            &vec![
+                "library-distribute".to_string(),
+                "pdf-tools".to_string(),
+                "--remove".to_string(),
+                "cursor".to_string(),
+                "--preview-id".to_string(),
+                preview_id.clone(),
+                "--select".to_string(),
+                "pdf-tools@cursor".to_string(),
+                "--json".to_string(),
+            ],
+            &iso,
+        )
+    });
     let removed = json_stdout(&output, "卸载确认");
     assert_eq!(item(&removed, "pdf-tools@cursor")["result"], "succeeded");
 
@@ -2182,11 +2260,13 @@ fn local_link_install_protects_its_revision_from_purge() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_with_env(
-        &["library-purge", "--preview-id", &preview_id, "--json"],
-        &iso,
-        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &["library-purge", "--preview-id", &preview_id, "--json"],
+            &iso,
+            &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+        )
+    });
     let confirmed = json_stdout(&output, "卸载后确认");
     let purged: Vec<&str> = confirmed["purged"]
         .as_array()
@@ -2221,16 +2301,18 @@ fn retired_device_no_longer_protects_old_revisions() {
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s7-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s7-v2 正文", true);
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "recommend r2");
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
@@ -2264,18 +2346,20 @@ fn retired_device_no_longer_protects_old_revisions() {
     assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
     sync_ok(&iso_b, "B 发布使用记录");
 
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "删除 1.0.0");
     sync_ok(&iso_a, "A 删除后同步");
     sync_ok(&iso_b, "B 应用墓碑并不再引用 r1");
@@ -2333,7 +2417,8 @@ fn retired_device_no_longer_protects_old_revisions() {
     );
 
     // 用前 8 位退役 B。
-    let output = run(&["library-device-retire", &device_b[..8], "--json"], &iso_a);
+    let output =
+        confirm::write(|| run(&["library-device-retire", &device_b[..8], "--json"], &iso_a));
     let retired = json_stdout(&output, "退役 B");
     assert_eq!(retired["deviceId"], json!(device_b));
     assert!(
@@ -2369,11 +2454,13 @@ fn retired_device_no_longer_protects_old_revisions() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_with_env(
-        &["library-purge", "--preview-id", &preview_id, "--json"],
-        &iso_a,
-        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &["library-purge", "--preview-id", &preview_id, "--json"],
+            &iso_a,
+            &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+        )
+    });
     let confirmed = json_stdout(&output, "清理确认");
     let purged: Vec<&str> = confirmed["purged"]
         .as_array()
@@ -2427,16 +2514,18 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s8-v1 正文", false);
     let _r2 = add_pdf_at(&iso_a, "1.1.0", "s8-v2 正文", true);
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &_r2[..20],
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &_r2[..20],
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "recommend r2");
     // 让 A 的安装记录文件存在：验收并安装跟随修订。
     write_harness_state(&iso_b, &["cursor"]);
@@ -2470,35 +2559,39 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_owned(
-        &vec![
-            "library-distribute".to_string(),
-            "pdf-tools".to_string(),
-            "--remove".to_string(),
-            "cursor".to_string(),
-            "--preview-id".to_string(),
-            preview_id,
-            "--select".to_string(),
-            "pdf-tools@cursor".to_string(),
-            "--json".to_string(),
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run_owned(
+            &vec![
+                "library-distribute".to_string(),
+                "pdf-tools".to_string(),
+                "--remove".to_string(),
+                "cursor".to_string(),
+                "--preview-id".to_string(),
+                preview_id,
+                "--select".to_string(),
+                "pdf-tools@cursor".to_string(),
+                "--json".to_string(),
+            ],
+            &iso_a,
+        )
+    });
     let removed = json_stdout(&output, "卸载确认");
     assert_eq!(item(&removed, "pdf-tools@cursor")["result"], "succeeded");
 
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "删除 1.0.0");
     sync_ok(&iso_a, "A 删除后同步");
     sync_ok(&iso_b, "B 同步");
@@ -2616,11 +2709,13 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_with_env(
-        &["library-purge", "--preview-id", &preview_id, "--json"],
-        &iso_a,
-        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &["library-purge", "--preview-id", &preview_id, "--json"],
+            &iso_a,
+            &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+        )
+    });
     let confirmed = json_stdout(&output, "正向清理确认");
     let purged: Vec<&str> = confirmed["purged"]
         .as_array()
@@ -2654,16 +2749,18 @@ fn restores_change_harness_only_after_distribution_preview() {
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s9-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s9-v2 正文", true);
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "recommend r2");
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
@@ -2696,7 +2793,7 @@ fn restores_change_harness_only_after_distribution_preview() {
         .find(|entry| entry_revision(entry) == r1)
         .unwrap_or_else(|| panic!("应有推荐 r1 的历史状态：{history}"));
     let r1_entry_id = r1_entry["id"].as_str().expect("entry id").to_string();
-    let output = run(&["library-state-restore", &r1_entry_id, "--json"], &iso_a);
+    let output = confirm::write(|| run(&["library-state-restore", &r1_entry_id, "--json"], &iso_a));
     let restored = json_stdout(&output, "A 恢复 r1 状态");
     assert_eq!(
         restored["harnessImpact"],
@@ -2734,10 +2831,12 @@ fn restores_change_harness_only_after_distribution_preview() {
         home_baseline,
         "预览不得改动 Harness"
     );
-    let output = run(
-        &["library-update", "--preview-id", &preview_id, "--json"],
-        &iso_b,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-update", "--preview-id", &preview_id, "--json"],
+            &iso_b,
+        )
+    });
     json_stdout(&output, "B library-update 确认");
     let output = run(&["library-installs", "--json"], &iso_b);
     let listing = json_stdout(&output, "B 更新后 library-installs");
@@ -2761,7 +2860,7 @@ fn restores_change_harness_only_after_distribution_preview() {
         .find(|entry| entry_revision(entry) == r2)
         .unwrap_or_else(|| panic!("应有推荐 r2 的历史状态：{history}"));
     let r2_entry_id = r2_entry["id"].as_str().expect("entry id").to_string();
-    let output = run(&["library-state-restore", &r2_entry_id, "--json"], &iso_b);
+    let output = confirm::write(|| run(&["library-state-restore", &r2_entry_id, "--json"], &iso_b));
     let restored = json_stdout(&output, "B 恢复 r2 状态");
     let impacts = restored["harnessImpact"].as_array().expect("harnessImpact");
     let impact = impacts
@@ -2793,10 +2892,12 @@ fn restores_change_harness_only_after_distribution_preview() {
     let output = run(&["library-update", "--json"], &iso_b);
     let update = json_stdout(&output, "B library-update 预览 2");
     let preview_id = update["previewId"].as_str().expect("previewId").to_string();
-    let output = run(
-        &["library-update", "--preview-id", &preview_id, "--json"],
-        &iso_b,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-update", "--preview-id", &preview_id, "--json"],
+            &iso_b,
+        )
+    });
     json_stdout(&output, "B library-update 确认 2");
     let output = run(&["library-installs", "--json"], &iso_b);
     let listing = json_stdout(&output, "B 更新后 library-installs 2");
@@ -2811,7 +2912,7 @@ fn restores_change_harness_only_after_distribution_preview() {
     sync_ok(&iso_a, "A 拉取 B 的推荐");
 
     // —— 回收站恢复：删除整个 Skill 再恢复，Harness 只在分发预览确认后才受影响。
-    let output = run(&["library-delete", "pdf-tools", "--json"], &iso_a);
+    let output = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &iso_a));
     json_stdout(&output, "A 删除整个 pdf-tools");
     sync_ok(&iso_a, "A 删除后同步");
     sync_ok(&iso_b, "B 应用删除");
@@ -2829,10 +2930,12 @@ fn restores_change_harness_only_after_distribution_preview() {
         "预览不得改动 Harness"
     );
 
-    let output = run(
-        &["library-trash-restore", "skill:pdf-tools", "--json"],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-trash-restore", "skill:pdf-tools", "--json"],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "A 恢复 pdf-tools");
     sync_ok(&iso_a, "A 恢复后同步");
     sync_ok(&iso_b, "B 应用恢复");
@@ -2882,16 +2985,18 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
 
     let _r1 = add_pdf_at(&iso_a, "1.0.0", "s5b-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s5b-v2 正文", true);
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "recommend r2");
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
@@ -2931,7 +3036,10 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
         ],
         vec!["library-state-history", "--skill", "pdf-tools", "--json"],
     ] {
-        let output = run(&args, &iso_a);
+        let output = match args[0] {
+            "library-delete" | "library-trash-restore" => confirm::write(|| run(&args, &iso_a)),
+            _ => run(&args, &iso_a),
+        };
         assert!(output.status.success(), "{args:?} 应成功");
     }
     let output = run(
@@ -2944,25 +3052,29 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
         let output = run(&["library-state-restore", entry_id, "--json"], &iso_a);
         assert!(output.status.success(), "state-restore 应成功");
     }
-    let output = run(&["library-delete", "pdf-tools", "--json"], &iso_a);
+    let output = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &iso_a));
     json_stdout(&output, "删除整个 pdf-tools");
-    let output = run(
-        &["library-trash-restore", "skill:pdf-tools", "--json"],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-trash-restore", "skill:pdf-tools", "--json"],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "restore skill");
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "再次删除 1.0.0");
     let future = at_days(31);
     let output = run_with_env(
@@ -2975,11 +3087,13 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_with_env(
-        &["library-purge", "--preview-id", &preview_id, "--json"],
-        &iso_a,
-        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &["library-purge", "--preview-id", &preview_id, "--json"],
+            &iso_a,
+            &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+        )
+    });
     let _ = output;
     let output = run(&["library-devices", "--json"], &iso_a);
     json_stdout(&output, "library-devices");
@@ -2988,7 +3102,8 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
         .as_str()
         .expect("B deviceId")
         .to_string();
-    let output = run(&["library-device-retire", &device_b[..8], "--json"], &iso_a);
+    let output =
+        confirm::write(|| run(&["library-device-retire", &device_b[..8], "--json"], &iso_a));
     json_stdout(&output, "device-retire");
     sync_ok(&iso_a, "A 收尾同步");
     sync_ok(&iso_b, "B 收尾同步");
@@ -3090,16 +3205,18 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s11-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s11-v2 正文", true);
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "recommend r2");
     add_library_mcp(
         &iso_a,
@@ -3136,18 +3253,20 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
     );
     assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
     sync_ok(&iso_b, "B 发布使用记录");
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "删除 1.0.0");
     sync_ok(&iso_a, "A 删除后同步");
 
@@ -3268,30 +3387,32 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
 }
 
 fn configure_sync_encrypted(iso: &Path, endpoint: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            BUCKET,
-            "--access-key-id-env",
-            "SM27_AK",
-            "--secret-access-key-env",
-            "SM27_SK",
-            "--encrypt",
-            "on",
-            "--password-env",
-            "SM27_PW",
-            "--json",
-        ],
-        iso,
-        &[
-            ("SM27_AK", ACCESS_KEY),
-            ("SM27_SK", SECRET_KEY),
-            ("SM27_PW", "sm30-history-password"),
-        ],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                BUCKET,
+                "--access-key-id-env",
+                "SM27_AK",
+                "--secret-access-key-env",
+                "SM27_SK",
+                "--encrypt",
+                "on",
+                "--password-env",
+                "SM27_PW",
+                "--json",
+            ],
+            iso,
+            &[
+                ("SM27_AK", ACCESS_KEY),
+                ("SM27_SK", SECRET_KEY),
+                ("SM27_PW", "sm30-history-password"),
+            ],
+        )
+    });
     json_stdout(&output, "library-sync-config encrypted");
 }
 
@@ -3345,31 +3466,36 @@ fn history_syncs_between_instances_and_restores_remote_states() {
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "h1-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "h1-v2 正文", true);
-    let output = run_at(
-        &[
-            "library-category-set",
-            "pdf-tools",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &iso_a,
-        1,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &[
+                "library-category-set",
+                "pdf-tools",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &iso_a,
+            1,
+        )
+    });
     json_stdout(&output, "category-set 开发");
-    let output = run_at(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso_a,
-        2,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso_a,
+            2,
+        )
+    });
     json_stdout(&output, "recommend r2");
-    let output = run_at(
+    let output = confirm::write(|| {
+        run_at(
         &[
             "add-library-mcp",
             "--config",
@@ -3378,10 +3504,12 @@ fn history_syncs_between_instances_and_restores_remote_states() {
         ],
         &iso_a,
         3,
-    );
+    )
+    });
     json_stdout(&output, "add sm30-hist");
     let token = format!("ghp_{}", "a1".repeat(18));
-    let output = run_at(
+    let output = confirm::write(|| {
+        run_at(
         &[
             "add-library-mcp",
             "--config",
@@ -3390,7 +3518,8 @@ fn history_syncs_between_instances_and_restores_remote_states() {
         ],
         &iso_a,
         3,
-    );
+    )
+    });
     json_stdout(&output, "add sm30-tok");
     // sm30-tok 的 ghp_ 令牌触发软规则，同步报告为 needsReview 是设计行为（只跳过该 mcp 上传）。
     sync_at(&iso_a, 3, "A 初始同步");
@@ -3506,7 +3635,8 @@ fn history_syncs_between_instances_and_restores_remote_states() {
 
     // —— B 恢复 A 产生的 开发+r1 条目。
     let dev_r1_id = dev_r1["id"].as_str().expect("entry id").to_string();
-    let output = run_at(&["library-state-restore", &dev_r1_id, "--json"], &iso_b, 4);
+    let output =
+        confirm::write(|| run_at(&["library-state-restore", &dev_r1_id, "--json"], &iso_b, 4));
     json_stdout(&output, "B 恢复 remote 条目");
     let output = run(&["library-show", "pdf-tools", "--json"], &iso_b);
     let shown = json_stdout(&output, "B 恢复后 show");
@@ -3596,11 +3726,13 @@ fn history_syncs_between_instances_and_restores_remote_states() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_at(
-        &["library-purge", "--preview-id", &preview_id, "--json"],
-        &iso_a,
-        35,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &["library-purge", "--preview-id", &preview_id, "--json"],
+            &iso_a,
+            35,
+        )
+    });
     json_stdout(&output, "A +35 清理确认");
     let output = run(
         &["library-state-history", "--skill", "pdf-tools", "--json"],
@@ -3632,11 +3764,13 @@ fn history_syncs_between_instances_and_restores_remote_states() {
         .as_str()
         .expect("previewId")
         .to_string();
-    let output = run_at(
-        &["library-purge", "--preview-id", &preview_id, "--json"],
-        &iso_b,
-        35,
-    );
+    let output = confirm::write(|| {
+        run_at(
+            &["library-purge", "--preview-id", &preview_id, "--json"],
+            &iso_b,
+            35,
+        )
+    });
     json_stdout(&output, "B +35 清理确认");
     sync_at(&iso_b, 35, "B 清理后同步");
     let objects = history_object_texts(&s3);
@@ -3670,16 +3804,18 @@ fn encrypted_history_hides_plaintext_and_peer_reads_it() {
         configure_sync_encrypted(iso, &s3.endpoint);
     }
     let _r1 = add_pdf_at(&iso_a, "1.0.0", "h2-v1 正文", false);
-    let output = run(
-        &[
-            "library-category-set",
-            "pdf-tools",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "pdf-tools",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "category-set 开发");
     sync_ok(&iso_a, "A 同步");
     sync_ok(&iso_b, "B 同步");

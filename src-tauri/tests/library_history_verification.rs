@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序 CLI/MCP 调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/revision_guard.rs"]
 mod revision_guard;
 
@@ -56,7 +60,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -95,10 +99,12 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -134,10 +140,12 @@ fn add_second_revision(iso: &Path) -> String {
         "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n第二次入库。\n",
     );
     let arg = dir.to_string_lossy().to_string();
-    let output = run(
-        &["library-add", &arg, "--skill", "pdf-tools", "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-add", &arg, "--skill", "pdf-tools", "--json"],
+            iso,
+        )
+    });
     let added = json_stdout(&output, "library-add second revision");
     assert_eq!(added["status"], "added");
     added["revision"]
@@ -156,7 +164,7 @@ fn verify_library_manual(iso: &Path, revision: &str, target: &str, result: &str)
         result.to_string(),
         "--json".to_string(),
     ];
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     let verified = json_stdout(&output, "library-verify manual");
     assert_eq!(verified["status"], json!(result));
     assert_eq!(verified["method"], "manual");

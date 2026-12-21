@@ -4,6 +4,10 @@
 //! 每个测试新建带隔离标记的根目录，Harness 配置都在隔离用户目录里合成；需要「对端同步来的
 //! 服务」时用进程内回环 S3（127.0.0.1）。密钥一律是明显虚构的值，子进程 PATH 不含真实 Harness。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 #[path = "support/native_path.rs"]
@@ -65,7 +69,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -110,24 +114,26 @@ fn initialize_library(iso: &Path) {
 }
 
 fn configure_sync(iso: &Path, endpoint: &str, bucket: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            bucket,
-            "--access-key-id-env",
-            "SM22_AK",
-            "--secret-access-key-env",
-            "SM22_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[("SM22_AK", ACCESS_KEY), ("SM22_SK", SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                bucket,
+                "--access-key-id-env",
+                "SM22_AK",
+                "--secret-access-key-env",
+                "SM22_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[("SM22_AK", ACCESS_KEY), ("SM22_SK", SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
@@ -154,7 +160,7 @@ fn synced_pair(temp: &Path) -> (LocalS3, PathBuf, PathBuf) {
 
 fn add_library_mcp(iso: &Path, config: &Value) {
     let text = config.to_string();
-    let output = run(&["add-library-mcp", "--config", &text, "--json"], iso);
+    let output = confirm::write(|| run(&["add-library-mcp", "--config", &text, "--json"], iso));
     json_stdout(&output, "add-library-mcp");
 }
 
@@ -199,7 +205,10 @@ fn confirm(iso: &Path, args: &[&str], preview: &Value, extra: &[&str]) -> Value 
     all.push("--preview-id");
     all.push(&preview_id);
     all.extend_from_slice(extra);
-    let value = json_stdout(&distribute(iso, &all), "library-mcp-distribute 确认");
+    let value = json_stdout(
+        &confirm::write(|| distribute(iso, &all)),
+        "library-mcp-distribute 确认",
+    );
     assert_eq!(value["executed"], true, "确认后应执行：{value}");
     value
 }
@@ -334,7 +343,7 @@ fn single_instance(temp: &Path) -> PathBuf {
 fn add_agent(iso: &Path, args: &[&str]) {
     let mut all = vec!["add-agent"];
     all.extend_from_slice(args);
-    let output = run(&all, iso);
+    let output = confirm::write(|| run(&all, iso));
     assert!(
         output.status.success(),
         "add-agent {args:?} 失败：\n{}{}",
@@ -530,7 +539,7 @@ fn each_server_chooses_its_own_targets_and_is_written_in_each_real_format() {
     let mut confirm_args = args.clone();
     confirm_args.push("--preview-id");
     confirm_args.push(&preview_id);
-    let confirm_output = distribute(&iso, &confirm_args);
+    let confirm_output = confirm::write(|| distribute(&iso, &confirm_args));
     assert_no_secret_in(&confirm_output, &[&files_token, &search_token], "确认");
     let done = json_stdout(&confirm_output, "确认");
     assert_eq!(done["summary"]["succeeded"], 11, "{done}");
@@ -751,7 +760,7 @@ fn writes_and_updates_leave_unrelated_bytes_comments_order_and_style_untouched()
     );
 
     // 资源库里的 files 改了参数：重新预览为更新，确认后只替换本程序的条目。
-    let removed = run(&["remove-library-mcp", "files", "--json"], &iso);
+    let removed = confirm::write(|| run(&["remove-library-mcp", "files", "--json"], &iso));
     json_stdout(&removed, "remove-library-mcp");
     add_library_mcp(
         &iso,
@@ -877,19 +886,21 @@ fn missing_local_path_and_secret_pause_until_filled_then_writing_continues() {
     let secret_b = token("FAKE-sm22-gamma-b");
     let command_b = native(iso_b.join("home/opt/gamma-server-b"));
     let local_arg = format!("command={}", command_b.to_string_lossy());
-    let filled = run_with_env(
-        &[
-            "library-mcp-fill",
-            "gamma",
-            "--secret",
-            "env.GAMMA_API_KEY=SM22_GAMMA_SECRET",
-            "--local",
-            &local_arg,
-            "--json",
-        ],
-        &iso_b,
-        &[("SM22_GAMMA_SECRET", secret_b.as_str())],
-    );
+    let filled = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-mcp-fill",
+                "gamma",
+                "--secret",
+                "env.GAMMA_API_KEY=SM22_GAMMA_SECRET",
+                "--local",
+                &local_arg,
+                "--json",
+            ],
+            &iso_b,
+            &[("SM22_GAMMA_SECRET", secret_b.as_str())],
+        )
+    });
     assert_eq!(json_stdout(&filled, "library-mcp-fill")["writable"], true);
 
     let stale = distribute(
@@ -918,15 +929,17 @@ fn missing_local_path_and_secret_pause_until_filled_then_writing_continues() {
         entry_text.contains("<secret:env.GAMMA_API_KEY>") && entry_text.contains("<local:command>"),
         "预览条目只显示占位符：{entry_text}"
     );
-    let confirm_output = distribute(
-        &iso_b,
-        &[
-            "--target",
-            "gamma=claudeCode",
-            "--preview-id",
-            ready["previewId"].as_str().unwrap(),
-        ],
-    );
+    let confirm_output = confirm::write(|| {
+        distribute(
+            &iso_b,
+            &[
+                "--target",
+                "gamma=claudeCode",
+                "--preview-id",
+                ready["previewId"].as_str().unwrap(),
+            ],
+        )
+    });
     assert_no_secret_in(&confirm_output, &[&secret_b], "确认");
     let done = json_stdout(&confirm_output, "确认");
     assert_eq!(
@@ -1031,7 +1044,7 @@ fn removing_written_servers_is_unchecked_by_default_and_restores_original_bytes(
 
     // 资源库里删掉 alpha 后仍可按写入记录移除；只勾选 Codex 一项。
     json_stdout(
-        &run(&["remove-library-mcp", "alpha", "--json"], &iso),
+        &confirm::write(|| run(&["remove-library-mcp", "alpha", "--json"], &iso)),
         "remove-library-mcp",
     );
     let planned = preview(&iso, &remove_args);
@@ -1094,7 +1107,10 @@ fn confirm_with_env(iso: &Path, args: &[&str], preview: &Value, envs: &[(&str, &
     all.extend(args.iter().map(|arg| arg.to_string()));
     all.extend(["--preview-id".to_string(), preview_id, "--json".to_string()]);
     let refs: Vec<&str> = all.iter().map(String::as_str).collect();
-    json_stdout(&run_with_env(&refs, iso, envs), "带环境的确认")
+    json_stdout(
+        &confirm::write(|| run_with_env(&refs, iso, envs)),
+        "带环境的确认",
+    )
 }
 
 /// 写入失败时配置文件恢复原样（包括原来不存在的文件），不留下写入记录；
@@ -1352,7 +1368,11 @@ fn mcp_offers_read_only_preview_identical_to_cli_and_no_execution_tool() {
     assert_ne!(result["isError"], json!(true), "{result}");
     let text = result["content"][0]["text"].as_str().expect("结果文本");
     let mcp_preview: Value = serde_json::from_str(text).expect("结果应为 JSON");
-    assert_eq!(mcp_preview, cli_preview, "MCP 预览应与 CLI 预览相同");
+    assert_eq!(
+        mcp_preview,
+        confirm::plain_preview(&cli_preview),
+        "MCP 预览应与 CLI 预览相同"
+    );
 
     let names: Vec<&str> = tools["tools"]
         .as_array()
@@ -1425,17 +1445,19 @@ fn scan_reads_back_codex_headers_bearer_and_claude_project_servers_and_written_e
     assert_eq!(projsrv["args"], json!(["-y", "proj-mcp"]));
 
     json_stdout(
-        &run(
-            &[
-                "import-mcp",
-                "--select",
-                "hdr",
-                "--select",
-                "bearer",
-                "--json",
-            ],
-            &iso,
-        ),
+        &confirm::write(|| {
+            run(
+                &[
+                    "import-mcp",
+                    "--select",
+                    "hdr",
+                    "--select",
+                    "bearer",
+                    "--json",
+                ],
+                &iso,
+            )
+        }),
         "import-mcp",
     );
     let args = [
@@ -1669,17 +1691,19 @@ fn mcp_distribution_is_refused_before_migration_and_writes_nothing() {
 
 fn fill_delta_secret(iso: &Path, env_name: &str, secret: &str) {
     let secret_arg = format!("env.DELTA_API_KEY={env_name}");
-    let output = run_with_env(
-        &[
-            "library-mcp-fill",
-            "delta",
-            "--secret",
-            &secret_arg,
-            "--json",
-        ],
-        iso,
-        &[(env_name, secret)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-mcp-fill",
+                "delta",
+                "--secret",
+                &secret_arg,
+                "--json",
+            ],
+            iso,
+            &[(env_name, secret)],
+        )
+    });
     assert_eq!(json_stdout(&output, "library-mcp-fill")["writable"], true);
 }
 

@@ -1,5 +1,9 @@
 //! 工单 28 S1：断网后重启实例甲，恢复联网自动补传到实例乙；只通过真实程序子进程验收。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
@@ -59,7 +63,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -108,7 +112,7 @@ fn configure_ok(
     extra_args: &[&str],
     extra_envs: &[(&str, &str)],
 ) {
-    let output = configure(iso, endpoint, bucket, extra_args, extra_envs);
+    let output = confirm::write(|| configure(iso, endpoint, bucket, extra_args, extra_envs));
     json_stdout(&output, "library-sync-config");
 }
 
@@ -124,7 +128,7 @@ fn add_skill(iso: &Path, directory: &str, skill: &str, version: &str, marker: &s
     .unwrap();
     fs::write(source.join("reference.md"), format!("reference {marker}\n")).unwrap();
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(&["library-add", &source_arg, "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", &source_arg, "--json"], iso));
     let added = json_stdout(&output, "library-add");
     added["revision"]
         .as_str()
@@ -651,10 +655,10 @@ fn scheduled_sync_runs_at_configured_interval_and_can_be_turned_off() {
         configure_ok(iso, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
     }
 
-    let output = run(
+    let output = confirm::write(|| run(
         &["library-sync-config", "--interval", "1", "--json"],
         &iso_a,
-    );
+    ));
     let config = json_stdout(&output, "library-sync-config --interval 1");
     assert_eq!(
         config["intervalMinutes"], 1,
@@ -707,10 +711,10 @@ fn scheduled_sync_runs_at_configured_interval_and_can_be_turned_off() {
         "应观察到 schedule 触发的 syncStarted"
     );
 
-    let output = run(
+    let output = confirm::write(|| run(
         &["library-sync-config", "--interval", "off", "--json"],
         &iso_a,
-    );
+    ));
     let config = json_stdout(&output, "library-sync-config --interval off");
     assert_eq!(
         config["intervalMinutes"], 0,
@@ -1368,7 +1372,7 @@ fn watcher_triggers_change_sync_for_all_synced_metadata() {
         "--json".to_string(),
     ];
     let refs: Vec<&str> = verify_args.iter().map(String::as_str).collect();
-    let verified = run(&refs, &iso_a);
+    let verified = confirm::write(|| run(&refs, &iso_a));
     assert!(
         verified.status.success(),
         "library-verify 应成功：{}",
@@ -1378,10 +1382,10 @@ fn watcher_triggers_change_sync_for_all_synced_metadata() {
 
     // (2) 新增一个干净 MCP 服务
     let plain = serde_json::json!({"mcpServers":{"sm25-plain":{"command":"plain-mcp","args":["--port","8080"]}}});
-    let add_plain = run(
+    let add_plain = confirm::write(|| run(
         &["add-library-mcp", "--config", &plain.to_string(), "--json"],
         &iso_a,
-    );
+    ));
     assert!(
         add_plain.status.success(),
         "add-library-mcp plain 应成功：{}",
@@ -1392,17 +1396,17 @@ fn watcher_triggers_change_sync_for_all_synced_metadata() {
     // (3) 新增带裸令牌的服务触发一次；确认非敏感只改 library-sync.json mcpDecisions
     let leaked = format!("ghp_{}", "FAKE".repeat(9));
     let leaky = serde_json::json!({"mcpServers":{"sm25-leaky":{"command":"leaky-mcp","args":["serve",leaked]}}});
-    let add_leaky = run(
+    let add_leaky = confirm::write(|| run(
         &["add-library-mcp", "--config", &leaky.to_string(), "--json"],
         &iso_a,
-    );
+    ));
     assert!(
         add_leaky.status.success(),
         "add-library-mcp leaky 应成功：{}",
         String::from_utf8_lossy(&add_leaky.stderr)
     );
     wait_change(&mut watcher, "步骤(3) 新增带令牌 MCP 服务");
-    let decide = run(
+    let decide = confirm::write(|| run(
         &[
             "library-sync-decide",
             "--mcp",
@@ -1411,7 +1415,7 @@ fn watcher_triggers_change_sync_for_all_synced_metadata() {
             "--json",
         ],
         &iso_a,
-    );
+    ));
     assert!(
         decide.status.success(),
         "decide 应成功：{}",
@@ -1420,7 +1424,7 @@ fn watcher_triggers_change_sync_for_all_synced_metadata() {
     wait_change(&mut watcher, "步骤(3) mcpDecisions 变化");
 
     // (4) 删除干净服务
-    let removed = run(&["remove-library-mcp", "sm25-plain", "--json"], &iso_a);
+    let removed = confirm::write(|| run(&["remove-library-mcp", "sm25-plain", "--json"], &iso_a));
     assert!(
         removed.status.success(),
         "remove-library-mcp 应成功：{}",

@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；真实 Harness 只经产品的隔离命令启动。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/revision_guard.rs"]
 mod revision_guard;
 
@@ -71,6 +75,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -165,7 +172,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run_owned(args: &[String], iso: &Path) -> Output {
@@ -246,10 +253,12 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -840,7 +849,7 @@ fn promote_edited_draft(
         target.to_string(),
         "--json".to_string(),
     ];
-    let promote_output = run_owned(&promote_args, iso);
+    let promote_output = confirm::write(|| run_owned(&promote_args, iso));
     let promoted = json_stdout(&promote_output, "draft-promote variant");
     assert_eq!(promoted["status"], "added");
     let revision = promoted["revision"]
@@ -953,7 +962,7 @@ fn run_install_confirmed(args: &[String], iso: &Path) -> Output {
         .expect("安装参数应含 --json");
     confirmed.insert(json_position, "--preview-id".to_string());
     confirmed.insert(json_position + 1, preview_id);
-    run_owned(&confirmed, iso)
+    confirm::write(|| run_owned(&confirmed, iso))
 }
 
 #[test]
@@ -1049,7 +1058,7 @@ fn harness_without_matching_variant_is_skipped_with_reason() {
         "trae".to_string(),
         "--json".to_string(),
     ];
-    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promote_output = confirm::write(|| run_owned(&promote_args, &fix.iso));
     let promoted = json_stdout(&promote_output, "draft-promote trae-only");
     assert_eq!(promoted["status"], "added");
     assert_eq!(promoted["variant"], "trae-only");
@@ -1122,7 +1131,7 @@ fn import_trae_only_skill(iso: &Path) -> (String, String) {
         "trae".to_string(),
         "--json".to_string(),
     ];
-    let promote_output = run_owned(&promote_args, iso);
+    let promote_output = confirm::write(|| run_owned(&promote_args, iso));
     let promoted = json_stdout(&promote_output, "draft-promote trae-only");
     assert_eq!(promoted["status"], "added");
     (
@@ -1169,18 +1178,20 @@ fn trial_variant_for_unmatched_harness_requires_verification_first() {
         "blocked 不得改资源库"
     );
 
-    let verify_output = run(
-        &[
-            "library-verify",
-            &revision,
-            "--target",
-            "cursor",
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let verify_output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &revision,
+                "--target",
+                "cursor",
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let verified = json_stdout(&verify_output, "library-verify cursor manual passed");
     assert_eq!(verified["status"], "passed");
 
@@ -1209,18 +1220,20 @@ fn better_dedicated_variant_after_install_only_hints() {
     let fix = cursor_trae_fixture();
     migrate(&fix.iso);
     let general = general_revision(&fix.iso, "pdf-tools");
-    let verify_output = run(
-        &[
-            "library-verify",
-            &general,
-            "--target",
-            "cursor",
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let verify_output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &general,
+                "--target",
+                "cursor",
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(
         json_stdout(&verify_output, "library-verify general cursor")["status"],
         "passed"
@@ -1366,7 +1379,7 @@ fn new_install_follows_recommendation_and_record_stays_local() {
         "passed".to_string(),
         "--json".to_string(),
     ];
-    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
     json_stdout(&verify_output, "library-verify cursor");
 
     let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
@@ -1447,7 +1460,7 @@ fn new_install_follows_recommendation_and_record_stays_local() {
     );
 
     let record_bytes = fs::read(&installs_path).expect("install record bytes before rollback");
-    let rollback_output = run(&["migration-rollback", "--yes"], &fix.iso);
+    let rollback_output = confirm::write(|| run(&["migration-rollback", "--yes"], &fix.iso));
     assert!(
         rollback_output.status.success(),
         "migration-rollback 应成功：{}",
@@ -1505,7 +1518,7 @@ fn revision_not_verified_for_target_is_not_installed() {
         "passed".to_string(),
         "--json".to_string(),
     ];
-    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
     json_stdout(&verify_output, "library-verify pdf trae");
 
     let output = run_install_confirmed(
@@ -1550,7 +1563,7 @@ fn revision_not_verified_for_target_is_not_installed() {
         "failed".to_string(),
         "--json".to_string(),
     ];
-    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
     let verified = json_stdout(&verify_output, "library-verify pdf cursor failed");
     assert_eq!(verified["status"], "failed");
     let installs_path = fix.iso.join("data/library-installs.json");
@@ -1579,7 +1592,7 @@ fn revision_not_verified_for_target_is_not_installed() {
         "passed".to_string(),
         "--json".to_string(),
     ];
-    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
     json_stdout(&verify_output, "library-verify note cursor passed");
     let content_path = fix
         .iso
@@ -1627,7 +1640,7 @@ fn install_choices_on_one_machine_do_not_change_another() {
         "passed".to_string(),
         "--json".to_string(),
     ];
-    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
     json_stdout(&verify_output, "A library-verify general cursor");
     let (_cursor_a_revision, cursor_a_marker) =
         promote_edited_draft(&fix.iso, &general, "cursor-a", "cursor", "CURSOR-A");
@@ -1763,7 +1776,7 @@ fn mcp_reports_install_status_and_match_results_read_only() {
         "passed".to_string(),
         "--json".to_string(),
     ];
-    let verify_output = run_owned(&verify_args, &fix.iso);
+    let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
     json_stdout(&verify_output, "library-verify cursor for MCP");
     let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
     let installed = json_stdout(&output, "library-install before MCP");
@@ -1831,7 +1844,11 @@ fn mcp_reports_install_status_and_match_results_read_only() {
     ];
     let cli_output = run_owned(&plan_args, &fix.iso);
     let cli_plan = json_stdout(&cli_output, "CLI match plan");
-    assert_eq!(mcp_plan, cli_plan, "MCP 匹配计划应与 CLI dry-run 一致");
+    assert_eq!(
+        mcp_plan,
+        confirm::plain_preview(&cli_plan),
+        "MCP 匹配计划应与 CLI dry-run 一致"
+    );
     assert_eq!(mcp_plan["executed"], json!(false));
 
     assert_eq!(

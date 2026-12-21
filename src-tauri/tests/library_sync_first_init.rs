@@ -1,6 +1,10 @@
 //! 集成 12（Win2）：两台设备首次同时初始化新版资源库同步时，必须收敛到同一份 format.json。
 //! 驱动两个真实程序子进程；服务是测试进程内的 127.0.0.1 S3，由它固定两端请求的先后。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
@@ -50,13 +54,15 @@ impl Device {
             args.extend(["--encrypt", "on", "--password-env", "SM12_PW"]);
         }
         args.push("--json");
-        let output = device
-            .command(&args)
-            .env("SM12_AK", access_key)
-            .env("SM12_SK", SECRET)
-            .env("SM12_PW", PASSWORD)
-            .output()
-            .unwrap();
+        let output = confirm::write(|| {
+            device
+                .command(&args)
+                .env("SM12_AK", access_key)
+                .env("SM12_SK", SECRET)
+                .env("SM12_PW", PASSWORD)
+                .entry_output()
+        })
+        .unwrap();
         json(&output, "library-sync-config");
         device
     }
@@ -81,10 +87,8 @@ impl Device {
             format!("---\nname: {name}\ndescription: 合成技能\nversion: \"1.0.0\"\n---\n\nbody-{name}\n"),
         )
         .unwrap();
-        let output = self
-            .command(&["library-add", &source.to_string_lossy(), "--json"])
-            .output()
-            .unwrap();
+        let args = ["library-add", &source.to_string_lossy(), "--json"];
+        let output = confirm::write(|| self.command(&args).entry_output()).unwrap();
         json(&output, "library-add");
     }
 
@@ -98,7 +102,10 @@ impl Device {
     }
 
     fn skills(&self) -> Vec<String> {
-        let output = self.command(&["library-list", "--json"]).output().unwrap();
+        let output = self
+            .command(&["library-list", "--json"])
+            .entry_output()
+            .unwrap();
         let list = json(&output, "library-list");
         let mut names: Vec<String> = list["skills"]
             .as_array()
@@ -268,7 +275,7 @@ fn late_writer_cannot_split_devices_when_gateway_ignores_conditions() {
         assert_eq!(device.skills(), [skill], "本机内容不受影响");
         let output = device
             .command(&["library-sync-status", "--json"])
-            .output()
+            .entry_output()
             .unwrap();
         let status = json(&output, "library-sync-status");
         assert_eq!(status["encrypt"], true, "加密设置不得被关闭：{status}");

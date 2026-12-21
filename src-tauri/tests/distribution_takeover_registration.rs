@@ -1,5 +1,9 @@
 //! 工单 15/17：接管待确认副本出现在分发预览中，默认不勾选，勾选确认后才登记。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/native_path.rs"]
 mod native_path;
 
@@ -60,6 +64,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
@@ -92,7 +99,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -185,10 +192,12 @@ fn migrate(iso: &Path) {
     let output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -211,18 +220,20 @@ fn recommended_revision(show: &Value, variant_name: &str) -> String {
 }
 
 fn verify_library_manual(iso: &Path, revision: &str, target: &str) {
-    let output = run(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-verify manual");
     assert_eq!(outcome["status"], "passed");
 }
@@ -325,17 +336,19 @@ fn seed_pending_takeover(fix: &Fixture) -> (PathBuf, Value, BTreeMap<String, Sna
         .expect("扫描 id")
         .to_string();
     let decision = format!("{skill_id}=history");
-    let output = run(
-        &[
-            "harness-takeover",
-            "--select",
-            &skill_id,
-            "--decide",
-            &decision,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "harness-takeover",
+                "--select",
+                &skill_id,
+                "--decide",
+                &decision,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let takeover = json_stdout(&output, "harness-takeover pending seed");
     assert_eq!(takeover["imported"][0]["status"], "added");
     assert_eq!(
@@ -414,7 +427,7 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let registry_before = fs::read(&registry_path).expect("接管登记表");
     let confirm = json_stdout(
-        &run_owned(&confirm_args(args.clone(), preview_id, &[]), &fix.iso),
+        &confirm::write(|| run_owned(&confirm_args(args.clone(), preview_id, &[]), &fix.iso)),
         "未勾选确认",
     );
     let entry = item(&confirm, register_id);
@@ -442,10 +455,12 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
     let preview = json_stdout(&preview_output, "再次分发预览");
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let confirm = json_stdout(
-        &run_owned(
-            &confirm_args(args, preview_id, &["--select", register_id]),
-            &fix.iso,
-        ),
+        &confirm::write(|| {
+            run_owned(
+                &confirm_args(args, preview_id, &["--select", register_id]),
+                &fix.iso,
+            )
+        }),
         "勾选登记确认",
     );
     let entry = item(&confirm, register_id);

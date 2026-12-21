@@ -1,5 +1,9 @@
 //! 工单 23：上游更新检查与批量更新（T2 CLI 验收）。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/native_path.rs"]
 mod native_path;
 
@@ -45,6 +49,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> std::collections::BTreeMap<St
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -98,7 +105,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run_owned(args: &[String], iso: &Path) -> Output {
@@ -115,7 +122,7 @@ fn run_with_git_trace(args: &[&str], iso: &Path, trace: &Path) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn json_stdout(output: &Output, label: &str) -> Value {
@@ -180,10 +187,12 @@ fn migrate(iso: &Path) {
     let output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "migration-confirm")["status"],
         "migrated"
@@ -268,10 +277,12 @@ fn commit_git_repo(repo: &Path, git_home: &Path) -> String {
 }
 
 fn import_git_skill(iso: &Path, url: &str, select_path: &str) -> String {
-    let output = run(
-        &["library-import", url, "--select", select_path, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-import", url, "--select", select_path, "--json"],
+            iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-import git");
     let imported = outcome["imported"].as_array().expect("imported");
     assert_eq!(imported.len(), 1, "应恰好导入一项：{outcome}");
@@ -297,23 +308,25 @@ fn confirm(iso: &Path, preview_id: &str, extra_args: &[&str]) -> Value {
     ];
     args.extend(extra_args.iter().map(|arg| (*arg).to_string()));
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     json_stdout(&output, "library-upstream-check confirm")
 }
 
 fn verify_manual(iso: &Path, revision: &str, target: &str, verdict: &str) {
-    let output = run(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            verdict,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                verdict,
+                "--json",
+            ],
+            iso,
+        )
+    });
     assert!(
         output.status.success(),
         "library-verify 应成功：{}",
@@ -515,22 +528,26 @@ fn check_lists_each_source_status_and_only_runs_when_asked() {
     )
     .unwrap();
     let c_local_arg = c_local.to_string_lossy().to_string();
-    let output = run(
-        &["library-add", &c_local_arg, "--skill", "c-kit", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-add", &c_local_arg, "--skill", "c-kit", "--json"],
+            &fix.iso,
+        )
+    });
     let added = json_stdout(&output, "library-add c-kit local");
     let c_local_revision = added["revision"].as_str().expect("本机修订").to_string();
-    let output = run(
-        &[
-            "library-recommend",
-            "c-kit",
-            "--revision",
-            &c_local_revision,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "c-kit",
+                "--revision",
+                &c_local_revision,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-recommend c-kit local");
     fs::remove_dir_all(&d_repo).unwrap();
 
@@ -667,7 +684,7 @@ fn confirm_json_command(args: Vec<String>, iso: &Path, label: &str) -> Value {
     let preview_id = preview["previewId"]
         .as_str()
         .unwrap_or_else(|| panic!("{label} 预览应含 previewId"));
-    let confirm_output = run_owned(&confirm_args(args, preview_id), iso);
+    let confirm_output = confirm::write(|| run_owned(&confirm_args(args, preview_id), iso));
     json_stdout(&confirm_output, &format!("{label} confirm"))
 }
 
@@ -1365,8 +1382,8 @@ fn check_never_modifies_library_or_harness_and_mcp_matches_cli() {
         .as_str()
         .expect("MCP 文本结果");
     assert_eq!(
-        mcp_text,
-        cli_text.trim_end(),
+        serde_json::from_str::<Value>(mcp_text).unwrap(),
+        confirm::plain_preview(&serde_json::from_str(&cli_text).unwrap()),
         "MCP 文本 JSON 应与 CLI --json 相同"
     );
     let invalid_response = mcp.call_tool("check_library_upstream", json!({"skills":"x"}));
@@ -1492,7 +1509,7 @@ fn install_copy_skill_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Va
         .env("SKILLS_MANAGER_TEST_FAIL_POINT", COPY_ONLY)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_NOW")
-        .output()
+        .entry_output()
         .expect("启动程序失败");
     let preview = json_stdout(&preview_output, "library-install copy preview");
     let preview_id = preview["previewId"]
@@ -1501,14 +1518,16 @@ fn install_copy_skill_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Va
         .to_string();
     let confirmed_args = confirm_args(args, &preview_id);
     let refs: Vec<&str> = confirmed_args.iter().map(String::as_str).collect();
-    let confirm_output = Command::new(BIN)
-        .args(&refs)
-        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
-        .env("SKILLS_MANAGER_TEST_FAIL_POINT", COPY_ONLY)
-        .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .env_remove("SKILLS_MANAGER_TEST_NOW")
-        .output()
-        .expect("启动程序失败");
+    let confirm_output = confirm::write(|| {
+        Command::new(BIN)
+            .args(&refs)
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+            .env("SKILLS_MANAGER_TEST_FAIL_POINT", COPY_ONLY)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .env_remove("SKILLS_MANAGER_TEST_NOW")
+            .entry_output()
+    })
+    .expect("启动程序失败");
     json_stdout(&confirm_output, "library-install copy confirm")
 }
 
@@ -1553,16 +1572,18 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
 
     append_local_edit(&fix.iso, "opencode", "notes-kit", "X 本机修改\n");
     append_local_edit(&fix.iso, "cursor", "notes-kit", "Z 本机修改\n");
-    let keep = run(
-        &[
-            "library-local-keep",
-            "notes-kit",
-            "--target",
-            "cursor",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let keep = confirm::write(|| {
+        run(
+            &[
+                "library-local-keep",
+                "notes-kit",
+                "--target",
+                "cursor",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
     let dirs = [
         install_dir_for_target(&fix.iso, "opencode", "notes-kit"),
@@ -1669,13 +1690,15 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
     assert_eq!(y_item["defaultSelected"], true, "{y_item}");
 
     let update_id = update["previewId"].as_str().expect("previewId").to_string();
-    let confirm_output = run_owned(
-        &confirm_args(
-            vec!["library-update".to_string(), "--json".to_string()],
-            &update_id,
-        ),
-        &fix.iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run_owned(
+            &confirm_args(
+                vec!["library-update".to_string(), "--json".to_string()],
+                &update_id,
+            ),
+            &fix.iso,
+        )
+    });
     let confirmed = json_stdout(&confirm_output, "library-update confirm");
     assert_eq!(
         preview_item(&confirmed, "notes-kit@trae")["result"],

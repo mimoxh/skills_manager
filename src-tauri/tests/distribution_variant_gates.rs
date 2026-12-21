@@ -1,5 +1,9 @@
 //! 工单 11/10/16：分发预览标明变体选择与验证门槛为不可执行并写明原因。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -33,7 +37,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -118,10 +122,12 @@ fn migrate(iso: &Path) {
     let output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "migration-confirm")["status"],
         "migrated"
@@ -146,18 +152,20 @@ fn recommended_revision(show: &Value, variant_name: &str) -> String {
 }
 
 fn verify_library_manual(iso: &Path, revision: &str, target: &str, result: &str) {
-    let output = run(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            result,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                result,
+                "--json",
+            ],
+            iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-verify manual");
     assert_eq!(outcome["status"], json!(result));
 }
@@ -208,18 +216,20 @@ fn import_alt_variant(iso: &Path) -> String {
         &[("notes.txt", "alt notes\n")],
     );
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "library-import",
-            &source_arg,
-            "--select",
-            ".",
-            "--decide",
-            ".=variant:alt",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &source_arg,
+                "--select",
+                ".",
+                "--decide",
+                ".=variant:alt",
+                "--json",
+            ],
+            iso,
+        )
+    });
     let outcome = json_stdout(&output, "导入 alt 变体");
     assert_eq!(outcome["imported"][0]["status"], "added");
     outcome["imported"][0]["revision"]
@@ -272,7 +282,7 @@ fn promote_draft(iso: &Path, draft_id: &str, variant: &str, target: Option<&str>
         args.push(target.to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     let outcome = json_stdout(&output, "draft-promote");
     assert_eq!(outcome["status"], "added", "draft-promote：{outcome}");
     outcome["revision"]
@@ -347,7 +357,7 @@ fn preview_marks_variant_and_verification_gates_with_reasons() {
         .expect("previewId")
         .to_string();
     let confirm = json_stdout(
-        &run_owned(&confirm_args(args, &preview_id), &fix.iso),
+        &confirm::write(|| run_owned(&confirm_args(args, &preview_id), &fix.iso)),
         "安装 v1 确认",
     );
     assert_eq!(
@@ -360,18 +370,20 @@ fn preview_marks_variant_and_verification_gates_with_reasons() {
     verify_draft_manual(&fix.iso, &draft, "trae");
     let rev2 = promote_draft(&fix.iso, &draft, "general", None);
     assert_ne!(rev2, rev1);
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &rev2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &rev2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-recommend rev2");
     let preview = distribute_preview(&fix.iso, "cursor", None, "update gate 预览");
     let entry = item(&preview, "pdf-tools@cursor");

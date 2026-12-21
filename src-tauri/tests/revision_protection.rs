@@ -1,6 +1,10 @@
 //! P9：资源库修订写入后不可原地改写的公开验收测试。
 //! 全部经真实程序操作；「用户在 Harness 里改文件」用普通文件读写模拟。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 #[path = "support/native_path.rs"]
@@ -105,7 +109,7 @@ fn run_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn json_of(output: &Output, label: &str) -> Value {
@@ -121,6 +125,12 @@ fn json_of(output: &Output, label: &str) -> Value {
 
 fn ok(args: &[&str], iso: &Path) -> Value {
     json_of(&run_env(args, iso, &[]), &args.join(" "))
+}
+
+/// 先原样调用取得确认码，再由用例回传；用于预期失败的写入。
+fn run_with_code(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
+    let code = confirm::code_of(&run_env(args, iso, envs));
+    run_env(&confirm::with_code(args, &code), iso, envs)
 }
 
 fn assert_failed(output: &Output, label: &str) {
@@ -139,7 +149,8 @@ fn text(value: &Value) -> String {
 fn migrate(iso: &Path) -> String {
     let preview = ok(&["migration-preview", "--json"], iso);
     let id = text(&preview["previewId"]);
-    let confirmed = ok(&["migration-confirm", "--preview-id", &id, "--json"], iso);
+    let confirmed =
+        confirm::write(|| ok(&["migration-confirm", "--preview-id", &id, "--json"], iso));
     assert_eq!(confirmed["status"], "migrated");
     text(&revisions_of(iso, "pdf-tools")[0]["revision"])
 }
@@ -261,18 +272,20 @@ fn assert_protected(fix: &Fixture, iso: &Path, skill: &str, revision: &str, labe
 }
 
 fn verify(iso: &Path, revision: &str, target: &str) {
-    ok(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        iso,
-    );
+    confirm::write(|| {
+        ok(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        )
+    });
 }
 
 fn install(iso: &Path, skill: &str, target: &str, copy: bool) -> Value {
@@ -288,7 +301,7 @@ fn install(iso: &Path, skill: &str, target: &str, copy: bool) -> Value {
     );
     let id = text(&preview["previewId"]);
     let confirm = [&args[..], &["--preview-id", &id, "--json"]].concat();
-    let confirmed = json_of(&run_env(&confirm, iso, envs), "安装确认");
+    let confirmed = json_of(&confirm::write(|| run_env(&confirm, iso, envs)), "安装确认");
     assert_eq!(confirmed["executed"], true);
     ok(&["library-installs", "--json"], iso)["installs"]
         .as_array()
@@ -302,7 +315,8 @@ fn install(iso: &Path, skill: &str, target: &str, copy: bool) -> Value {
 fn library_add(iso: &Path, name: &str, version: &str, body: &str) -> String {
     let source = iso.join("inbox").join(format!("{name}-{version}"));
     write_skill(&source, name, version, body);
-    text(&ok(&["library-add", &source.to_string_lossy(), "--json"], iso)["revision"])
+    let args = ["library-add", &source.to_string_lossy(), "--json"];
+    text(&confirm::write(|| ok(&args, iso))["revision"])
 }
 
 /// 模拟绕过保护改坏修订（旧版程序、管理员或其他工具）。
@@ -324,7 +338,7 @@ fn restore(iso: &Path, revision: &str) -> PathBuf {
         &id,
         "--json",
     ];
-    let restored = ok(&confirm, iso);
+    let restored = confirm::write(|| ok(&confirm, iso));
     assert_eq!(restored["status"], "restored");
     PathBuf::from(text(&restored["backup"]["path"]))
 }
@@ -367,7 +381,7 @@ fn migrated_added_and_imported_revisions_are_protected() {
     write_skill(&bundle.join("alpha"), "alpha-kit", "1.0.0", "导入");
     let bundle_arg = bundle.to_string_lossy().to_string();
     let args = ["library-import", &bundle_arg, "--select", "alpha", "--json"];
-    let imported = text(&ok(&args, &fix.iso)["imported"][0]["revision"]);
+    let imported = text(&confirm::write(|| ok(&args, &fix.iso))["imported"][0]["revision"]);
     assert_protected(&fix, &fix.iso, "alpha-kit", &imported, "导入");
 }
 
@@ -398,7 +412,7 @@ fn drafts_stay_editable_and_promoted_revisions_are_protected() {
         ok(&args, &fix.iso);
     }
     let args = ["draft-promote", &draft, "--variant", "general", "--json"];
-    let promoted = text(&ok(&args, &fix.iso)["revision"]);
+    let promoted = text(&confirm::write(|| ok(&args, &fix.iso))["revision"]);
     assert_protected(&fix, &fix.iso, "pdf-tools", &promoted, "草稿晋升");
     assert_protected(&fix, &fix.iso, "pdf-tools", &source, "草稿来源");
 }
@@ -443,7 +457,7 @@ fn upstream_updates_are_protected_and_keep_the_old_revision_intact() {
     let separator = if slashed.starts_with('/') { "" } else { "/" };
     let url = format!("file://{separator}{slashed}/tree/main/skills");
     let args = ["library-import", &url, "--select", "kit", "--json"];
-    let first = text(&ok(&args, &fix.iso)["imported"][0]["revision"]);
+    let first = text(&confirm::write(|| ok(&args, &fix.iso))["imported"][0]["revision"]);
     write_skill(&repo.join("skills/kit"), "kit", "1.1.0", "V2");
     git(&["-C", &repo_arg, "add", "."], &home);
     git(&["-C", &repo_arg, "commit", "-m", "v2"], &home);
@@ -452,7 +466,7 @@ fn upstream_updates_are_protected_and_keep_the_old_revision_intact() {
     let second = text(&preview["items"][0]["upstream"]["revision"]);
     let id = text(&preview["previewId"]);
     let args = ["library-upstream-check", "--preview-id", &id, "--json"];
-    let confirmed = ok(&args, &fix.iso);
+    let confirmed = confirm::write(|| ok(&args, &fix.iso));
     assert_eq!(confirmed["items"][0]["result"]["status"], "imported");
     assert_protected(&fix, &fix.iso, "kit", &first, "上游首次导入");
     assert_protected(&fix, &fix.iso, "kit", &second, "上游更新");
@@ -472,7 +486,10 @@ fn configure_sync(iso: &Path, endpoint: &str) {
         "--json",
     ];
     let envs = [("SM_P9_AK", ACCESS_KEY), ("SM_P9_SK", SECRET_KEY)];
-    json_of(&run_env(&args, iso, &envs), "library-sync-config");
+    json_of(
+        &confirm::write(|| run_env(&args, iso, &envs)),
+        "library-sync-config",
+    );
 }
 
 #[test]
@@ -524,7 +541,7 @@ fn copy_installs_stay_editable_after_being_kept_as_local() {
         "trae",
         "--json",
     ];
-    ok(&args, &fix.iso);
+    confirm::write(|| ok(&args, &fix.iso));
     ok(&["library-list", "--json"], &fix.iso);
     let edits = successful_edits(&copy, &fix.root.join("scratch"));
     assert!(edits.contains(&"覆盖文件"), "{edits:?}");
@@ -554,7 +571,7 @@ fn failed_restore_keeps_previous_content_protected_and_retry_succeeds() {
     ];
     let dir = revision_dir(&fix.iso, &revision);
     let content = dir.join("content");
-    let output = run_env(&args, &fix.iso, &[(FAIL_POINT, "revision-restore:swap")]);
+    let output = run_with_code(&args, &fix.iso, &[(FAIL_POINT, "revision-restore:swap")]);
     assert_failed(&output, "换上新内容失败");
     assert_eq!(snapshot(&content), tampered, "应保留恢复前的内容");
     assert_eq!(names_in(&dir), ["content", "revision.json"], "不得残留");
@@ -570,7 +587,8 @@ fn failed_restore_keeps_previous_content_protected_and_retry_succeeds() {
     assert_eq!(names_in(&dir), ["content", "revision.json"]);
 
     // 新内容已经换上、只是旧内容没删掉：恢复算成功，下次启动再清理。
-    let output = run_env(&args, &fix.iso, &[(FAIL_POINT, "revision-restore:cleanup")]);
+    let output =
+        confirm::write(|| run_env(&args, &fix.iso, &[(FAIL_POINT, "revision-restore:cleanup")]));
     assert_eq!(json_of(&output, "恢复")["status"], "restored");
     assert_eq!(snapshot(&content), original);
     ok(&["library-list", "--json"], &fix.iso);
@@ -766,7 +784,10 @@ fn failed_or_interrupted_writes_leave_no_protected_leftovers() {
     let id = text(&preview["previewId"]);
     let args = ["migration-confirm", "--preview-id", &id, "--json"];
     for point in ["confirm:revisions", "confirm:index", "confirm:commit"] {
-        assert_failed(&run_env(&args, &fix.iso, &[(FAIL_POINT, point)]), point);
+        assert_failed(
+            &run_with_code(&args, &fix.iso, &[(FAIL_POINT, point)]),
+            point,
+        );
         assert!(!fix.iso.join("data/library").exists(), "{point}");
         let mut leftovers = names_in(&fix.iso.join("data/migration"));
         leftovers.retain(|name| name.starts_with(".library-staging"));
@@ -784,7 +805,10 @@ fn failed_or_interrupted_writes_leave_no_protected_leftovers() {
         "library-add:revision",
         "library-add:index",
     ] {
-        assert_failed(&run_env(&args, &fix.iso, &[(FAIL_POINT, point)]), point);
+        assert_failed(
+            &run_with_code(&args, &fix.iso, &[(FAIL_POINT, point)]),
+            point,
+        );
         assert_eq!(
             snapshot(&fix.iso.join("data/library")),
             before,
@@ -808,11 +832,13 @@ fn unsupported_protection_does_not_block_adding_and_is_retried() {
     migrate(&fix.iso);
     let source = fix.iso.join("inbox/fat");
     write_skill(&source, "fat-kit", "1.0.0", "不支持");
-    let output = run_env(
-        &["library-add", &source.to_string_lossy(), "--json"],
-        &fix.iso,
-        &[(FAIL_POINT, "revision-guard:protect")],
-    );
+    let output = confirm::write(|| {
+        run_env(
+            &["library-add", &source.to_string_lossy(), "--json"],
+            &fix.iso,
+            &[(FAIL_POINT, "revision-guard:protect")],
+        )
+    });
     let revision = text(&json_of(&output, "library-add")["revision"]);
     let output = run_env(
         &["library-show", "fat-kit", "--json"],
@@ -831,7 +857,7 @@ fn purge_works_on_protected_revisions_and_failure_keeps_every_byte() {
     let fix = fixture();
     let kept = migrate(&fix.iso);
     let doomed = library_add(&fix.iso, "old-kit", "1.0.0", "待清理");
-    ok(&["library-delete", "old-kit", "--json"], &fix.iso);
+    confirm::write(|| ok(&["library-delete", "old-kit", "--json"], &fix.iso));
     let future = (chrono::Utc::now() + chrono::Duration::days(31))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let now = ("SKILLS_MANAGER_TEST_NOW", future.as_str());
@@ -840,7 +866,7 @@ fn purge_works_on_protected_revisions_and_failure_keeps_every_byte() {
     let args = ["library-purge", "--preview-id", &id, "--json"];
     let before = snapshot(&revision_dir(&fix.iso, &doomed));
 
-    let output = run_env(&args, &fix.iso, &[now, (FAIL_POINT, "library-purge:move")]);
+    let output = run_with_code(&args, &fix.iso, &[now, (FAIL_POINT, "library-purge:move")]);
     assert_failed(&output, "清理失败");
     assert_eq!(snapshot(&revision_dir(&fix.iso, &doomed)), before);
     #[cfg(windows)]
@@ -852,13 +878,16 @@ fn purge_works_on_protected_revisions_and_failure_keeps_every_byte() {
             .share_mode(1)
             .open(content_dir(&fix.iso, &doomed).join("scripts/run.txt"))
             .unwrap();
-        assert_failed(&run_env(&args, &fix.iso, &[now]), "文件被占用");
+        assert_failed(&run_with_code(&args, &fix.iso, &[now]), "文件被占用");
         assert_eq!(snapshot(&revision_dir(&fix.iso, &doomed)), before);
     }
     let edited = fs::write(content_dir(&fix.iso, &doomed).join("SKILL.md"), "x");
     assert!(edited.is_err(), "清理失败后仍应受保护");
 
-    let purged = json_of(&run_env(&args, &fix.iso, &[now]), "清理确认");
+    let purged = json_of(
+        &confirm::write(|| run_env(&args, &fix.iso, &[now])),
+        "清理确认",
+    );
     assert_eq!(purged["removedRevisions"], json!([doomed]));
     assert!(!revision_dir(&fix.iso, &doomed).exists());
     assert!(!fix.iso.join("data/library/.staging").exists());
@@ -871,12 +900,12 @@ fn rollback_works_on_protected_revisions_and_leaves_a_deletable_archive() {
     let revision = migrate(&fix.iso);
     let library = snapshot(&fix.iso.join("data/library"));
     let args = ["migration-rollback", "--yes", "--json"];
-    let output = run_env(&args, &fix.iso, &[(FAIL_POINT, "rollback:hub")]);
+    let output = run_with_code(&args, &fix.iso, &[(FAIL_POINT, "rollback:hub")]);
     assert_failed(&output, "回退失败");
     assert_eq!(snapshot(&fix.iso.join("data/library")), library);
     assert_protected(&fix, &fix.iso, "pdf-tools", &revision, "回退失败之后");
 
-    ok(&args, &fix.iso);
+    confirm::write(|| ok(&args, &fix.iso));
     assert!(!fix.iso.join("data/library").exists());
     let rollbacks = native(fix.iso.join("data/migration/rollbacks"));
     let stamped = rollbacks.join(&names_in(&rollbacks)[0]);

@@ -1,6 +1,10 @@
 //! 集成 12：#30 回收站/历史/使用保护与 #19/#23/#25、#21 与本地数据的语义接缝。
 //! 只驱动真实程序子进程；外部服务均为测试进程内 127.0.0.1 或测试临时目录里的本地 git 仓库。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_openai.rs"]
 mod local_openai;
 #[path = "support/local_s3.rs"]
@@ -48,6 +52,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
@@ -121,7 +128,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -169,7 +176,7 @@ fn initialize_library(iso: &Path) {
 }
 
 fn add_agent(iso: &Path, target: &str) {
-    let output = run(&["add-agent", target], iso);
+    let output = confirm::write(|| run(&["add-agent", target], iso));
     assert!(
         output.status.success(),
         "add-agent {target} 应成功：stdout={} stderr={}",
@@ -206,7 +213,7 @@ fn add_skill(iso: &Path, skill: &str, version: &str, marker: &str, existing: boo
         args.push(skill.to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     let added = json_stdout(&output, "library-add");
     assert_eq!(added["status"], "added", "library-add 结果：{added}");
     added["revision"].as_str().expect("修订").to_string()
@@ -234,34 +241,38 @@ fn recommended_revision(show: &Value) -> String {
 }
 
 fn verify_revision(iso: &Path, revision: &str, target: &str) {
-    let output = run(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 }
 
 fn recommend_revision(iso: &Path, skill: &str, revision: &str) {
-    let output = run(
-        &[
-            "library-recommend",
-            skill,
-            "--variant",
-            "general",
-            "--revision",
-            revision,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                skill,
+                "--variant",
+                "general",
+                "--revision",
+                revision,
+                "--json",
+            ],
+            iso,
+        )
+    });
     json_stdout(&output, "library-recommend");
 }
 
@@ -282,7 +293,7 @@ fn confirmed(args: Vec<String>, iso: &Path, label: &str) -> Value {
         .as_str()
         .unwrap_or_else(|| panic!("{label} 预览应含 previewId：{preview}"))
         .to_string();
-    let confirm_output = run_owned(&confirm_args(args, &preview_id), iso);
+    let confirm_output = confirm::write(|| run_owned(&confirm_args(args, &preview_id), iso));
     json_stdout(&confirm_output, &format!("{label} confirm"))
 }
 
@@ -299,7 +310,8 @@ fn install_copy_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Value {
         .as_str()
         .expect("library-install previewId")
         .to_string();
-    let confirm_output = run_owned_failpoint(&confirm_args(args, &preview_id), iso, COPY_ONLY);
+    let confirm_output =
+        confirm::write(|| run_owned_failpoint(&confirm_args(args, &preview_id), iso, COPY_ONLY));
     let confirmed = json_stdout(&confirm_output, "library-install copy confirm");
     assert_eq!(confirmed["executed"], true);
     confirmed
@@ -389,7 +401,7 @@ fn trash_items(iso: &Path) -> Vec<Value> {
 }
 
 fn restore_trash(iso: &Path, id: &str) -> Value {
-    let output = run(&["library-trash-restore", id, "--json"], iso);
+    let output = confirm::write(|| run(&["library-trash-restore", id, "--json"], iso));
     json_stdout(&output, "library-trash-restore")
 }
 
@@ -417,7 +429,7 @@ fn history_recommended(entry: &Value) -> &str {
 }
 
 fn restore_history(iso: &Path, entry_id: &str) -> Value {
-    let output = run(&["library-state-restore", entry_id, "--json"], iso);
+    let output = confirm::write(|| run(&["library-state-restore", entry_id, "--json"], iso));
     json_stdout(&output, "library-state-restore")
 }
 
@@ -498,10 +510,12 @@ fn upstream_skill_md(name: &str, version: &str, body: &str) -> String {
 }
 
 fn import_git_skill(iso: &Path, url: &str, select_path: &str) -> String {
-    let output = run(
-        &["library-import", url, "--select", select_path, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-import", url, "--select", select_path, "--json"],
+            iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-import git");
     let imported = outcome["imported"].as_array().expect("imported");
     assert_eq!(imported.len(), 1, "应恰好导入一项：{outcome}");
@@ -517,15 +531,17 @@ fn upstream_check(iso: &Path) -> Value {
 }
 
 fn upstream_confirm(iso: &Path, preview_id: &str) -> Value {
-    let output = run(
-        &[
-            "library-upstream-check",
-            "--preview-id",
-            preview_id,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-upstream-check",
+                "--preview-id",
+                preview_id,
+                "--json",
+            ],
+            iso,
+        )
+    });
     json_stdout(&output, "library-upstream-check confirm")
 }
 
@@ -578,23 +594,25 @@ fn add_library_mcp(iso: &Path, name: &str, args: &[&str], secret_value: &str) {
         "env": {"SM_MCP_API_KEY": secret_value, "LOG_LEVEL": "info"}
     }}});
     let text = config.to_string();
-    let output = run(&["add-library-mcp", "--config", &text, "--json"], iso);
+    let output = confirm::write(|| run(&["add-library-mcp", "--config", &text, "--json"], iso));
     json_stdout(&output, "add-library-mcp");
 }
 
 fn fill_mcp_secret(iso: &Path, server: &str, env_name: &str, secret: &str) {
     let secret_arg = format!("env.SM_MCP_API_KEY={env_name}");
-    let output = run_with_env(
-        &[
-            "library-mcp-fill",
-            server,
-            "--secret",
-            &secret_arg,
-            "--json",
-        ],
-        iso,
-        &[(env_name, secret)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-mcp-fill",
+                server,
+                "--secret",
+                &secret_arg,
+                "--json",
+            ],
+            iso,
+            &[(env_name, secret)],
+        )
+    });
     assert_eq!(json_stdout(&output, "library-mcp-fill")["writable"], true);
 }
 
@@ -617,7 +635,7 @@ fn mcp_confirm(iso: &Path, args: &[&str], preview: &Value) -> Value {
     let mut all: Vec<&str> = args.to_vec();
     all.push("--preview-id");
     all.push(preview_id);
-    let output = mcp_distribute_output(iso, &all);
+    let output = confirm::write(|| mcp_distribute_output(iso, &all));
     let value = json_stdout(&output, "library-mcp-distribute 确认");
     assert_eq!(value["executed"], true);
     value
@@ -699,24 +717,26 @@ fn mcp_install_records(iso: &Path, server: &str) -> Vec<Value> {
 }
 
 fn configure_sync(iso: &Path, endpoint: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            BUCKET,
-            "--access-key-id-env",
-            "SMINT12_AK",
-            "--secret-access-key-env",
-            "SMINT12_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[("SMINT12_AK", ACCESS_KEY), ("SMINT12_SK", SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                BUCKET,
+                "--access-key-id-env",
+                "SMINT12_AK",
+                "--secret-access-key-env",
+                "SMINT12_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[("SMINT12_AK", ACCESS_KEY), ("SMINT12_SK", SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
@@ -727,20 +747,22 @@ fn sync_ok(iso: &Path, label: &str) {
 }
 
 fn configure_ai(iso: &Path, endpoint: &str) {
-    let output = run_with_env(
-        &[
-            "library-ai-config",
-            "--endpoint",
-            endpoint,
-            "--model",
-            AI_MODEL,
-            "--api-key-env",
-            "SMINT12_AI_KEY",
-            "--json",
-        ],
-        iso,
-        &[("SMINT12_AI_KEY", AI_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-ai-config",
+                "--endpoint",
+                endpoint,
+                "--model",
+                AI_MODEL,
+                "--api-key-env",
+                "SMINT12_AI_KEY",
+                "--json",
+            ],
+            iso,
+            &[("SMINT12_AI_KEY", AI_KEY)],
+        )
+    });
     let view = json_stdout(&output, "library-ai-config");
     assert_eq!(view["configured"], true);
 }
@@ -822,16 +844,18 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
     let z_dir = skill_dir(&iso, "opencode", "notes-kit");
     hand_edit(&x_dir, "X 本机修改");
     hand_edit(&z_dir, "Z 本机修改后自管");
-    let keep = run(
-        &[
-            "library-local-keep",
-            "notes-kit",
-            "--target",
-            "opencode",
-            "--json",
-        ],
-        &iso,
-    );
+    let keep = confirm::write(|| {
+        run(
+            &[
+                "library-local-keep",
+                "notes-kit",
+                "--target",
+                "opencode",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
 
     let x_before = full_snapshot(&x_dir, &[]);
@@ -862,7 +886,7 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
     };
 
     let deleted = json_stdout(
-        &run(&["library-delete", "notes-kit", "--json"], &iso),
+        &confirm::write(|| run(&["library-delete", "notes-kit", "--json"], &iso)),
         "library-delete notes-kit",
     );
     assert_eq!(deleted["skill"], "notes-kit");
@@ -990,18 +1014,20 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
     );
 
     recommend_revision(&iso, "notes-kit", &r2);
-    let version_delete = run(
-        &[
-            "library-delete",
-            "notes-kit",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso,
-    );
+    let version_delete = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "notes-kit",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let deleted_version = json_stdout(&version_delete, "library-delete notes-kit 1.0.0");
     assert_eq!(deleted_version["kind"], "version");
     assert_untouched("删除 1.0.0 版本");
@@ -1027,18 +1053,20 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
         "kept"
     );
 
-    let version_delete = run(
-        &[
-            "library-delete",
-            "notes-kit",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso,
-    );
+    let version_delete = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "notes-kit",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let deleted_version = json_stdout(&version_delete, "重新删除 1.0.0 供清理预览");
     let version_trash_id = deleted_version["trashId"]
         .as_str()
@@ -1061,11 +1089,13 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
         .as_str()
         .expect("purge previewId");
     let purge_confirm = json_stdout(
-        &run_at(
-            &["library-purge", "--preview-id", preview_id, "--json"],
-            &iso,
-            31,
-        ),
+        &confirm::write(|| {
+            run_at(
+                &["library-purge", "--preview-id", preview_id, "--json"],
+                &iso,
+                31,
+            )
+        }),
         "library-purge +31 confirm",
     );
     assert!(
@@ -1137,36 +1167,40 @@ fn s2_upstream_imported_version_goes_through_trash_and_history() {
         .expect("r2 entry")
         .clone();
 
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "up-kit",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "up-kit",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let recommended = json_stdout(&recommend_output, "library-recommend up-kit 1.0.0");
     assert_eq!(
         recommended["recommended"]["version"], "1.0.0",
         "删除前推荐应先回落到 1.0.0：{recommended}"
     );
 
-    let delete_output = run(
-        &[
-            "library-delete",
-            "up-kit",
-            "--variant",
-            "general",
-            "--version",
-            "1.1.0",
-            "--json",
-        ],
-        &iso,
-    );
+    let delete_output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "up-kit",
+                "--variant",
+                "general",
+                "--version",
+                "1.1.0",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let deleted = json_stdout(&delete_output, "library-delete up-kit 1.1.0");
     assert_eq!(deleted["kind"], "version");
     let version_trash_id = deleted["trashId"].as_str().expect("trashId").to_string();
@@ -1236,7 +1270,7 @@ fn s2_upstream_imported_version_goes_through_trash_and_history() {
     );
 
     json_stdout(
-        &run(&["library-delete", "up-kit", "--json"], &iso),
+        &confirm::write(|| run(&["library-delete", "up-kit", "--json"], &iso)),
         "library-delete whole up-kit",
     );
     let trash = trash_items(&iso);
@@ -1294,7 +1328,7 @@ fn s3_mcp_delete_and_restore_only_suggest_uninstall_or_rewrite() {
     );
 
     let mut problems = Vec::new();
-    let removed_output = run(&["remove-library-mcp", "sm-mcp", "--json"], &iso);
+    let removed_output = confirm::write(|| run(&["remove-library-mcp", "sm-mcp", "--json"], &iso));
     let removed = json_stdout(&removed_output, "remove-library-mcp");
     assert_eq!(
         fs::read(&codex_config).unwrap(),
@@ -1356,7 +1390,7 @@ fn s3_mcp_delete_and_restore_only_suggest_uninstall_or_rewrite() {
     }
 
     json_stdout(
-        &run(&["remove-library-mcp", "sm-mcp", "--json"], &iso),
+        &confirm::write(|| run(&["remove-library-mcp", "sm-mcp", "--json"], &iso)),
         "remove before changing args",
     );
     add_library_mcp(&iso, "sm-mcp", &["--changed"], "changed-secret-placeholder");
@@ -1403,7 +1437,7 @@ fn s3_mcp_delete_and_restore_only_suggest_uninstall_or_rewrite() {
     );
 
     json_stdout(
-        &run(&["remove-library-mcp", "sm-mcp", "--json"], &iso),
+        &confirm::write(|| run(&["remove-library-mcp", "sm-mcp", "--json"], &iso)),
         "remove before changed re-add",
     );
     add_library_mcp(&iso, "sm-mcp", &["--changed"], "changed-secret-placeholder");
@@ -1426,7 +1460,7 @@ fn s3_mcp_delete_and_restore_only_suggest_uninstall_or_rewrite() {
     );
 
     json_stdout(
-        &run(&["remove-library-mcp", "sm-mcp", "--json"], &iso),
+        &confirm::write(|| run(&["remove-library-mcp", "sm-mcp", "--json"], &iso)),
         "remove before purge",
     );
     let purge = json_stdout(
@@ -1435,11 +1469,13 @@ fn s3_mcp_delete_and_restore_only_suggest_uninstall_or_rewrite() {
     );
     let purge_id = purge["previewId"].as_str().expect("purge previewId");
     let now = at_days(31);
-    let confirmed = run_with_env(
-        &["library-purge", "--preview-id", purge_id, "--json"],
-        &iso,
-        &[("SKILLS_MANAGER_TEST_NOW", now.as_str())],
-    );
+    let confirmed = confirm::write(|| {
+        run_with_env(
+            &["library-purge", "--preview-id", purge_id, "--json"],
+            &iso,
+            &[("SKILLS_MANAGER_TEST_NOW", now.as_str())],
+        )
+    });
     json_stdout(&confirmed, "library-purge mcp confirm");
     assert_eq!(
         fs::read(&codex_config).unwrap(),
@@ -1497,21 +1533,23 @@ fn s4_ai_classify_leaves_self_managed_installs_and_skips_locked_on_upstream() {
     hand_edit(&x_dir, "X 本机修改");
     hand_edit(&z_dir, "Z 本机自管");
     json_stdout(
-        &run(
-            &[
-                "library-local-keep",
-                "ai-kit",
-                "--target",
-                "opencode",
-                "--json",
-            ],
-            &iso,
-        ),
+        &confirm::write(|| {
+            run(
+                &[
+                    "library-local-keep",
+                    "ai-kit",
+                    "--target",
+                    "opencode",
+                    "--json",
+                ],
+                &iso,
+            )
+        }),
         "library-local-keep ai-kit",
     );
     for target in ["cursor", "opencode"] {
         json_stdout(
-            &run(&["harness-category-link", target, "开发", "--json"], &iso),
+            &confirm::write(|| run(&["harness-category-link", target, "开发", "--json"], &iso)),
             "harness-category-link 开发",
         );
     }
@@ -1523,7 +1561,7 @@ fn s4_ai_classify_leaves_self_managed_installs_and_skips_locked_on_upstream() {
     let server = LocalOpenAi::start();
     server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
     configure_ai(&iso, &server.endpoint());
-    let output = run(&["library-ai-classify", "ai-kit", "--json"], &iso);
+    let output = confirm::write(|| run(&["library-ai-classify", "ai-kit", "--json"], &iso));
     let classified = json_stdout(&output, "library-ai-classify ai-kit");
     assert_eq!(
         classified["results"][0]["outcome"], "classified",
@@ -1573,16 +1611,18 @@ fn s4_ai_classify_leaves_self_managed_installs_and_skips_locked_on_upstream() {
         );
     }
 
-    let output = run(
-        &[
-            "library-category-set",
-            "ai-kit",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "ai-kit",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "library-category-set lock")["status"],
         "updated"
@@ -1677,15 +1717,17 @@ fn s5_local_only_data_stays_out_of_backup_and_sync() {
             "首份迁移 manifest excluded 应列出 {expected}：{excluded:?}"
         );
     }
-    let output = run(
-        &[
-            "migration-confirm",
-            "--preview-id",
-            &first_preview_id,
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "migration-confirm",
+                "--preview-id",
+                &first_preview_id,
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "migration-confirm A")["status"],
         "migrated"
@@ -1706,33 +1748,37 @@ fn s5_local_only_data_stays_out_of_backup_and_sync() {
     let install_dir = skill_dir(&iso_a, "cursor", "pdf-tools");
     hand_edit(&install_dir, "A 本机自管标记");
     json_stdout(
-        &run(
-            &[
-                "library-local-keep",
-                "pdf-tools",
-                "--target",
-                "cursor",
-                "--json",
-            ],
-            &iso_a,
-        ),
+        &confirm::write(|| {
+            run(
+                &[
+                    "library-local-keep",
+                    "pdf-tools",
+                    "--target",
+                    "cursor",
+                    "--json",
+                ],
+                &iso_a,
+            )
+        }),
         "A library-local-keep",
     );
     let r11 = add_skill(&iso_a, "pdf-tools", "1.1.0", "s5-r11", true);
     verify_revision(&iso_a, &r11, "cursor");
     json_stdout(
-        &run(
-            &[
-                "library-delete",
-                "pdf-tools",
-                "--variant",
-                "general",
-                "--version",
-                "1.1.0",
-                "--json",
-            ],
-            &iso_a,
-        ),
+        &confirm::write(|| {
+            run(
+                &[
+                    "library-delete",
+                    "pdf-tools",
+                    "--variant",
+                    "general",
+                    "--version",
+                    "1.1.0",
+                    "--json",
+                ],
+                &iso_a,
+            )
+        }),
         "A library-delete version",
     );
     let _history = skill_history(&iso_a, "pdf-tools");
@@ -1751,7 +1797,7 @@ fn s5_local_only_data_stays_out_of_backup_and_sync() {
     configure_ai(&iso_a, &ai_endpoint);
     ai.push(local_openai::classify_reply(&["开发"], &[], 0.95));
     json_stdout(
-        &run(&["library-ai-classify", "pdf-tools", "--json"], &iso_a),
+        &confirm::write(|| run(&["library-ai-classify", "pdf-tools", "--json"], &iso_a)),
         "A library-ai-classify",
     );
 
@@ -1847,7 +1893,7 @@ fn s5_local_only_data_stays_out_of_backup_and_sync() {
     );
 
     json_stdout(
-        &run(&["remove-library-mcp", "sync-mcp", "--json"], &iso_a),
+        &confirm::write(|| run(&["remove-library-mcp", "sync-mcp", "--json"], &iso_a)),
         "A remove sync-mcp",
     );
     sync_ok(&iso_a, "A 删除 MCP 后同步");
@@ -1875,7 +1921,7 @@ fn s5_local_only_data_stays_out_of_backup_and_sync() {
     assert_eq!(removal["status"], "ready");
     assert_eq!(removal["defaultSelected"], false);
 
-    let rollback = run(&["migration-rollback", "--yes", "--json"], &iso_a);
+    let rollback = confirm::write(|| run(&["migration-rollback", "--yes", "--json"], &iso_a));
     assert_eq!(
         json_stdout(&rollback, "A migration-rollback")["status"],
         "rolledBack"
@@ -1953,23 +1999,25 @@ fn s6_restore_impact_reports_local_edit_guard() {
     hand_edit(&x_dir, "X 本机修改");
     hand_edit(&z_dir, "Z 本机自管");
     json_stdout(
-        &run(
-            &[
-                "library-local-keep",
-                "notes-kit",
-                "--target",
-                "opencode",
-                "--json",
-            ],
-            &iso,
-        ),
+        &confirm::write(|| {
+            run(
+                &[
+                    "library-local-keep",
+                    "notes-kit",
+                    "--target",
+                    "opencode",
+                    "--json",
+                ],
+                &iso,
+            )
+        }),
         "library-local-keep",
     );
     let x_before = full_snapshot(&x_dir, &[]);
     let z_before = full_snapshot(&z_dir, &[]);
 
     json_stdout(
-        &run(&["library-delete", "notes-kit", "--json"], &iso),
+        &confirm::write(|| run(&["library-delete", "notes-kit", "--json"], &iso)),
         "library-delete notes-kit",
     );
     let restored = restore_trash(&iso, "skill:notes-kit");

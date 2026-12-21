@@ -5,6 +5,10 @@
 
 #![cfg(windows)]
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -76,7 +80,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -144,15 +148,18 @@ impl Fixture {
 
     fn confirm(&self, preview: &Value) {
         let id = preview["previewId"].as_str().expect("previewId");
-        let outcome = run_json(
-            &["migration-confirm", "--preview-id", id, "--json"],
-            &self.iso,
-        );
+        let outcome = confirm::write(|| {
+            run_json(
+                &["migration-confirm", "--preview-id", id, "--json"],
+                &self.iso,
+            )
+        });
         assert_eq!(outcome["status"], "migrated", "{outcome}");
     }
 
     fn rollback(&self) -> Value {
-        let outcome = run_json(&["migration-rollback", "--yes", "--json"], &self.iso);
+        let outcome =
+            confirm::write(|| run_json(&["migration-rollback", "--yes", "--json"], &self.iso));
         assert_eq!(outcome["status"], "rolledBack", "{outcome}");
         outcome
     }
@@ -343,8 +350,10 @@ fn failed_rollback_leaves_links_and_library_as_they_were() {
     let before_hub = snapshot(&fix.hub());
     let before_library = snapshot(&fix.iso.join("data/library"));
 
+    let args = ["migration-rollback", "--yes", "--json"];
+    let code = confirm::code_of(&run(&args, &fix.iso));
     let output = Command::new(BIN)
-        .args(["migration-rollback", "--yes", "--json"])
+        .args(confirm::with_code(&args, &code))
         .env("SKILLS_MANAGER_ISOLATION_ROOT", &fix.iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env("SKILLS_MANAGER_TEST_FAIL_POINT", "rollback:hub")
@@ -421,7 +430,9 @@ fn unsafe_file_link_that_cannot_be_recreated_aborts_rollback_untouched() {
     fix.confirm(&preview);
     let before_hub = snapshot(&fix.hub());
 
-    let output = run(&["migration-rollback", "--yes", "--json"], &fix.iso);
+    let args = ["migration-rollback", "--yes", "--json"];
+    let code = confirm::code_of(&run(&args, &fix.iso));
+    let output = run(&confirm::with_code(&args, &code), &fix.iso);
     if can_create_file_symlinks(&fix.iso) {
         assert!(output.status.success());
         return;

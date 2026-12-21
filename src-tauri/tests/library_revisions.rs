@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/native_path.rs"]
 mod native_path;
 #[path = "support/revision_guard.rs"]
@@ -71,6 +75,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -120,7 +127,7 @@ fn run_with_env(args: &[&str], iso: &Path, extra_env: &[(&str, &str)]) -> Output
     for (key, value) in extra_env {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -202,10 +209,12 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&confirm_output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -263,10 +272,12 @@ fn duplicate_content_yields_one_revision_and_same_version_different_content_stay
         .to_string();
 
     let pdf_b_arg = pdf_b.to_string_lossy().to_string();
-    let add_b_output = run(
-        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
-        &fix.iso,
-    );
+    let add_b_output = confirm::write(|| {
+        run(
+            &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+            &fix.iso,
+        )
+    });
     let add_b = json_stdout(&add_b_output, "library-add pdf-b");
     assert_eq!(add_b["status"], "added");
     assert_eq!(add_b["skill"], "pdf-tools");
@@ -275,10 +286,12 @@ fn duplicate_content_yields_one_revision_and_same_version_different_content_stay
     assert_eq!(add_b["revision"], json!(b_revision));
 
     let pdf_a_arg = pdf_a_again.to_string_lossy().to_string();
-    let add_a_output = run(
-        &["library-add", &pdf_a_arg, "--skill", "pdf-tools", "--json"],
-        &fix.iso,
-    );
+    let add_a_output = confirm::write(|| {
+        run(
+            &["library-add", &pdf_a_arg, "--skill", "pdf-tools", "--json"],
+            &fix.iso,
+        )
+    });
     let add_a = json_stdout(&add_a_output, "library-add pdf-a-again");
     assert_eq!(add_a["status"], "duplicate");
     assert_eq!(add_a["revision"], json!(a_revision));
@@ -426,7 +439,7 @@ fn same_name_without_skill_is_refused_and_new_name_creates_skill() {
         &[],
     );
     let brand_new_arg = brand_new.to_string_lossy().to_string();
-    let output = run(&["library-add", &brand_new_arg, "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-add", &brand_new_arg, "--json"], &fix.iso));
     let added = json_stdout(&output, "library-add brand-new");
     assert_eq!(added["status"], "added");
     assert_eq!(added["skill"], "brand-new");
@@ -478,10 +491,12 @@ fn revisions_are_immutable_changes_create_new_revision_or_are_refused() {
     let pdf_b = native(fix.iso.join("inbox/pdf-b"));
     write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
     let pdf_b_arg = pdf_b.to_string_lossy().to_string();
-    let output = run(
-        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+            &fix.iso,
+        )
+    });
     let added = json_stdout(&output, "library-add pdf-b");
     assert_eq!(added["status"], "added");
     let b_revision = pdf_b_revision();
@@ -511,10 +526,12 @@ fn revisions_are_immutable_changes_create_new_revision_or_are_refused() {
         ("SKILL.md", pdf_c_skill_md.as_bytes()),
         ("scripts/run.txt", PDF_RUN_TXT.as_bytes()),
     ]);
-    let output = run(
-        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+            &fix.iso,
+        )
+    });
     let added_c = json_stdout(&output, "library-add 修改后的 pdf-b");
     assert_eq!(added_c["status"], "added");
     assert_eq!(added_c["revision"], json!(c_revision));
@@ -596,10 +613,12 @@ fn skill_detail_shows_categories_variants_versions_revisions_origins_and_files()
     let pdf_b = native(fix.iso.join("inbox/pdf-b"));
     write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
     let pdf_b_arg = pdf_b.to_string_lossy().to_string();
-    let output = run(
-        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+            &fix.iso,
+        )
+    });
     let added = json_stdout(&output, "library-add pdf-b");
     assert_eq!(added["status"], "added");
 
@@ -698,10 +717,12 @@ fn mcp_lists_library_same_as_cli() {
     let pdf_b = native(fix.iso.join("inbox/pdf-b"));
     write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
     let pdf_b_arg = pdf_b.to_string_lossy().to_string();
-    let output = run(
-        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "library-add pdf-b")["status"], "added");
 
     let cli_list_output = run(&["library-list", "--json"], &fix.iso);
@@ -810,10 +831,12 @@ fn tampered_revision_is_flagged_and_not_distributable() {
     let pdf_b = native(fix.iso.join("inbox/pdf-b"));
     write_skill(&pdf_b, PDF_B_SKILL_MD, &[("scripts/run.txt", PDF_RUN_TXT)]);
     let pdf_b_arg = pdf_b.to_string_lossy().to_string();
-    let output = run(
-        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "library-add pdf-b")["status"], "added");
 
     let a_revision = pdf_a_revision();
@@ -898,11 +921,10 @@ fn interrupted_add_leaves_no_partial_revision() {
         "library-add:index",
     ] {
         let before = full_snapshot(&library, &[]);
-        let output = run_with_env(
-            &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
-            &fix.iso,
-            &[("SKILLS_MANAGER_TEST_FAIL_POINT", point)],
-        );
+        let args = ["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"];
+        let envs = [("SKILLS_MANAGER_TEST_FAIL_POINT", point)];
+        let code = confirm::code_of(&run_with_env(&args, &fix.iso, &envs));
+        let output = run_with_env(&confirm::with_code(&args, &code), &fix.iso, &envs);
         assert!(!output.status.success(), "{point} 应失败");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("入库失败"), "{point} stderr：{stderr}");
@@ -917,10 +939,12 @@ fn interrupted_add_leaves_no_partial_revision() {
         );
     }
 
-    let output = run(
-        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+            &fix.iso,
+        )
+    });
     let added = json_stdout(&output, "无注入 library-add");
     assert_eq!(added["status"], "added");
     let output = run(&["library-list", "--json"], &fix.iso);
@@ -992,10 +1016,12 @@ fn leftover_staging_from_killed_process_is_ignored_and_cleaned() {
     assert_eq!(after_list, before_list, "library-list 应忽略遗留 staging");
 
     let (_pdf_b, pdf_b_arg) = write_pdf_b(&fix.iso);
-    let output = run(
-        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "library-add")["status"], "added");
     assert!(
         !library.join(".staging").exists(),

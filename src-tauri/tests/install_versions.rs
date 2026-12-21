@@ -1,5 +1,9 @@
 //! 工单 18：固定版本、更新与回退（T2 CLI 验收）。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -37,6 +41,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -90,7 +97,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run_owned(args: &[String], iso: &Path) -> Output {
@@ -167,10 +174,12 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     assert_eq!(
         json_stdout(&confirm_output, "migration-confirm")["status"],
         "migrated"
@@ -211,7 +220,7 @@ fn verify_revision(iso: &Path, revision: &str, target: &str) {
         "passed",
         "--json",
     ];
-    let output = run(&args, iso);
+    let output = confirm::write(|| run(&args, iso));
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 }
 
@@ -230,7 +239,7 @@ fn install_confirmed(iso: &Path, targets: &[&str]) -> Value {
         .to_string();
     args.insert(args.len() - 1, "--preview-id".to_string());
     args.insert(args.len() - 1, preview_id);
-    let confirm_output = run_owned(&args, iso);
+    let confirm_output = confirm::write(|| run_owned(&args, iso));
     json_stdout(&confirm_output, "library-install confirm")
 }
 
@@ -260,10 +269,12 @@ fn make_r2(iso: &Path, r1: &str, verify_targets: &[&str]) -> String {
         let output = run(&args, iso);
         assert_eq!(json_stdout(&output, "draft-verify")["status"], "passed");
     }
-    let promote_output = run(
-        &["draft-promote", &draft_id, "--variant", "general", "--json"],
-        iso,
-    );
+    let promote_output = confirm::write(|| {
+        run(
+            &["draft-promote", &draft_id, "--variant", "general", "--json"],
+            iso,
+        )
+    });
     let promoted = json_stdout(&promote_output, "draft-promote");
     assert_eq!(promoted["status"], "added");
     promoted["revision"]
@@ -408,7 +419,7 @@ fn confirm_json_command(args: Vec<String>, iso: &Path, label: &str) -> Value {
     let preview_id = preview["previewId"]
         .as_str()
         .unwrap_or_else(|| panic!("{label} 预览应含 previewId"));
-    let confirm_output = run_owned(&confirm_args(args, preview_id), iso);
+    let confirm_output = confirm::write(|| run_owned(&confirm_args(args, preview_id), iso));
     json_stdout(&confirm_output, &format!("{label} confirm"))
 }
 
@@ -491,7 +502,8 @@ fn pinned_and_following_installs_only_following_is_batch_updated() {
     assert_eq!(pin_item["revision"], json!(r1));
     assert_eq!(pin_item["fromRevision"], json!(r1));
 
-    let pin_confirm_output = run_owned(&confirm_args(pin_args, &pin_preview_id), &fix.iso);
+    let pin_confirm_output =
+        confirm::write(|| run_owned(&confirm_args(pin_args, &pin_preview_id), &fix.iso));
     let pin_confirmed = json_stdout(&pin_confirm_output, "library-pin confirm");
     let pinned_item = item(&pin_confirmed, "pdf-tools@trae");
     assert_eq!(pinned_item["result"], "succeeded");
@@ -519,18 +531,20 @@ fn pinned_and_following_installs_only_following_is_batch_updated() {
 
     let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
     assert_ne!(r1, r2);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "library-recommend R2");
     for target in ["opencode", "trae"] {
         verify_revision(&fix.iso, &r2, target);
@@ -595,7 +609,8 @@ fn pinned_and_following_installs_only_following_is_batch_updated() {
         "分发预览固定项原因：{distribute_trae}"
     );
 
-    let update_confirm_output = run_owned(&confirm_args(update_args, update_preview_id), &fix.iso);
+    let update_confirm_output =
+        confirm::write(|| run_owned(&confirm_args(update_args, update_preview_id), &fix.iso));
     let update_confirmed = json_stdout(&update_confirm_output, "library-update confirm");
     assert_eq!(update_confirmed["executed"], true);
     let confirmed_opencode = item(&update_confirmed, "pdf-tools@opencode");
@@ -641,18 +656,20 @@ fn follow_install_gets_update_suggestion_and_pinned_does_not() {
     );
 
     let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "library-recommend R2");
 
     let before_readonly = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
@@ -731,18 +748,20 @@ fn rollback_to_older_version_pins_the_install() {
     let installed = install_confirmed(&fix.iso, &["opencode", "trae"]);
     assert_eq!(installed["executed"], true);
     let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "library-recommend R2");
     let updated = update_confirmed(&fix.iso, &[]);
     for target in ["opencode", "trae"] {
@@ -849,10 +868,12 @@ fn rollback_to_older_version_pins_the_install() {
     let rollback_preview_id = rollback_preview["previewId"]
         .as_str()
         .expect("rollback previewId");
-    let rollback_confirm_output = run_owned(
-        &confirm_args(rollback_args.clone(), rollback_preview_id),
-        &fix.iso,
-    );
+    let rollback_confirm_output = confirm::write(|| {
+        run_owned(
+            &confirm_args(rollback_args.clone(), rollback_preview_id),
+            &fix.iso,
+        )
+    });
     let rollback_confirmed = json_stdout(&rollback_confirm_output, "rollback confirm");
     let confirmed_trae = item(&rollback_confirmed, "pdf-tools@trae");
     assert_eq!(confirmed_trae["result"], "succeeded");
@@ -954,18 +975,20 @@ fn unpin_restores_follow_and_update_suggestion() {
     assert_eq!(item(&pinned, "pdf-tools@trae")["result"], "succeeded");
 
     let r2 = make_r2(&fix.iso, &r1, &["trae"]);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "library-recommend R2");
     let listing_before_unpin = list_installs(&fix.iso);
     assert!(
@@ -1004,10 +1027,12 @@ fn unpin_restores_follow_and_update_suggestion() {
         .as_str()
         .expect("unpin previewId");
     let home_before_confirm = full_snapshot(&fix.iso.join("home"), &[]);
-    let unpin_confirm_output = run_owned(
-        &confirm_args(unpin_args.clone(), unpin_preview_id),
-        &fix.iso,
-    );
+    let unpin_confirm_output = confirm::write(|| {
+        run_owned(
+            &confirm_args(unpin_args.clone(), unpin_preview_id),
+            &fix.iso,
+        )
+    });
     let unpin_confirmed = json_stdout(&unpin_confirm_output, "library-unpin confirm");
     let confirmed = item(&unpin_confirmed, "pdf-tools@trae");
     assert_eq!(confirmed["result"], "succeeded");
@@ -1066,18 +1091,20 @@ fn pin_to_any_verified_version_and_refuse_unverified() {
     let installed = install_confirmed(&fix.iso, &["opencode", "trae", "cursor"]);
     assert_eq!(installed["executed"], true);
     let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "library-recommend R2");
     let updated = update_confirmed(&fix.iso, &["opencode", "trae"]);
     for target in ["opencode", "trae"] {
@@ -1128,7 +1155,8 @@ fn pin_to_any_verified_version_and_refuse_unverified() {
     let pin_preview_id = pin_preview["previewId"]
         .as_str()
         .expect("pin to 1.2.0 previewId");
-    let pin_confirm_output = run_owned(&confirm_args(pin_args, pin_preview_id), &fix.iso);
+    let pin_confirm_output =
+        confirm::write(|| run_owned(&confirm_args(pin_args, pin_preview_id), &fix.iso));
     let pin_confirmed = json_stdout(&pin_confirm_output, "pin to 1.2.0 confirm");
     assert_eq!(item(&pin_confirmed, "pdf-tools@trae")["status"], "pinned");
     let trae_path = fix.iso.join("home/.trae/skills/pdf-tools");
@@ -1209,10 +1237,12 @@ fn pin_to_any_verified_version_and_refuse_unverified() {
         json_stdout(&verify_output, "draft-verify same-version")["status"],
         "passed"
     );
-    let promote_output = run(
-        &["draft-promote", &draft_id, "--variant", "general", "--json"],
-        &fix.iso,
-    );
+    let promote_output = confirm::write(|| {
+        run(
+            &["draft-promote", &draft_id, "--variant", "general", "--json"],
+            &fix.iso,
+        )
+    });
     let promoted = json_stdout(&promote_output, "draft-promote same-version");
     let r1b = promoted["revision"]
         .as_str()
@@ -1325,7 +1355,7 @@ fn run_owned_with_fail_point(args: &[String], iso: &Path, fail_point: &str) -> O
         .env("SKILLS_MANAGER_TEST_FAIL_POINT", fail_point)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 #[cfg(unix)]
@@ -1566,18 +1596,20 @@ fn version_operations_write_nothing_until_confirmed_and_refuse_stale_or_premigra
     let installed = install_confirmed(&fix.iso, &["opencode", "trae"]);
     assert_eq!(installed["executed"], true);
     let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "library-recommend R2");
 
     let update_args = vec!["library-update".to_string(), "--json".to_string()];
@@ -1610,7 +1642,8 @@ fn version_operations_write_nothing_until_confirmed_and_refuse_stale_or_premigra
         "library-rollback readonly preview",
     );
 
-    let pin_confirm_output = run_owned(&confirm_args(pin_args, &pin_preview_id), &fix.iso);
+    let pin_confirm_output =
+        confirm::write(|| run_owned(&confirm_args(pin_args, &pin_preview_id), &fix.iso));
     let pin_confirmed = json_stdout(&pin_confirm_output, "library-pin confirm for unpin setup");
     assert_eq!(
         item(&pin_confirmed, "pdf-tools@trae")["result"],
@@ -1657,10 +1690,12 @@ fn version_operations_write_nothing_until_confirmed_and_refuse_stale_or_premigra
         .as_str()
         .expect("stale update previewId")
         .to_string();
-    let unpin_confirm_output = run_owned(
-        &confirm_args(unpin_args.clone(), &unpin_preview_id),
-        &fix.iso,
-    );
+    let unpin_confirm_output = confirm::write(|| {
+        run_owned(
+            &confirm_args(unpin_args.clone(), &unpin_preview_id),
+            &fix.iso,
+        )
+    });
     let unpin_confirmed = json_stdout(
         &unpin_confirm_output,
         "library-unpin confirm for stale setup",
@@ -1727,7 +1762,8 @@ fn version_operations_write_nothing_until_confirmed_and_refuse_stale_or_premigra
     assert_ne!(response["result"]["isError"], json!(true), "{response}");
     let mcp_preview = mcp_result_json(&response);
     assert_eq!(
-        mcp_preview, cli_update_preview,
+        mcp_preview,
+        confirm::plain_preview(&cli_update_preview),
         "MCP preview_library_update 应与 CLI 预览相同"
     );
     let invalid_response = mcp.call_tool("preview_library_update", json!({"targets":"trae"}));
@@ -1756,23 +1792,25 @@ fn install_skill_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Value {
     let preview_id = preview["previewId"]
         .as_str()
         .expect("library-install 预览应含 previewId");
-    let confirm_output = run_owned(&confirm_args(args, preview_id), iso);
+    let confirm_output = confirm::write(|| run_owned(&confirm_args(args, preview_id), iso));
     json_stdout(&confirm_output, "library-install skill confirm")
 }
 
 fn recommend_revision(iso: &Path, skill: &str, revision: &str) {
-    let output = run(
-        &[
-            "library-recommend",
-            skill,
-            "--variant",
-            "general",
-            "--revision",
-            revision,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                skill,
+                "--variant",
+                "general",
+                "--revision",
+                revision,
+                "--json",
+            ],
+            iso,
+        )
+    });
     json_stdout(&output, "library-recommend revision");
 }
 
@@ -1812,10 +1850,12 @@ fn make_next_revision(
             "passed"
         );
     }
-    let promote_output = run(
-        &["draft-promote", &draft_id, "--variant", "general", "--json"],
-        iso,
-    );
+    let promote_output = confirm::write(|| {
+        run(
+            &["draft-promote", &draft_id, "--variant", "general", "--json"],
+            iso,
+        )
+    });
     let promoted = json_stdout(&promote_output, "draft-promote next revision");
     promoted["revision"]
         .as_str()

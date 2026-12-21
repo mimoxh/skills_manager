@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序子进程和进程内回环 S3（127.0.0.1）验收；子进程 PATH 不含任何真实 Harness CLI，凭据均为假值。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
@@ -66,7 +70,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -89,24 +93,26 @@ fn json_stdout(output: &Output, label: &str) -> Value {
 }
 
 fn configure_ok(iso: &Path, endpoint: &str, bucket: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            bucket,
-            "--access-key-id-env",
-            "SM23_AK",
-            "--secret-access-key-env",
-            "SM23_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                bucket,
+                "--access-key-id-env",
+                "SM23_AK",
+                "--secret-access-key-env",
+                "SM23_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
@@ -143,7 +149,7 @@ fn add_skill_with_override(
         args.push(target_skill.to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     let added = json_stdout(&output, "library-add");
     assert_eq!(added["status"], "added", "library-add 结果：{added}");
     added["revision"]
@@ -324,18 +330,20 @@ fn create_dedicated_variant(
     skill_md.push('\n');
     fs::write(draft_path.join("SKILL.md"), skill_md).unwrap();
     draft_verify_manual(iso, &draft_id, target);
-    let output = run(
-        &[
-            "draft-promote",
-            &draft_id,
-            "--variant",
-            variant_name,
-            "--target",
-            target,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "draft-promote",
+                &draft_id,
+                "--variant",
+                variant_name,
+                "--target",
+                target,
+                "--json",
+            ],
+            iso,
+        )
+    });
     let promoted = json_stdout(&output, "draft-promote 专用变体");
     promoted["revision"]
         .as_str()
@@ -344,42 +352,46 @@ fn create_dedicated_variant(
 }
 
 fn verify_manual(iso: &Path, revision: &str, target: &str) {
-    let output = run(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        )
+    });
     let verified = json_stdout(&output, "library-verify 人工通过");
     assert_eq!(verified["status"], "passed", "library-verify：{verified}");
 }
 
 fn add_category_locked(iso: &Path, skill: &str, category: &str) {
-    let output = run(&["library-category-add", category, "--json"], iso);
+    let output = confirm::write(|| run(&["library-category-add", category, "--json"], iso));
     json_stdout(&output, "library-category-add");
-    let output = run(
-        &[
-            "library-category-set",
-            skill,
-            "--category",
-            category,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                skill,
+                "--category",
+                category,
+                "--json",
+            ],
+            iso,
+        )
+    });
     let set = json_stdout(&output, "library-category-set");
     assert_eq!(set["locked"], true, "手动设置分类即锁定：{set}");
 }
 
 fn add_library_mcp(iso: &Path, config: &Value) {
     let text = config.to_string();
-    let output = run(&["add-library-mcp", "--config", &text, "--json"], iso);
+    let output = confirm::write(|| run(&["add-library-mcp", "--config", &text, "--json"], iso));
     json_stdout(&output, "add-library-mcp");
 }
 
@@ -520,18 +532,20 @@ fn variant_lock_verification_and_mcp_placeholder_reach_the_other_instance() {
 
 fn recommend(iso: &Path, skill: &str, variant_name: &str, revision: &str) -> Value {
     let prefix = &revision_hex(revision)[..12];
-    let output = run(
-        &[
-            "library-recommend",
-            skill,
-            "--variant",
-            variant_name,
-            "--revision",
-            prefix,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                skill,
+                "--variant",
+                variant_name,
+                "--revision",
+                prefix,
+                "--json",
+            ],
+            iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-recommend");
     assert_eq!(outcome["recommended"]["mode"], "manual", "{outcome}");
     outcome
@@ -620,7 +634,7 @@ fn category_names(iso: &Path, label: &str) -> BTreeSet<String> {
 fn category_command(iso: &Path, args: &[&str], label: &str) -> Value {
     let mut full = args.to_vec();
     full.push("--json");
-    let output = run(&full, iso);
+    let output = confirm::write(|| run(&full, iso));
     json_stdout(&output, label)
 }
 
@@ -802,36 +816,40 @@ fn verification_results_sync_per_revision_and_target() {
     skill_md.push_str(&token("sm24-two-targets"));
     fs::write(draft_path.join("SKILL.md"), skill_md).unwrap();
     draft_verify_manual(&iso_a, &draft_id, "cursor");
-    let output = run(
-        &[
-            "draft-promote",
-            &draft_id,
-            "--variant",
-            "editors",
-            "--target",
-            "cursor",
-            "--target",
-            "trae",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "draft-promote",
+                &draft_id,
+                "--variant",
+                "editors",
+                "--target",
+                "cursor",
+                "--target",
+                "trae",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     let dedicated = json_stdout(&output, "draft-promote 双目标")["revision"]
         .as_str()
         .unwrap()
         .to_string();
-    let output = run(
-        &[
-            "library-verify",
-            &base,
-            "--target",
-            "opencode",
-            "--manual",
-            "failed",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &base,
+                "--target",
+                "opencode",
+                "--manual",
+                "failed",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "library-verify failed")["status"],
         "failed"
@@ -937,19 +955,21 @@ fn synced_mcp_server_becomes_writable_only_after_local_fill() {
     let secret_b = token("fake-mcp-secret-b");
     let command_b = iso_b.join("home/opt/sm24-local-tool-b");
     let local_arg = format!("command={}", command_b.to_string_lossy());
-    let output = run_with_env(
-        &[
-            "library-mcp-fill",
-            "sm24-local",
-            "--secret",
-            "env.SERVICE_API_KEY=SM24_MCP_SECRET",
-            "--local",
-            &local_arg,
-            "--json",
-        ],
-        &iso_b,
-        &[("SM24_MCP_SECRET", secret_b.as_str())],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-mcp-fill",
+                "sm24-local",
+                "--secret",
+                "env.SERVICE_API_KEY=SM24_MCP_SECRET",
+                "--local",
+                &local_arg,
+                "--json",
+            ],
+            &iso_b,
+            &[("SM24_MCP_SECRET", secret_b.as_str())],
+        )
+    });
     let filled = json_stdout(&output, "library-mcp-fill");
     assert_eq!(filled["writable"], true, "{filled}");
     assert_eq!(filled["missingSecrets"], json!([]));
@@ -1078,20 +1098,22 @@ fn metadata_documents_exclude_drafts_harness_settings_and_local_paths() {
     verify_manual(&iso_a, &base, &custom_target);
 
     let path_note = format!("checked in {}", iso_a.join("home/notes").to_string_lossy());
-    let output = run(
-        &[
-            "library-verify",
-            &base,
-            "--target",
-            "cursor",
-            "--manual",
-            "passed",
-            "--note",
-            &path_note,
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &base,
+                "--target",
+                "cursor",
+                "--manual",
+                "passed",
+                "--note",
+                &path_note,
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "library-verify 带路径备注");
 
     let draft_marker = token("sm24-draft-only");
@@ -1179,18 +1201,20 @@ fn metadata_documents_exclude_drafts_harness_settings_and_local_paths() {
 
 fn add_custom_harness(iso: &Path, name: &str, skills_dir: &Path) -> String {
     let path = skills_dir.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "add-agent",
-            "custom",
-            "--name",
-            name,
-            "--path",
-            &path,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "add-agent",
+                "custom",
+                "--name",
+                name,
+                "--path",
+                &path,
+                "--json",
+            ],
+            iso,
+        )
+    });
     let added = json_stdout(&output, "add-agent custom");
     added["id"].as_str().map(str::to_string).unwrap_or_else(|| {
         let output = run(&["list-agents", "--json"], iso);
@@ -1519,30 +1543,32 @@ fn metadata_for_names_with_slashes_reaches_the_other_instance() {
 }
 
 fn configure_encrypted(iso: &Path, endpoint: &str, password: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            "nas-skills",
-            "--access-key-id-env",
-            "SM23_AK",
-            "--secret-access-key-env",
-            "SM23_SK",
-            "--encrypt",
-            "on",
-            "--password-env",
-            "SM23_PW",
-            "--json",
-        ],
-        iso,
-        &[
-            ("SM23_AK", ACCESS_KEY),
-            ("SM23_SK", SECRET_KEY),
-            ("SM23_PW", password),
-        ],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                "nas-skills",
+                "--access-key-id-env",
+                "SM23_AK",
+                "--secret-access-key-env",
+                "SM23_SK",
+                "--encrypt",
+                "on",
+                "--password-env",
+                "SM23_PW",
+                "--json",
+            ],
+            iso,
+            &[
+                ("SM23_AK", ACCESS_KEY),
+                ("SM23_SK", SECRET_KEY),
+                ("SM23_PW", password),
+            ],
+        )
+    });
     json_stdout(&output, "library-sync-config 加密");
 }
 

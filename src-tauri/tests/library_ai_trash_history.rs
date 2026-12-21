@@ -1,5 +1,9 @@
 //! 集成 11：#21 AI 自动分类 × #30 回收站/历史/同步 的语义衔接。只通过真实程序子进程、进程内 127.0.0.1 本地 S3 与本地 OpenAI 兼容接口验收。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_openai.rs"]
 mod local_openai;
 #[path = "support/local_s3.rs"]
@@ -65,7 +69,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -104,42 +108,46 @@ fn initialize_library(iso: &Path) {
 }
 
 fn configure_sync(iso: &Path, endpoint: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            BUCKET,
-            "--access-key-id-env",
-            "INT11_AK",
-            "--secret-access-key-env",
-            "INT11_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[("INT11_AK", ACCESS_KEY), ("INT11_SK", SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                BUCKET,
+                "--access-key-id-env",
+                "INT11_AK",
+                "--secret-access-key-env",
+                "INT11_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[("INT11_AK", ACCESS_KEY), ("INT11_SK", SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
 fn configure_ai(iso: &Path, endpoint: &str) {
-    let output = run_with_env(
-        &[
-            "library-ai-config",
-            "--endpoint",
-            endpoint,
-            "--model",
-            MODEL,
-            "--api-key-env",
-            "INT11_AI_KEY",
-            "--json",
-        ],
-        iso,
-        &[("INT11_AI_KEY", API_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-ai-config",
+                "--endpoint",
+                endpoint,
+                "--model",
+                MODEL,
+                "--api-key-env",
+                "INT11_AI_KEY",
+                "--json",
+            ],
+            iso,
+            &[("INT11_AI_KEY", API_KEY)],
+        )
+    });
     let view = json_stdout(&output, "library-ai-config");
     assert_eq!(view["configured"], true);
 }
@@ -171,7 +179,7 @@ fn add_skill(iso: &Path, skill: &str, version: &str, marker: &str, existing: boo
         args.push(skill.to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     let added = json_stdout(&output, "library-add");
     assert_eq!(added["status"], "added", "library-add 结果：{added}");
     added
@@ -383,7 +391,7 @@ fn ai_auto_and_approved_categories_enter_history_and_restore_without_requests() 
     );
     assert_eq!(server.requests().len(), 2, "ai-review 入库应累计 2 请求");
 
-    let output = run(&["library-ai-approve", "ai-review", "--json"], &iso);
+    let output = confirm::write(|| run(&["library-ai-approve", "ai-review", "--json"], &iso));
     let approved = json_stdout(&output, "library-ai-approve ai-review");
     assert_eq!(approved["status"], "approved", "{approved}");
     assert_eq!(approved["locked"], true, "{approved}");
@@ -403,7 +411,7 @@ fn ai_auto_and_approved_categories_enter_history_and_restore_without_requests() 
         .unwrap_or_else(|| panic!("应有更早的空分类条目：{entries:?}"))
         .clone();
     let empty_id = empty_entry["id"].as_str().expect("entry id").to_string();
-    let output = run(&["library-state-restore", &empty_id, "--json"], &iso);
+    let output = confirm::write(|| run(&["library-state-restore", &empty_id, "--json"], &iso));
     json_stdout(&output, "恢复 ai-auto 空分类");
     let shown = show_json(&iso, "ai-auto");
     assert_eq!(
@@ -429,7 +437,7 @@ fn ai_auto_and_approved_categories_enter_history_and_restore_without_requests() 
     let empty_id = empty_entry["id"].as_str().expect("entry id").to_string();
     let locked_id = locked_entry["id"].as_str().expect("entry id").to_string();
 
-    let output = run(&["library-state-restore", &empty_id, "--json"], &iso);
+    let output = confirm::write(|| run(&["library-state-restore", &empty_id, "--json"], &iso));
     json_stdout(&output, "恢复 ai-review 空分类");
     let shown = show_json(&iso, "ai-review");
     assert_eq!(
@@ -439,7 +447,7 @@ fn ai_auto_and_approved_categories_enter_history_and_restore_without_requests() 
     );
     assert_eq!(shown["categoriesLocked"], false, "{shown}");
 
-    let output = run(&["library-state-restore", &locked_id, "--json"], &iso);
+    let output = confirm::write(|| run(&["library-state-restore", &locked_id, "--json"], &iso));
     json_stdout(&output, "恢复 ai-review 锁定分类");
     let shown = show_json(&iso, "ai-review");
     assert_eq!(
@@ -475,16 +483,18 @@ fn trashed_skills_get_no_ai_requests_and_restored_skills_follow_ai_rules() {
 
     // 配置 AI 之前：trash-locked 手动锁定分类；trash-plain 保持无分类。
     add_skill(&iso, "trash-locked", "1.0.0", "trash-locked 正文", false);
-    let output = run(
-        &[
-            "library-category-set",
-            "trash-locked",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "trash-locked",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "category-set trash-locked");
     add_skill(&iso, "trash-plain", "1.0.0", "trash-plain 正文", false);
 
@@ -499,7 +509,7 @@ fn trashed_skills_get_no_ai_requests_and_restored_skills_follow_ai_rules() {
     assert_eq!(server.requests().len(), 1, "trash-review 入库应 1 请求");
 
     for skill in ["trash-review", "trash-locked", "trash-plain"] {
-        let output = run(&["library-delete", skill, "--json"], &iso);
+        let output = confirm::write(|| run(&["library-delete", skill, "--json"], &iso));
         json_stdout(&output, "library-delete");
     }
     let trash = trash_json(&iso, "library-trash");
@@ -550,7 +560,7 @@ fn trashed_skills_get_no_ai_requests_and_restored_skills_follow_ai_rules() {
         "skill:trash-locked",
         "skill:trash-plain",
     ] {
-        let output = run(&["library-trash-restore", id, "--json"], &iso);
+        let output = confirm::write(|| run(&["library-trash-restore", id, "--json"], &iso));
         let restored = json_stdout(&output, "library-trash-restore");
         assert_eq!(restored["restored"], true, "{restored}");
     }
@@ -587,7 +597,7 @@ fn trashed_skills_get_no_ai_requests_and_restored_skills_follow_ai_rules() {
     );
 
     server.push(local_openai::classify_reply(&["开发"], &[], 0.9));
-    let output = run(&["library-ai-classify", "--json"], &iso);
+    let output = confirm::write(|| run(&["library-ai-classify", "--json"], &iso));
     let all = json_stdout(&output, "library-ai-classify no-arg after restore");
     let results = all["results"].as_array().expect("results");
     assert_eq!(results.len(), 1, "应只有 trash-plain 一个结果：{all}");
@@ -601,7 +611,7 @@ fn trashed_skills_get_no_ai_requests_and_restored_skills_follow_ai_rules() {
         "最后一次请求应为 trash-plain：{payload}"
     );
 
-    let output = run(&["library-ai-approve", "trash-review", "--json"], &iso);
+    let output = confirm::write(|| run(&["library-ai-approve", "trash-review", "--json"], &iso));
     let approved = json_stdout(&output, "library-ai-approve trash-review");
     assert_eq!(approved["status"], "approved", "{approved}");
     assert_eq!(
@@ -670,29 +680,33 @@ fn ai_local_state_stays_out_of_sync_history_usage_and_backup_scope() {
         requests_before,
         "已分类技能入库新版本不得触发 AI 请求"
     );
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "library-recommend r2");
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "library-delete pdf-tools 1.0.0");
 
     sync_ok(&iso_a, "A 同步");
@@ -769,7 +783,10 @@ fn ai_local_state_stays_out_of_sync_history_usage_and_backup_scope() {
     ];
     let mut final_entries: Vec<String> = fs::read_dir(iso_a.join("data"))
         .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .map(|entry| entry.unwrap().path())
+        // 确认登记不进备份由 change_approval.rs 用真实备份验证。
+        .filter(|path| !confirm::is_registry(path))
+        .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
         .collect();
     final_entries.sort();
     for name in &final_entries {
@@ -803,70 +820,82 @@ fn category_rename_and_trash_tombstones_converge_between_instances() {
     let _r1 = added["revision"].as_str().expect("r1").to_string();
     let added = add_skill(&iso_a, "pdf-tools", "1.1.0", "pdf v2 正文", true);
     let r2 = added["revision"].as_str().expect("r2").to_string();
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "A recommend r2");
     add_skill(&iso_a, "doc-tools", "1.0.0", "doc 正文", false);
-    let output = run(
-        &[
-            "library-category-set",
-            "doc-tools",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "doc-tools",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "A category-set doc-tools");
     add_skill(&iso_a, "old-tools", "1.0.0", "old 正文", false);
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
 
-    let output = run(
-        &["harness-category-link", "opencode", "开发", "--json"],
-        &iso_b,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "开发", "--json"],
+            &iso_b,
+        )
+    });
     json_stdout(&output, "B harness-category-link 开发");
 
     // 并发编辑（期间无同步）。
-    let output = run(
-        &["library-category-rename", "开发", "开发工具", "--json"],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-rename", "开发", "开发工具", "--json"],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "A rename 开发→开发工具");
-    let output = run(
-        &[
-            "library-delete",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--version",
-            "1.0.0",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-delete",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--version",
+                "1.0.0",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "A delete pdf-tools 1.0.0");
-    let output = run(&["library-delete", "old-tools", "--json"], &iso_b);
+    let output = confirm::write(|| run(&["library-delete", "old-tools", "--json"], &iso_b));
     json_stdout(&output, "B delete old-tools");
-    let output = run(
-        &[
-            "library-category-set",
-            "pdf-tools",
-            "--category",
-            "文档",
-            "--json",
-        ],
-        &iso_b,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "pdf-tools",
+                "--category",
+                "文档",
+                "--json",
+            ],
+            &iso_b,
+        )
+    });
     json_stdout(&output, "B category-set pdf-tools");
 
     sync_ok(&iso_a, "A 同步 1");
@@ -961,14 +990,16 @@ fn category_rename_and_trash_tombstones_converge_between_instances() {
     }
 
     // B 恢复 pdf-tools 1.0.0；同步后两端收敛。
-    let output = run(
-        &[
-            "library-trash-restore",
-            "version:pdf-tools/general/1.0.0",
-            "--json",
-        ],
-        &iso_b,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-trash-restore",
+                "version:pdf-tools/general/1.0.0",
+                "--json",
+            ],
+            &iso_b,
+        )
+    });
     let restored = json_stdout(&output, "B 恢复 pdf-tools 1.0.0");
     assert_eq!(restored["restored"], true, "{restored}");
     sync_ok(&iso_b, "B 恢复后同步");
@@ -1017,10 +1048,12 @@ fn category_rename_and_trash_tombstones_converge_between_instances() {
     );
 
     // 链式改名：开发工具 → 工程。
-    let output = run(
-        &["library-category-rename", "开发工具", "工程", "--json"],
-        &iso_b,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-rename", "开发工具", "工程", "--json"],
+            &iso_b,
+        )
+    });
     json_stdout(&output, "B rename 开发工具→工程");
     sync_ok(&iso_b, "B 链式改名同步");
     sync_ok(&iso_a, "A 链式改名同步");
@@ -1080,51 +1113,59 @@ fn trash_restore_keeps_local_categories_lock_and_recommendation_with_and_without
         .clone();
     // 自动推荐停留在首个版本 r1 且同修订推荐是 no-op（status unchanged），
     // 因此先手动改选 r2 再手动回到 r1，才能形成 manual 推荐。
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r2[..20],
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r2[..20],
+                "--json",
+            ],
+            &iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "library-recommend r2")["status"],
         "changed"
     );
-    let output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--revision",
-            &r1[..20],
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--revision",
+                &r1[..20],
+                "--json",
+            ],
+            &iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "library-recommend r1")["status"],
         "changed"
     );
-    let output = run(
-        &[
-            "library-category-set",
-            "pdf-tools",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "pdf-tools",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "category-set pdf-tools");
-    let output = run(&["library-delete", "pdf-tools", "--json"], &iso);
+    let output = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &iso));
     json_stdout(&output, "library-delete pdf-tools");
-    let output = run(
-        &["library-trash-restore", "skill:pdf-tools", "--json"],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-trash-restore", "skill:pdf-tools", "--json"],
+            &iso,
+        )
+    });
     let restored = json_stdout(&output, "library-trash-restore pdf-tools");
     assert_eq!(restored["restored"], true, "{restored}");
 
@@ -1184,23 +1225,27 @@ fn trash_restore_keeps_local_categories_lock_and_recommendation_with_and_without
         "B 初始应无分类：{shown}"
     );
 
-    let output = run(
-        &[
-            "library-category-set",
-            "sync-keep",
-            "--category",
-            "文档",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "sync-keep",
+                "--category",
+                "文档",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     json_stdout(&output, "A category-set sync-keep");
-    let output = run(&["library-delete", "sync-keep", "--json"], &iso_a);
+    let output = confirm::write(|| run(&["library-delete", "sync-keep", "--json"], &iso_a));
     json_stdout(&output, "A library-delete sync-keep");
-    let output = run(
-        &["library-trash-restore", "skill:sync-keep", "--json"],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-trash-restore", "skill:sync-keep", "--json"],
+            &iso_a,
+        )
+    });
     let restored = json_stdout(&output, "A library-trash-restore sync-keep");
     assert_eq!(restored["restored"], true, "{restored}");
     let shown = show_json(&iso_a, "sync-keep");

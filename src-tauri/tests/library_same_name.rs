@@ -1,5 +1,9 @@
 //! 工单 9：同名技能差异比较与归并。只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/native_path.rs"]
 mod native_path;
 
@@ -58,6 +62,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -90,7 +97,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn json_stdout(output: &Output, label: &str) -> Value {
@@ -164,7 +171,7 @@ fn same_name_import_as_variant_creates_new_variant_and_keeps_original_recommenda
 
     let base = native(fix.iso.join("inbox/pdf-tools"));
     write_skill(&base, "pdf-tools", Some("1.0.0"), "原正文", &[]);
-    let output = import_dir(&fix, &base, &[]);
+    let output = confirm::write(|| import_dir(&fix, &base, &[]));
     json_stdout(&output, "导入原 pdf-tools");
     let before = show(&fix, "pdf-tools");
     let original_recommended = variant(&before, "general")["recommended"].clone();
@@ -177,7 +184,7 @@ fn same_name_import_as_variant_creates_new_variant_and_keeps_original_recommenda
         "变体正文",
         &[("notes.txt", "变体笔记\n")],
     );
-    let output = import_dir(&fix, &alt, &["--decide", ".=variant"]);
+    let output = confirm::write(|| import_dir(&fix, &alt, &["--decide", ".=variant"]));
     let outcome = json_stdout(&output, "同名导入为变体");
     let imported = outcome["imported"].as_array().expect("imported 应为数组");
     assert_eq!(imported.len(), 1, "应恰好导入一项：{outcome}");
@@ -231,7 +238,7 @@ fn compare_shows_file_level_diff_against_latest_revision_of_each_variant_with_bo
         "现正文",
         &[("notes.txt", "同一笔记\n"), ("old.txt", "旧文件\n")],
     );
-    let output = import_dir(&fix, &base, &[]);
+    let output = confirm::write(|| import_dir(&fix, &base, &[]));
     json_stdout(&output, "导入 2.0.0");
 
     let history = native(fix.iso.join("inbox/pdf-tools-history"));
@@ -242,7 +249,7 @@ fn compare_shows_file_level_diff_against_latest_revision_of_each_variant_with_bo
         "旧正文",
         &[("notes.txt", "同一笔记\n"), ("old.txt", "旧文件\n")],
     );
-    let output = import_dir(&fix, &history, &["--decide", ".=history"]);
+    let output = confirm::write(|| import_dir(&fix, &history, &["--decide", ".=history"]));
     let history_import = json_stdout(&output, "history 导入 1.5.0");
     let history_revision = history_import["imported"][0]["revision"]
         .as_str()
@@ -257,7 +264,7 @@ fn compare_shows_file_level_diff_against_latest_revision_of_each_variant_with_bo
         "变体正文",
         &[("notes.txt", "变体笔记\n")],
     );
-    let output = import_dir(&fix, &alt, &["--decide", ".=variant"]);
+    let output = confirm::write(|| import_dir(&fix, &alt, &["--decide", ".=variant"]));
     json_stdout(&output, "创建 pdf-tools-alt 变体");
 
     let candidate = native(fix.iso.join("inbox/pdf-tools-next"));
@@ -378,9 +385,10 @@ fn compare_shows_file_level_diff_against_latest_revision_of_each_variant_with_bo
         "tools/list 缺少 compare_library_import：{tool_names:?}"
     );
     assert!(
-        !tool_names.contains(&"import_library_skills") && !tool_names.contains(&"library_import"),
-        "MCP 不应提供技能导入工具：{tool_names:?}"
+        !tool_names.contains(&"library_import"),
+        "MCP 不应提供直接导入的工具：{tool_names:?}"
     );
+    confirm::assert_gated(&tools, "import_library_skills");
 
     let response = call(serde_json::json!({
         "jsonrpc":"2.0",
@@ -428,7 +436,7 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
 
     let base = native(fix.iso.join("inbox/pdf-tools"));
     write_skill(&base, "pdf-tools", Some("1.0.0"), "第一版正文", &[]);
-    let output = import_dir(&fix, &base, &[]);
+    let output = confirm::write(|| import_dir(&fix, &base, &[]));
     let seed = json_stdout(&output, "导入 1.0.0");
     let seed_revision = seed["imported"][0]["revision"].clone();
     let initial_show = show(&fix, "pdf-tools");
@@ -438,7 +446,7 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
 
     let v2 = native(fix.iso.join("inbox/pdf-tools-v2"));
     write_skill(&v2, "pdf-tools", Some("2.0.0"), "第二版正文", &[]);
-    let output = import_dir(&fix, &v2, &["--decide", ".=history"]);
+    let output = confirm::write(|| import_dir(&fix, &v2, &["--decide", ".=history"]));
     let v2_import = json_stdout(&output, "history 导入 2.0.0");
     assert_eq!(v2_import["imported"][0]["decision"], "history");
     assert_eq!(v2_import["imported"][0]["variant"], "general");
@@ -460,7 +468,7 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
 
     let v1b = native(fix.iso.join("inbox/pdf-tools-v1b"));
     write_skill(&v1b, "pdf-tools", Some("1.0.0"), "第一版另一正文", &[]);
-    let output = import_dir(&fix, &v1b, &["--decide", ".=history"]);
+    let output = confirm::write(|| import_dir(&fix, &v1b, &["--decide", ".=history"]));
     let v1b_import = json_stdout(&output, "history 导入另一 1.0.0");
     let v1b_revision = v1b_import["imported"][0]["revision"].clone();
     let after_v1b = show(&fix, "pdf-tools");
@@ -483,7 +491,7 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
 
     let alt = native(fix.iso.join("inbox/pdf-tools-alt"));
     write_skill(&alt, "pdf-tools", Some("2.5.0"), "变体首版正文", &[]);
-    let output = import_dir(&fix, &alt, &["--decide", ".=variant"]);
+    let output = confirm::write(|| import_dir(&fix, &alt, &["--decide", ".=variant"]));
     let alt_import = json_stdout(&output, "创建 pdf-tools-alt");
     let alt_first_revision = alt_import["imported"][0]["revision"].clone();
     let before_alt_history = show(&fix, "pdf-tools");
@@ -492,7 +500,8 @@ fn history_choice_adds_new_version_or_new_revision_and_never_moves_recommendatio
 
     let alt_v11 = native(fix.iso.join("inbox/pdf-tools-alt-v11"));
     write_skill(&alt_v11, "pdf-tools", Some("1.1.0"), "变体历史正文", &[]);
-    let output = import_dir(&fix, &alt_v11, &["--decide", ".=history:pdf-tools-alt"]);
+    let output =
+        confirm::write(|| import_dir(&fix, &alt_v11, &["--decide", ".=history:pdf-tools-alt"]));
     let alt_v11_import = json_stdout(&output, "history 导入变体 1.1.0");
     assert_eq!(alt_v11_import["imported"][0]["variant"], "pdf-tools-alt");
     let alt_v11_revision = alt_v11_import["imported"][0]["revision"].clone();
@@ -564,13 +573,13 @@ fn separate_choice_creates_new_skill_and_leaves_existing_skill_untouched() {
 
     let base = native(fix.iso.join("inbox/pdf-tools"));
     write_skill(&base, "pdf-tools", Some("1.0.0"), "原正文", &[]);
-    let output = import_dir(&fix, &base, &[]);
+    let output = confirm::write(|| import_dir(&fix, &base, &[]));
     json_stdout(&output, "导入原 pdf-tools");
     let original_show = show(&fix, "pdf-tools");
 
     let other = native(fix.iso.join("inbox/other/pdf-tools"));
     write_skill(&other, "pdf-tools", Some("1.0.0"), "独立正文", &[]);
-    let output = import_dir(&fix, &other, &["--decide", ".=separate"]);
+    let output = confirm::write(|| import_dir(&fix, &other, &["--decide", ".=separate"]));
     let outcome = json_stdout(&output, "同名导入为独立 Skill");
     assert_eq!(outcome["imported"].as_array().expect("imported").len(), 1);
     assert_eq!(outcome["imported"][0]["status"], "added");
@@ -594,7 +603,7 @@ fn separate_choice_creates_new_skill_and_leaves_existing_skill_untouched() {
 
     let named = native(fix.iso.join("inbox/named/pdf-tools"));
     write_skill(&named, "pdf-tools", Some("1.0.0"), "命名独立正文", &[]);
-    let output = import_dir(&fix, &named, &["--decide", ".=separate:pdf-notes"]);
+    let output = confirm::write(|| import_dir(&fix, &named, &["--decide", ".=separate:pdf-notes"]));
     let outcome = json_stdout(&output, "显式命名 separate");
     assert_eq!(outcome["imported"][0]["skill"], "pdf-notes");
     assert_eq!(outcome["imported"][0]["newSkill"], true);
@@ -634,7 +643,7 @@ fn identical_content_reports_existing_revision_without_new_revision() {
 
     let base = native(fix.iso.join("inbox/pdf-tools"));
     write_skill(&base, "pdf-tools", Some("1.0.0"), "原正文", &[]);
-    let output = import_dir(&fix, &base, &[]);
+    let output = confirm::write(|| import_dir(&fix, &base, &[]));
     json_stdout(&output, "导入原 pdf-tools");
 
     let source_a = native(fix.iso.join("inbox/pdf-tools-alt"));
@@ -645,7 +654,7 @@ fn identical_content_reports_existing_revision_without_new_revision() {
         "变体正文",
         &[("notes.txt", "同一笔记\n")],
     );
-    let output = import_dir(&fix, &source_a, &["--decide", ".=variant"]);
+    let output = confirm::write(|| import_dir(&fix, &source_a, &["--decide", ".=variant"]));
     let variant_import = json_stdout(&output, "创建 pdf-tools-alt");
     let expected_revision = variant_import["imported"][0]["revision"].clone();
     assert_eq!(variant_import["imported"][0]["variant"], "pdf-tools-alt");
@@ -670,7 +679,7 @@ fn identical_content_reports_existing_revision_without_new_revision() {
         .expect("revisions 目录")
         .count();
     let revision_files_before = full_snapshot(&revisions_root, &[]);
-    let output = import_dir(&fix, &source_a2, &[]);
+    let output = confirm::write(|| import_dir(&fix, &source_a2, &[]));
     let outcome = json_stdout(&output, "无决定导入相同内容");
     assert_eq!(outcome["imported"].as_array().expect("imported").len(), 1);
     assert_eq!(outcome["imported"][0]["status"], "duplicate");
@@ -727,7 +736,7 @@ fn undecided_same_name_items_wait_individually_without_blocking_others() {
     ] {
         let path = fix.iso.join("inbox").join(dir);
         write_skill(&path, name, Some("1.0.0"), body, &[]);
-        let output = import_dir(&fix, &path, &[]);
+        let output = confirm::write(|| import_dir(&fix, &path, &[]));
         json_stdout(&output, "导入既有同名 Skill");
     }
     let beta_before = show(&fix, "beta");
@@ -763,22 +772,21 @@ fn undecided_same_name_items_wait_individually_without_blocking_others() {
     );
     let three_arg = three.to_string_lossy().to_string();
 
-    let output = run(
-        &[
-            "library-import",
-            &three_arg,
-            "--select",
-            "alpha",
-            "--select",
-            "beta",
-            "--select",
-            "gamma",
-            "--decide",
-            "gamma=variant",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let args = [
+        "library-import",
+        &three_arg,
+        "--select",
+        "alpha",
+        "--select",
+        "beta",
+        "--select",
+        "gamma",
+        "--decide",
+        "gamma=variant",
+        "--json",
+    ];
+    let code = confirm::code_of(&run(&args, &fix.iso));
+    let output = run(&confirm::with_code(&args, &code), &fix.iso);
     assert_eq!(output.status.code(), Some(1));
     let outcome: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
         .expect("pending 批量 stdout 应为 JSON");
@@ -804,18 +812,20 @@ fn undecided_same_name_items_wait_individually_without_blocking_others() {
     }
     assert_eq!(show(&fix, "beta"), beta_before, "未确认的 beta 不得改动");
 
-    let output = run(
-        &[
-            "library-import",
-            &three_arg,
-            "--select",
-            "beta",
-            "--decide",
-            "beta=history",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &three_arg,
+                "--select",
+                "beta",
+                "--decide",
+                "beta=history",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let confirmed = json_stdout(&output, "确认 beta 为 history");
     assert_eq!(confirmed["imported"][0]["status"], "added");
     assert_eq!(confirmed["imported"][0]["decision"], "history");
@@ -870,7 +880,7 @@ fn no_choice_rewrites_existing_revision_content() {
         "第一修订正文",
         &[("notes.txt", "第一修订笔记\n")],
     );
-    let output = import_dir(&fix, &base, &[]);
+    let output = confirm::write(|| import_dir(&fix, &base, &[]));
     json_stdout(&output, "导入第一修订");
     let second = native(fix.iso.join("inbox/pdf-tools-second"));
     write_skill(
@@ -880,7 +890,7 @@ fn no_choice_rewrites_existing_revision_content() {
         "第二修订正文",
         &[("notes.txt", "第二修订笔记\n")],
     );
-    let output = import_dir(&fix, &second, &["--decide", ".=history"]);
+    let output = confirm::write(|| import_dir(&fix, &second, &["--decide", ".=history"]));
     json_stdout(&output, "导入第二修订");
     let before_show = show(&fix, "pdf-tools");
     let revision_count: usize = variant(&before_show, "general")["versions"]
@@ -896,22 +906,22 @@ fn no_choice_rewrites_existing_revision_content() {
 
     let history = native(fix.iso.join("inbox/pdf-tools-history-new"));
     write_skill(&history, "pdf-tools", Some("1.0.0"), "历史新增正文", &[]);
-    let output = import_dir(&fix, &history, &["--decide", ".=history"]);
+    let output = confirm::write(|| import_dir(&fix, &history, &["--decide", ".=history"]));
     json_stdout(&output, "history 导入");
 
     let variant = native(fix.iso.join("inbox/pdf-tools-variant-new"));
     write_skill(&variant, "pdf-tools", Some("1.2.0"), "变体新增正文", &[]);
-    let output = import_dir(&fix, &variant, &["--decide", ".=variant"]);
+    let output = confirm::write(|| import_dir(&fix, &variant, &["--decide", ".=variant"]));
     json_stdout(&output, "variant 导入");
 
     let separate = native(fix.iso.join("inbox/separate/pdf-tools"));
     write_skill(&separate, "pdf-tools", Some("1.3.0"), "独立新增正文", &[]);
-    let output = import_dir(&fix, &separate, &["--decide", ".=separate"]);
+    let output = confirm::write(|| import_dir(&fix, &separate, &["--decide", ".=separate"]));
     json_stdout(&output, "separate 导入");
 
     let duplicate = native(fix.iso.join("inbox/pdf-tools-duplicate"));
     copy_dir_recursive(&variant, &duplicate);
-    let output = import_dir(&fix, &duplicate, &[]);
+    let output = confirm::write(|| import_dir(&fix, &duplicate, &[]));
     let duplicate_outcome = json_stdout(&output, "duplicate 导入");
     assert_eq!(duplicate_outcome["imported"][0]["status"], "duplicate");
 
@@ -939,7 +949,7 @@ fn compare_human_output_lists_files_and_both_sources() {
         "旧正文",
         &[("old.txt", "旧文件\n")],
     );
-    let output = import_dir(&fix, &base, &[]);
+    let output = confirm::write(|| import_dir(&fix, &base, &[]));
     json_stdout(&output, "导入原 pdf-tools");
 
     let candidate = native(fix.iso.join("inbox/pdf-tools-b"));
@@ -978,7 +988,7 @@ fn separate_name_conflicting_with_batch_new_item_is_rejected_and_new_items_go_fi
     json_stdout(&initial, "首次 library-list");
     let existing_x = native(fix.iso.join("inbox/existing-x"));
     write_skill(&existing_x, "x", Some("1.0.0"), "既有 X 正文", &[]);
-    let output = import_dir(&fix, &existing_x, &[]);
+    let output = confirm::write(|| import_dir(&fix, &existing_x, &[]));
     json_stdout(&output, "导入既有 x");
 
     let batch = native(fix.iso.join("inbox/batch-a"));
@@ -1029,7 +1039,7 @@ fn separate_name_conflicting_with_batch_new_item_is_rejected_and_new_items_go_fi
         "既有 PDF 正文",
         &[],
     );
-    let output = import_dir(&fix, &existing_pdf, &[]);
+    let output = confirm::write(|| import_dir(&fix, &existing_pdf, &[]));
     json_stdout(&output, "导入既有 pdf-tools");
 
     let batch = native(fix.iso.join("inbox/batch-b"));
@@ -1048,20 +1058,22 @@ fn separate_name_conflicting_with_batch_new_item_is_rejected_and_new_items_go_fi
         &[],
     );
     let batch_arg = batch.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "library-import",
-            &batch_arg,
-            "--select",
-            "pdf-tools",
-            "--select",
-            "pdf-tools-2",
-            "--decide",
-            "pdf-tools=separate",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &batch_arg,
+                "--select",
+                "pdf-tools",
+                "--select",
+                "pdf-tools-2",
+                "--decide",
+                "pdf-tools=separate",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let outcome = json_stdout(&output, "批量独立 Skill 默认命名");
     let imported = outcome["imported"].as_array().expect("imported 应为数组");
     let by_path = |path: &str| {

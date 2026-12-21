@@ -1,5 +1,9 @@
 //! 工单 #20：技能分类体系与手动锁定。只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -55,6 +59,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -98,7 +105,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -136,7 +143,7 @@ fn add_skill(iso: &Path, name: &str) {
     let folder = iso.join("inbox").join(name);
     write_skill(&folder, name);
     let arg = folder.to_string_lossy().to_string();
-    let output = run(&["library-add", &arg, "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", &arg, "--json"], iso));
     let added = json_stdout(&output, "library-add");
     assert_eq!(added["status"], "added");
 }
@@ -147,18 +154,20 @@ fn s1_set_two_categories_locks_skill() {
     add_skill(&fix.iso, "alpha-skill");
     add_skill(&fix.iso, "beta-skill");
 
-    let output = run(
-        &[
-            "library-category-set",
-            "alpha-skill",
-            "--category",
-            "开发",
-            "--category",
-            "效率",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "alpha-skill",
+                "--category",
+                "开发",
+                "--category",
+                "效率",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let set = json_stdout(&output, "library-category-set");
     assert_eq!(set["status"], "updated");
     assert_eq!(set["skill"], "alpha-skill");
@@ -208,18 +217,20 @@ fn s2_multi_membership_counts_under_both_categories() {
     let fix = fresh_fixture();
     add_skill(&fix.iso, "alpha-skill");
     add_skill(&fix.iso, "beta-skill");
-    let output = run(
-        &[
-            "library-category-set",
-            "alpha-skill",
-            "--category",
-            "开发",
-            "--category",
-            "效率",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "alpha-skill",
+                "--category",
+                "开发",
+                "--category",
+                "效率",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-category-set");
 
     for category in ["开发", "效率"] {
@@ -277,22 +288,24 @@ fn s3_presets_are_editable_and_rejections_write_nothing() {
     assert_eq!(listing["uncategorizedCount"], 0);
 
     add_skill(&fix.iso, "alpha-skill");
-    let output = run(
-        &[
-            "library-category-set",
-            "alpha-skill",
-            "--category",
-            "开发",
-            "--category",
-            "效率",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "alpha-skill",
+                "--category",
+                "开发",
+                "--category",
+                "效率",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-category-set");
 
     // 新增分类；重名拒绝且零写入。
-    let output = run(&["library-category-add", "写作", "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-category-add", "写作", "--json"], &fix.iso));
     let added = json_stdout(&output, "library-category-add");
     assert_eq!(added["status"], "added");
     assert_eq!(added["category"], "写作");
@@ -313,10 +326,12 @@ fn s3_presets_are_editable_and_rejections_write_nothing() {
     }
 
     // 重命名被 Skill 使用的预设：条目同步改名且仍锁定。
-    let output = run(
-        &["library-category-rename", "效率", "生产力", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-rename", "效率", "生产力", "--json"],
+            &fix.iso,
+        )
+    });
     let renamed = json_stdout(&output, "library-category-rename");
     assert_eq!(renamed["status"], "renamed");
     assert_eq!(renamed["from"], "效率");
@@ -334,7 +349,7 @@ fn s3_presets_are_editable_and_rejections_write_nothing() {
     assert_eq!(show["categoriesLocked"], true);
 
     // 未使用的预设直接删除（无需 --yes）。
-    let output = run(&["library-category-delete", "设计", "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-category-delete", "设计", "--json"], &fix.iso));
     let deleted = json_stdout(&output, "library-category-delete 设计");
     assert_eq!(deleted["status"], "deleted");
     let output = run(&["library-categories", "--json"], &fix.iso);
@@ -349,10 +364,12 @@ fn s3_presets_are_editable_and_rejections_write_nothing() {
     );
 
     // 删除使用中的分类（--yes）：Skill 仍在资源库，只是少了该分类。
-    let output = run(
-        &["library-category-delete", "开发", "--yes", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-delete", "开发", "--yes", "--json"],
+            &fix.iso,
+        )
+    });
     let deleted = json_stdout(&output, "library-category-delete 开发");
     assert_eq!(deleted["status"], "deleted");
     let output = run(&["library-list", "--json"], &fix.iso);
@@ -402,10 +419,12 @@ fn migrate(iso: &Path) {
     let output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -414,23 +433,27 @@ fn migrate(iso: &Path) {
 fn s4_unlock_relock_and_none_cycle_plus_migrated_categories_locked() {
     let fix = fresh_fixture();
     add_skill(&fix.iso, "alpha-skill");
-    let output = run(
-        &[
-            "library-category-set",
-            "alpha-skill",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "alpha-skill",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-category-set");
 
     // 解锁：分类保留，条目全部 locked:false。
-    let output = run(
-        &["library-category-unlock", "alpha-skill", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-unlock", "alpha-skill", "--json"],
+            &fix.iso,
+        )
+    });
     let unlocked = json_stdout(&output, "library-category-unlock");
     assert_eq!(unlocked["status"], "unlocked");
     assert_eq!(unlocked["categories"], json!(["开发"]));
@@ -452,16 +475,18 @@ fn s4_unlock_relock_and_none_cycle_plus_migrated_categories_locked() {
     assert_eq!(library_bytes(&fix.iso), before, "unchanged 不得写入");
 
     // 重新设置：再次锁定。
-    let output = run(
-        &[
-            "library-category-set",
-            "alpha-skill",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "alpha-skill",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let set = json_stdout(&output, "library-category-set 重设");
     assert_eq!(set["status"], "updated");
     assert_eq!(set["locked"], true);
@@ -469,10 +494,12 @@ fn s4_unlock_relock_and_none_cycle_plus_migrated_categories_locked() {
     assert_eq!(json_stdout(&output, "show")["categoriesLocked"], true);
 
     // --none：清空为待分类且不锁定。
-    let output = run(
-        &["library-category-set", "alpha-skill", "--none", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-set", "alpha-skill", "--none", "--json"],
+            &fix.iso,
+        )
+    });
     let cleared = json_stdout(&output, "library-category-set --none");
     assert_eq!(cleared["status"], "updated");
     assert_eq!(cleared["categories"], json!([]));
@@ -497,16 +524,18 @@ fn s5_filters_and_error_cases() {
     let fix = fresh_fixture();
     add_skill(&fix.iso, "alpha-skill");
     add_skill(&fix.iso, "beta-skill");
-    let output = run(
-        &[
-            "library-category-set",
-            "alpha-skill",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "alpha-skill",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-category-set");
 
     // --uncategorized 只列出无分类的 Skill。
@@ -685,16 +714,18 @@ fn s6_mcp_read_only_category_access() {
     let fix = fresh_fixture();
     add_skill(&fix.iso, "alpha-skill");
     add_skill(&fix.iso, "beta-skill");
-    let output = run(
-        &[
-            "library-category-set",
-            "alpha-skill",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "alpha-skill",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-category-set");
 
     let responses = mcp_responses(
@@ -765,16 +796,18 @@ fn s7_apply_category_suggestions_respects_locks() {
         add_skill(&fix.iso, skill);
     }
     // A 手动锁定。
-    let output = run(
-        &[
-            "library-category-set",
-            "skill-a",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "skill-a",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-category-set skill-a");
 
     let locations = skill_sync_manager_lib::legacy_migration::LegacyLocations {
@@ -877,7 +910,10 @@ fn s8_delete_in_use_category_requires_confirmation_and_linked_harness_blocks() {
             args.push(category);
         }
         args.push("--json");
-        json_stdout(&run(&args, &fix.iso), "library-category-set");
+        json_stdout(
+            &confirm::write(|| run(&args, &fix.iso)),
+            "library-category-set",
+        );
     }
 
     // 不带 --yes：confirmationRequired、退出 0、零写入，影响列明锁定与待分类去向。
@@ -911,10 +947,12 @@ fn s8_delete_in_use_category_requires_confirmation_and_linked_harness_blocks() {
     );
 
     // 带 --yes：删除成功；Skill 保留，分类按预期移除。
-    let output = run(
-        &["library-category-delete", "开发", "--yes", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-delete", "开发", "--yes", "--json"],
+            &fix.iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-category-delete --yes");
     assert_eq!(outcome["status"], "deleted");
     let output = run(&["library-list", "--json"], &fix.iso);
@@ -964,10 +1002,12 @@ fn s8_delete_in_use_category_requires_confirmation_and_linked_harness_blocks() {
     );
 
     // --yes 删除后 harness-tags.json 保持原样（关联语义归 #22）。
-    let output = run(
-        &["library-category-delete", "设计", "--yes", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-delete", "设计", "--yes", "--json"],
+            &fix.iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "delete 设计 --yes")["status"],
         "deleted"
@@ -992,10 +1032,12 @@ fn sorted_category_names(listing: &Value) -> Vec<&str> {
 fn s9_rename_and_delete_apply_to_unmaterialized_presets() {
     // 夹具 A：从未写过分类（预设未物化），重命名预设必须生效。
     let fix_a = fresh_fixture();
-    let output = run(
-        &["library-category-rename", "效率", "生产力", "--json"],
-        &fix_a.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-rename", "效率", "生产力", "--json"],
+            &fix_a.iso,
+        )
+    });
     let renamed = json_stdout(&output, "library-category-rename 未物化");
     assert_eq!(renamed["status"], "renamed");
     let output = run(&["library-categories", "--json"], &fix_a.iso);
@@ -1009,7 +1051,7 @@ fn s9_rename_and_delete_apply_to_unmaterialized_presets() {
 
     // 夹具 B：从未写过分类，删除未使用的预设必须生效。
     let fix_b = fresh_fixture();
-    let output = run(&["library-category-delete", "设计", "--json"], &fix_b.iso);
+    let output = confirm::write(|| run(&["library-category-delete", "设计", "--json"], &fix_b.iso));
     let deleted = json_stdout(&output, "library-category-delete 未物化");
     assert_eq!(deleted["status"], "deleted");
     let output = run(&["library-categories", "--json"], &fix_b.iso);
@@ -1026,21 +1068,25 @@ fn s10_empty_suggestion_categories_rejected_and_noop_rename_unchanged() {
     let fix = fresh_fixture();
     add_skill(&fix.iso, "alpha-skill");
     // 手动设置后解锁：Skill 带分类但未锁定。
-    let output = run(
-        &[
-            "library-category-set",
-            "alpha-skill",
-            "--category",
-            "开发",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "alpha-skill",
+                "--category",
+                "开发",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-category-set");
-    let output = run(
-        &["library-category-unlock", "alpha-skill", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-unlock", "alpha-skill", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-category-unlock");
 
     let locations = skill_sync_manager_lib::legacy_migration::LegacyLocations {

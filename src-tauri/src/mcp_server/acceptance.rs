@@ -25,6 +25,32 @@ fn call(service: &AppService, name: &str, arguments: Value) -> Value {
     resp.result.unwrap()
 }
 
+fn pending(result: &Value) -> Value {
+    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// 普通删除：首次调用不删任何副本，原入口回传确认码后才执行。
+fn uninstall_confirmed(service: &AppService, temp: &Path, mut arguments: Value) -> Value {
+    let first = pending(&call(service, "uninstall_skill", arguments.clone()));
+    assert_eq!(first["status"], "needsConfirmation", "{first}");
+    assert!(AGENTS.iter().all(|id| skill_kept(temp, id)), "确认前不得删除");
+    arguments["confirm_code"] = first["confirmation"]["code"].clone();
+    call(service, "uninstall_skill", arguments)
+}
+
+/// 涉及 MCP 启动命令：只登记申请，带任何确认码重来都不执行，由本人在桌面批准。
+fn removal_approved(service: &AppService, temp: &Path, mut arguments: Value) -> Value {
+    let first = pending(&call(service, "remove_mcp_server", arguments.clone()));
+    assert_eq!(first["status"], "pendingApproval", "{first}");
+    arguments["confirm_code"] = first["approval"]["id"].clone();
+    let refused = call(service, "remove_mcp_server", arguments);
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(AGENTS.iter().all(|id| server_kept(temp, id)), "批准前不得删除");
+    let loc = service.locations().unwrap();
+    let id = first["approval"]["id"].as_str().unwrap();
+    crate::change_gate::approve(&crate::change_gate::Ctx::new(&loc, Some(service)), id).unwrap()
+}
+
 fn set(ids: &[&str]) -> BTreeSet<String> {
     ids.iter().map(|id| id.to_string()).collect()
 }
@@ -102,7 +128,7 @@ fn uninstall_skill_without_targets_asks_first_and_keeps_every_copy() {
 #[test]
 fn uninstall_skill_explicit_targets_remove_only_those() {
     let (service, temp) = with_skill();
-    let res = call(&service, "uninstall_skill", json!({ "skill_id": SKILL, "agent_ids": [AGENTS[0]] }));
+    let res = uninstall_confirmed(&service, temp.path(), json!({ "skill_id": SKILL, "agent_ids": [AGENTS[0]] }));
     assert_ne!(res["metadata"]["status"], "needs_confirmation");
     assert!(!skill_kept(temp.path(), AGENTS[0]));
     assert!(skill_kept(temp.path(), AGENTS[1]));
@@ -133,7 +159,7 @@ fn remove_mcp_server_without_targets_asks_first_and_keeps_every_config() {
 #[test]
 fn remove_mcp_server_explicit_targets_remove_only_those() {
     let (service, temp) = with_server();
-    let res = call(&service, "remove_mcp_server", json!({ "name": SERVER, "agent_ids": [AGENTS[0]] }));
+    let res = removal_approved(&service, temp.path(), json!({ "name": SERVER, "agent_ids": [AGENTS[0]] }));
     assert_ne!(res["metadata"]["status"], "needs_confirmation");
     assert!(!server_kept(temp.path(), AGENTS[0]));
     assert!(server_kept(temp.path(), AGENTS[1]));

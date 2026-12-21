@@ -3,6 +3,10 @@
 //! 每个测试新建带隔离标记的根目录，只在隔离用户目录中合成安装痕迹；
 //! 子进程只设置隔离根目录，不读写真实用户目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
@@ -64,7 +68,7 @@ fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", root)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .output()
+        .entry_output()
         .expect("启动 CLI 失败");
     (
         output.status.success(),
@@ -87,7 +91,7 @@ fn cli_with_env(
     for (key, value) in envs {
         command.env(key, value);
     }
-    let output = command.output().expect("启动 CLI 失败");
+    let output = command.entry_output().expect("启动 CLI 失败");
     (
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -539,7 +543,7 @@ fn undetected_preset_can_be_added_manually_from_add_menu() {
         "添加菜单应给出添加时使用的默认技能目录"
     );
 
-    let (ok, stdout, stderr) = cli(&sb.root, &["add-agent", "cursor"]);
+    let (ok, stdout, stderr) = confirm::write(|| cli(&sb.root, &["add-agent", "cursor"]));
     assert!(ok, "CLI add-agent cursor 失败：\n{stdout}{stderr}");
 
     let after = cli_presets(&sb.root);
@@ -589,10 +593,10 @@ fn cowork_is_added_manually_only_from_an_existing_plugin_skills_dir() {
     write_file(&plugin.join("manifest.json"), "{\"skills\":[]}\n");
     write_file(&plugin.join(".claude-plugin").join("plugin.json"), "{}\n");
     let skills = plugin.join("skills");
-    let (ok, stdout, stderr) = cli(
+    let (ok, stdout, stderr) = confirm::write(|| cli(
         &sb.root,
         &["add-agent", "claudeCowork", "--path", &text(&skills)],
-    );
+    ));
     assert!(
         ok,
         "指向 Cowork 插件技能目录时应添加成功：\n{stdout}{stderr}"
@@ -849,7 +853,7 @@ fn harness_settings_never_enter_sync_content() {
     fs::create_dir_all(plugin.join("skills")).unwrap();
     write_file(&plugin.join("manifest.json"), "{\"skills\":[]}\n");
     write_file(&plugin.join(".claude-plugin").join("plugin.json"), "{}\n");
-    let (ok, stdout, stderr) = cli(
+    let (ok, stdout, stderr) = confirm::write(|| cli(
         &sb.root,
         &[
             "add-agent",
@@ -857,7 +861,7 @@ fn harness_settings_never_enter_sync_content() {
             "--path",
             &text(&plugin.join("skills")),
         ],
-    );
+    ));
     assert!(ok, "CLI add-agent claudeCowork 失败：\n{stdout}{stderr}");
     // 中枢里放一个合成技能，验证旧版后台同步不会上传它。
     write_file(
@@ -955,7 +959,7 @@ fn harness_settings_never_enter_sync_content() {
         Policy::default(),
     );
     let endpoint = s3.endpoint.clone();
-    let (ok, stdout, stderr) = cli_with_env(
+    let (ok, stdout, stderr) = confirm::write(|| cli_with_env(
         &sb.root,
         &[
             "library-sync-config",
@@ -972,7 +976,7 @@ fn harness_settings_never_enter_sync_content() {
             "--json",
         ],
         &[("HP_AK", access_key), ("HP_SK", secret_key)],
-    );
+    ));
     assert!(ok, "library-sync-config 失败：\n{stdout}{stderr}");
 
     let source = sb.root.join("inbox/sync-sentinel");
@@ -981,7 +985,7 @@ fn harness_settings_never_enter_sync_content() {
         "---\nname: sync-sentinel\ndescription: 合成哨兵\nversion: \"1.0.0\"\n---\n",
     );
     let source_arg = text(&source);
-    let (ok, stdout, stderr) = cli(&sb.root, &["library-add", &source_arg]);
+    let (ok, stdout, stderr) = confirm::write(|| cli(&sb.root, &["library-add", &source_arg]));
     assert!(ok, "library-add sync-sentinel 失败：\n{stdout}{stderr}");
     let (ok, stdout, stderr) = cli(&sb.root, &["library-sync", "--json"]);
     assert!(ok, "library-sync 失败：\n{stdout}{stderr}");

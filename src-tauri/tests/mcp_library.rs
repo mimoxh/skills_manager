@@ -3,6 +3,10 @@
 //! 每个测试新建带隔离标记的根目录，只在隔离用户目录中合成 Harness、MCP 配置；
 //! 子进程只设置隔离根目录，不读写真实用户目录。密钥一律使用明显虚构的值。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -49,7 +53,7 @@ fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", root)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .output()
+        .entry_output()
         .expect("启动 CLI 失败");
     (
         output.status.success(),
@@ -157,7 +161,8 @@ fn init_library(root: &Path) {
     let preview_id = preview["previewId"]
         .as_str()
         .unwrap_or_else(|| panic!("migration-preview 缺少 previewId：{preview}"));
-    let confirm = cli_json(root, &["migration-confirm", "--preview-id", preview_id]);
+    let confirm =
+        confirm::write(|| cli_json(root, &["migration-confirm", "--preview-id", preview_id]));
     assert_eq!(
         confirm["status"], "migrated",
         "migration-confirm 未迁移：{confirm}"
@@ -261,17 +266,19 @@ fn scan_and_import_from_codex_and_claude_code_keeps_only_placeholders_and_leaves
     );
 
     // 导入两个候选。
-    let (ok, import_stdout, import_stderr) = cli(
-        &sb.root,
-        &[
-            "import-mcp",
-            "--select",
-            "github",
-            "--select",
-            "search",
-            "--json",
-        ],
-    );
+    let (ok, import_stdout, import_stderr) = confirm::write(|| {
+        cli(
+            &sb.root,
+            &[
+                "import-mcp",
+                "--select",
+                "github",
+                "--select",
+                "search",
+                "--json",
+            ],
+        )
+    });
     assert!(ok, "import-mcp 失败：\n{import_stdout}{import_stderr}");
     let import: Value = serde_json::from_str(import_stdout.trim()).unwrap();
     let imported: Vec<&str> = import["imported"]
@@ -374,24 +381,28 @@ fn manual_json_adds_stdio_http_and_sse_servers() {
     let sb = sandbox();
     init_library(&sb.root);
 
-    let (ok, stdout, stderr) = cli(
-        &sb.root,
-        &[
-            "add-library-mcp",
-            "--config",
-            r#"{"mcpServers":{"local-tool":{"command":"uvx","args":["mcp-server-time"]}}}"#,
-        ],
-    );
+    let (ok, stdout, stderr) = confirm::write(|| {
+        cli(
+            &sb.root,
+            &[
+                "add-library-mcp",
+                "--config",
+                r#"{"mcpServers":{"local-tool":{"command":"uvx","args":["mcp-server-time"]}}}"#,
+            ],
+        )
+    });
     assert!(ok, "add-library-mcp stdio 失败：\n{stdout}{stderr}");
 
-    let (ok, stdout, stderr) = cli(
-        &sb.root,
-        &[
-            "add-library-mcp",
-            "--config",
-            r#"{"name":"remote-http","type":"http","url":"https://h.example.invalid/mcp"}"#,
-        ],
-    );
+    let (ok, stdout, stderr) = confirm::write(|| {
+        cli(
+            &sb.root,
+            &[
+                "add-library-mcp",
+                "--config",
+                r#"{"name":"remote-http","type":"http","url":"https://h.example.invalid/mcp"}"#,
+            ],
+        )
+    });
     assert!(ok, "add-library-mcp http 失败：\n{stdout}{stderr}");
 
     let file = sb.root.join("manual-sse.json");
@@ -399,7 +410,8 @@ fn manual_json_adds_stdio_http_and_sse_servers() {
         &file,
         r#"{"mcpServers":{"remote-sse":{"type":"sse","url":"https://s.example.invalid/sse"}}}"#,
     );
-    let (ok, stdout, stderr) = cli(&sb.root, &["add-library-mcp", "--file", &text(&file)]);
+    let (ok, stdout, stderr) =
+        confirm::write(|| cli(&sb.root, &["add-library-mcp", "--file", &text(&file)]));
     assert!(ok, "add-library-mcp sse 失败：\n{stdout}{stderr}");
 
     let list = cli_json(&sb.root, &["list-library-mcp"]);
@@ -557,16 +569,18 @@ command = "extra-mcp"
 
     // 只导入 fs 与 notes 的 codex 变体。
     let select_notes_codex = format!("notes@{codex_id}");
-    let import = cli_json(
-        &sb.root,
-        &[
-            "import-mcp",
-            "--select",
-            "fs",
-            "--select",
-            &select_notes_codex,
-        ],
-    );
+    let import = confirm::write(|| {
+        cli_json(
+            &sb.root,
+            &[
+                "import-mcp",
+                "--select",
+                "fs",
+                "--select",
+                &select_notes_codex,
+            ],
+        )
+    });
     let mut imported: Vec<&str> = import["imported"]
         .as_array()
         .unwrap()
@@ -606,7 +620,8 @@ command = "extra-mcp"
 
     // 改名导入成功。
     let rename_select = format!("notes@{claude_id}=notes-claude");
-    let import2 = cli_json(&sb.root, &["import-mcp", "--select", &rename_select]);
+    let import2 =
+        confirm::write(|| cli_json(&sb.root, &["import-mcp", "--select", &rename_select]));
     assert!(
         import2["imported"]
             .as_array()
@@ -645,7 +660,8 @@ fn local_paths_are_marked_local_only_and_kept_out_of_the_library() {
     init_library(&sb.root);
 
     let config = r#"{"mcpServers":{"local-srv":{"command":"/opt/fake-sm21/bin/server","args":["--root","/home/fake-sm21/projects","--verbose"],"env":{"DATA_DIR":"C:\\fake-sm21\\data"}}}}"#;
-    let (ok, stdout, stderr) = cli(&sb.root, &["add-library-mcp", "--config", config]);
+    let (ok, stdout, stderr) =
+        confirm::write(|| cli(&sb.root, &["add-library-mcp", "--config", config]));
     assert!(ok, "add-library-mcp 失败：\n{stdout}{stderr}");
 
     let file: Value = serde_json::from_str(
@@ -693,7 +709,8 @@ fn cli_and_mcp_list_the_same_library_servers() {
         r#"{"mcpServers":{"beta":{"command":"beta-mcp"}}}"#,
         r#"{"mcpServers":{"alpha":{"type":"http","url":"https://a.example.invalid/mcp"}}}"#,
     ] {
-        let (ok, stdout, stderr) = cli(&sb.root, &["add-library-mcp", "--config", config]);
+        let (ok, stdout, stderr) =
+            confirm::write(|| cli(&sb.root, &["add-library-mcp", "--config", config]));
         assert!(ok, "add-library-mcp 失败：\n{stdout}{stderr}");
     }
 
@@ -721,7 +738,8 @@ fn undecidable_env_vars_default_to_secret() {
     init_library(&sb.root);
 
     let config = r#"{"mcpServers":{"mystery":{"command":"mystery-mcp","env":{"MYSTERY_VALUE":"abc123xyz","WORKSPACE_NAME":"team-alpha","LOG_LEVEL":"debug","ENABLE_CACHE":"true","MAX_ITEMS":"50","API_BASE_URL":"https://api.example.invalid","UPSTREAM":"https://u:p@x.invalid","REF":"${HOME_TOKEN}"}}}}"#;
-    let (ok, stdout, stderr) = cli(&sb.root, &["add-library-mcp", "--config", config]);
+    let (ok, stdout, stderr) =
+        confirm::write(|| cli(&sb.root, &["add-library-mcp", "--config", config]));
     assert!(ok, "add-library-mcp 失败：\n{stdout}{stderr}");
 
     let file: Value = serde_json::from_str(

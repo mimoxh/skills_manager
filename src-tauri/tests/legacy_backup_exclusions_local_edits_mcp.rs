@@ -1,5 +1,9 @@
 //! 集成 10 S1：旧版备份与新版同步都排除本机修改状态和 MCP 分发安装记录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
@@ -91,7 +95,7 @@ fn run_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn json_stdout(output: &Output, label: &str) -> Value {
@@ -217,10 +221,12 @@ fn first_backup_omits_local_edits_and_mcp_install_records() {
 fn migrate(root: &Path) {
     let preview = preview_json(root);
     let preview_id = preview["previewId"].as_str().unwrap().to_string();
-    let output = run(
-        root,
-        &["migration-confirm", "--preview-id", &preview_id, "--json"],
-    );
+    let output = confirm::write(|| {
+        run(
+            root,
+            &["migration-confirm", "--preview-id", &preview_id, "--json"],
+        )
+    });
     assert_eq!(
         json_stdout(&output, "migration-confirm")["status"],
         "migrated"
@@ -232,24 +238,26 @@ fn initialize_library(root: &Path) {
 }
 
 fn configure_sync_real(root: &Path, endpoint: &str) {
-    let output = run_with_env(
-        root,
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            "nas-skills",
-            "--access-key-id-env",
-            "SMINT10S1_AK",
-            "--secret-access-key-env",
-            "SMINT10S1_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        &[("SMINT10S1_AK", ACCESS_KEY), ("SMINT10S1_SK", SECRET_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            root,
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                "nas-skills",
+                "--access-key-id-env",
+                "SMINT10S1_AK",
+                "--secret-access-key-env",
+                "SMINT10S1_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            &[("SMINT10S1_AK", ACCESS_KEY), ("SMINT10S1_SK", SECRET_KEY)],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 

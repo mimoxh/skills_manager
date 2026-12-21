@@ -1,5 +1,9 @@
 //! 工单 #15「发现并接管已有技能」验收测试：只通过真实程序的 CLI/MCP 与公开 Rust 接缝观察。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/native_path.rs"]
 mod native_path;
 
@@ -59,6 +63,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -91,7 +98,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn json_stdout(output: &Output, label: &str) -> Value {
@@ -163,7 +170,8 @@ fn takeover_one_of_two_codex_skills_adds_exactly_one_library_skill_and_leaves_co
         .expect("alpha id 应为字符串")
         .to_string();
 
-    let output = run(&["harness-takeover", "--select", &alpha_id, "--json"], &iso);
+    let output =
+        confirm::write(|| run(&["harness-takeover", "--select", &alpha_id, "--json"], &iso));
     let outcome = json_stdout(&output, "harness-takeover alpha");
     let imported = outcome["imported"].as_array().expect("imported 应为数组");
     assert_eq!(imported.len(), 1, "应恰好接管一项：{outcome}");
@@ -212,10 +220,12 @@ fn write_harness_skill(
 
 fn add_custom_harness(iso: &Path, name: &str, skills_dir: &Path) -> String {
     let path = skills_dir.to_string_lossy().to_string();
-    let output = run(
-        &["add-agent", "custom", "--name", name, "--path", &path],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["add-agent", "custom", "--name", name, "--path", &path],
+            iso,
+        )
+    });
     assert!(
         output.status.success(),
         "add-agent custom 应成功：{}",
@@ -270,10 +280,12 @@ fn scan_lists_unmanaged_skills_per_harness_with_name_description_and_harness() {
     let managed_source_text = managed_source.to_string_lossy().to_string();
     let codex_skills = native(iso.join("home/.codex/skills"));
     let codex_id = format!("codex:{}", codex_skills.to_string_lossy());
-    let output = run(
-        &["install", &managed_source_text, "--target", &codex_id, "-y"],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["install", &managed_source_text, "--target", &codex_id, "-y"],
+            &iso,
+        )
+    });
     assert!(
         output.status.success(),
         "install 受管副本应成功：{}",
@@ -529,10 +541,12 @@ fn same_skill_in_several_harnesses_is_merged_by_fingerprint() {
     assert_ne!(codex_dup_skill["revision"], trae_dup_skill["revision"]);
 
     let shared_id = shared["id"].as_str().unwrap().to_string();
-    let output = run(
-        &["harness-takeover", "--select", &shared_id, "--json"],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-takeover", "--select", &shared_id, "--json"],
+            &iso,
+        )
+    });
     let outcome = json_stdout(&output, "接管合并项");
     assert_eq!(outcome["imported"].as_array().unwrap().len(), 1);
     let output = run(&["library-show", "shared", "--json"], &iso);
@@ -583,17 +597,19 @@ fn selected_items_enter_library_and_unselected_stay_unmanaged() {
         .unwrap()
         .to_string();
 
-    let output = run(
-        &[
-            "harness-takeover",
-            "--select",
-            &alpha_id,
-            "--select",
-            &gamma_id,
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "harness-takeover",
+                "--select",
+                &alpha_id,
+                "--select",
+                &gamma_id,
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let outcome = json_stdout(&output, "接管 alpha 与 gamma");
     assert_eq!(outcome["imported"].as_array().unwrap().len(), 2);
     assert!(outcome["pending"].as_array().unwrap().is_empty());
@@ -635,17 +651,19 @@ fn takeover_is_not_registered_until_distribution_preview_confirms() {
         .as_str()
         .unwrap()
         .to_string();
-    let output = run(
-        &[
-            "harness-takeover",
-            "--select",
-            &alpha_id,
-            "--select",
-            &beta_id,
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "harness-takeover",
+                "--select",
+                &alpha_id,
+                "--select",
+                &beta_id,
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "接管 alpha 与 beta");
 
     let locations = skill_sync_manager_lib::legacy_migration::LegacyLocations {
@@ -739,16 +757,18 @@ fn same_name_takeover_goes_through_compare_and_decide() {
     let library_alpha = native(iso.join("inbox/alpha"));
     write_skill(&library_alpha, "alpha", "资源库甲", "甲正文。");
     let library_alpha_text = library_alpha.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "library-import",
-            &library_alpha_text,
-            "--select",
-            ".",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &library_alpha_text,
+                "--select",
+                ".",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "预先入库 alpha 甲");
 
     let codex_alpha = write_codex_skill(&iso, "alpha", "alpha", "Codex 乙", "乙正文。");
@@ -803,17 +823,19 @@ fn same_name_takeover_goes_through_compare_and_decide() {
     assert_eq!(compare["items"][0]["existingSkill"], "alpha");
 
     let decision = format!("{different_id}=variant");
-    let output = run(
-        &[
-            "harness-takeover",
-            "--select",
-            &different_id,
-            "--decide",
-            &decision,
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "harness-takeover",
+                "--select",
+                &different_id,
+                "--decide",
+                &decision,
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let outcome = json_stdout(&output, "decide variant 接管");
     assert_eq!(outcome["imported"][0]["decision"], "variant");
     let output = run(&["library-show", "alpha", "--json"], &iso);
@@ -825,7 +847,8 @@ fn same_name_takeover_goes_through_compare_and_decide() {
     );
     let revisions_before_duplicate = revision_count(&show);
 
-    let output = run(&["harness-takeover", "--select", &same_id, "--json"], &iso);
+    let output =
+        confirm::write(|| run(&["harness-takeover", "--select", &same_id, "--json"], &iso));
     let outcome = json_stdout(&output, "接管相同内容副本");
     assert_eq!(outcome["imported"].as_array().unwrap().len(), 1);
     assert_eq!(outcome["imported"][0]["status"], "duplicate");
@@ -862,16 +885,18 @@ fn scan_and_takeover_never_delete_move_or_rewrite_harness_files() {
     let existing_source = native(iso.join("inbox/conflict"));
     write_skill(&existing_source, "conflict", "既有冲突", "既有正文。");
     let existing_source_text = existing_source.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "library-import",
-            &existing_source_text,
-            "--select",
-            ".",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &existing_source_text,
+                "--select",
+                ".",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "预先入库 conflict");
     write_codex_skill(&iso, "conflict", "conflict", "冲突副本", "不同正文。");
 
@@ -943,17 +968,19 @@ fn scan_and_takeover_never_delete_move_or_rewrite_harness_files() {
         );
     }
 
-    let output = run(
-        &[
-            "harness-takeover",
-            "--select",
-            &alpha_id,
-            "--select",
-            &beta_id,
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "harness-takeover",
+                "--select",
+                &alpha_id,
+                "--select",
+                &beta_id,
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let outcome = json_stdout(&output, "成功接管 alpha beta");
     assert_eq!(outcome["imported"].as_array().unwrap().len(), 2);
     library_before = full_snapshot(&iso.join("data/library"), &[]);
@@ -1094,17 +1121,19 @@ fn links_outside_library_are_read_but_never_written_through() {
         .as_str()
         .unwrap()
         .to_string();
-    let output = run(
-        &[
-            "harness-takeover",
-            "--select",
-            &ext_id,
-            "--select",
-            &inner_id,
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "harness-takeover",
+                "--select",
+                &ext_id,
+                "--select",
+                &inner_id,
+                "--json",
+            ],
+            &iso,
+        )
+    });
     let outcome = json_stdout(&output, "接管 ext 与 inner");
     assert_eq!(outcome["imported"].as_array().unwrap().len(), 2);
     let ext_imported = outcome["imported"]
@@ -1181,16 +1210,18 @@ fn decide_given_twice_for_one_item_via_short_and_full_id_is_rejected() {
     let library_alpha = native(iso.join("inbox/alpha"));
     write_skill(&library_alpha, "alpha", "资源库甲", "甲正文。");
     let library_alpha_text = library_alpha.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "library-import",
-            &library_alpha_text,
-            "--select",
-            ".",
-            "--json",
-        ],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &library_alpha_text,
+                "--select",
+                ".",
+                "--json",
+            ],
+            &iso,
+        )
+    });
     json_stdout(&output, "预先入库 alpha 甲");
 
     write_codex_skill(&iso, "alpha", "alpha", "Codex 乙", "乙正文。");
@@ -1260,7 +1291,7 @@ fn pending_record_matches_only_the_exact_copy_path_not_another_link_to_the_same_
         .as_str()
         .expect("id 应为字符串")
         .to_string();
-    let output = run(&["harness-takeover", "--select", &id, "--json"], &iso);
+    let output = confirm::write(|| run(&["harness-takeover", "--select", &id, "--json"], &iso));
     json_stdout(&output, "接管 link-a");
 
     let link_b = codex_skills.join("link-b");
@@ -1363,10 +1394,12 @@ fn pending_error_lists_every_waiting_same_name_item() {
         let dir = iso.join("inbox").join(name);
         write_skill(&dir, name, description, "资源库正文。");
         let dir_text = dir.to_string_lossy().to_string();
-        let output = run(
-            &["library-import", &dir_text, "--select", ".", "--json"],
-            &iso,
-        );
+        let output = confirm::write(|| {
+            run(
+                &["library-import", &dir_text, "--select", ".", "--json"],
+                &iso,
+            )
+        });
         json_stdout(&output, "预先入库");
     }
 

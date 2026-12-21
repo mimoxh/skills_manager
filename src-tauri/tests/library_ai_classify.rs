@@ -1,5 +1,9 @@
 //! 工单 #21：AI 自动分类。只通过真实程序子进程和进程内 127.0.0.1 测试接口验收。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_openai.rs"]
 mod local_openai;
 #[path = "support/local_s3.rs"]
@@ -49,7 +53,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -108,10 +112,12 @@ fn fresh_opencode_fixture() -> Fixture {
     let output = run(&["migration-preview", "--json"], &iso);
     let preview = json_stdout(&output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        &iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            &iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "migration-confirm")["status"],
         "migrated"
@@ -120,20 +126,22 @@ fn fresh_opencode_fixture() -> Fixture {
 }
 
 fn configure_ai(iso: &Path, endpoint: &str) {
-    let output = run_with_env(
-        &[
-            "library-ai-config",
-            "--endpoint",
-            endpoint,
-            "--model",
-            "fake-model",
-            "--api-key-env",
-            "SM18_AI_KEY",
-            "--json",
-        ],
-        iso,
-        &[("SM18_AI_KEY", API_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-ai-config",
+                "--endpoint",
+                endpoint,
+                "--model",
+                "fake-model",
+                "--api-key-env",
+                "SM18_AI_KEY",
+                "--json",
+            ],
+            iso,
+            &[("SM18_AI_KEY", API_KEY)],
+        )
+    });
     let view = json_stdout(&output, "library-ai-config");
     assert_eq!(view["configured"], true);
 }
@@ -184,7 +192,8 @@ fn s1_library_add_classifies_with_name_and_description_only() {
     server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
     configure_ai(&fix.iso, &server.endpoint());
 
-    let output = add_rich_skill(&fix.iso, "pdf-tools", "正文唯一标记 BODY-MARKER-SM18");
+    let output =
+        confirm::write(|| add_rich_skill(&fix.iso, "pdf-tools", "正文唯一标记 BODY-MARKER-SM18"));
     let added = json_stdout(&output, "library-add");
     assert_eq!(added["status"], "added");
 
@@ -263,27 +272,29 @@ fn initialize_library(iso: &Path) {
 }
 
 fn configure_sync(iso: &Path, endpoint: &str, bucket: &str) {
-    let output = run_with_env(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            endpoint,
-            "--bucket",
-            bucket,
-            "--access-key-id-env",
-            "SM23_AK",
-            "--secret-access-key-env",
-            "SM23_SK",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        iso,
-        &[
-            ("SM23_AK", "FAKEAKIDSM23TEST"),
-            ("SM23_SK", "fake-secret-sm23-do-not-use"),
-        ],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                endpoint,
+                "--bucket",
+                bucket,
+                "--access-key-id-env",
+                "SM23_AK",
+                "--secret-access-key-env",
+                "SM23_SK",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            iso,
+            &[
+                ("SM23_AK", "FAKEAKIDSM23TEST"),
+                ("SM23_SK", "fake-secret-sm23-do-not-use"),
+            ],
+        )
+    });
     json_stdout(&output, "library-sync-config");
 }
 
@@ -390,20 +401,22 @@ fn s2_config_storage_secret_and_clear_api_key_stay_local() {
         "空密钥环境变量不得写机密存储"
     );
 
-    let output = run_with_env(
-        &[
-            "library-ai-config",
-            "--endpoint",
-            &endpoint,
-            "--model",
-            "fake-model",
-            "--api-key-env",
-            "SM18_AI_KEY",
-            "--json",
-        ],
-        &fix.iso,
-        &[("SM18_AI_KEY", API_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-ai-config",
+                "--endpoint",
+                &endpoint,
+                "--model",
+                "fake-model",
+                "--api-key-env",
+                "SM18_AI_KEY",
+                "--json",
+            ],
+            &fix.iso,
+            &[("SM18_AI_KEY", API_KEY)],
+        )
+    });
     assert!(
         !String::from_utf8_lossy(&output.stdout).contains(API_KEY),
         "配置输出不得含密钥"
@@ -421,7 +434,7 @@ fn s2_config_storage_secret_and_clear_api_key_stay_local() {
     assert_eq!(secrets["library-ai:api-key"], API_KEY);
 
     server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
-    let output = add_rich_skill(&fix.iso, "secret-first", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "secret-first", "正文"));
     json_stdout(&output, "library-add secret-first");
     let first = server.requests();
     assert_eq!(
@@ -429,10 +442,12 @@ fn s2_config_storage_secret_and_clear_api_key_stay_local() {
         Some(format!("Bearer {API_KEY}").as_str())
     );
 
-    let output = run(
-        &["library-ai-config", "--clear-api-key", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-ai-config", "--clear-api-key", "--json"],
+            &fix.iso,
+        )
+    });
     let view = json_stdout(&output, "library-ai-config --clear-api-key");
     assert_eq!(view["configured"], true);
     assert_eq!(view["hasApiKey"], false);
@@ -444,7 +459,7 @@ fn s2_config_storage_secret_and_clear_api_key_stay_local() {
 
     server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
     let before = server.requests().len();
-    let output = add_rich_skill(&fix.iso, "secret-second", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "secret-second", "正文"));
     json_stdout(&output, "library-add secret-second");
     let requests = server.requests();
     assert_eq!(requests.len(), before + 1);
@@ -469,20 +484,22 @@ fn s2_ai_config_and_secret_do_not_sync_between_instances() {
 
     let ai = LocalOpenAi::start();
     let ai_endpoint = ai.endpoint();
-    let output = run_with_env(
-        &[
-            "library-ai-config",
-            "--endpoint",
-            &ai_endpoint,
-            "--model",
-            "fake-model",
-            "--api-key-env",
-            "SM18_AI_KEY",
-            "--json",
-        ],
-        &iso_a,
-        &[("SM18_AI_KEY", API_KEY)],
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-ai-config",
+                "--endpoint",
+                &ai_endpoint,
+                "--model",
+                "fake-model",
+                "--api-key-env",
+                "SM18_AI_KEY",
+                "--json",
+            ],
+            &iso_a,
+            &[("SM18_AI_KEY", API_KEY)],
+        )
+    });
     json_stdout(&output, "A library-ai-config");
 
     let output = run(&["library-sync", "--json"], &iso_a);
@@ -617,7 +634,7 @@ fn s3_low_confidence_retries_once_with_sanitized_body() {
     let body = format!(
         "联系 alice@example.com。\nUnix /Users/alice/secret-notes/plan.md\nWindows C:\\Users\\bob\\keys\\id.txt\nHome ~/private/x.txt\n钥匙 sk-FAKE-sm18-body-secret-000000\napi_key=FAKEVALUE12345678\ngithub {github_token}\n授权 {bearer_token}\n```bash\necho EMBEDDED-SCRIPT-MARKER\n```\n结尾。"
     );
-    let output = add_rich_skill(&fix.iso, "sensitive-skill", &body);
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "sensitive-skill", &body));
     let added = json_stdout(&output, "library-add sensitive-skill");
     assert_eq!(added["status"], "added");
     assert_eq!(
@@ -700,7 +717,7 @@ fn s4_new_category_goes_to_review_until_approved_or_dismissed() {
     server.push(local_openai::classify_reply(&[], &["写作"], 0.9));
     configure_ai(&fix.iso, &server.endpoint());
 
-    let output = add_rich_skill(&fix.iso, "writing-alpha", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "writing-alpha", "正文"));
     let added = json_stdout(&output, "library-add writing-alpha");
     assert_eq!(
         added["autoClassification"]["results"][0]["outcome"],
@@ -711,7 +728,7 @@ fn s4_new_category_goes_to_review_until_approved_or_dismissed() {
         "newCategory"
     );
 
-    let output = add_rich_skill(&fix.iso, "writing-beta", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "writing-beta", "正文"));
     json_stdout(&output, "library-add writing-beta");
     assert_eq!(server.requests().len(), 2, "提议新分类时不应再发正文");
 
@@ -747,7 +764,8 @@ fn s4_new_category_goes_to_review_until_approved_or_dismissed() {
         "{item}"
     );
 
-    let output = run(&["library-ai-dismiss", "writing-beta", "--json"], &fix.iso);
+    let output =
+        confirm::write(|| run(&["library-ai-dismiss", "writing-beta", "--json"], &fix.iso));
     let dismissed = json_stdout(&output, "library-ai-dismiss writing-beta");
     assert_eq!(dismissed["status"], "dismissed");
     assert_eq!(dismissed["skill"], "writing-beta");
@@ -758,7 +776,8 @@ fn s4_new_category_goes_to_review_until_approved_or_dismissed() {
     let show = json_stdout(&output, "library-show writing-beta");
     assert_eq!(show["categories"], serde_json::json!([]));
 
-    let output = run(&["library-ai-approve", "writing-alpha", "--json"], &fix.iso);
+    let output =
+        confirm::write(|| run(&["library-ai-approve", "writing-alpha", "--json"], &fix.iso));
     let approved = json_stdout(&output, "library-ai-approve writing-alpha");
     assert_eq!(approved["status"], "approved");
     assert_eq!(approved["skill"], "writing-alpha");
@@ -789,7 +808,7 @@ fn s5_low_confidence_goes_to_review_and_approve_applies_locked() {
     server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
     configure_ai(&fix.iso, &server.endpoint());
 
-    let output = add_rich_skill(&fix.iso, "data-low", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "data-low", "正文"));
     let added = json_stdout(&output, "library-add data-low");
     assert_eq!(
         added["autoClassification"]["results"][0]["outcome"],
@@ -824,7 +843,7 @@ fn s5_low_confidence_goes_to_review_and_approve_applies_locked() {
         "{item}"
     );
 
-    let output = run(&["library-ai-approve", "data-low", "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-ai-approve", "data-low", "--json"], &fix.iso));
     let approved = json_stdout(&output, "library-ai-approve data-low");
     assert_eq!(approved["status"], "approved");
     assert_eq!(approved["categories"], serde_json::json!(["数据"]));
@@ -862,7 +881,7 @@ fn s6_retryable_503_uses_backoff_and_then_classifies() {
     server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
     configure_ai(&fix.iso, &server.endpoint());
 
-    let output = add_rich_skill(&fix.iso, "retry-success", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "retry-success", "正文"));
     let added = json_stdout(&output, "library-add retry-success");
     assert_eq!(
         added["autoClassification"]["results"][0]["outcome"],
@@ -891,7 +910,7 @@ fn s6_persistent_500_becomes_failed_review_without_failing_ingest_then_manual_re
     configure_ai(&fix.iso, &server.endpoint());
     push_repeated(&server, error_reply(500, "broken"), 3);
 
-    let output = add_rich_skill(&fix.iso, "flaky-500", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "flaky-500", "正文"));
     let added = json_stdout(&output, "library-add 500 不应失败");
     assert_eq!(added["status"], "added");
     let revision = added["revision"].as_str().unwrap().to_string();
@@ -934,7 +953,7 @@ fn s6_persistent_500_becomes_failed_review_without_failing_ingest_then_manual_re
     assert_eq!(before, after, "approve failed 应零写入");
 
     server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
-    let output = run(&["library-ai-classify", "flaky-500", "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-ai-classify", "flaky-500", "--json"], &fix.iso));
     let manual = json_stdout(&output, "library-ai-classify flaky-500");
     assert_eq!(manual["results"][0]["outcome"], "classified");
     assert_eq!(
@@ -960,7 +979,7 @@ fn s6_nonretryable_401_and_invalid_model_json_make_one_request_only() {
     configure_ai(&fix.iso, &server.endpoint());
     server.push(error_reply(401, "bad key"));
 
-    let output = add_rich_skill(&fix.iso, "unauthorized-skill", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "unauthorized-skill", "正文"));
     let added = json_stdout(&output, "library-add unauthorized-skill");
     assert_eq!(
         added["autoClassification"]["results"][0]["reviewKind"],
@@ -978,7 +997,7 @@ fn s6_nonretryable_401_and_invalid_model_json_make_one_request_only() {
     );
 
     server.push(local_openai::chat_completion("这不是 JSON"));
-    let output = add_rich_skill(&fix.iso, "invalid-reply", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "invalid-reply", "正文"));
     let added = json_stdout(&output, "library-add invalid-reply");
     assert_eq!(
         added["autoClassification"]["results"][0]["reviewKind"],
@@ -1012,25 +1031,28 @@ fn link_distribution_text(iso: &Path) -> String {
 fn s7_pending_reviews_are_not_suggested_for_link_distribution_until_approved() {
     let fix = fresh_opencode_fixture();
     for category in ["写作"] {
-        let output = run(&["library-category-add", category, "--json"], &fix.iso);
+        let output =
+            confirm::write(|| run(&["library-category-add", category, "--json"], &fix.iso));
         json_stdout(&output, "library-category-add");
     }
-    let output = run(
-        &[
-            "harness-category-link",
-            "opencode",
-            "写作",
-            "数据",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "harness-category-link",
+                "opencode",
+                "写作",
+                "数据",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-link opencode 写作 数据");
 
     let server = LocalOpenAi::start();
     configure_ai(&fix.iso, &server.endpoint());
     server.push(local_openai::classify_reply(&[], &["写作辅助"], 0.9));
-    let output = add_rich_skill(&fix.iso, "pending-new", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "pending-new", "正文"));
     let added_new = json_stdout(&output, "library-add pending-new");
     assert_eq!(
         added_new["autoClassification"]["results"][0]["reviewKind"],
@@ -1040,7 +1062,7 @@ fn s7_pending_reviews_are_not_suggested_for_link_distribution_until_approved() {
 
     server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
     server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
-    let output = add_rich_skill(&fix.iso, "pending-low", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "pending-low", "正文"));
     let added_low = json_stdout(&output, "library-add pending-low");
     assert_eq!(
         added_low["autoClassification"]["results"][0]["reviewKind"],
@@ -1048,7 +1070,7 @@ fn s7_pending_reviews_are_not_suggested_for_link_distribution_until_approved() {
     );
 
     push_repeated(&server, error_reply(500, "down"), 3);
-    let output = add_rich_skill(&fix.iso, "pending-failed", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "pending-failed", "正文"));
     let added_failed = json_stdout(&output, "library-add pending-failed");
     assert_eq!(
         added_failed["autoClassification"]["results"][0]["reviewKind"],
@@ -1063,26 +1085,30 @@ fn s7_pending_reviews_are_not_suggested_for_link_distribution_until_approved() {
         );
     }
 
-    let output = run(&["library-ai-approve", "pending-new", "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-ai-approve", "pending-new", "--json"], &fix.iso));
     let approved = json_stdout(&output, "library-ai-approve pending-new");
     assert_eq!(approved["status"], "approved");
-    let output = run(
-        &["harness-category-link", "opencode", "写作辅助", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "写作辅助", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-link opencode 写作辅助");
-    let output = run(
-        &[
-            "library-verify",
-            &new_revision,
-            "--target",
-            "opencode",
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &new_revision,
+                "--target",
+                "opencode",
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 
     let after = link_distribution_text(&fix.iso);
@@ -1099,16 +1125,18 @@ fn s7_pending_reviews_are_not_suggested_for_link_distribution_until_approved() {
 }
 
 fn set_locked_category(iso: &Path, skill: &str, category: &str) {
-    let output = run(
-        &[
-            "library-category-set",
-            skill,
-            "--category",
-            category,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                skill,
+                "--category",
+                category,
+                "--json",
+            ],
+            iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "library-category-set")["status"],
         "updated"
@@ -1119,7 +1147,7 @@ fn add_revision_to_existing(iso: &Path, name: &str, body: &str) -> Value {
     let folder = iso.join("inbox").join(format!("{name}-next"));
     write_rich_skill(&folder, name, body);
     let arg = folder.to_string_lossy().to_string();
-    let output = run(&["library-add", &arg, "--skill", name, "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", &arg, "--skill", name, "--json"], iso));
     json_stdout(&output, "library-add existing")
 }
 
@@ -1129,7 +1157,7 @@ fn s8_locked_skill_gets_zero_requests_for_manual_and_ingest() {
     let server = LocalOpenAi::start();
     configure_ai(&fix.iso, &server.endpoint());
     server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
-    let output = add_rich_skill(&fix.iso, "locked-local", "第一版");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "locked-local", "第一版"));
     json_stdout(&output, "library-add locked-local");
     assert_eq!(server.requests().len(), 1);
     set_locked_category(&fix.iso, "locked-local", "开发");
@@ -1168,7 +1196,7 @@ fn s8_synced_locked_skill_gets_zero_requests_on_remote_instance() {
         configure_sync(iso, &s3.endpoint, "nas-skills");
     }
 
-    let output = add_rich_skill(&iso_a, "locked-synced", "第一版");
+    let output = confirm::write(|| add_rich_skill(&iso_a, "locked-synced", "第一版"));
     let added = json_stdout(&output, "A library-add");
     assert_eq!(added["status"], "added");
     assert!(
@@ -1233,6 +1261,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> std::collections::BTreeMap<St
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -1275,7 +1306,7 @@ fn s9_unconfigured_sends_zero_requests_and_writes_nothing() {
     let server = LocalOpenAi::start();
 
     for name in ["unconfigured-one", "unconfigured-two"] {
-        let output = add_rich_skill(&fix.iso, name, "正文");
+        let output = confirm::write(|| add_rich_skill(&fix.iso, name, "正文"));
         let added = json_stdout(&output, "library-add unconfigured");
         assert_eq!(added["status"], "added");
         assert!(
@@ -1312,11 +1343,11 @@ fn s9_unconfigured_sends_zero_requests_and_writes_nothing() {
     );
 
     configure_ai(&fix.iso, &server.endpoint());
-    let output = run(&["library-ai-config", "--clear", "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["library-ai-config", "--clear", "--json"], &fix.iso));
     let cleared = json_stdout(&output, "library-ai-config --clear");
     assert_eq!(cleared["configured"], false);
     let before = server.requests().len();
-    let output = add_rich_skill(&fix.iso, "after-clear", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "after-clear", "正文"));
     let added = json_stdout(&output, "library-add after-clear");
     assert!(added.get("autoClassification").is_none(), "{added}");
     assert_eq!(server.requests().len(), before, "清空配置后入库应零请求");
@@ -1398,7 +1429,7 @@ fn s10_mcp_ai_status_and_reviews_match_cli_and_write_nothing() {
     configure_ai(&fix.iso, &server.endpoint());
     server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
     server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
-    let output = add_rich_skill(&fix.iso, "mcp-review-skill", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "mcp-review-skill", "正文"));
     let added = json_stdout(&output, "library-add mcp-review-skill");
     assert_eq!(
         added["autoClassification"]["results"][0]["reviewKind"],
@@ -1524,18 +1555,20 @@ fn s12_library_import_and_draft_promote_trigger_classification() {
     server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
     server.push(local_openai::classify_reply(&["文档"], &[], 0.95));
     let source = import_root.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "library-import",
-            &source,
-            "--select",
-            "alpha",
-            "--select",
-            "gamma",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &source,
+                "--select",
+                "alpha",
+                "--select",
+                "gamma",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let imported = json_stdout(&output, "library-import alpha gamma");
     assert_eq!(imported["imported"].as_array().unwrap().len(), 2);
     let report = &imported["autoClassification"];
@@ -1574,7 +1607,7 @@ fn s12_library_import_and_draft_promote_trigger_classification() {
     );
     assert_eq!(json_stdout(&output, "draft-verify")["status"], "passed");
     server.push(local_openai::classify_reply(&["数据"], &[], 0.95));
-    let output = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["draft-promote", &draft_id, "--json"], &fix.iso));
     let promoted = json_stdout(&output, "draft-promote");
     assert_eq!(promoted["status"], "added");
     assert_eq!(promoted["skill"], "drafted");
@@ -1608,7 +1641,7 @@ fn r1_manual_named_categorized_unlocked_skill_is_skipped_without_request_or_writ
     let server = LocalOpenAi::start();
     server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
     configure_ai(&fix.iso, &server.endpoint());
-    let output = add_rich_skill(&fix.iso, "already-categorized", "正文");
+    let output = confirm::write(|| add_rich_skill(&fix.iso, "already-categorized", "正文"));
     let added = json_stdout(&output, "library-add already-categorized");
     assert_eq!(
         added["autoClassification"]["results"][0]["outcome"],

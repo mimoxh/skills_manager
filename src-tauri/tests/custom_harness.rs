@@ -3,6 +3,10 @@
 //! 每个测试新建带隔离标记的根目录，只在隔离用户目录中合成 Harness、MCP 配置和技能来源；
 //! 子进程只设置隔离根目录，不读写真实用户目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -48,7 +52,7 @@ fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", root)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .output()
+        .entry_output()
         .expect("启动 CLI 失败");
     (
         output.status.success(),
@@ -94,7 +98,12 @@ fn mcp_results(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
         let response = call(
             json!({"jsonrpc":"2.0","id":index + 1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
         );
-        let result = response["result"].clone();
+        let mut result = response["result"].clone();
+        // MCP 启动命令的变更只能由本人在桌面批准；其余工具保持原始结果。
+        // 没给目标时仍是原有的「先问目标」，不登记申请。
+        if name.ends_with("_mcp_server") && arguments["agent_ids"].is_array() {
+            result = confirm::approve_mcp(root, &result);
+        }
         assert_ne!(
             result["isError"],
             json!(true),
@@ -143,7 +152,7 @@ fn add_custom(root: &Path, name: &str, skills_dir: &Path, extra: &[&str]) -> Str
     let path = text(skills_dir);
     let mut args = vec!["add-agent", "custom", "--name", name, "--path", &path];
     args.extend_from_slice(extra);
-    let (ok, stdout, stderr) = cli(root, &args);
+    let (ok, stdout, stderr) = confirm::write(|| cli(root, &args));
     assert!(ok, "add-agent custom 失败：\n{stdout}{stderr}");
     let agents = cli_json(root, &["list-agents"]);
     agents
@@ -223,7 +232,8 @@ fn custom_harness_with_only_name_and_dir_is_a_distribution_target_but_not_an_mcp
         "未填写 MCP 设置的自定义 Harness 不应成为 MCP 写入目标：{available_mcp:#?}"
     );
 
-    let (ok, stdout, stderr) = cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]);
+    let (ok, stdout, stderr) =
+        confirm::write(|| cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]));
     assert!(ok, "CLI install 到自定义 Harness 失败：\n{stdout}{stderr}");
     assert!(
         skills_dir.join("demo-skill").join("SKILL.md").is_file(),
@@ -336,7 +346,8 @@ fn custom_harness_verification_shows_manual_steps_and_records_manual_result() {
     let source = write_skill_source(&sb.root);
     let source_text = text(&source);
     let id = add_custom(&sb.root, "Acme Verify", &skills_dir, &[]);
-    let (ok, stdout, stderr) = cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]);
+    let (ok, stdout, stderr) =
+        confirm::write(|| cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]));
     assert!(ok, "安装验收技能失败：\n{stdout}{stderr}");
 
     let (ok, stdout, stderr) = cli(&sb.root, &["verify-harness", &id, "--skill", "Demo Skill"]);
@@ -354,19 +365,21 @@ fn custom_harness_verification_shows_manual_steps_and_records_manual_result() {
         "步骤应包含人工操作：\n{stdout}"
     );
 
-    let passed = cli_json(
-        &sb.root,
-        &[
-            "verify-harness",
-            &id,
-            "--skill",
-            "Demo Skill",
-            "--result",
-            "passed",
-            "--note",
-            "人工确认",
-        ],
-    );
+    let passed = confirm::write(|| {
+        cli_json(
+            &sb.root,
+            &[
+                "verify-harness",
+                &id,
+                "--skill",
+                "Demo Skill",
+                "--result",
+                "passed",
+                "--note",
+                "人工确认",
+            ],
+        )
+    });
     assert_eq!(passed["harnessId"], id);
     assert_eq!(passed["skill"], "Demo Skill");
     assert_eq!(passed["records"][0]["result"], "passed");
@@ -378,19 +391,21 @@ fn custom_harness_verification_shows_manual_steps_and_records_manual_result() {
     assert_eq!(read_back["records"].as_array().unwrap().len(), 1);
     assert_eq!(read_back["records"][0]["result"], "passed");
 
-    let failed = cli_json(
-        &sb.root,
-        &[
-            "verify-harness",
-            &id,
-            "--skill",
-            "Demo Skill",
-            "--result",
-            "failed",
-            "--note",
-            "触发失败",
-        ],
-    );
+    let failed = confirm::write(|| {
+        cli_json(
+            &sb.root,
+            &[
+                "verify-harness",
+                &id,
+                "--skill",
+                "Demo Skill",
+                "--result",
+                "failed",
+                "--note",
+                "触发失败",
+            ],
+        )
+    });
     let records = failed["records"].as_array().unwrap();
     assert_eq!(records.len(), 2, "历史应保留两条：{failed:#?}");
     assert_eq!(
@@ -455,17 +470,19 @@ fn custom_harness_can_be_edited() {
     let id = add_custom(&sb.root, "Acme Before", &old_dir, &[]);
 
     let new_dir_text = text(&new_dir);
-    let (ok, stdout, stderr) = cli(
-        &sb.root,
-        &[
-            "edit-agent",
-            &id,
-            "--name",
-            "Acme After",
-            "--path",
-            &new_dir_text,
-        ],
-    );
+    let (ok, stdout, stderr) = confirm::write(|| {
+        cli(
+            &sb.root,
+            &[
+                "edit-agent",
+                &id,
+                "--name",
+                "Acme After",
+                "--path",
+                &new_dir_text,
+            ],
+        )
+    });
     assert!(ok, "edit-agent 失败：\n{stdout}{stderr}");
 
     let agents = cli_json(&sb.root, &["list-agents"]);
@@ -486,19 +503,22 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
     let source = write_skill_source(&sb.root);
     let source_text = text(&source);
     let id = add_custom(&sb.root, "Acme Remove", &skills_dir, &[]);
-    let (ok, stdout, stderr) = cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]);
+    let (ok, stdout, stderr) =
+        confirm::write(|| cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]));
     assert!(ok, "安装技能失败：\n{stdout}{stderr}");
-    let recorded = cli_json(
-        &sb.root,
-        &[
-            "verify-harness",
-            &id,
-            "--skill",
-            "Demo Skill",
-            "--result",
-            "passed",
-        ],
-    );
+    let recorded = confirm::write(|| {
+        cli_json(
+            &sb.root,
+            &[
+                "verify-harness",
+                &id,
+                "--skill",
+                "Demo Skill",
+                "--result",
+                "passed",
+            ],
+        )
+    });
     assert_eq!(recorded["records"][0]["result"], "passed");
 
     let (ok, stdout, stderr) = cli(&sb.root, &["remove-agent", &id]);
@@ -526,7 +546,7 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
         "未确认时 Harness 应仍在列表中：{agents:#?}"
     );
 
-    let (ok, stdout, stderr) = cli(&sb.root, &["remove-agent", &id, "--yes"]);
+    let (ok, stdout, stderr) = confirm::write(|| cli(&sb.root, &["remove-agent", &id, "--yes"]));
     assert!(ok, "确认删除失败：\n{stdout}{stderr}");
     assert!(
         combined(&stdout, &stderr).contains("文件未删除"),
@@ -588,7 +608,7 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
 
     let empty_dir = sb.home.join("tools").join("empty").join("skills");
     let empty_id = add_custom(&sb.root, "Acme Empty", &empty_dir, &[]);
-    let (ok, stdout, stderr) = cli(&sb.root, &["remove-agent", &empty_id]);
+    let (ok, stdout, stderr) = confirm::write(|| cli(&sb.root, &["remove-agent", &empty_id]));
     assert!(
         ok,
         "无安装的 Harness 不需 --yes 即可删除：\n{stdout}{stderr}"

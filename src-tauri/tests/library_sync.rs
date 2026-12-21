@@ -1,5 +1,9 @@
 //! 工单 26：新版同步只通过真实程序子进程验收；S3 服务只监听本机回环地址。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
@@ -67,6 +71,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
@@ -105,7 +112,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -231,7 +238,7 @@ fn configure_ok(
     extra_args: &[&str],
     extra_envs: &[(&str, &str)],
 ) {
-    let output = configure(iso, endpoint, bucket, extra_args, extra_envs);
+    let output = confirm::write(|| configure(iso, endpoint, bucket, extra_args, extra_envs));
     json_stdout(&output, "library-sync-config");
 }
 
@@ -247,7 +254,7 @@ fn add_skill(iso: &Path, directory: &str, skill: &str, version: &str, marker: &s
     .unwrap();
     fs::write(source.join("reference.md"), format!("reference {marker}\n")).unwrap();
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(&["library-add", &source_arg, "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", &source_arg, "--json"], iso));
     let added = json_stdout(&output, "library-add");
     added["revision"]
         .as_str()
@@ -307,24 +314,26 @@ fn revision_added_on_one_instance_reaches_the_other_and_legacy_objects_stay_unto
     let iso_b = isolated_instance(temp.path(), "iso-b");
     let endpoint = s3.endpoint.clone();
     for iso in [&iso_a, &iso_b] {
-        let output = run_with_env(
-            &[
-                "library-sync-config",
-                "--endpoint",
-                &endpoint,
-                "--bucket",
-                "nas-skills",
-                "--access-key-id-env",
-                "SM23_AK",
-                "--secret-access-key-env",
-                "SM23_SK",
-                "--encrypt",
-                "off",
-                "--json",
-            ],
-            iso,
-            &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
-        );
+        let output = confirm::write(|| {
+            run_with_env(
+                &[
+                    "library-sync-config",
+                    "--endpoint",
+                    &endpoint,
+                    "--bucket",
+                    "nas-skills",
+                    "--access-key-id-env",
+                    "SM23_AK",
+                    "--secret-access-key-env",
+                    "SM23_SK",
+                    "--encrypt",
+                    "off",
+                    "--json",
+                ],
+                iso,
+                &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
+            )
+        });
         json_stdout(&output, "library-sync-config");
     }
 
@@ -340,7 +349,7 @@ fn revision_added_on_one_instance_reaches_the_other_and_legacy_objects_stay_unto
     .unwrap();
     fs::write(source.join("reference.md"), format!("reference {marker}\n")).unwrap();
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(&["library-add", &source_arg, "--json"], &iso_a);
+    let output = confirm::write(|| run(&["library-add", &source_arg, "--json"], &iso_a));
     let added = json_stdout(&output, "A library-add");
     let revision = added["revision"]
         .as_str()
@@ -955,21 +964,23 @@ fn synced_content_excludes_env_files_secrets_local_paths_and_harness_settings() 
     let custom_skills = iso_a.join("home/sm23-custom-skills");
     let custom_mcp_arg = custom_mcp.to_string_lossy().to_string();
     let custom_skills_arg = custom_skills.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "add-agent",
-            "custom",
-            "--name",
-            "sm23-harness-marker",
-            "--path",
-            &custom_skills_arg,
-            "--mcp-config",
-            &custom_mcp_arg,
-            "--mcp-format",
-            "generic",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "add-agent",
+                "custom",
+                "--name",
+                "sm23-harness-marker",
+                "--path",
+                &custom_skills_arg,
+                "--mcp-config",
+                &custom_mcp_arg,
+                "--mcp-format",
+                "generic",
+            ],
+            &iso_a,
+        )
+    });
     assert!(
         output.status.success(),
         "add-agent custom 应成功：{}",
@@ -990,7 +1001,7 @@ fn synced_content_excludes_env_files_secrets_local_paths_and_harness_settings() 
         }
     })
     .to_string();
-    let output = run(&["add-library-mcp", "--config", &mcp_config], &iso_a);
+    let output = confirm::write(|| run(&["add-library-mcp", "--config", &mcp_config], &iso_a));
     assert!(
         output.status.success(),
         "add-library-mcp 应成功：{}",
@@ -1019,16 +1030,18 @@ fn synced_content_excludes_env_files_secrets_local_paths_and_harness_settings() 
     let zip_arg = zip_path.to_string_lossy().to_string();
     let output = run(&["library-scan", &zip_arg, "--json"], &iso_a);
     json_stdout(&output, "ZIP library-scan");
-    let output = run(
-        &[
-            "library-import",
-            &zip_arg,
-            "--select",
-            "pack/zip-skill",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &zip_arg,
+                "--select",
+                "pack/zip-skill",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     let zip_import = json_stdout(&output, "ZIP library-import");
     let r2 = zip_import["imported"][0]["revision"]
         .as_str()
@@ -1046,17 +1059,19 @@ fn synced_content_excludes_env_files_secrets_local_paths_and_harness_settings() 
     ];
     let output = run_with_env(&["library-scan", &tree_url, "--json"], &iso_a, &git_envs);
     json_stdout(&output, "Git library-scan");
-    let output = run_with_env(
-        &[
-            "library-import",
-            &tree_url,
-            "--select",
-            "git-skill",
-            "--json",
-        ],
-        &iso_a,
-        &git_envs,
-    );
+    let output = confirm::write(|| {
+        run_with_env(
+            &[
+                "library-import",
+                &tree_url,
+                "--select",
+                "git-skill",
+                "--json",
+            ],
+            &iso_a,
+            &git_envs,
+        )
+    });
     let git_import = json_stdout(&output, "Git library-import");
     let r3 = git_import["imported"][0]["revision"]
         .as_str()
@@ -1072,7 +1087,7 @@ fn synced_content_excludes_env_files_secrets_local_paths_and_harness_settings() 
     .unwrap();
     fs::write(env_source.join(".env"), "API_TOKEN=sm23-env-marker-value\n").unwrap();
     let env_arg = env_source.to_string_lossy().to_string();
-    let output = run(&["library-add", &env_arg, "--json"], &iso_a);
+    let output = confirm::write(|| run(&["library-add", &env_arg, "--json"], &iso_a));
     let env_added = json_stdout(&output, "env-skill library-add");
     let r4 = env_added["revision"].as_str().unwrap().to_string();
 
@@ -1089,7 +1104,7 @@ fn synced_content_excludes_env_files_secrets_local_paths_and_harness_settings() 
     )
     .unwrap();
     let key_arg = key_source.to_string_lossy().to_string();
-    let output = run(&["library-add", &key_arg, "--json"], &iso_a);
+    let output = confirm::write(|| run(&["library-add", &key_arg, "--json"], &iso_a));
     let key_added = json_stdout(&output, "key-skill library-add");
     let r5 = key_added["revision"].as_str().unwrap().to_string();
 
@@ -1249,7 +1264,7 @@ fn add_skill_with_files(
         fs::write(path, content).unwrap();
     }
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(&["library-add", &source_arg, "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", &source_arg, "--json"], iso));
     let added = json_stdout(&output, "library-add");
     added["revision"].as_str().expect("修订").to_string()
 }
@@ -1408,22 +1423,26 @@ fn suspected_sensitive_revisions_are_held_back_until_excluded_or_confirmed() {
 
     let token_hex = token_revision.strip_prefix("sha256:").unwrap();
     let token_prefix = &token_hex[..8];
-    let output = run(
-        &["library-sync-decide", token_prefix, "--exclude", "--json"],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-sync-decide", token_prefix, "--exclude", "--json"],
+            &iso_a,
+        )
+    });
     let decision = json_stdout(&output, "token exclude decide");
     assert_eq!(decision["revision"], token_revision);
     assert_eq!(decision["decision"], "exclude");
-    let output = run(
-        &[
-            "library-sync-decide",
-            &path_revision,
-            "--not-sensitive",
-            "--json",
-        ],
-        &iso_a,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-sync-decide",
+                &path_revision,
+                "--not-sensitive",
+                "--json",
+            ],
+            &iso_a,
+        )
+    });
     let decision = json_stdout(&output, "path not-sensitive decide");
     assert_eq!(decision["revision"], path_revision);
     assert_eq!(decision["decision"], "notSensitive");
@@ -1692,19 +1711,21 @@ fn connection_test_reports_address_credentials_and_bucket_problems_separately() 
     outputs.push(output);
 
     let iso_no_credentials = isolated_instance(temp.path(), "iso-no-credentials");
-    let output = run(
-        &[
-            "library-sync-config",
-            "--endpoint",
-            &s3.endpoint,
-            "--bucket",
-            "nas-skills",
-            "--encrypt",
-            "off",
-            "--json",
-        ],
-        &iso_no_credentials,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-sync-config",
+                "--endpoint",
+                &s3.endpoint,
+                "--bucket",
+                "nas-skills",
+                "--encrypt",
+                "off",
+                "--json",
+            ],
+            &iso_no_credentials,
+        )
+    });
     json_stdout(&output, "无凭据实例 library-sync-config");
     let before_requests = s3.requests().len();
     let output = run(&["library-sync-test", "--json"], &iso_no_credentials);
@@ -1771,17 +1792,19 @@ fn credentials_and_password_live_only_in_the_secret_store() {
     let iso = isolated_instance(temp.path(), "iso-a");
     let mut outputs = Vec::new();
 
-    let output = configure(
-        &iso,
-        &s3.endpoint,
-        "nas-skills",
-        &["--encrypt", "on", "--password-env", "SM23_PW"],
-        &[
-            ("SM23_AK", LEAK_AK),
-            ("SM23_SK", LEAK_SK),
-            ("SM23_PW", LEAK_PASSWORD),
-        ],
-    );
+    let output = confirm::write(|| {
+        configure(
+            &iso,
+            &s3.endpoint,
+            "nas-skills",
+            &["--encrypt", "on", "--password-env", "SM23_PW"],
+            &[
+                ("SM23_AK", LEAK_AK),
+                ("SM23_SK", LEAK_SK),
+                ("SM23_PW", LEAK_PASSWORD),
+            ],
+        )
+    });
     json_stdout(&output, "泄露检查 library-sync-config");
     outputs.push(output);
 
@@ -1806,13 +1829,15 @@ fn credentials_and_password_live_only_in_the_secret_store() {
     let status_before = json_stdout(&output, "泄露检查首次状态");
     outputs.push(output);
 
-    let output = configure(
-        &iso,
-        &s3.endpoint,
-        "nas-skills",
-        &["--encrypt", "on"],
-        &[("SM23_AK", LEAK_AK), ("SM23_SK", WRONG_SK)],
-    );
+    let output = confirm::write(|| {
+        configure(
+            &iso,
+            &s3.endpoint,
+            "nas-skills",
+            &["--encrypt", "on"],
+            &[("SM23_AK", LEAK_AK), ("SM23_SK", WRONG_SK)],
+        )
+    });
     json_stdout(&output, "泄露检查重配错误私有密钥");
     outputs.push(output);
 
@@ -1969,7 +1994,7 @@ fn mcp_exposes_read_only_sync_status_matching_cli() {
     .unwrap();
     fs::write(source.join("notes.md"), format!("token: {token}\n")).unwrap();
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(&["library-add", &source_arg, "--json"], &iso);
+    let output = confirm::write(|| run(&["library-add", &source_arg, "--json"], &iso));
     json_stdout(&output, "token skill library-add");
     add_skill(&iso, "clean-skill", "clean-skill", "1.0.0", "s9-clean");
 

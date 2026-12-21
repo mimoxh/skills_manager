@@ -1,5 +1,9 @@
 //! 工单 22：Harness ↔ 分类持续关联与关联分发建议。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -63,6 +67,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -96,7 +103,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run_owned(args: &[String], iso: &Path) -> Output {
@@ -112,7 +119,7 @@ fn run_with_fail_point(args: &[&str], iso: &Path, fail_point: &str) -> Output {
         .env("SKILLS_MANAGER_TEST_FAIL_POINT", fail_point)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn home_and_installs_snapshot(iso: &Path) -> (BTreeMap<String, SnapEntry>, Vec<u8>) {
@@ -177,10 +184,12 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     assert_eq!(
         json_stdout(&confirm_output, "migration-confirm")["status"],
         "migrated"
@@ -199,7 +208,7 @@ fn write_source_skill(fix: &Fixture, name: &str) -> PathBuf {
 }
 
 fn library_add(iso: &Path, folder: &Path) -> Value {
-    let output = run(&["library-add", folder.to_str().unwrap(), "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", folder.to_str().unwrap(), "--json"], iso));
     let added = json_stdout(&output, "library-add");
     assert_eq!(added["status"], "added");
     added
@@ -212,7 +221,7 @@ fn set_categories(iso: &Path, skill: &str, categories: &[&str]) {
         args.push((*category).to_string());
     }
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     assert_eq!(
         json_stdout(&output, "library-category-set")["status"],
         "updated"
@@ -220,18 +229,20 @@ fn set_categories(iso: &Path, skill: &str, categories: &[&str]) {
 }
 
 fn verify_revision(iso: &Path, revision: &str, target: &str) {
-    let output = run(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 }
 
@@ -249,7 +260,7 @@ fn link_confirm(iso: &Path, preview_id: &str, extra: &[&str]) -> Value {
     ];
     args.extend(extra.iter().map(|value| (*value).to_string()));
     args.push("--json".to_string());
-    let output = run_owned(&args, iso);
+    let output = confirm::write(|| run_owned(&args, iso));
     json_stdout(&output, "library-link-distribute confirm")
 }
 
@@ -267,18 +278,20 @@ fn manual_install(iso: &Path, skill: &str, target: &str) -> Value {
     );
     let preview = json_stdout(&output, "library-distribute preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &[
-            "library-distribute",
-            skill,
-            "--target",
-            target,
-            "--preview-id",
-            preview_id,
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-distribute",
+                skill,
+                "--target",
+                target,
+                "--preview-id",
+                preview_id,
+                "--json",
+            ],
+            iso,
+        )
+    });
     json_stdout(&output, "library-distribute confirm")
 }
 
@@ -302,10 +315,12 @@ fn linked_installs(iso: &Path, target: &str) -> Value {
 fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
     let fix = fixture();
     migrate(&fix.iso);
-    let output = run(
-        &["harness-category-link", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-link");
 
     let alpha_revision = add_skill(&fix, "alpha-skill");
@@ -322,10 +337,12 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
     assert!(opencode_skill_dir(&fix.iso, "alpha-skill").exists());
     assert!(opencode_skill_dir(&fix.iso, "manual-skill").exists());
 
-    let output = run(
-        &["harness-category-unlink", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-unlink", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-unlink");
 
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
@@ -429,10 +446,12 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
 fn changing_skill_away_from_linked_category_causes_uninstall_suggestion() {
     let fix = fixture();
     migrate(&fix.iso);
-    let output = run(
-        &["harness-category-link", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-link");
     let revision = add_skill(&fix, "moving-skill");
     set_categories(&fix.iso, "moving-skill", &["开发"]);
@@ -463,10 +482,12 @@ fn changing_skill_away_from_linked_category_causes_uninstall_suggestion() {
 fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
     let fix = fixture();
     migrate(&fix.iso);
-    let output = run(
-        &["harness-category-link", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-link");
     let revision = add_skill(&fix, "keepme-skill");
     set_categories(&fix.iso, "keepme-skill", &["开发"]);
@@ -475,16 +496,18 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
     assert_eq!(linked["items"][0]["result"], "succeeded");
 
     let before_keep = full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES);
-    let output = run(
-        &[
-            "library-install-keep",
-            "keepme-skill",
-            "--target",
-            "opencode",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-install-keep",
+                "keepme-skill",
+                "--target",
+                "opencode",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let kept = json_stdout(&output, "library-install-keep");
     assert_eq!(kept["keptInstalls"], json!(["keepme-skill"]));
     assert_eq!(
@@ -493,10 +516,12 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
         "keep 只允许写 harness-tags.json"
     );
 
-    let output = run(
-        &["harness-category-unlink", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-unlink", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-unlink");
 
     let output = run(&["harness-category-links", "--json"], &fix.iso);
@@ -560,16 +585,18 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
         "保留项不得被卸载"
     );
 
-    let output = run(
-        &[
-            "library-install-unkeep",
-            "keepme-skill",
-            "--target",
-            "opencode",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-install-unkeep",
+                "keepme-skill",
+                "--target",
+                "opencode",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let unkept = json_stdout(&output, "library-install-unkeep");
     assert_eq!(unkept["keptInstalls"], json!([]));
 
@@ -585,10 +612,12 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
 fn keep_requires_install_record_and_writes_nothing_on_failure() {
     let fix = fixture();
     migrate(&fix.iso);
-    let output = run(
-        &["harness-category-link", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-link");
     let revision = add_skill(&fix, "never-installed");
     set_categories(&fix.iso, "never-installed", &["开发"]);
@@ -617,10 +646,12 @@ fn keep_requires_install_record_and_writes_nothing_on_failure() {
 fn uncategorized_skill_is_not_suggested_and_confirm_tracks_linked_install() {
     let fix = fixture();
     migrate(&fix.iso);
-    let link_output = run(
-        &["harness-category-link", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let link_output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&link_output, "harness-category-link");
 
     let source = write_source_skill(&fix, "linked-skill");
@@ -651,15 +682,17 @@ fn uncategorized_skill_is_not_suggested_and_confirm_tracks_linked_install() {
     assert_eq!(items[0]["defaultSelected"], true);
     let preview_id = preview["previewId"].as_str().expect("previewId");
 
-    let confirm_output = run(
-        &[
-            "library-link-distribute",
-            "--preview-id",
-            preview_id,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &[
+                "library-link-distribute",
+                "--preview-id",
+                preview_id,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let confirmed = json_stdout(&confirm_output, "library-link-distribute confirm");
     assert_eq!(confirmed["executed"], true);
     let confirmed_items = confirmed["items"].as_array().expect("confirmed items");
@@ -706,16 +739,18 @@ fn category_links_are_local_only_and_preserve_legacy_entries() {
     .unwrap();
 
     let before_link = full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES);
-    let link_output = run(
-        &[
-            "harness-category-link",
-            "opencode",
-            "开发",
-            "设计",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let link_output = confirm::write(|| {
+        run(
+            &[
+                "harness-category-link",
+                "opencode",
+                "开发",
+                "设计",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&link_output, "harness-category-link");
     assert_eq!(
         full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES),
@@ -755,10 +790,12 @@ fn category_links_are_local_only_and_preserve_legacy_entries() {
     assert_eq!(opencode["keptInstalls"], json!([]));
 
     let before_unlink = full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES);
-    let unlink_output = run(
-        &["harness-category-unlink", "opencode", "设计", "--json"],
-        &fix.iso,
-    );
+    let unlink_output = confirm::write(|| {
+        run(
+            &["harness-category-unlink", "opencode", "设计", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&unlink_output, "harness-category-unlink");
     assert_eq!(
         full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES),
@@ -813,10 +850,12 @@ fn link_distribution_suggests_once_for_multiple_matching_categories() {
     let fix = fixture();
     migrate(&fix.iso);
 
-    let link_output = run(
-        &["harness-category-link", "codex", "开发", "文档", "--json"],
-        &fix.iso,
-    );
+    let link_output = confirm::write(|| {
+        run(
+            &["harness-category-link", "codex", "开发", "文档", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&link_output, "harness-category-link");
 
     let source = write_source_skill(&fix, "multi-skill");
@@ -841,10 +880,12 @@ fn link_distribution_suggests_once_for_multiple_matching_categories() {
 }
 
 fn setup_verified_linked_skill(fix: &Fixture, skill: &str) {
-    let output = run(
-        &["harness-category-link", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-link");
     let revision = add_skill(fix, skill);
     set_categories(&fix.iso, skill, &["开发"]);
@@ -878,7 +919,7 @@ fn link_keep_unkeep_and_category_set_never_touch_harness_or_install_records() {
             "--json",
         ],
     ] {
-        let output = run(&args, &fix.iso);
+        let output = confirm::write(|| run(&args, &fix.iso));
         assert!(
             output.status.success(),
             "{args:?} 应成功：{}",
@@ -957,10 +998,12 @@ fn stale_preview_id_is_rejected_with_new_id() {
         .expect("previewId")
         .to_string();
 
-    let output = run(
-        &["harness-category-link", "opencode", "设计", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "设计", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "state change");
 
     let before = home_and_installs_snapshot(&fix.iso);
@@ -1031,10 +1074,12 @@ fn migration_guard_blocks_all_new_commands_without_writes() {
 fn per_skill_confirm_failure_does_not_abort_whole_confirmation() {
     let fix = fixture();
     migrate(&fix.iso);
-    let output = run(
-        &["harness-category-link", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "harness-category-link");
     for skill in ["skill-a", "skill-b"] {
         let revision = add_skill(&fix, skill);
@@ -1047,16 +1092,18 @@ fn per_skill_confirm_failure_does_not_abort_whole_confirmation() {
     assert_eq!(preview["items"].as_array().expect("items").len(), 2);
     let preview_id = preview["previewId"].as_str().expect("previewId");
 
-    let output = run_with_fail_point(
-        &[
-            "library-link-distribute",
-            "--preview-id",
-            preview_id,
-            "--json",
-        ],
-        &fix.iso,
-        "link-distribute:confirm:skill-a",
-    );
+    let output = confirm::write(|| {
+        run_with_fail_point(
+            &[
+                "library-link-distribute",
+                "--preview-id",
+                preview_id,
+                "--json",
+            ],
+            &fix.iso,
+            "link-distribute:confirm:skill-a",
+        )
+    });
     assert!(
         output.status.success(),
         "单个 Skill 失败不应使整个确认失败：{}",
@@ -1096,19 +1143,21 @@ fn per_skill_confirm_failure_does_not_abort_whole_confirmation() {
 fn uncategorized_skills_never_trigger_linked_installs() {
     let fix = fixture();
     migrate(&fix.iso);
-    let output = run(
-        &[
-            "harness-category-link",
-            "opencode",
-            "开发",
-            "文档",
-            "数据",
-            "设计",
-            "效率",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "harness-category-link",
+                "opencode",
+                "开发",
+                "文档",
+                "数据",
+                "设计",
+                "效率",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "link all categories");
 
     let never_revision = add_skill(&fix, "never-categorized");
@@ -1116,10 +1165,12 @@ fn uncategorized_skills_never_trigger_linked_installs() {
     let cleared_revision = add_skill(&fix, "cleared-skill");
     set_categories(&fix.iso, "cleared-skill", &["开发"]);
     verify_revision(&fix.iso, &cleared_revision, "opencode");
-    let output = run(
-        &["library-category-set", "cleared-skill", "--none", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-set", "cleared-skill", "--none", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "clear categories");
 
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
@@ -1135,15 +1186,17 @@ fn uncategorized_skills_never_trigger_linked_installs() {
     verify_revision(&fix.iso, &linked_revision, "opencode");
     let linked = link_install(&fix.iso);
     assert_eq!(linked["items"][0]["result"], "succeeded");
-    let output = run(
-        &[
-            "library-category-set",
-            "installed-then-cleared",
-            "--none",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-category-set",
+                "installed-then-cleared",
+                "--none",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "clear linked categories");
 
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
@@ -1159,10 +1212,12 @@ fn uncategorized_skills_never_trigger_linked_installs() {
 fn category_delete_reports_linked_harness_and_rename_follows_links() {
     let fix = fixture();
     migrate(&fix.iso);
-    let output = run(
-        &["harness-category-link", "codex", "设计", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "codex", "设计", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "link codex 设计");
 
     let output = run(&["library-category-delete", "设计", "--json"], &fix.iso);
@@ -1182,10 +1237,12 @@ fn category_delete_reports_linked_harness_and_rename_follows_links() {
         "人类可读输出应列出关联 Harness codex：\n{human_text}"
     );
 
-    let output = run(
-        &["library-category-delete", "设计", "--yes", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-delete", "设计", "--yes", "--json"],
+            &fix.iso,
+        )
+    });
     let deleted = json_stdout(&output, "library-category-delete --yes");
     assert_eq!(deleted["status"], "deleted");
 
@@ -1210,19 +1267,23 @@ fn category_delete_reports_linked_harness_and_rename_follows_links() {
         "已删除分类不得匹配任何内容：{preview}"
     );
 
-    let output = run(
-        &["harness-category-link", "opencode", "开发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["harness-category-link", "opencode", "开发", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "link opencode 开发");
     let revision = add_skill(&fix, "rename-skill");
     set_categories(&fix.iso, "rename-skill", &["开发"]);
     verify_revision(&fix.iso, &revision, "opencode");
 
-    let output = run(
-        &["library-category-rename", "开发", "研发", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-category-rename", "开发", "研发", "--json"],
+            &fix.iso,
+        )
+    });
     let renamed = json_stdout(&output, "library-category-rename");
     assert_eq!(renamed["status"], "renamed");
 
@@ -1366,7 +1427,7 @@ fn mcp_link_tools_match_cli_json_and_write_nothing() {
     assert_ne!(response["result"]["isError"], json!(true), "{response}");
     assert_eq!(
         mcp_result_json(&response),
-        cli_preview,
+        confirm::plain_preview(&cli_preview),
         "MCP preview_link_distribution 应与 CLI --json 相同"
     );
     drop(mcp);
@@ -1456,9 +1517,14 @@ fn mcp_exposes_no_link_mutation_tools() {
     link_like.sort_unstable();
     assert_eq!(
         link_like,
-        ["list_harness_links", "preview_link_distribution"],
-        "含 link/keep/confirm 的工具应只有这两个只读工具：{names:?}"
+        [
+            "distribute_library_links",
+            "list_harness_links",
+            "preview_link_distribution"
+        ],
+        "含 link/keep/confirm 的工具应只有两个只读工具与须确认的分发：{names:?}"
     );
+    confirm::assert_gated(&tools, "distribute_library_links");
     for forbidden in [
         "link_harness_categories",
         "unlink_harness_categories",

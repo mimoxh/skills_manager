@@ -1,5 +1,9 @@
 //! 工单 8：统一技能导入入口。只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/native_path.rs"]
 mod native_path;
 
@@ -58,6 +62,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -90,7 +97,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn json_stdout(output: &Output, label: &str) -> Value {
@@ -178,18 +185,20 @@ fn folder_import_takes_only_selected_skills_keeps_source_bytes_and_recommends_fi
     let before = full_snapshot(&fix.three, &[]);
     let three_arg = fix.three.to_string_lossy().to_string();
 
-    let output = run(
-        &[
-            "library-import",
-            &three_arg,
-            "--select",
-            "alpha",
-            "--select",
-            "nested/gamma",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &three_arg,
+                "--select",
+                "alpha",
+                "--select",
+                "nested/gamma",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-import selected");
     let imported = outcome["imported"].as_array().expect("imported 应为数组");
     assert_eq!(imported.len(), 2, "应恰好导入两项：{outcome}");
@@ -255,7 +264,7 @@ fn scan_lists_name_description_location_unselected_and_writes_nothing() {
     )
     .unwrap();
     let existing_beta_arg = existing_beta.to_string_lossy().to_string();
-    let output = run(&["library-add", &existing_beta_arg], &fix.iso);
+    let output = confirm::write(|| run(&["library-add", &existing_beta_arg], &fix.iso));
     assert!(
         output.status.success(),
         "library-add existing-beta 应成功：{}",
@@ -495,16 +504,18 @@ fn zip_import_scans_like_folder_and_keeps_archive_bytes() {
     );
     let before_import = full_snapshot(&fix.iso, &["data/library"]);
 
-    let output = run(
-        &[
-            "library-import",
-            &zip_arg,
-            "--select",
-            "pack/alpha",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &zip_arg,
+                "--select",
+                "pack/alpha",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-import zip alpha");
     let imported = outcome["imported"].as_array().expect("imported");
     assert_eq!(imported.len(), 1, "应恰好导入一项：{outcome}");
@@ -749,10 +760,12 @@ fn git_url_with_repo_subdirectory_imports_from_local_repository() {
     );
     let before_import = full_snapshot(&fix.iso, &["data/library"]);
 
-    let output = run(
-        &["library-import", &tree_url, "--select", "galpha", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-import", &tree_url, "--select", "galpha", "--json"],
+            &fix.iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-import git galpha");
     assert_eq!(outcome["imported"].as_array().expect("imported").len(), 1);
     assert_eq!(outcome["imported"][0]["status"], "added");
@@ -986,9 +999,10 @@ fn mcp_scan_matches_cli_for_folder_zip_and_git() {
         "tools/list 缺少 scan_library_import：{tool_names:?}"
     );
     assert!(
-        !tool_names.contains(&"import_library_skills") && !tool_names.contains(&"library_import"),
-        "MCP 不应提供技能导入工具：{tool_names:?}"
+        !tool_names.contains(&"library_import"),
+        "MCP 不应提供直接导入的工具：{tool_names:?}"
     );
+    confirm::assert_gated(&tools, "import_library_skills");
 
     for (index, (input, cli_scan)) in [&folder_arg, &zip_arg, &git_arg]
         .iter()
@@ -1233,30 +1247,36 @@ fn import_never_touches_harness_directories() {
     let before = full_snapshot(&fix.iso, &["data/library"]);
 
     let folder_arg = folder_root.to_string_lossy().to_string();
-    let output = run(
-        &[
-            "library-import",
-            &folder_arg,
-            "--select",
-            "folder-one",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-import",
+                &folder_arg,
+                "--select",
+                "folder-one",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "导入 folder-one");
 
     let zip_arg = zip_path.to_string_lossy().to_string();
-    let output = run(
-        &["library-import", &zip_arg, "--select", "zip-one", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-import", &zip_arg, "--select", "zip-one", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "导入 zip-one");
 
     let git_arg = file_url(&repo);
-    let output = run(
-        &["library-import", &git_arg, "--select", "git-one", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-import", &git_arg, "--select", "git-one", "--json"],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "导入 git-one");
 
     assert_eq!(

@@ -2,6 +2,10 @@
 //! 只驱动真实程序子进程；全部路径在测试临时目录的隔离根内。
 #![cfg(windows)]
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::Value;
 use std::{
     fs,
@@ -17,7 +21,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env("SKILLS_MANAGER_TEST_FAIL_POINT", "distribution:link")
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .output()
+        .entry_output()
         .expect("启动程序失败")
 }
 
@@ -46,9 +50,9 @@ fn install_on_trae(add_agent: &[&str]) -> Value {
     .unwrap();
 
     json(&run(&["library-list", "--json"], &iso), "library-list");
-    assert!(run(add_agent, &iso).status.success());
+    assert!(confirm::write(|| run(add_agent, &iso)).status.success());
     json(
-        &run(&["library-add", &source.to_string_lossy(), "--json"], &iso),
+        &confirm::write(|| run(&["library-add", &source.to_string_lossy(), "--json"], &iso)),
         "library-add",
     );
     let shown = json(
@@ -59,18 +63,20 @@ fn install_on_trae(add_agent: &[&str]) -> Value {
         .as_str()
         .unwrap_or_else(|| panic!("应有推荐修订：{shown}"));
     json(
-        &run(
-            &[
-                "library-verify",
-                revision,
-                "--target",
-                "trae",
-                "--manual",
-                "passed",
-                "--json",
-            ],
-            &iso,
-        ),
+        &confirm::write(|| {
+            run(
+                &[
+                    "library-verify",
+                    revision,
+                    "--target",
+                    "trae",
+                    "--manual",
+                    "passed",
+                    "--json",
+                ],
+                &iso,
+            )
+        }),
         "library-verify",
     );
 
@@ -81,10 +87,12 @@ fn install_on_trae(add_agent: &[&str]) -> Value {
     );
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let confirmed = json(
-        &run(
-            &[&install[..], &["--preview-id", preview_id, "--json"]].concat(),
-            &iso,
-        ),
+        &confirm::write(|| {
+            run(
+                &[&install[..], &["--preview-id", preview_id, "--json"]].concat(),
+                &iso,
+            )
+        }),
         "library-install 确认",
     );
     confirmed["items"][0].clone()

@@ -1,5 +1,9 @@
 //! 工单 17 S1：统一分发预览按 Harness 分组，确认时只执行勾选项。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -61,6 +65,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
@@ -94,7 +101,7 @@ fn run(args: &[&str], iso: &Path) -> Output {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run_owned_with_fail_point(args: &[String], iso: &Path, fail_point: &str) -> Output {
@@ -106,7 +113,7 @@ fn run_owned_with_fail_point(args: &[String], iso: &Path, fail_point: &str) -> O
         .env("SKILLS_MANAGER_TEST_FAIL_POINT", fail_point)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_NOW");
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run_owned(args: &[String], iso: &Path) -> Output {
@@ -183,10 +190,12 @@ fn migrate(iso: &Path) {
     let preview_output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&preview_output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm_output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let confirm_output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     assert_eq!(
         json_stdout(&confirm_output, "migration-confirm")["status"],
         "migrated"
@@ -227,7 +236,7 @@ fn verify_revision(iso: &Path, revision: &str, target: &str) {
         "passed",
         "--json",
     ];
-    let output = run(&args, iso);
+    let output = confirm::write(|| run(&args, iso));
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 }
 
@@ -246,7 +255,7 @@ fn install_confirmed(iso: &Path, targets: &[&str]) -> Value {
         .to_string();
     args.insert(args.len() - 1, "--preview-id".to_string());
     args.insert(args.len() - 1, preview_id);
-    let confirm_output = run_owned(&args, iso);
+    let confirm_output = confirm::write(|| run_owned(&args, iso));
     json_stdout(&confirm_output, "library-install confirm")
 }
 
@@ -276,10 +285,12 @@ fn make_r2(iso: &Path, r1: &str) -> String {
         let output = run(&args, iso);
         assert_eq!(json_stdout(&output, "draft-verify")["status"], "passed");
     }
-    let promote_output = run(
-        &["draft-promote", &draft_id, "--variant", "general", "--json"],
-        iso,
-    );
+    let promote_output = confirm::write(|| {
+        run(
+            &["draft-promote", &draft_id, "--variant", "general", "--json"],
+            iso,
+        )
+    });
     let promoted = json_stdout(&promote_output, "draft-promote");
     assert_eq!(promoted["status"], "added");
     promoted["revision"]
@@ -371,18 +382,20 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
 
     let r2 = make_r2(&fix.iso, &r1);
     assert_ne!(r1, r2);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "library-recommend R2");
     for target in ["opencode", "trae", "cursor"] {
         verify_revision(&fix.iso, &r2, target);
@@ -428,7 +441,7 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
         preview_id,
         &["--deselect", "pdf-tools@trae"],
     );
-    let first_output = run_owned(&first_args, &fix.iso);
+    let first_output = confirm::write(|| run_owned(&first_args, &fix.iso));
     let first = json_stdout(&first_output, "library-distribute first confirm");
     assert_eq!(first["executed"], true);
     assert_eq!(
@@ -479,7 +492,7 @@ fn distribution_preview_groups_by_harness_and_executes_only_checked_items() {
         second_id,
         &["--select", "pdf-tools@cursor"],
     );
-    let second_confirm_output = run_owned(&second_args, &fix.iso);
+    let second_confirm_output = confirm::write(|| run_owned(&second_args, &fix.iso));
     let confirmed = json_stdout(&second_confirm_output, "library-distribute second confirm");
     assert_eq!(confirmed["executed"], true);
     assert_eq!(
@@ -516,18 +529,20 @@ fn prepare_r1_to_r2_scenario() -> (Fixture, String, String) {
     assert_eq!(installed["executed"], true);
     let r2 = make_r2(&fix.iso, &r1);
     assert_ne!(r1, r2);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "library-recommend R2");
     for target in ["opencode", "trae", "cursor"] {
         verify_revision(&fix.iso, &r2, target);
@@ -709,18 +724,20 @@ fn promote_trae_dedicated_revision(iso: &Path, from_revision: &str) -> (String, 
         json_stdout(&verify_output, "draft-verify trae-only")["status"],
         "passed"
     );
-    let promote_output = run(
-        &[
-            "draft-promote",
-            &draft_id,
-            "--variant",
-            "trae-only",
-            "--target",
-            "trae",
-            "--json",
-        ],
-        iso,
-    );
+    let promote_output = confirm::write(|| {
+        run(
+            &[
+                "draft-promote",
+                &draft_id,
+                "--variant",
+                "trae-only",
+                "--target",
+                "trae",
+                "--json",
+            ],
+            iso,
+        )
+    });
     let promoted = json_stdout(&promote_output, "draft-promote trae-only");
     assert_eq!(promoted["status"], "added");
     (
@@ -817,7 +834,7 @@ fn distribution_conflict_requires_exactly_one_selected_source() {
         preview_id,
         &["--select", "pdf-tools@trae"],
     );
-    let output = run_owned(&args, &fix.iso);
+    let output = confirm::write(|| run_owned(&args, &fix.iso));
     let result = json_stdout(&output, "conflict selected confirm");
     assert_eq!(result["executed"], true);
     let cursor = item(&result, "pdf-tools@cursor");
@@ -1721,7 +1738,8 @@ fn unconfirmed_previews_and_invalid_confirmation_write_nothing() {
     let mcp_preview = mcp_result_json(&response);
     drop(mcp);
     assert_eq!(
-        mcp_preview, cli_preview,
+        mcp_preview,
+        confirm::plain_preview(&cli_preview),
         "MCP preview_distribution 应与 CLI library-distribute --json 完全相同"
     );
     assert_eq!(

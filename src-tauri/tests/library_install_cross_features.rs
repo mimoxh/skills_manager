@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录与伪造的本地 S3 凭据。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 #[path = "support/native_path.rs"]
 mod native_path;
 #[path = "support/local_s3.rs"]
@@ -71,6 +75,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
@@ -109,7 +116,7 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("启动程序失败")
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
@@ -148,7 +155,7 @@ fn run_install_confirmed(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Ou
     confirmed.insert(json_position, "--preview-id".to_string());
     confirmed.insert(json_position + 1, preview_id);
     let refs: Vec<&str> = confirmed.iter().map(String::as_str).collect();
-    run_with_env(&refs, iso, envs)
+    confirm::write(|| run_with_env(&refs, iso, envs))
 }
 
 struct Fixture {
@@ -231,7 +238,7 @@ fn migrate(iso: &Path, decisions: &[&str]) {
         args.push(decision);
     }
     args.push("--json");
-    let output = run(&args, iso);
+    let output = confirm::write(|| run(&args, iso));
     let confirm = json_stdout(&output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -282,7 +289,7 @@ fn import_alt_variant(iso: &Path) -> String {
         &[("notes.txt", "alt notes\n")],
     );
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(
+    let output = confirm::write(|| run(
         &[
             "library-import",
             &source_arg,
@@ -293,7 +300,7 @@ fn import_alt_variant(iso: &Path) -> String {
             "--json",
         ],
         iso,
-    );
+    ));
     let outcome = json_stdout(&output, "导入 alt 变体");
     assert_eq!(outcome["imported"][0]["status"], "added");
     assert_eq!(outcome["imported"][0]["variant"], "alt");
@@ -314,7 +321,7 @@ fn cursor_trae_pdf_fixture() -> (Fixture, String) {
 }
 
 fn verify_library_manual(iso: &Path, revision: &str, target: &str) {
-    let output = run(
+    let output = confirm::write(|| run(
         &[
             "library-verify",
             revision,
@@ -325,7 +332,7 @@ fn verify_library_manual(iso: &Path, revision: &str, target: &str) {
             "--json",
         ],
         iso,
-    );
+    ));
     let outcome = json_stdout(&output, "library-verify manual");
     assert_eq!(outcome["status"], "passed");
 }
@@ -360,7 +367,7 @@ fn create_edited_draft(iso: &Path, revision: &str, marker: &str) -> (String, Pat
 }
 
 fn promote_draft_owned(iso: &Path, args: &[String], label: &str) -> Value {
-    let output = run_owned(args, iso);
+    let output = confirm::write(|| run_owned(args, iso));
     json_stdout(&output, label)
 }
 
@@ -388,7 +395,7 @@ fn add_dedicated_variant(
 }
 
 fn configure_sync(iso: &Path, endpoint: &str, bucket: &str) {
-    let output = run_with_env(
+    let output = confirm::write(|| run_with_env(
         &[
             "library-sync-config",
             "--endpoint",
@@ -405,7 +412,7 @@ fn configure_sync(iso: &Path, endpoint: &str, bucket: &str) {
         ],
         iso,
         &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
-    );
+    ));
     json_stdout(&output, "library-sync-config");
 }
 
@@ -529,7 +536,7 @@ fn draft_promote_into_targetless_variant_is_treated_as_general() {
 
     let (draft_id, _) = create_edited_draft(&fix.iso, &alt, "ALT-DRAFT-MARKER");
     verify_draft_manual(&fix.iso, &draft_id, "cursor");
-    let output = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    let output = confirm::write(|| run(&["draft-promote", &draft_id, "--json"], &fix.iso));
     let promoted = json_stdout(&output, "草稿归入无目标变体");
     assert_eq!(promoted["status"], "added");
     assert_eq!(promoted["variant"], "alt");
@@ -577,7 +584,7 @@ fn add_pdf_general(iso: &Path) -> String {
         &[("reference.md", "reference\n")],
     );
     let source_arg = source.to_string_lossy().to_string();
-    let output = run(&["library-add", &source_arg, "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", &source_arg, "--json"], iso));
     let added = json_stdout(&output, "library-add pdf-tools");
     added["revision"]
         .as_str()
@@ -733,7 +740,7 @@ fn pending_takeover_directory_is_not_overwritten_by_install() {
         .expect("扫描 id")
         .to_string();
     let decision = format!("{skill_id}=history");
-    let output = run(
+    let output = confirm::write(|| run(
         &[
             "harness-takeover",
             "--select",
@@ -743,7 +750,7 @@ fn pending_takeover_directory_is_not_overwritten_by_install() {
             "--json",
         ],
         &fix.iso,
-    );
+    ));
     let takeover = json_stdout(&output, "harness-takeover pending seed");
     assert_eq!(takeover["imported"][0]["status"], "added");
     assert_eq!(
