@@ -225,6 +225,69 @@ pub(crate) fn guarded_reason(state: &str) -> &'static str {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct KeepLocalEditOutcome {
+    pub(crate) status: String,
+    pub(crate) skill: String,
+    pub(crate) target: String,
+    pub(crate) agent_id: String,
+    pub(crate) kept_at: String,
+}
+
+/// 把本机已修改的一项转为本机自管；除 data/local-edits/state.json 外不写任何位置。
+pub(crate) fn keep_local_edit(
+    loc: &LegacyLocations,
+    skill: &str,
+    target: &str,
+) -> AppResult<KeepLocalEditOutcome> {
+    let target = crate::variant_verification::canonical_target(loc, target)?;
+    let record = crate::library_install::install_records(loc)?
+        .into_iter()
+        .find(|record| record.skill == skill && record.target == target)
+        .ok_or_else(|| AppError::Message(format!("没有 {skill} 在 {target} 的安装记录")))?;
+    let mut state = read_state(loc)?;
+    let Some(view) = classify_record(loc, &state, &record) else {
+        return Err(AppError::Message(format!(
+            "{skill} 在 {target} 没有本机修改，不能保留为本机自管"
+        )));
+    };
+    if view.state != "localModified" {
+        return Err(AppError::Message(format!(
+            "{skill} 在 {target} 没有可保留的本机修改（当前状态：{}）",
+            view.label
+        )));
+    }
+    let fingerprint = view
+        .current_fingerprint
+        .clone()
+        .ok_or_else(|| AppError::Message("无法计算本机内容指纹，未做任何改动".to_string()))?;
+    let kept_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    state
+        .kept
+        .retain(|entry| !(entry.skill == record.skill && entry.agent_id == record.agent_id));
+    state.kept.push(KeptLocalEdit {
+        skill: record.skill.clone(),
+        target: record.target.clone(),
+        agent_id: record.agent_id.clone(),
+        path: record.path.clone(),
+        base_revision: Some(record.revision.clone()),
+        fingerprint,
+        kept_at: kept_at.clone(),
+    });
+    state
+        .kept
+        .sort_by(|a, b| (&a.skill, &a.agent_id).cmp(&(&b.skill, &b.agent_id)));
+    write_state(loc, &state)?;
+    Ok(KeepLocalEditOutcome {
+        status: "kept".to_string(),
+        skill: record.skill,
+        target: record.target,
+        agent_id: record.agent_id,
+        kept_at,
+    })
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct LocalContentDiff {
     pub(crate) added: Vec<String>,
     pub(crate) removed: Vec<String>,

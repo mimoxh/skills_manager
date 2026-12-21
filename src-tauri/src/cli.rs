@@ -944,6 +944,7 @@ pub fn print_help() {
     println!("  skills-manager library-install-keep <Skill> --target <目标> 手动保留安装，不受关联变化影响（支持 --json）");
     println!("  skills-manager library-install-unkeep <Skill> --target <目标> 取消手动保留（支持 --json）");
     println!("  skills-manager library-local-edits [--skill <名>] 列出本机修改、自管项与差异（只读，支持 --json）");
+    println!("  skills-manager library-local-keep <Skill> --target <目标> 保留本机修改并转为本机自管（支持 --json）");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");

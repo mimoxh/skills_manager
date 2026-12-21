@@ -198,7 +198,7 @@ struct McpConfigRef {
 /// 备份时排除的数据目录顶层项：迁移自身、桌面缓存、可重新拉取的远程仓库缓存，
 /// 新版自己产生的本机文件（可重建索引、Harness 验收记录、MCP 本机路径、接管登记、
 /// 新版同步配置、同步锁与待补传队列），以及变体验证运行目录、不同步的草稿工作区和本机安装记录。
-const EXCLUDED_DATA_DIRS: [&str; 17] = [
+const EXCLUDED_DATA_DIRS: [&str; 18] = [
     "migration",
     "webview",
     "catalog-repositories",
@@ -216,6 +216,7 @@ const EXCLUDED_DATA_DIRS: [&str; 17] = [
     "library-sync.lock",
     "library-sync-queue.json",
     "library-installs.json",
+    "local-edits",
 ];
 
 pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {

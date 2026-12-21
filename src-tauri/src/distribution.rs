@@ -708,12 +708,15 @@ pub fn preview_distribution(
         let original_action = item.action.clone();
         if local_edit.state == "kept" {
             item.action = "keep".to_string();
-            item.install.status = "skipped".to_string();
-            item.install.reason = Some(if original_action == "remove" {
-                "本机自管：本机自管的内容不会被移除；如需恢复跟踪请使用 --replace".to_string()
+            if original_action == "remove" {
+                item.install.status = "blocked".to_string();
+                item.install.reason = Some(
+                    "本机自管：本机自管的内容不会被移除；如需恢复跟踪请使用 --replace".to_string(),
+                );
             } else {
-                guarded.to_string()
-            });
+                item.install.status = "skipped".to_string();
+                item.install.reason = Some(guarded.to_string());
+            }
         } else {
             item.install.status = "blocked".to_string();
             item.install.reason = Some(guarded.to_string());
