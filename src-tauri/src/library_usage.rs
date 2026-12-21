@@ -294,3 +294,95 @@ pub(crate) fn protected_list(
         })
         .collect()
 }
+
+/// library-devices 只读视图（DESIGN §6）：离线读缓存。
+pub fn devices_view(loc: &LegacyLocations) -> AppResult<serde_json::Value> {
+    let state = crate::library_sync::load_state(loc)?.ok_or_else(|| {
+        crate::error::AppError::Message("尚未配置同步，没有设备记录".to_string())
+    })?;
+    let cache = state.usage_cache.clone();
+    let devices = cache.as_ref().map(|c| c.devices.clone()).unwrap_or_default();
+    let retired = retired_set(Some(&state), &devices);
+    let mut list = Vec::new();
+    for device in &devices {
+        let is_this = device.device_id == state.device_id;
+        let is_retired = retired.contains(&device.device_id);
+        let retired_at = state
+            .retired_devices
+            .get(&device.device_id)
+            .cloned()
+            .or_else(|| {
+                devices
+                    .iter()
+                    .flat_map(|d| d.retired_devices.iter())
+                    .find(|entry| entry.device_id == device.device_id)
+                    .map(|entry| entry.retired_at.clone())
+            });
+        let mut view = serde_json::json!({
+            "deviceId": device.device_id,
+            "label": format!("设备 {}", device.device_id.chars().take(8).collect::<String>()),
+            "thisDevice": is_this,
+            "retired": is_retired,
+            "updatedAt": device.updated_at,
+            "revisions": device.revisions,
+        });
+        if let Some(retired_at) = retired_at {
+            if is_retired {
+                view["retiredAt"] = serde_json::json!(retired_at);
+            }
+        }
+        list.push(view);
+    }
+    let protection = cached_protection_map(loc);
+    let protected: Vec<serde_json::Value> = protection
+        .iter()
+        .map(|(revision, reasons)| serde_json::json!({"revision": revision, "reasons": reasons}))
+        .collect();
+    Ok(serde_json::json!({
+        "thisDevice": state.device_id,
+        "fetchedAt": cache.map(|c| c.fetched_at),
+        "devices": list,
+        "protectedRevisions": protected,
+    }))
+}
+
+/// library-device-retire：退役已知、非本机设备；接受完整 id 或至少 8 位唯一前缀。
+pub fn retire_device(loc: &LegacyLocations, id_or_prefix: &str) -> AppResult<serde_json::Value> {
+    crate::legacy_migration::check_isolation_containment(loc)?;
+    let _lock_file = crate::library_sync::lock_library_sync(loc)?;
+    let mut state = crate::library_sync::load_state(loc)?
+        .ok_or_else(|| crate::error::AppError::Message("尚未配置同步".to_string()))?;
+    let known: Vec<String> = state
+        .usage_cache
+        .as_ref()
+        .map(|cache| cache.devices.iter().map(|d| d.device_id.clone()).collect())
+        .unwrap_or_default();
+    let matches: Vec<&String> = if id_or_prefix.len() < 8 {
+        Vec::new()
+    } else {
+        known
+            .iter()
+            .filter(|id| id.as_str().starts_with(id_or_prefix))
+            .collect()
+    };
+    let [device_id] = matches.as_slice() else {
+        return Err(crate::error::AppError::Message(format!(
+            "没有匹配的设备 {id_or_prefix}，未做任何改动"
+        )));
+    };
+    let device_id = (*device_id).clone();
+    if device_id == state.device_id {
+        return Err(crate::error::AppError::Message(
+            "不能退役本机设备，未做任何改动".to_string(),
+        ));
+    }
+    let retired_at = now_text();
+    state
+        .retired_devices
+        .insert(device_id.clone(), retired_at.clone());
+    crate::library_sync::save_state(loc, &state)?;
+    Ok(serde_json::json!({
+        "deviceId": device_id,
+        "retiredAt": retired_at,
+    }))
+}

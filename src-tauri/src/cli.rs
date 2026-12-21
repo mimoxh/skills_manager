@@ -1055,6 +1055,8 @@ pub fn print_help() {
         "    以上版本操作均先预览，加 --preview-id <编号> 确认，支持 --select/--deselect 与 --json"
     );
     println!("  skills-manager library-trash     列出回收站项与保护状态（支持 --json）");
+    println!("  skills-manager library-devices   查看参与同步的设备（匿名，支持 --json）");
+    println!("  skills-manager library-device-retire <设备ID或唯一前缀>  退役设备（支持 --json）");
     println!("  skills-manager library-purge     预览到期回收站清理；--preview-id <编号> 确认（支持 --json）");
     println!("  skills-manager library-trash-restore <id> 恢复回收站项（支持 --json）");
     println!("  skills-manager library-state-history (--skill <Skill> | --mcp <服务>) 查看状态历史（支持 --json）");
@@ -2354,6 +2356,72 @@ pub fn library_delete(args: &[String]) -> AppResult<()> {
             outcome.skill,
             outcome.revisions.len()
         );
+    }
+    Ok(())
+}
+
+/// 设备只读列表（DESIGN §6，离线读缓存）。
+pub fn library_devices(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-devices"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let view = crate::library_usage::devices_view(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+    } else {
+        let empty = Vec::new();
+        let devices = view["devices"].as_array().unwrap_or(&empty);
+        println!("设备（共 {} 台）：", devices.len());
+        for device in devices {
+            println!(
+                "  {}{}",
+                device["label"].as_str().unwrap_or_default(),
+                if device["thisDevice"] == serde_json::json!(true) {
+                    "（本机）"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 退役设备。
+pub fn library_device_retire(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-device-retire"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut id: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if id.is_some() {
+                    return Err(AppError::Message(format!("多余的设备参数：{value}")));
+                }
+                id = Some(value.to_string());
+            }
+        }
+    }
+    let Some(id) = id else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-device-retire <设备ID或唯一前缀> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_usage::retire_device(&locations, &id)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!("已退役设备 {}。", outcome["deviceId"].as_str().unwrap_or_default());
     }
     Ok(())
 }

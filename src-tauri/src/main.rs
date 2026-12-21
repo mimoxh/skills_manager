@@ -425,6 +425,22 @@ fn main() {
         return;
     }
 
+    if command == Some("library-devices") {
+        if let Err(e) = cli::library_devices(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-device-retire") {
+        if let Err(e) = cli::library_device_retire(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("library-trash") {
         if let Err(e) = cli::library_trash(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);
