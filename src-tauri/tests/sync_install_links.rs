@@ -263,14 +263,6 @@ fn item<'a>(preview: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("缺少项 {id}：{preview}"))
 }
 
-fn find_item<'a>(preview: &'a Value, id: &str) -> Option<&'a Value> {
-    preview["items"]
-        .as_array()
-        .expect("items 应为数组")
-        .iter()
-        .find(|item| item["id"] == id)
-}
-
 fn confirm_args(mut args: Vec<String>, preview_id: &str, extra: &[&str]) -> Vec<String> {
     let json_position = args.len() - 1;
     args.insert(json_position, "--preview-id".to_string());
