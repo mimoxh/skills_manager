@@ -240,6 +240,26 @@ fn mcp_call(iso: &Path, request: &Value) -> Value {
 }
 
 #[test]
+fn mcp_tool_list_says_the_legacy_sync_is_retired() {
+    let fix = local_fixture("iso-mcp-list");
+    let response = mcp_call(
+        &fix.iso,
+        &json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+    );
+    let tools = response["result"]["tools"].as_array().unwrap();
+    let sync = tools
+        .iter()
+        .find(|tool| tool["name"] == json!("sync_skills"));
+    if let Some(tool) = sync {
+        let text = tool["description"].as_str().unwrap();
+        assert!(
+            text.contains("已停用") && text.contains("library-sync") && !text.contains("立即触发"),
+            "外部 Agent 按说明选工具，停用的旧同步不能写成可用：{text}"
+        );
+    }
+}
+
+#[test]
 fn mcp_sync_skills_returns_is_error_and_never_touches_legacy_remote() {
     let fix = local_fixture("iso-mcp");
     let response = mcp_call(

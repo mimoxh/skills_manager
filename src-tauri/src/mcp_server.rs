@@ -365,7 +365,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "sync_skills",
-            "description": "立即触发 Skills 多设备云同步与 Universal 中枢状态刷新",
+            "description": "旧版同步。新版资源库初始化后已停用，调用只会被拒绝；同步状态用 get_library_sync_status 查看，同步由桌面或命令行 library-sync 执行",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
