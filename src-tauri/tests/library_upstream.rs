@@ -46,6 +46,18 @@ fn run_owned(args: &[String], iso: &Path) -> Output {
     run(&refs, iso)
 }
 
+fn run_with_git_trace(args: &[&str], iso: &Path, trace: &Path) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env("GIT_TRACE", trace)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .env_remove("SKILLS_MANAGER_TEST_NOW");
+    command.output().expect("启动程序失败")
+}
+
 fn json_stdout(output: &Output, label: &str) -> Value {
     assert!(
         output.status.success(),
@@ -387,4 +399,179 @@ fn upstream_update_imports_new_version_and_advances_recommendation_after_verific
     assert_eq!(recommended["revision"], r2);
     assert_eq!(recommended["version"], "1.1.0");
     assert_eq!(recommended["mode"], "manual");
+}
+
+fn kit_skill_md(name: &str, version: &str, body: &str) -> String {
+    format!("---\nname: {name}\ndescription: Kit\nversion: \"{version}\"\n---\n\n{body}\n")
+}
+
+#[test]
+fn check_lists_each_source_status_and_only_runs_when_asked() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let repo = fix.iso.join("inbox/abc-repo");
+    init_git_repo(&repo, &fix.git_home);
+    for name in ["a-kit", "b-kit", "c-kit"] {
+        write_repo_file(
+            &repo,
+            &format!("skills/{name}/SKILL.md"),
+            &kit_skill_md(name, "1.0.0", "V1"),
+        );
+    }
+    commit_git_repo(&repo, &fix.git_home);
+    let url = file_url(&repo);
+
+    let d_repo = fix.iso.join("inbox/d-repo");
+    init_git_repo(&d_repo, &fix.git_home);
+    write_repo_file(
+        &d_repo,
+        "skills/d-kit/SKILL.md",
+        &kit_skill_md("d-kit", "1.0.0", "D1"),
+    );
+    commit_git_repo(&d_repo, &fix.git_home);
+    let d_url = file_url(&d_repo);
+
+    let mut revisions = std::collections::BTreeMap::new();
+    for name in ["a-kit", "b-kit", "c-kit"] {
+        let revision = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), name);
+        verify_manual(&fix.iso, &revision, "cursor", "passed");
+        revisions.insert(name.to_string(), revision);
+    }
+    let d_revision = import_git_skill(&fix.iso, &format!("{d_url}/tree/main/skills"), "d-kit");
+    verify_manual(&fix.iso, &d_revision, "cursor", "passed");
+
+    write_repo_file(
+        &repo,
+        "skills/a-kit/SKILL.md",
+        &kit_skill_md("a-kit", "1.0.0", "V2"),
+    );
+    commit_git_repo(&repo, &fix.git_home);
+
+    let c_local = fix.iso.join("inbox/c-local");
+    fs::create_dir_all(&c_local).unwrap();
+    fs::write(
+        c_local.join("SKILL.md"),
+        kit_skill_md("c-kit", "1.0.1", "本机改写"),
+    )
+    .unwrap();
+    let c_local_arg = c_local.to_string_lossy().to_string();
+    let output = run(
+        &["library-add", &c_local_arg, "--skill", "c-kit", "--json"],
+        &fix.iso,
+    );
+    let added = json_stdout(&output, "library-add c-kit local");
+    let c_local_revision = added["revision"].as_str().expect("本机修订").to_string();
+    let output = run(
+        &[
+            "library-recommend",
+            "c-kit",
+            "--revision",
+            &c_local_revision,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "library-recommend c-kit local");
+    fs::remove_dir_all(&d_repo).unwrap();
+
+    let trace_dir = fix.iso.join("trace");
+    fs::create_dir_all(&trace_dir).unwrap();
+    for (index, args) in [
+        vec!["library-list", "--json"],
+        vec!["library-show", "a-kit", "--json"],
+        vec!["library-history", "a-kit", "--json"],
+        vec!["library-installs", "--json"],
+        vec!["library-update", "--json"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let trace = trace_dir.join(format!("{index}.log"));
+        let output = run_with_git_trace(args, &fix.iso, &trace);
+        assert!(
+            output.status.success(),
+            "{args:?} 应成功：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!trace.exists(), "{args:?} 不应调用 git");
+    }
+    let check_trace = trace_dir.join("check.log");
+    let traced_output = run_with_git_trace(
+        &["library-upstream-check", "--json"],
+        &fix.iso,
+        &check_trace,
+    );
+    assert!(
+        traced_output.status.success(),
+        "带 GIT_TRACE 的检查应成功：{}",
+        String::from_utf8_lossy(&traced_output.stderr)
+    );
+    assert!(check_trace.exists(), "手动检查应调用 git");
+    let trace_text = fs::read_to_string(&check_trace).unwrap();
+    assert!(
+        trace_text.contains("clone"),
+        "trace 应含 clone：{trace_text}"
+    );
+
+    let preview = check(&fix.iso, &[]);
+    let items = preview["items"].as_array().expect("items");
+    assert_eq!(items.len(), 4, "应恰好四个来源项：{preview}");
+    let item = |skill: &str| {
+        items
+            .iter()
+            .find(|item| item["skill"] == skill)
+            .unwrap_or_else(|| panic!("缺少 {skill}：{preview}"))
+    };
+    let a = item("a-kit");
+    assert_eq!(a["status"], "updateAvailable");
+    assert_eq!(a["selectable"], true);
+    let b = item("b-kit");
+    assert_eq!(b["status"], "upToDate");
+    assert!(!b["reason"].as_str().expect("b reason").is_empty());
+    assert_eq!(b["upstream"]["revision"], b["current"]["revision"]);
+    assert_eq!(b["selectable"], false);
+    let c = item("c-kit");
+    assert_eq!(c["status"], "locallyModified");
+    assert_eq!(c["selectable"], false);
+    assert!(
+        c["reason"]
+            .as_str()
+            .expect("c reason")
+            .contains("不是来自该来源"),
+        "c-kit reason：{c}"
+    );
+    let d = item("d-kit");
+    assert_eq!(d["status"], "failed");
+    assert!(
+        d["reason"]
+            .as_str()
+            .expect("d reason")
+            .contains("Git 拉取失败"),
+        "d-kit reason：{d}"
+    );
+    assert_eq!(d["upstream"], Value::Null);
+    let selectable: Vec<&str> = items
+        .iter()
+        .filter(|item| item["selectable"] == true)
+        .map(|item| item["skill"].as_str().unwrap())
+        .collect();
+    assert_eq!(selectable, vec!["a-kit"]);
+
+    let output = run(&["library-upstream-check"], &fix.iso);
+    assert!(
+        output.status.success(),
+        "人类输出检查应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut position = 0;
+    for word in ["可更新", "已最新", "本机已修改", "失败"] {
+        let found = stdout[position..]
+            .find(word)
+            .unwrap_or_else(|| panic!("人类输出缺少或顺序错误 {word}：{stdout}"));
+        position += found + word.len();
+    }
+    assert!(stdout.contains("--preview-id"), "人类输出：{stdout}");
+
+    assert_eq!(revisions.len(), 3);
 }
