@@ -10,6 +10,56 @@ use std::{
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
 const MARKER: &str = ".skills-manager-isolation";
 
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+fn full_snapshot(root: &Path, exclude: &[&str]) -> std::collections::BTreeMap<String, SnapEntry> {
+    fn walk(
+        dir: &Path,
+        root: &Path,
+        exclude: &[&str],
+        out: &mut std::collections::BTreeMap<String, SnapEntry>,
+    ) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
+            {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if meta.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if meta.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
 fn isolation_scaffold(iso: &Path) {
     for dir in [
         "home",
@@ -574,4 +624,136 @@ fn check_lists_each_source_status_and_only_runs_when_asked() {
     assert!(stdout.contains("--preview-id"), "人类输出：{stdout}");
 
     assert_eq!(revisions.len(), 3);
+}
+
+fn revision_count(show: &Value) -> usize {
+    general_variant(show)["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .map(|version| version["revisions"].as_array().expect("revisions").len())
+        .sum()
+}
+
+#[test]
+fn user_can_confirm_only_some_updates() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let repo = fix.iso.join("inbox/pqr-repo");
+    init_git_repo(&repo, &fix.git_home);
+    for name in ["p-kit", "q-kit", "r-kit"] {
+        write_repo_file(
+            &repo,
+            &format!("skills/{name}/SKILL.md"),
+            &kit_skill_md(name, "1.0.0", "V1"),
+        );
+    }
+    commit_git_repo(&repo, &fix.git_home);
+    let url = file_url(&repo);
+    for name in ["p-kit", "q-kit"] {
+        let revision = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), name);
+        verify_manual(&fix.iso, &revision, "cursor", "passed");
+    }
+    for name in ["p-kit", "q-kit"] {
+        write_repo_file(
+            &repo,
+            &format!("skills/{name}/SKILL.md"),
+            &kit_skill_md(name, "1.0.0", "V2"),
+        );
+    }
+    commit_git_repo(&repo, &fix.git_home);
+
+    let first = check(&fix.iso, &[]);
+    let items = first["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2, "初始应只有 p/q 两项：{first}");
+    for item in items {
+        assert_eq!(item["status"], "updateAvailable");
+        assert_eq!(item["defaultSelected"], true);
+    }
+    let first_id = first["previewId"].as_str().expect("previewId").to_string();
+    let excludes = ["inbox/pqr-repo", "githome"];
+    let before = full_snapshot(&fix.iso, &excludes);
+    let output = run(
+        &[
+            "library-upstream-check",
+            "--preview-id",
+            &first_id,
+            "--select",
+            "nope/general",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("更新项不存在"),
+        "stderr 应含「更新项不存在」：{stderr}"
+    );
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &excludes),
+        "不存在更新项必须零写入"
+    );
+
+    let r_revision = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "r-kit");
+    verify_manual(&fix.iso, &r_revision, "cursor", "passed");
+    let second = check(&fix.iso, &[]);
+    assert_eq!(
+        second["items"].as_array().expect("items").len(),
+        3,
+        "加入 r-kit 后应有三项：{second}"
+    );
+    let second_id = second["previewId"].as_str().expect("previewId").to_string();
+    let before = full_snapshot(&fix.iso, &excludes);
+    let output = run(
+        &[
+            "library-upstream-check",
+            "--preview-id",
+            &second_id,
+            "--select",
+            "r-kit/general",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("不可执行"),
+        "stderr 应含「不可执行」：{stderr}"
+    );
+    assert_eq!(
+        before,
+        full_snapshot(&fix.iso, &excludes),
+        "不可执行更新项必须零写入"
+    );
+
+    let confirmed = confirm(&fix.iso, &second_id, &["--deselect", "q-kit/general"]);
+    let items = confirmed["items"].as_array().expect("items");
+    let item = |skill: &str| {
+        items
+            .iter()
+            .find(|item| item["skill"] == skill)
+            .unwrap_or_else(|| panic!("缺少 {skill}：{confirmed}"))
+    };
+    assert_eq!(item("p-kit")["result"]["status"], "imported");
+    assert_eq!(item("q-kit")["result"]["status"], "skipped");
+    assert_eq!(confirmed["summary"]["imported"], 1);
+    assert!(
+        confirmed["summary"]["skipped"].as_u64().expect("skipped") >= 2,
+        "q-kit 与 r-kit 都应跳过：{confirmed}"
+    );
+    assert_eq!(revision_count(&show(&fix.iso, "q-kit")), 1);
+    assert_eq!(revision_count(&show(&fix.iso, "p-kit")), 2);
+
+    let again = check(&fix.iso, &[]);
+    let q = again["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["skill"] == "q-kit")
+        .expect("q-kit");
+    assert_eq!(q["status"], "updateAvailable");
+    assert_eq!(q["upstream"]["inLibrary"], false);
 }
