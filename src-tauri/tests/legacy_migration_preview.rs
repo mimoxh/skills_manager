@@ -765,39 +765,51 @@ fn control_legacy_sync_config_really_uploads_through_sync_command() {
     let temp = tempfile::tempdir().unwrap();
     let (port, connections) = counting_listener();
 
-    // (b) 本地目录传输：sync 命令应在远端目录产生文件
+    // 负责人决定：资源库初始化后旧版同步停用（#3、#26）
     let iso_local = s4_fixture(&temp, "iso-local", &SyncFixture::Local);
     migrated_library(&iso_local);
+    let remote = iso_local.join("remote");
+    let remote_before = full_snapshot(&remote, &[]);
+    assert!(!remote.exists(), "local 夹具的旧版远端应先不存在");
     let output = run(&["sync"], &iso_local);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    let remote = iso_local.join("remote");
-    let remote_files: Vec<_> = if remote.exists() {
-        fs::read_dir(&remote)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect()
-    } else {
-        Vec::new()
-    };
     assert!(
-        !remote_files.is_empty(),
-        "对照（local）：sync 应在远端目录产生文件，证明夹具确实具备上传能力。\n退出码: {:?}\n{text}",
-        output.status.code()
+        !output.status.success(),
+        "资源库初始化后旧版 sync 应非零退出：\n{text}"
     );
+    assert!(
+        text.contains("旧版同步已停用"),
+        "输出应说明旧版同步已停用：\n{text}"
+    );
+    assert!(
+        text.contains("library-sync"),
+        "输出应指向新版 library-sync：\n{text}"
+    );
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(
+        full_snapshot(&remote, &[]),
+        remote_before,
+        "被拒绝的旧版 sync 不得改变本地远端目录"
+    );
+    assert!(!remote.exists(), "本地远端目录仍不得存在");
 
-    // (a) S3 传输：sync 命令应至少产生一条 TCP 连接（请求失败无所谓）
     let iso_s3 = s4_fixture(&temp, "iso-s3", &SyncFixture::S3(port));
     migrated_library(&iso_s3);
-    let _ = run(&["sync"], &iso_s3);
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    let output = run(&["sync"], &iso_s3);
     assert!(
-        connections.load(Ordering::SeqCst) >= 1,
-        "对照（S3）：sync 应产生至少一条网络连接，证明夹具确实具备上传能力"
+        !output.status.success(),
+        "S3 变体旧版 sync 应非零退出：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "资源库初始化后旧版 sync 不得产生任何网络连接"
     );
 }
 

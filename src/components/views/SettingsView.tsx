@@ -222,6 +222,7 @@ export function SettingsView({
   }
 
   const conflictCount = syncConflicts.length;
+  const legacySyncRetired = syncStatus?.retired === true;
   const statusText = !syncStatus
     ? "未加载"
     : !syncStatus.configured
@@ -359,6 +360,7 @@ export function SettingsView({
             <span className={`badge ${syncStatus?.lastError ? "badge-warning" : syncStatus?.enabled ? "badge-success" : ""}`}>{statusText}</span>
           </div>
           <div className="card-body settings-stack-lg">
+            {legacySyncRetired && <div className="settings-help">新版资源库已初始化，旧版同步已停用；请使用下方「新版同步（S3）」。</div>}
             <div className="settings-grid-two">
               <div className="input-group">
                 <label className="input-label" htmlFor="sync-endpoint">Endpoint</label>
@@ -461,9 +463,9 @@ export function SettingsView({
               <div className="card-desc">按需运行，不改变自动同步设置</div>
             </div>
             <div className="card-body settings-action-list">
-              <button className="btn btn-primary" type="button" disabled={syncBusy} onClick={() => void onSyncNow()}>立即同步</button>
+              <button className="btn btn-primary" type="button" disabled={syncBusy || legacySyncRetired} onClick={() => void onSyncNow()}>立即同步</button>
               <button className="btn btn-secondary" type="button" disabled={syncBusy || conflictCount === 0} onClick={() => setConflictOpen(true)}>处理冲突 ({conflictCount})</button>
-              <button className="btn btn-danger" type="button" disabled={syncBusy} onClick={() => setGcConfirmOpen(true)}>清理未引用对象</button>
+              <button className="btn btn-danger" type="button" disabled={syncBusy || legacySyncRetired} onClick={() => setGcConfirmOpen(true)}>清理未引用对象</button>
             </div>
           </div>
           {migrationStatus?.libraryInitialized && migrationStatus.library?.backup && (

@@ -1,7 +1,7 @@
 use crate::{
     error::{AppError, AppResult},
     models::{ConflictPolicy, McpServerConfig, McpTransport, RemoteInstallOptions, RemoteMcpInstallOptions},
-    service::AppService,
+    service::{AppService, LEGACY_SYNC_RETIRED_MESSAGE},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1148,6 +1148,9 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             )))
         }
         "sync_skills" => {
+            if service.ensure_legacy_sync_active().is_err() {
+                return Ok(tool_error(LEGACY_SYNC_RETIRED_MESSAGE.to_string()));
+            }
             let status = service.sync_now().map_err(to_jsonrpc_err)?;
             Ok(tool_success(format!(
                 "多端同步触发完成。状态:\n{}",

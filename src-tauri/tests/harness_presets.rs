@@ -3,6 +3,11 @@
 //! 每个测试新建带隔离标记的根目录，只在隔离用户目录中合成安装痕迹；
 //! 子进程只设置隔离根目录，不读写真实用户目录。
 
+#[path = "support/local_s3.rs"]
+mod local_s3;
+
+#[cfg(any(windows, target_os = "macos"))]
+use local_s3::{LocalS3, Policy};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -61,6 +66,28 @@ fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .output()
         .expect("启动 CLI 失败");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// 运行需要额外环境变量的真实程序 CLI。
+fn cli_with_env(
+    root: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> (bool, String, String) {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", root)
+        .env_remove("SKILLS_MANAGER_DATA_DIR");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let output = command.output().expect("启动 CLI 失败");
     (
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -129,6 +156,52 @@ fn mcp_tools(root: &Path, calls: &[(&str, Value)]) -> Vec<String> {
         std::thread::sleep(Duration::from_millis(50));
     }
     texts
+}
+
+/// 与 mcp_tools 相同的真实 stdio MCP 调用，但保留完整 JSON-RPC 响应以检查 isError。
+fn mcp_tools_raw(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", root)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("MCP 响应不是 JSON：{e}\n{line}"))
+    };
+    call(
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"harness-presets-test","version":"0"}}}),
+    );
+    let mut responses = Vec::new();
+    for (index, (name, arguments)) in calls.iter().enumerate() {
+        responses.push(call(
+            json!({"jsonrpc":"2.0","id":index + 1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+        ));
+    }
+    drop(call);
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "MCP 进程退出状态失败：{status}");
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("stdin 关闭后 MCP 进程未退出");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    responses
 }
 
 fn mcp_presets_and_agents(root: &Path) -> (Vec<Value>, Vec<Value>) {
@@ -708,6 +781,58 @@ fn all_file_contents(root: &Path) -> Vec<(PathBuf, String)> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if !root.exists() {
+        return out;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn synced_plaintext_corpus(root: &Path) -> Vec<u8> {
+    let mut corpus = Vec::new();
+    for path in files_under(root) {
+        let bytes = fs::read(&path).unwrap();
+        if path.extension().is_some_and(|extension| extension == "zip") {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            for index in 0..archive.len() {
+                use std::io::Read as _;
+                let mut file = archive.by_index(index).unwrap();
+                let mut content = Vec::new();
+                file.read_to_end(&mut content).unwrap();
+                corpus.extend_from_slice(&content);
+                corpus.push(0);
+            }
+        } else {
+            corpus.extend_from_slice(&bytes);
+            corpus.push(0);
+        }
+    }
+    corpus
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn corpus_contains(corpus: &[u8], needle: &str) -> bool {
+    !needle.is_empty()
+        && corpus
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn harness_settings_never_enter_sync_content() {
     let sb = sandbox();
@@ -734,7 +859,7 @@ fn harness_settings_never_enter_sync_content() {
         ],
     );
     assert!(ok, "CLI add-agent claudeCowork 失败：\n{stdout}{stderr}");
-    // 中枢里放一个合成技能，证明同步确实上传了资源库内容。
+    // 中枢里放一个合成技能，验证旧版后台同步不会上传它。
     write_file(
         &sb.root.join("hub").join("sync-sentinel").join("SKILL.md"),
         "---\nname: sync-sentinel\ndescription: 合成哨兵\n---\n",
@@ -764,16 +889,6 @@ fn harness_settings_never_enter_sync_content() {
         agent_ids.len() >= 9,
         "应有 8 个识别到的预设和 1 个手动添加的 Cowork：{presets:#?}"
     );
-    mcp_tools(&sb.root, &[("sync_skills", json!({}))]);
-
-    let files = all_file_contents(&folder);
-    assert!(
-        files
-            .iter()
-            .any(|(_, content)| content.contains("sync-sentinel")),
-        "同步目录中应有资源库内容：{:?}",
-        files.iter().map(|(p, _)| p).collect::<Vec<_>>()
-    );
     let mut forbidden: Vec<String> = vec![
         text(&sb.home),
         text(&plugin),
@@ -801,13 +916,85 @@ fn harness_settings_never_enter_sync_content() {
         })
         .collect();
     forbidden.extend(escaped);
-    for (path, content) in &files {
-        for needle in &forbidden {
-            assert!(
-                !content.contains(needle.as_str()),
-                "同步内容 {} 含有本机 Harness 设置 {needle}",
-                path.display()
-            );
-        }
+
+    // 负责人决定：资源库初始化后旧版同步停用（#3、#26）
+    let responses = mcp_tools_raw(&sb.root, &[("sync_skills", json!({}))]);
+    let response = &responses[0];
+    assert!(
+        response.get("error").is_none(),
+        "sync_skills 拒绝应是工具 result，不应是 JSON-RPC error：{response}"
+    );
+    assert_eq!(
+        response["result"]["isError"],
+        json!(true),
+        "资源库初始化后 sync_skills 应返回 isError=true：{response}"
+    );
+    let response_text = response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        response_text.contains("旧版同步已停用"),
+        "工具文本应说明旧版同步已停用：{response_text}"
+    );
+    assert!(
+        !folder.exists(),
+        "被拒绝的旧版 sync_skills 不得创建旧版同步目录"
+    );
+    assert!(
+        all_file_contents(&folder).is_empty(),
+        "旧版同步目录不得有任何文件"
+    );
+
+    let bucket = "harness-presets-sync";
+    let access_key = "HPPRESETAKTESTXX";
+    let secret_key = "hp-preset-test-secret-do-not-use";
+    let s3 = LocalS3::start(
+        &sb.root.join("s3"),
+        &[bucket],
+        &[(access_key, secret_key)],
+        Policy::default(),
+    );
+    let endpoint = s3.endpoint.clone();
+    let (ok, stdout, stderr) = cli_with_env(
+        &sb.root,
+        &[
+            "library-sync-config",
+            "--endpoint",
+            &endpoint,
+            "--bucket",
+            bucket,
+            "--access-key-id-env",
+            "HP_AK",
+            "--secret-access-key-env",
+            "HP_SK",
+            "--encrypt",
+            "off",
+            "--json",
+        ],
+        &[("HP_AK", access_key), ("HP_SK", secret_key)],
+    );
+    assert!(ok, "library-sync-config 失败：\n{stdout}{stderr}");
+
+    let source = sb.root.join("inbox/sync-sentinel");
+    write_file(
+        &source.join("SKILL.md"),
+        "---\nname: sync-sentinel\ndescription: 合成哨兵\nversion: \"1.0.0\"\n---\n",
+    );
+    let source_arg = text(&source);
+    let (ok, stdout, stderr) = cli(&sb.root, &["library-add", &source_arg]);
+    assert!(ok, "library-add sync-sentinel 失败：\n{stdout}{stderr}");
+    let (ok, stdout, stderr) = cli(&sb.root, &["library-sync", "--json"]);
+    assert!(ok, "library-sync 失败：\n{stdout}{stderr}");
+
+    let corpus = synced_plaintext_corpus(&s3.bucket_dir(bucket).join("skills-manager-v2"));
+    assert!(
+        corpus_contains(&corpus, "sync-sentinel"),
+        "正控：新版同步明文语料应包含 sync-sentinel"
+    );
+    for needle in &forbidden {
+        assert!(
+            !corpus_contains(&corpus, needle),
+            "新版同步明文语料不得含有本机 Harness 设置 {needle:?}"
+        );
     }
 }

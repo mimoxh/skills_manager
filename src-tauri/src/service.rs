@@ -10,6 +10,7 @@ use crate::{
     error::{AppError, AppResult},
     hash::{copy_dir_all, hash_dir, is_symlink_path, read_symlink_target, remove_dir_or_symlink, symlink_or_copy_dir},
     harness::{HarnessPreset, HarnessStatus, PresetDetection, PRESET_TYPES},
+    legacy_migration::library_dir_initialized,
     manifest::{read_skill, scan_repository, scan_skill_md_only, synthesize_manifest_from_skill_md},
     mcp_service::McpService,
     models::{
@@ -43,6 +44,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+
+pub const LEGACY_SYNC_RETIRED_MESSAGE: &str = "新版资源库已初始化，旧版同步已停用：不再读写旧版同步目录（桶根的 blobs/、devices/、_format.json），旧版 Agent 标签也不再跨设备同步。请改用新版同步：skills-manager library-sync-config / library-sync（桌面：设置 → 新版同步（S3））。";
 
 /// 按配置构造同步传输：本地目录或 S3。
 pub(crate) fn build_transport_from(
@@ -172,9 +175,9 @@ impl AppService {
             sync_watcher: Arc::new(Mutex::new(None)),
             demo_hub_path: None,
         };
-        // 已启用同步则随启动拉起后台轮询线程与文件监听。
+        // 已启用同步则随启动拉起后台轮询线程与文件监听；资源库初始化后旧版同步整体停用。
         if let Ok(config) = service.store.sync_config() {
-            if config.enabled {
+            if config.enabled && !service.legacy_sync_retired() {
                 service
                     .sync_manager
                     .start(service.clone(), config.poll_secs);
@@ -207,6 +210,17 @@ impl AppService {
 
     pub fn data_dir(&self) -> PathBuf {
         self.store.data_dir()
+    }
+
+    fn legacy_sync_retired(&self) -> bool {
+        library_dir_initialized(&self.store.data_dir())
+    }
+
+    pub(crate) fn ensure_legacy_sync_active(&self) -> AppResult<()> {
+        if self.legacy_sync_retired() {
+            return Err(AppError::Message(LEGACY_SYNC_RETIRED_MESSAGE.into()));
+        }
+        Ok(())
     }
 
     pub fn catalog_cache_root(&self) -> PathBuf {
@@ -1893,7 +1907,7 @@ impl AppService {
         }
         self.store.ensure_device_id()?;
         self.store.set_sync_config(&config)?;
-        if config.enabled {
+        if config.enabled && !self.legacy_sync_retired() {
             self.sync_manager.start(self.clone(), config.poll_secs);
             self.start_sync_watcher();
         } else {
@@ -1974,6 +1988,7 @@ impl AppService {
             configured,
             enabled: config.enabled,
             running: self.sync_manager.is_running(),
+            retired: self.legacy_sync_retired(),
             last_run_at: self.store.sync_last_run_at()?,
             last_error: self.store.sync_last_error()?,
             pending_conflicts: self.store.sync_conflicts()?.len(),
@@ -2029,6 +2044,7 @@ impl AppService {
 
     /// 立即同步：先发布本机，再拉取远端并落中枢，最后 reconcile fanout。
     pub fn sync_now(&self) -> AppResult<SyncStatus> {
+        self.ensure_legacy_sync_active()?;
         let _guard = self.sync_manager.lock();
         let config = self.store.sync_config()?;
         ensure_sync_transport_ready(&config)?;
@@ -2038,6 +2054,9 @@ impl AppService {
 
     /// 后台轮询调用：未启用 / 未配置时静默跳过；失败仅记录 `sync_last_error`。
     pub fn sync_auto_once(&self) -> AppResult<()> {
+        if self.legacy_sync_retired() {
+            return Ok(());
+        }
         let _guard = self.sync_manager.lock();
         let config = self.store.sync_config()?;
         if !config.enabled || ensure_sync_transport_ready(&config).is_err() {
@@ -2107,6 +2126,7 @@ impl AppService {
         skill_id: &str,
         choice: SyncConflictChoice,
     ) -> AppResult<SyncStatus> {
+        self.ensure_legacy_sync_active()?;
         let _guard = self.sync_manager.lock();
         let conflicts = self.store.sync_conflicts()?;
         let conflict = conflicts
@@ -2160,6 +2180,7 @@ impl AppService {
 
     /// 清理未被任何设备清单引用的 blob，返回删除数量。
     pub fn sync_gc(&self) -> AppResult<usize> {
+        self.ensure_legacy_sync_active()?;
         let _guard = self.sync_manager.lock();
         let config = self.store.sync_config()?;
         ensure_sync_transport_ready(&config)?;
@@ -4356,5 +4377,62 @@ mod tests {
 
         assert!(!res.results.is_empty());
         assert!(agent_dir.join("my-skill").exists());
+    }
+
+    #[test]
+    fn legacy_sync_is_retired_once_library_exists() {
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir_all(data.path().join("library")).unwrap();
+        let service = AppService::from_store(
+            Arc::new(AppStore::with_data_dir(data.path().to_path_buf()).unwrap()),
+            Arc::new(crate::sync::MemorySecretStore::new()),
+        )
+        .unwrap();
+        service
+            .sync_set_config(
+                SyncConfig {
+                    enabled: true,
+                    endpoint: String::new(),
+                    encrypt: false,
+                    ..SyncConfig::default()
+                },
+                None,
+                None,
+            )
+            .unwrap();
+
+        assert!(
+            !service.sync_manager.is_running(),
+            "资源库初始化后不得启动旧版后台同步"
+        );
+        let sync_error = service.sync_now().unwrap_err().to_string();
+        assert!(
+            sync_error.contains("旧版同步已停用"),
+            "sync_now 应拒绝旧版同步：{sync_error}"
+        );
+        let gc_error = service.sync_gc().unwrap_err().to_string();
+        assert!(
+            gc_error.contains("旧版同步已停用"),
+            "sync_gc 应拒绝旧版同步：{gc_error}"
+        );
+        assert!(service.sync_status().unwrap().retired);
+
+        let active_data = tempfile::tempdir().unwrap();
+        let active = AppService::from_store(
+            Arc::new(AppStore::with_data_dir(active_data.path().to_path_buf()).unwrap()),
+            Arc::new(crate::sync::MemorySecretStore::new()),
+        )
+        .unwrap();
+        active
+            .sync_set_config(
+                SyncConfig {
+                    enabled: false,
+                    ..SyncConfig::default()
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(!active.sync_status().unwrap().retired);
     }
 }

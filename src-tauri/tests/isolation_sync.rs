@@ -142,20 +142,25 @@ fn sync_watcher_follows_isolated_hub_and_leaves_nothing_running() {
     let initialize: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert!(initialize.get("result").is_some(), "MCP 初始化失败：{line}");
 
+    // 负责人决定：资源库初始化后旧版同步停用（#3、#26）
     let devices = folder.join("skills").join("devices");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if !plaintext_device_manifests(&devices).is_empty() {
-            break;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            panic!("启动后的首次同步未写入明文设备清单");
-        }
+    let assert_legacy_sync_silent = || {
+        assert!(
+            !folder.exists(),
+            "旧版同步目录不得在后台轮询或文件监听中创建"
+        );
+        assert!(
+            plaintext_device_manifests(&devices).is_empty(),
+            "旧版设备清单不得出现"
+        );
+    };
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        assert_legacy_sync_silent();
         std::thread::sleep(Duration::from_millis(200));
     }
+    assert_legacy_sync_silent();
 
-    std::thread::sleep(Duration::from_secs(4));
     let sentinel = root.join("hub").join("watch-sentinel");
     fs::create_dir_all(&sentinel).unwrap();
     fs::write(
@@ -164,20 +169,12 @@ fn sync_watcher_follows_isolated_hub_and_leaves_nothing_running() {
     )
     .unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if plaintext_device_manifests(&devices)
-            .iter()
-            .any(|content| content.contains("watch-sentinel"))
-        {
-            break;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            panic!("隔离中枢的改动应经文件监听触发同步");
-        }
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        assert_legacy_sync_silent();
         std::thread::sleep(Duration::from_millis(200));
     }
+    assert_legacy_sync_silent();
 
     drop(stdin);
     let deadline = Instant::now() + Duration::from_secs(10);

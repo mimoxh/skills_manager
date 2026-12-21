@@ -318,6 +318,7 @@ export interface SyncStatus {
   configured: boolean;
   enabled: boolean;
   running: boolean;
+  retired?: boolean;
   lastRunAt?: string | null;
   lastError?: string | null;
   pendingConflicts: number;

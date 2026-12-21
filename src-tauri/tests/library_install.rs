@@ -92,13 +92,6 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
     out
 }
 
-fn bytes_contain(bytes: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    bytes.windows(needle.len()).any(|window| window == needle)
-}
-
 /// 远端对象与其 ZIP 内容的明文视图，用于确认本机记录绝不随同步传播。
 fn plaintext_parts(root: &Path) -> Vec<(String, Vec<u8>)> {
     let mut parts = Vec::new();
@@ -1397,10 +1390,6 @@ fn new_install_follows_recommendation_and_record_stays_local() {
     let listing = json_stdout(&list_output, "library-installs sync fixture");
     let record = listing["installs"][0].clone();
     assert_eq!(record["mode"], "follow");
-    let installed_at = record["installedAt"]
-        .as_str()
-        .expect("installedAt")
-        .to_string();
     assert_eq!(
         full_snapshot(&fix.iso.join("data/library"), &[]),
         library_before,
@@ -1415,29 +1404,42 @@ fn new_install_follows_recommendation_and_record_stays_local() {
 
     let install_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
     let installed_snapshot = full_snapshot(&install_dir, &[]);
+    // 负责人决定：资源库初始化后旧版同步停用（#3、#26）
+    let remote = fix.iso.join("remote");
+    let remote_before = full_snapshot(&remote, &[]);
+    let library_before_sync = full_snapshot(&fix.iso.join("data/library"), &[]);
     let sync_output = run(&["sync"], &fix.iso);
     assert!(
-        sync_output.status.success(),
-        "sync 应成功：{}",
-        String::from_utf8_lossy(&sync_output.stderr)
+        !sync_output.status.success(),
+        "资源库初始化后旧版 sync 应非零退出"
     );
-    let remote_parts = plaintext_parts(&fix.iso.join("remote"));
+    let stderr = String::from_utf8_lossy(&sync_output.stderr);
     assert!(
-        !remote_parts
-            .iter()
-            .any(|(path, _)| path.contains("library-installs")),
-        "远端同步对象路径不得含 library-installs：{remote_parts:?}"
+        stderr.contains("旧版同步已停用"),
+        "stderr 应说明旧版同步已停用：{stderr}"
     );
     assert!(
-        !remote_parts
-            .iter()
-            .any(|(_, bytes)| bytes_contain(bytes, installed_at.as_bytes())),
-        "远端同步明文不得含本机 installedAt"
+        stderr.contains("library-sync"),
+        "stderr 应指向新版 library-sync：{stderr}"
+    );
+    assert_eq!(
+        full_snapshot(&remote, &[]),
+        remote_before,
+        "被拒绝的旧版 sync 不得改变远端目录"
+    );
+    assert!(
+        !remote.exists() || plaintext_parts(&remote).is_empty(),
+        "被拒绝的旧版 sync 不得写入远端同步对象"
     );
     assert_eq!(
         full_snapshot(&install_dir, &[]),
         installed_snapshot,
         "sync 不得改动已安装目录"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before_sync,
+        "被拒绝的旧版 sync 不得改写资源库"
     );
 
     let record_bytes = fs::read(&installs_path).expect("install record bytes before rollback");

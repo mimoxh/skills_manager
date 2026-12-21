@@ -147,7 +147,6 @@ fn json_stdout(output: &Output, label: &str) -> Value {
 struct Fixture {
     _temp: tempfile::TempDir,
     iso: PathBuf,
-    control_token: String,
 }
 
 fn fixture() -> Fixture {
@@ -199,7 +198,6 @@ fn fixture() -> Fixture {
 
     Fixture {
         iso,
-        control_token,
         _temp: temp,
     }
 }
@@ -2207,29 +2205,38 @@ fn draft_from_revision_verified_for_claude_code_promotes_as_dedicated_variant() 
         "原修订目录应逐字节不变"
     );
 
+    // 负责人决定：资源库初始化后旧版同步停用（#3、#26）
+    let remote = fix.iso.join("remote");
+    let remote_before = full_snapshot(&remote, &[]);
+    let library_before_sync = full_snapshot(&fix.iso.join("data/library"), &[]);
     let sync_output = run(&["sync"], &fix.iso);
     assert!(
-        sync_output.status.success(),
-        "sync 应成功：{}",
-        String::from_utf8_lossy(&sync_output.stderr)
+        !sync_output.status.success(),
+        "资源库初始化后旧版 sync 应非零退出"
     );
-    let remote = fix.iso.join("remote");
-    let remote_parts = plaintext_parts(&remote);
+    let stderr = String::from_utf8_lossy(&sync_output.stderr);
     assert!(
-        remote_parts
-            .iter()
-            .any(|(_, bytes)| bytes_contain(bytes, fix.control_token.as_bytes())),
-        "远端同步内容中应能找到控制令牌，证明检查确实覆盖技能内容"
+        stderr.contains("旧版同步已停用"),
+        "stderr 应说明旧版同步已停用：{stderr}"
     );
     assert!(
-        !remote_parts
-            .iter()
-            .any(|(_, bytes)| bytes_contain(bytes, draft_token.as_bytes())),
-        "草稿令牌不应出现在远端同步内容"
+        stderr.contains("library-sync"),
+        "stderr 应指向新版 library-sync：{stderr}"
     );
-    for (path, _) in full_snapshot(&remote, &[]) {
-        assert!(!path.contains(&draft_id), "远端路径不应包含草稿 id：{path}");
-    }
+    assert_eq!(
+        full_snapshot(&remote, &[]),
+        remote_before,
+        "被拒绝的旧版 sync 不得改变远端目录"
+    );
+    assert!(
+        !remote.exists(),
+        "本夹具原本不存在的远端目录仍不得存在"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before_sync,
+        "被拒绝的旧版 sync 不得改写资源库"
+    );
 
     let library_parts = plaintext_parts(&fix.iso.join("data/library"));
     // 令牌是本次入库内容的一部分，必然存在于新修订；此外不应作为草稿残留另存。
