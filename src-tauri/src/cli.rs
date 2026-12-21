@@ -1035,7 +1035,7 @@ pub fn print_help() {
     println!("    --json                        以 JSON 输出预览或结果");
     println!("  skills-manager library-installs [--skill <名>] 列出本机 Harness 与安装记录");
     println!("    --json                        以 JSON 输出列表");
-    println!("  skills-manager library-distribute <Skill> [--target <目标>]... [--remove <目标>]... 统一预览安装、更新与移除");
+    println!("  skills-manager library-distribute <Skill> [--target <目标>]... [--remove <目标>]... [--replace <目标>]... 统一预览安装、更新、移除与替换");
     println!("    参数与 library-install 相同；确认也使用 --preview-id");
     println!("  skills-manager harness-category-link <目标> <分类>... 添加 Harness 分类关联（支持 --json）");
     println!("  skills-manager harness-category-unlink <目标> <分类>... 移除 Harness 分类关联（支持 --json）");
@@ -1057,6 +1057,11 @@ pub fn print_help() {
     println!("  skills-manager library-sync-conflicts 列出同步冲突（支持 --json）");
     println!("  skills-manager library-sync-conflict <id> 查看单个同步冲突详情（支持 --json）");
     println!("  skills-manager library-sync-resolve <id> (--local | --remote [<设备>] | --keep | --delete | --decide <选择>) 解决同步冲突（支持 --json）");
+    println!("  skills-manager library-local-edits [--skill <名>] 列出本机修改、自管项与差异（只读，支持 --json）");
+    println!("  skills-manager library-local-keep <Skill> --target <目标> 保留本机修改并转为本机自管（支持 --json）");
+    println!("  skills-manager library-local-save <Skill> --target <目标> 把本机修改存回待验证草稿（支持 --json）");
+    println!("  skills-manager library-revision-import <修订> 把被直接修改的修订导入为草稿（支持 --json）");
+    println!("  skills-manager library-revision-restore <修订> [--preview-id <编号>] 恢复被直接修改的修订（支持 --json）");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
@@ -3178,6 +3183,7 @@ struct DistributionCliArgs {
     skill: String,
     targets: Vec<String>,
     removes: Vec<String>,
+    replaces: Vec<String>,
     choices: Vec<(String, String)>,
     preview_id: Option<String>,
     select: Vec<String>,
@@ -3198,6 +3204,7 @@ fn parse_distribution_cli(
     let mut skill: Option<String> = None;
     let mut targets = Vec::new();
     let mut removes = Vec::new();
+    let mut replaces = Vec::new();
     let mut choices = Vec::new();
     let mut preview_id = None;
     let mut select = Vec::new();
@@ -3219,6 +3226,13 @@ fn parse_distribution_cli(
                     return Err(AppError::Message("缺少 --remove 的值".into()));
                 };
                 removes.push(value.clone());
+            }
+            "--replace" if !install_command => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --replace 的值".into()));
+                };
+                replaces.push(value.clone());
             }
             "--variant" => {
                 index += 1;
@@ -3274,9 +3288,16 @@ fn parse_distribution_cli(
         "library-distribute"
     };
     let Some(skill) = skill else {
-        return Err(AppError::Message(format!(
-            "用法: skills-manager {command} <Skill> --target <目标>... [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]"
-        )));
+        let usage = if install_command {
+            format!(
+                "用法: skills-manager {command} <Skill> --target <目标>... [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]"
+            )
+        } else {
+            format!(
+                "用法: skills-manager {command} <Skill> (--target <目标>... | --remove <目标>... | --replace <目标>...) [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]"
+            )
+        };
+        return Err(AppError::Message(usage));
     };
     if preview_id.is_none() && (!select.is_empty() || !deselect.is_empty()) {
         return Err(AppError::Message(
@@ -3287,6 +3308,7 @@ fn parse_distribution_cli(
         skill,
         targets,
         removes,
+        replaces,
         choices,
         preview_id,
         select,
@@ -3305,6 +3327,8 @@ fn distribution_action_text(action: &str) -> &str {
         "rollback" => "回退",
         "unpin" => "取消固定",
         "register" => "接管登记",
+        "replace" => "替换",
+        "keepLocal" => "保留本机内容",
         other => other,
     }
 }
@@ -3376,6 +3400,9 @@ fn print_distribution_preview(preview: &crate::distribution::DistributionPreview
                 );
             }
             print_distribution_diff(item);
+            if let Some(backup) = &item.backup {
+                println!("    备份：{}", backup.path);
+            }
             if let Some(method) = &item.method {
                 println!("    方式：{method}");
             }
@@ -3413,6 +3440,7 @@ fn run_distribution_cli(args: &[String], install_command: bool) -> AppResult<()>
         skill: parsed.skill,
         targets: parsed.targets,
         removes: parsed.removes,
+        replaces: parsed.replaces,
         choices: parsed.choices,
         preview_id: parsed.preview_id.clone(),
         select: parsed.select,

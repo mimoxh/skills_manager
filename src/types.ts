@@ -1358,12 +1358,27 @@ export interface DistributionGroup {
   items: string[];
 }
 
+export interface LocalEditView {
+  state: string;
+  label: string;
+  revision?: string;
+  currentFingerprint?: string;
+  options: string[];
+}
+
+export interface DistributionBackup {
+  id: string;
+  path: string;
+}
+
 export interface DistributionItem extends InstallItem {
   id: string;
-  action: "install" | "update" | "remove" | "keep" | "register" | string;
+  action: "install" | "update" | "remove" | "keep" | "register" | "replace" | "keepLocal" | string;
   cause: string;
   fromRevision?: string;
   diff?: RevisionDiff;
+  localEdit?: LocalEditView;
+  backup?: DistributionBackup;
   method?: string;
   observed: string;
   selectable: boolean;
@@ -1435,4 +1450,109 @@ export interface VersionPreview {
   groups: DistributionGroup[];
   items: DistributionItem[];
   summary?: DistributionSummary;
+}
+
+export interface LocalEditInstallEntry {
+  id: string;
+  skill: string;
+  target: string;
+  targetName: string;
+  agentId: string;
+  path: string;
+  method: string;
+  revision?: string;
+  state: string;
+  label: string;
+  reason: string;
+  currentFingerprint?: string;
+  diff?: RevisionDiff;
+  options: string[];
+  savedDrafts: string[];
+  keptAt?: string;
+}
+
+export interface LocalEditRestoreSource {
+  kind: string;
+  id?: string;
+  path?: string;
+}
+
+export interface LocalEditRevisionEntry {
+  revision: string;
+  skill: string;
+  variant: string;
+  version: string;
+  state: string;
+  currentFingerprint?: string;
+  diff?: RevisionDiff;
+  affectedInstalls: string[];
+  restoreSources: LocalEditRestoreSource[];
+  restorable: boolean;
+  reason: string;
+  options: string[];
+  importedDrafts: string[];
+}
+
+export interface LocalEditBackupEntry {
+  id: string;
+  kind: string;
+  skill: string;
+  target?: string;
+  agentId?: string;
+  revision?: string;
+  originalPath: string;
+  path: string;
+  fingerprint: string;
+  createdAt: string;
+}
+
+export interface LocalEditsListing {
+  installs: LocalEditInstallEntry[];
+  revisions: LocalEditRevisionEntry[];
+  backups: LocalEditBackupEntry[];
+}
+
+export interface KeepLocalEditOutcome {
+  status: string;
+  skill: string;
+  target: string;
+  agentId: string;
+  keptAt: string;
+}
+
+export interface SaveLocalEditOutcome {
+  status: string;
+  draft: DraftDetail;
+}
+
+export interface RevisionImportOutcome {
+  status: string;
+  draft: DraftDetail;
+}
+
+export interface RestoreAffectedInstall {
+  id: string;
+  target: string;
+  targetName: string;
+  path: string;
+}
+
+export interface RevisionRestorePreview {
+  revision: string;
+  skill: string;
+  variant: string;
+  version: string;
+  executed: boolean;
+  previewId: string;
+  state: string;
+  currentFingerprint?: string;
+  diff?: RevisionDiff;
+  restorable: boolean;
+  reason?: string;
+  source?: LocalEditRestoreSource;
+  restoreSources: LocalEditRestoreSource[];
+  affected: RestoreAffectedInstall[];
+  backupRoot: string;
+  status?: string;
+  backup?: LocalEditBackupEntry;
 }

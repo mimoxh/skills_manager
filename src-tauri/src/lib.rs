@@ -31,6 +31,7 @@ pub mod library_sync_scan;
 pub mod library_install;
 pub mod install_versions;
 pub mod library_recommend;
+pub mod local_edits;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_library;
@@ -41,6 +42,7 @@ pub mod mcp_service;
 pub mod mcp_trae;
 pub mod cli;
 pub mod cli_harness_links;
+pub mod cli_local_edits;
 pub mod mcp_server;
 pub mod models;
 pub mod remote_source;
@@ -267,6 +269,12 @@ pub fn run() {
             confirm_link_distribution,
             list_library_sync_conflicts,
             resolve_library_sync_conflict,
+            list_local_edits,
+            keep_local_edit,
+            save_local_edit,
+            import_modified_revision,
+            preview_revision_restore,
+            confirm_revision_restore,
             request_migration_rollback
         ])
         .run(context)

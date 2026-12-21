@@ -449,6 +449,49 @@ fn main() {
         return;
     }
 
+    if command == Some("library-local-edits") {
+        if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_local_edits(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-local-keep") {
+        if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_local_keep(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-local-save") {
+        if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_local_save(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-revision-import") {
+        if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_revision_import(&args[1..])
+        {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-revision-restore") {
+        if let Err(e) =
+            skill_sync_manager_lib::cli_local_edits::library_revision_restore(&args[1..])
+        {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if !args.is_empty() {
         let service = match skill_sync_manager_lib::service::AppService::new() {
             Ok(s) => s,

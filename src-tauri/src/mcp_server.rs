@@ -686,6 +686,19 @@ fn get_tool_definitions() -> Vec<Value> {
                 "required": ["id"]
             }
         }),
+        json!({
+            "name": "list_local_edits",
+            "description": "只读列出本机修改、资源库直改、备份与导入记录，结果与 CLI library-local-edits --json 相同；绝不修改任何文件",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "skill": {
+                        "type": "string",
+                        "description": "只列出该 Skill 的本机修改（可选）"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1133,6 +1146,16 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 serde_json::to_string_pretty(&listing).unwrap_or_default(),
             ))
         }
+        "list_local_edits" => {
+            let skill = args.get("skill").and_then(|value| value.as_str());
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let listing =
+                crate::local_edits::list_local_edits(&locations, skill).map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&listing).unwrap_or_default(),
+            ))
+        }
         "match_library_variants" => {
             let name = args
                 .get("name")
@@ -1152,6 +1175,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     skill: name.to_string(),
                     targets,
                     removes: Vec::new(),
+                    replaces: Vec::new(),
                     choices,
                     preview_id: None,
                     select: Vec::new(),
@@ -1184,6 +1208,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     skill: name.to_string(),
                     targets,
                     removes,
+                    replaces: Vec::new(),
                     choices,
                     preview_id: None,
                     select: Vec::new(),

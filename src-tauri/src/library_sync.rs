@@ -2572,3 +2572,106 @@ mod tests {
         );
     }
 }
+
+/// 只读获取远端修订对象并还原到调用方提供的临时修订目录；不会创建或改写远端 format.json。
+pub(crate) fn fetch_remote_revision(
+    loc: &LegacyLocations,
+    revision: &str,
+    dest_revision_dir: &Path,
+) -> AppResult<()> {
+    let state = load_state(loc)?.ok_or_else(|| {
+        AppError::Message(
+            "新版同步未配置：缺少 endpoint、bucket、访问密钥、私有访问密钥".to_string(),
+        )
+    })?;
+    let resolved = resolve_config(&state)?;
+    let transport = S3Transport::new(
+        &resolved.endpoint,
+        &resolved.bucket,
+        &resolved.region,
+        &resolved.access_key_id,
+        &resolved.secret_access_key,
+    )?;
+    let format_bytes = transport
+        .get(FORMAT_KEY)?
+        .ok_or_else(|| AppError::Message("远端新版目录缺少 format.json，拒绝读取".to_string()))?;
+    let value: serde_json::Value = serde_json::from_slice(&format_bytes)
+        .map_err(|error| AppError::Message(format!("远端新版 format.json 无法解析：{error}")))?;
+    if value.get("formatVersion").and_then(|item| item.as_u64()) != Some(1) {
+        return Err(AppError::Message(
+            "远端新版 format.json 格式版本不受支持".to_string(),
+        ));
+    }
+    let encryption = value.get("encryption");
+    let remote_encrypted = !encryption.is_none_or(|encryption| encryption.is_null());
+    let crypto = if remote_encrypted {
+        if !state.encrypt {
+            return Err(AppError::Message(
+                "远端新版目录已加密，请开启加密并填写与其他设备相同的口令".to_string(),
+            ));
+        }
+        let encryption = encryption.expect("已确认 encryption 存在");
+        if encryption.get("cipher").and_then(|item| item.as_str()) != Some("chacha20poly1305")
+            || encryption.get("kdf").and_then(|item| item.as_str()) != Some("argon2id")
+        {
+            return Err(AppError::Message(
+                "远端新版 format.json 加密方式不受支持".to_string(),
+            ));
+        }
+        let salt_hex = encryption
+            .get("salt")
+            .and_then(|item| item.as_str())
+            .ok_or_else(|| AppError::Message("远端新版 format.json 缺少加密 salt".to_string()))?;
+        let check_hex = encryption
+            .get("check")
+            .and_then(|item| item.as_str())
+            .ok_or_else(|| AppError::Message("远端新版 format.json 缺少加密 check".to_string()))?;
+        let salt = hex_decode(salt_hex)
+            .ok_or_else(|| AppError::Message("远端新版 format.json 加密 salt 无效".to_string()))?;
+        let check = hex_decode(check_hex)
+            .ok_or_else(|| AppError::Message("远端新版 format.json 加密 check 无效".to_string()))?;
+        let password = resolved.password.as_deref().expect("加密口令已校验");
+        let crypto = Crypto::from_password(password, &salt)?;
+        let valid_check = crypto
+            .decrypt(&check, "format-check")
+            .is_ok_and(|decrypted| decrypted == FORMAT_CHECK);
+        if !valid_check {
+            return Err(AppError::Message(
+                "口令不一致：本机口令与远端新版目录的加密口令不同，未读写任何远端内容".to_string(),
+            ));
+        }
+        Some(crypto)
+    } else {
+        if state.encrypt {
+            return Err(AppError::Message(
+                "远端新版目录未加密；本机开启了加密，未做任何改动（切换加密方式暂不支持）"
+                    .to_string(),
+            ));
+        }
+        None
+    };
+    let Some(key) = revision_object_key(revision, crypto.as_ref())? else {
+        return Err(AppError::Message(format!("修订指纹格式无效：{revision}")));
+    };
+    let bytes = transport
+        .get(&key)?
+        .ok_or_else(|| AppError::Message(format!("远端缺少修订对象：{revision}")))?;
+    let bytes = match crypto.as_ref() {
+        Some(crypto) => crypto.decrypt(&bytes, revision)?,
+        None => bytes,
+    };
+    let unpack_root = dest_revision_dir
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("unpacked");
+    let result = (|| -> AppResult<()> {
+        crate::sync::unpack_zip_to_dir(&bytes, &unpack_root)?;
+        copy_revision(&unpack_root, dest_revision_dir, revision)?;
+        if revision_fingerprint(&dest_revision_dir.join("content"))? != revision {
+            return Err(AppError::Message("远端修订内容指纹不一致".to_string()));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&unpack_root);
+    result
+}
