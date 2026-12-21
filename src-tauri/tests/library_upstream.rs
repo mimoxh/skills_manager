@@ -635,6 +635,96 @@ fn revision_count(show: &Value) -> usize {
         .sum()
 }
 
+fn preview_item<'a>(preview: &'a Value, id: &str) -> &'a Value {
+    preview["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap_or_else(|| panic!("缺少项 {id}：{preview}"))
+}
+
+fn confirm_args(mut args: Vec<String>, preview_id: &str) -> Vec<String> {
+    let json_position = args.len() - 1;
+    args.insert(json_position, "--preview-id".to_string());
+    args.insert(json_position + 1, preview_id.to_string());
+    args
+}
+
+fn confirm_json_command(args: Vec<String>, iso: &Path, label: &str) -> Value {
+    let preview_output = run_owned(&args, iso);
+    let preview = json_stdout(&preview_output, &format!("{label} preview"));
+    let preview_id = preview["previewId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{label} 预览应含 previewId"));
+    let confirm_output = run_owned(&confirm_args(args, preview_id), iso);
+    json_stdout(&confirm_output, &format!("{label} confirm"))
+}
+
+fn install_skill_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Value {
+    let mut args = vec!["library-install".to_string(), skill.to_string()];
+    for target in targets {
+        args.push("--target".to_string());
+        args.push((*target).to_string());
+    }
+    args.push("--json".to_string());
+    confirm_json_command(args, iso, "library-install")
+}
+
+fn pin_skill_current_confirmed(iso: &Path, skill: &str, target: &str) -> Value {
+    confirm_json_command(
+        vec![
+            "library-pin".to_string(),
+            skill.to_string(),
+            "--target".to_string(),
+            target.to_string(),
+            "--json".to_string(),
+        ],
+        iso,
+        "library-pin",
+    )
+}
+
+fn list_installs(iso: &Path) -> Value {
+    let output = run(&["library-installs", "--json"], iso);
+    json_stdout(&output, "library-installs")
+}
+
+fn update_suggestion<'a>(listing: &'a Value, target: &str) -> Option<&'a Value> {
+    listing["updateSuggestions"]
+        .as_array()
+        .expect("updateSuggestions")
+        .iter()
+        .find(|suggestion| suggestion["target"] == target)
+}
+
+fn revision_hex(revision: &str) -> &str {
+    revision.strip_prefix("sha256:").expect("sha256 修订指纹")
+}
+
+fn assert_points_to_revision(iso: &Path, path: &Path, revision: &str) {
+    let content = iso
+        .join("data/library/revisions")
+        .join(revision_hex(revision))
+        .join("content");
+    let meta = fs::symlink_metadata(path).expect("安装路径应存在");
+    if meta.file_type().is_symlink() {
+        assert_eq!(
+            fs::canonicalize(path).expect("安装路径应可规范化"),
+            fs::canonicalize(&content).expect("修订内容应可规范化"),
+            "{} 应指向 {revision}",
+            path.display()
+        );
+    } else {
+        assert_eq!(
+            full_snapshot(path, &[]),
+            full_snapshot(&content, &[]),
+            "{} 内容应等于 {revision}",
+            path.display()
+        );
+    }
+}
+
 #[test]
 fn user_can_confirm_only_some_updates() {
     let fix = fixture();
@@ -756,4 +846,91 @@ fn user_can_confirm_only_some_updates() {
         .expect("q-kit");
     assert_eq!(q["status"], "updateAvailable");
     assert_eq!(q["upstream"]["inLibrary"], false);
+}
+
+#[test]
+fn advanced_recommendation_gives_follow_installs_update_suggestions_but_not_pinned() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let repo = fix.iso.join("inbox/install-repo");
+    init_git_repo(&repo, &fix.git_home);
+    write_repo_file(
+        &repo,
+        "skills/notes-kit/SKILL.md",
+        &notes_skill_md("1.0.0", "V1"),
+    );
+    commit_git_repo(&repo, &fix.git_home);
+    let url = file_url(&repo);
+    let r1 = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "notes-kit");
+    for target in ["opencode", "trae"] {
+        verify_manual(&fix.iso, &r1, target, "passed");
+    }
+    let installed = install_skill_confirmed(&fix.iso, "notes-kit", &["opencode", "trae"]);
+    assert_eq!(installed["executed"], true);
+    let pinned = pin_skill_current_confirmed(&fix.iso, "notes-kit", "trae");
+    assert_eq!(pinned["executed"], true);
+
+    write_repo_file(
+        &repo,
+        "skills/notes-kit/SKILL.md",
+        &notes_skill_md("1.1.0", "V2"),
+    );
+    commit_git_repo(&repo, &fix.git_home);
+    let first = check(&fix.iso, &[]);
+    let first_item = preview_item(&first, "notes-kit/general");
+    let r2 = first_item["upstream"]["revision"]
+        .as_str()
+        .expect("r2")
+        .to_string();
+    let first_id = first["previewId"].as_str().expect("previewId").to_string();
+    let confirmed = confirm(&fix.iso, &first_id, &[]);
+    assert_eq!(
+        preview_item(&confirmed, "notes-kit/general")["result"]["status"],
+        "imported"
+    );
+    let listing = list_installs(&fix.iso);
+    assert_eq!(
+        listing["updateSuggestions"],
+        json!([]),
+        "推荐未推进时更新建议应为空：{listing}"
+    );
+
+    for target in ["opencode", "trae"] {
+        verify_manual(&fix.iso, &r2, target, "passed");
+    }
+    let second = check(&fix.iso, &[]);
+    let second_id = second["previewId"].as_str().expect("previewId").to_string();
+    let confirmed = confirm(&fix.iso, &second_id, &[]);
+    assert_eq!(
+        preview_item(&confirmed, "notes-kit/general")["result"]["status"],
+        "advanced"
+    );
+
+    let listing = list_installs(&fix.iso);
+    let suggestions = listing["updateSuggestions"]
+        .as_array()
+        .expect("updateSuggestions");
+    assert_eq!(suggestions.len(), 1, "更新建议应只含 opencode：{listing}");
+    let opencode = update_suggestion(&listing, "opencode").expect("opencode 更新建议");
+    assert_eq!(opencode["status"], "ready");
+    assert_eq!(opencode["version"], "1.1.0");
+    assert_eq!(opencode["revision"], json!(r2));
+    assert!(
+        update_suggestion(&listing, "trae").is_none(),
+        "trae 已固定，不应出现更新建议：{listing}"
+    );
+
+    let output = run(&["library-update", "--json"], &fix.iso);
+    let update = json_stdout(&output, "library-update preview");
+    let opencode_item = preview_item(&update, "notes-kit@opencode");
+    assert_eq!(opencode_item["action"], "update");
+    let trae_item = preview_item(&update, "notes-kit@trae");
+    assert_eq!(trae_item["action"], "keep");
+    assert!(
+        trae_item["reason"]
+            .as_str()
+            .expect("trae keep reason")
+            .contains("已固定"),
+        "trae keep reason：{trae_item}"
+    );
 }
