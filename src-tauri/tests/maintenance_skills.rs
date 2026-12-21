@@ -1392,6 +1392,80 @@ fn mcp_skill_flow_can_only_request_launch_command_changes() {
     );
 }
 
+/// 请求本人批准时，要让人看到实际会运行的命令：补填、写入、更新、移出都给出前后对照，不带密钥；
+/// 申请之后命令又变了，旧申请作废，不会执行成没看过的命令。
+#[test]
+fn requests_show_the_launch_command_and_expire_when_it_changes() {
+    let iso = Iso::new();
+    claude_mcp_config(&iso);
+    let mut mcp = McpSession::start(&iso);
+    let scan = mcp.ok("scan_mcp_import", json!({}));
+    let id = find(&scan["candidates"], "name", "notes")["id"].clone();
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "import_library_mcp_servers",
+        json!({"select": [id]}),
+    );
+    approve(&iso, &request);
+    let shown = |request: &Value| -> (Value, Value) {
+        let text = request["content"][0]["text"].as_str().unwrap();
+        let pending: Value = serde_json::from_str(text).unwrap();
+        let shown = match pending["preview"]["mcpServers"].get(0) {
+            Some(server) => server,
+            None => &pending["items"][0]["launch"],
+        };
+        assert!(shown.is_object(), "没有启动命令对照：{pending}");
+        let command = |side: &str| shown[side]["command"].clone();
+        (command("before"), command("after"))
+    };
+    let (old, new) = (
+        json!("C:/tools/notes-old.exe"),
+        json!("C:/tools/notes-new.exe"),
+    );
+    let write = json!({"targets": ["notes=trae"]});
+    let fill = |command: &Value| json!({"name": "notes", "local_paths": {"command": command}});
+
+    let request = only_requested(&iso, &mut mcp, "distribute_library_mcp", write.clone());
+    assert_eq!(shown(&request), (Value::Null, old.clone()));
+    let stale = request;
+    let request = only_requested(&iso, &mut mcp, "fill_library_mcp_server", fill(&new));
+    assert_eq!(shown(&request), (old.clone(), new.clone()));
+    approve(&iso, &request);
+    let done = confirm::approve_mcp(&iso.root, &stale);
+    assert_eq!(done["isError"], true, "命令变了，旧申请应作废：{done}");
+    assert_eq!(trae_mcp_config(&iso), "", "作废的申请不得写入");
+
+    let request = only_requested(&iso, &mut mcp, "distribute_library_mcp", write.clone());
+    assert_eq!(shown(&request), (Value::Null, new.clone()));
+    approve(&iso, &request);
+    let request = only_requested(&iso, &mut mcp, "fill_library_mcp_server", fill(&old));
+    approve(&iso, &request);
+    let request = only_requested(&iso, &mut mcp, "distribute_library_mcp", write);
+    assert_eq!(shown(&request), (new.clone(), old));
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "distribute_library_mcp",
+        json!({"removes": ["notes=trae"], "select": ["notes@trae"]}),
+    );
+    assert_eq!(shown(&request), (new, Value::Null));
+
+    // 直接安装的旧工具同样要写明本机程序路径。
+    let agents = mcp.ok("list_agents", json!({}));
+    let trae = find(&agents, "type", "trae")["id"].clone();
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "install_mcp_server",
+        json!({"name": "direct", "command": "C:/tools/direct.exe", "args": ["C:/data/x", "--api-key", SECRET], "agent_ids": [trae]}),
+    );
+    let text = request["content"][0]["text"].as_str().unwrap();
+    let pending: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(pending["preview"]["command"], "C:/tools/direct.exe");
+    assert_eq!(pending["preview"]["args"][0], "C:/data/x");
+}
+
 /// 同名不同配置不覆盖；直接改写已入库的定义会被拒绝，只能换新名称。
 #[test]
 fn mcp_skill_flow_never_overwrites_a_stored_service() {

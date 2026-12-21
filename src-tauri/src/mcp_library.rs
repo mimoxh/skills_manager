@@ -1530,6 +1530,25 @@ fn set_resolved_field(config: &mut McpServerConfig, field: &str, value: &str) ->
     )))
 }
 
+/// 把定义里的本机路径占位换成本机真实值，用来展示实际会运行的内容；密钥占位不动。
+pub(crate) fn show_local_values(definition: &mut serde_json::Value, values: &serde_json::Value) {
+    for (field, value) in values.as_object().into_iter().flatten() {
+        let slot = if let Some((map, key)) = field.split_once('.') {
+            definition.get_mut(map).and_then(|map| map.get_mut(key))
+        } else if let Some((list, index)) = field.trim_end_matches(']').split_once('[') {
+            index
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| definition.get_mut(list)?.get_mut(index))
+        } else {
+            definition.get_mut(field)
+        };
+        if let Some(slot) = slot {
+            *slot = value.clone();
+        }
+    }
+}
+
 /// 给外部 Agent 看的 Harness 配置：密钥换成占位，不附配置原文。
 pub(crate) fn mask_secrets(server: &mut crate::models::AgentMcpServer) -> AppResult<()> {
     server.raw_config = None;

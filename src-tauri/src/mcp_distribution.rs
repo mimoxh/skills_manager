@@ -72,6 +72,9 @@ pub struct McpDistributionItem {
     pub missing_local_paths: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
+    /// 写入或移出前后实际运行的命令，供本人批准前核对；本机路径用真实值，密钥仍是占位。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch: Option<serde_json::Value>,
     pub observed: String,
     pub selectable: bool,
     pub default_selected: bool,
@@ -506,6 +509,21 @@ fn masked_entry_fingerprint(
     }))
 }
 
+/// 资源库里的定义写进 Harness 后实际运行的内容。
+fn launch_after(server: &StoredServer, local: &LocalFile) -> serde_json::Value {
+    let mut definition = serde_json::json!({
+        "transport": server.transport,
+        "command": server.command,
+        "args": server.args,
+        "env": server.env,
+        "url": server.url,
+        "headers": server.headers,
+    });
+    let values = serde_json::json!(local.servers.get(&server.name));
+    mcp_library::show_local_values(&mut definition, &values);
+    definition
+}
+
 fn blocked_item(
     pair: &PairRequest,
     target_name: String,
@@ -528,6 +546,7 @@ fn blocked_item(
         missing_secrets: Vec::new(),
         missing_local_paths: Vec::new(),
         entry: None,
+        launch: None,
         observed: "absent".to_string(),
         selectable: false,
         default_selected: false,
@@ -608,6 +627,7 @@ fn build_install_item(
         missing_secrets: Vec::new(),
         missing_local_paths: Vec::new(),
         entry: None,
+        launch: None,
         observed: observed_file(&config_path),
         selectable: true,
         default_selected: true,
@@ -665,6 +685,11 @@ fn build_install_item(
         record.server.to_lowercase() == stored.name.to_lowercase()
             && record.agent_id == agent.id
             && record.config_path == config_path_text
+    });
+    let before = record.zip(existing.as_ref()).map(|(record, entry)| {
+        let mut entry = entry.clone();
+        mask_entry(&mut entry, &record.secret_fields);
+        entry
     });
     if let Some(record) = record {
         match existing {
@@ -740,6 +765,12 @@ fn build_install_item(
             item.selectable = false;
             item.default_selected = false;
         }
+    }
+    if item.selectable {
+        item.launch = Some(serde_json::json!({
+            "before": before,
+            "after": launch_after(stored, local),
+        }));
     }
     Ok(item)
 }
@@ -824,6 +855,7 @@ fn build_remove_item(
         missing_secrets: Vec::new(),
         missing_local_paths: Vec::new(),
         entry: None,
+        launch: None,
         observed: observed_file(&config_path),
         selectable: true,
         default_selected: false,
@@ -866,11 +898,14 @@ fn build_remove_item(
         None => {
             item.cause = "条目已不在配置文件中，只清除写入记录".to_string();
         }
-        Some(existing_entry) => {
+        Some(mut existing_entry) => {
             let entry_fingerprint =
                 masked_entry_fingerprint(&existing_entry, &record.secret_fields, &format)?;
             if entry_fingerprint != record.entry_fingerprint {
                 block_remove_item(&mut item, "条目在本程序写入后被修改，不移除".to_string());
+            } else {
+                mask_entry(&mut existing_entry, &record.secret_fields);
+                item.launch = Some(serde_json::json!({"before": existing_entry, "after": null}));
             }
         }
     }

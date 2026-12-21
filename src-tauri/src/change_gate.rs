@@ -701,7 +701,20 @@ fn shadow_risks(
     Ok(reasons)
 }
 
-/// 资源库里 MCP 服务定义的前后对照；密钥在入库时已换成占位，可以展示。
+/// 本机填写的 MCP 路径：服务名到各字段的真实值。
+fn local_paths(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Value> {
+    files
+        .get("library-mcp-local.json")
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .and_then(|value| value["servers"].as_object().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, entry)| (name, entry["localPaths"].clone()))
+        .filter(|(_, paths)| paths.as_object().is_some_and(|paths| !paths.is_empty()))
+        .collect()
+}
+
+/// 资源库里 MCP 服务定义的前后对照，本机路径用真实值；密钥在入库时已换成占位，可以展示。
 fn mcp_definition_changes(
     before: &BTreeMap<String, Vec<u8>>,
     after: &BTreeMap<String, Vec<u8>>,
@@ -712,6 +725,10 @@ fn mcp_definition_changes(
             for key in ["origin", "origins", "addedAt", "formatVersion"] {
                 map.remove(key);
             }
+        }
+        let name = value["name"].as_str().unwrap_or_default().to_string();
+        if let Some(values) = local_paths(files).get(&name) {
+            crate::mcp_library::show_local_values(&mut value, values);
         }
         Some(value)
     };
@@ -747,18 +764,7 @@ fn mcp_definition_risks(
         .iter()
         .filter_map(|change| change["name"].as_str().map(ToString::to_string))
         .collect();
-    let local = |files: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, Value> {
-        files
-            .get("library-mcp-local.json")
-            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .and_then(|value| value["servers"].as_object().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, entry)| (name, entry["localPaths"].clone()))
-            .filter(|(_, paths)| paths.as_object().is_some_and(|paths| !paths.is_empty()))
-            .collect()
-    };
-    let (old, new) = (local(before), local(after));
+    let (old, new) = (local_paths(before), local_paths(after));
     for name in old.keys().chain(new.keys()) {
         if old.get(name) != new.get(name) {
             names.insert(name.clone());

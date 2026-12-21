@@ -21,21 +21,34 @@ function launchLine(definition: ChangeRequestMcpDefinition | null | undefined): 
   return names.length > 0 ? `${line}（环境变量：${names.join("、")}）` : line || "（无）";
 }
 
+function LaunchChange({ before, after }: { before: ChangeRequestMcpDefinition | null; after: ChangeRequestMcpDefinition | null }) {
+  return (
+    <>
+      <div>原来：<code>{launchLine(before)}</code></div>
+      <div>改为：<code>{launchLine(after)}</code></div>
+    </>
+  );
+}
+
 function RequestPreview({ request }: { request: ChangeRequest }) {
   const { preview } = request;
   const selected = new Set(preview.selected ?? []);
   const items = (preview.items ?? []).filter((item) => selected.size === 0 || selected.has(item.id));
   return (
     <div className="change-request-preview">
-      {items.map((item) => <div key={item.id}>{item.cause ?? item.id}</div>)}
+      {items.map((item) => (
+        <div key={item.id}>
+          <div>{item.cause ?? item.id}</div>
+          {item.launch && <LaunchChange {...item.launch} />}
+        </div>
+      ))}
       {preview.command && (
         <div>启动命令：<code>{launchLine({ command: preview.command, args: preview.args })}</code></div>
       )}
       {(preview.mcpServers ?? []).map((server) => (
         <div key={server.name}>
           <div>MCP 服务「{server.name}」</div>
-          <div>原来：<code>{launchLine(server.before)}</code></div>
-          <div>改为：<code>{launchLine(server.after)}</code></div>
+          <LaunchChange before={server.before} after={server.after} />
         </div>
       ))}
       {(preview.changes ?? []).length > 0 && (

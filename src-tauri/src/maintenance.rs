@@ -1324,7 +1324,7 @@ impl ChangeOp for McpInstall {
                 config.url.as_deref(),
                 &config.headers,
             );
-            let preview = json!({
+            let mut preview = json!({
                 "server": config.name,
                 "command": safe.command,
                 "args": safe.args,
@@ -1332,6 +1332,7 @@ impl ChangeOp for McpInstall {
                 "localPaths": safe.local_values,
                 "targets": targets,
             });
+            crate::mcp_library::show_local_values(&mut preview, &json!(safe.local_values));
             let binding = json!([preview, current]);
             Ok(Plan::from_preview(preview, String::new(), binding)
                 .nested()

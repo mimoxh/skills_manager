@@ -1275,7 +1275,11 @@ export interface ChangeRequestMcpDefinition {
 }
 
 export interface ChangeRequestPreview {
-  items?: { id: string; cause?: string }[];
+  items?: {
+    id: string;
+    cause?: string;
+    launch?: { before: ChangeRequestMcpDefinition | null; after: ChangeRequestMcpDefinition | null };
+  }[];
   selected?: string[];
   command?: string | null;
   args?: string[];
@@ -1485,6 +1489,7 @@ export interface McpDistributionItem {
   missingSecrets: string[];
   missingLocalPaths: string[];
   entry?: string;
+  launch?: { before: ChangeRequestMcpDefinition | null; after: ChangeRequestMcpDefinition | null };
   observed: string;
   selectable: boolean;
   defaultSelected: boolean;
