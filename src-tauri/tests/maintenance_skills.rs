@@ -712,3 +712,501 @@ fn rollback_lists_the_leftover_installs_and_migration_protection_still_holds() {
     assert_same(&before, &iso.snapshot(), "未迁移时不得写入");
     assert!(iso.installed("trae", VARIANT).join("SKILL.md").is_file());
 }
+
+// ── stdio MCP ─────────────────────────────────────────────────────────
+
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(iso: &Iso) -> Self {
+        let mut session = Self::raw(iso);
+        // 首次列出 Harness 时，现有逻辑会把中枢登记进 state.json；先做掉，不算进后面的比较。
+        session.ok("list_agents", json!({}));
+        session
+    }
+
+    fn raw(iso: &Iso) -> Self {
+        let mut child = iso
+            .command(&["mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        Self {
+            stdin: child.stdin.take().unwrap(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child,
+            next_id: 1,
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        writeln!(
+            self.stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+        )
+        .unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|error| panic!("{error}：{line}"))
+    }
+
+    fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.request("tools/call", json!({"name": tool, "arguments": arguments}))
+    }
+
+    fn ok(&mut self, tool: &str, arguments: Value) -> Value {
+        let response = self.call(tool, arguments);
+        assert_eq!(response["result"]["isError"], false, "{tool}：{response}");
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap_or_else(|_| json!(text))
+    }
+
+    /// 拒绝原因：工具错误结果或 JSON-RPC 错误里的文字。
+    fn refused(&mut self, tool: &str, arguments: Value) -> String {
+        let response = self.call(tool, arguments);
+        if let Some(message) = response["error"]["message"].as_str() {
+            return message.to_string();
+        }
+        assert_eq!(
+            response["result"]["isError"], true,
+            "{tool} 应被拒绝：{response}"
+        );
+        response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// 照维护 Skill 的「确认」一节：先预览，用户同意后以同样的参数回传确认码。
+    fn confirmed(&mut self, tool: &str, arguments: Value) -> Value {
+        let preview = self.ok(tool, arguments.clone());
+        assert_eq!(preview["status"], "needsConfirmation", "{tool}：{preview}");
+        self.ok(tool, with_mcp_code(&arguments, &preview))
+    }
+
+    fn tools(&mut self) -> Vec<String> {
+        self.request("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn with_mcp_code(arguments: &Value, preview: &Value) -> Value {
+    let mut arguments = arguments.clone();
+    let code = preview["confirmation"]["code"].as_str();
+    arguments["confirm_code"] = json!(code.unwrap_or_else(|| panic!("应返回确认码：{preview}")));
+    arguments
+}
+
+#[test]
+fn external_agents_install_maintenance_skills_through_the_same_confirmation() {
+    let iso = Iso::new();
+    let mut mcp = McpSession::start(&iso);
+    let before = iso.snapshot();
+    assert_eq!(
+        mcp.ok("list_maintenance_skills", json!({})),
+        iso.json(&["maintenance-skills", "--json"])
+    );
+    let request = json!({"targets": [format!("{IMPORT}=trae")]});
+    let preview = mcp.ok("distribute_maintenance_skills", request.clone());
+    assert_eq!(preview["status"], "needsConfirmation", "{preview}");
+    assert_same(&before, &iso.snapshot(), "预览不得写入");
+
+    // 换了目标的确认码无效。
+    let mut other = with_mcp_code(&request, &preview);
+    other["targets"] = json!([format!("{VARIANT}=trae")]);
+    mcp.refused("distribute_maintenance_skills", other);
+    assert_same(&before, &iso.snapshot(), "换参数不得写入");
+
+    let preview = mcp.ok("distribute_maintenance_skills", request.clone());
+    let confirm = with_mcp_code(&request, &preview);
+    let done = mcp.ok("distribute_maintenance_skills", confirm.clone());
+    assert_eq!(done["summary"]["succeeded"], 1, "{done}");
+    let after = iso.snapshot();
+    let reason = mcp.refused("distribute_maintenance_skills", confirm);
+    assert!(reason.contains("已使用"), "{reason}");
+    assert_same(&after, &iso.snapshot(), "重放不得写入");
+}
+
+// ── 内置名称不参与普通 Skill 的管理 ───────────────────────────────────
+
+#[test]
+fn maintenance_skills_cannot_enter_the_library_or_the_old_hub_list() {
+    let iso = Iso::new();
+    iso.install(&[(VARIANT, "cursor"), (IMPORT, "cursor")]);
+    let library = library_only(&iso);
+    let installed = iso.installed("cursor", VARIANT);
+    let installed = installed.to_str().unwrap();
+    let error = iso.refused(&["library-add", installed, "--json"]);
+    assert!(error.contains("内置的维护 Skill"), "{error}");
+    let error = iso.refused(&["library-import", installed, "--select", ".", "--json"]);
+    assert!(error.contains("内置的维护 Skill"), "{error}");
+    // 把已有 Skill 另存成内置名称也不行。
+    let same = iso.source("again", "pdf-tools", "9.0.0", "另一份");
+    let decide = format!(".=separate:{VARIANT}");
+    let error = iso.refused(&[
+        "library-import",
+        same.to_str().unwrap(),
+        "--select",
+        ".",
+        "--decide",
+        &decide,
+        "--json",
+    ]);
+    assert!(error.contains("内置的维护 Skill"), "{error}");
+    assert_same(&library, &library_only(&iso), "资源库不得变化");
+
+    let old_list = text(&iso.run(&["list-skills", "--json"]));
+    assert!(!old_list.contains(VARIANT), "{old_list}");
+    assert!(!old_list.contains(IMPORT), "{old_list}");
+}
+
+// ── 按维护 Skill 的正文操作 ───────────────────────────────────────────
+
+/// 外部 Agent 实际读到的正文：装在 Harness 里的那一份，返回「先检查工具」列出的工具。
+fn required_tools(iso: &Iso, skill: &str, target: &str) -> Vec<String> {
+    let text = installed_text(iso, skill, target);
+    let section = text
+        .split("\n## ")
+        .find(|section| section.starts_with("先检查工具"))
+        .expect("应先检查工具");
+    assert!(section.contains("停止所有写入"), "{section}");
+    let listed: Vec<String> = section
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect();
+    // 正文其他地方提到的工具也必须在清单里。
+    let mut names: Vec<&str> = text.split('`').skip(1).step_by(2).collect();
+    names.retain(|name| {
+        ["_library_", "_draft", "_change_", "_maintenance_"]
+            .iter()
+            .any(|part| name.contains(part))
+    });
+    for name in names {
+        assert!(listed.iter().any(|tool| tool == name), "清单缺少 {name}");
+    }
+    assert!(listed.len() > 3);
+    listed
+}
+
+fn revision_of(skill: &Value, variant: &str) -> String {
+    let versions = find(&skill["variants"], "name", variant)["versions"].clone();
+    versions.as_array().unwrap().last().unwrap()["revisions"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn accept_draft(iso: &Iso, id: &str, target: &str) {
+    iso.json(&[
+        "draft-verify",
+        id,
+        "--target",
+        target,
+        "--manual",
+        "passed",
+        "--json",
+    ]);
+}
+
+fn outside_drafts(iso: &Iso) -> BTreeMap<String, Vec<u8>> {
+    let mut files = iso.snapshot();
+    files.retain(|path, _| !path.starts_with("data/drafts") && !path.starts_with("tmp"));
+    files
+}
+
+#[test]
+fn variant_skill_flow_edits_only_drafts_and_confirms_library_and_install_separately() {
+    let iso = Iso::new();
+    iso.install(&[(VARIANT, "cursor")]);
+    let mut mcp = McpSession::start(&iso);
+    let available = mcp.tools();
+    for tool in required_tools(&iso, VARIANT, "cursor") {
+        assert!(available.contains(&tool), "MCP 没有 {tool}");
+    }
+
+    // 选原版、建草稿、只在草稿里改。
+    assert!(mcp
+        .ok("list_library_skills", json!({}))
+        .to_string()
+        .contains("pdf-tools"));
+    let skill = mcp.ok("get_library_skill", json!({"name": "pdf-tools"}));
+    let original = revision_of(&skill, "general");
+    let outside = outside_drafts(&iso);
+    let draft = mcp.ok("create_draft", json!({"revision": original}));
+    let id = draft["id"].as_str().unwrap().to_string();
+    let content = skill_md("pdf-tools", "1.3.0", "给 Cursor 改写的正文");
+    mcp.ok(
+        "write_draft_file",
+        json!({"id": id, "path": "SKILL.md", "content": content}),
+    );
+
+    // 逐个目标验证；人工验收由本人完成。验证后再改，结论作废。
+    let request = json!({"id": id, "variant": "for-cursor", "targets": ["cursor"]});
+    let step = mcp.ok("verify_draft", json!({"id": id, "target": "cursor"}));
+    assert_eq!(step["status"], "pending", "{step}");
+    mcp.refused("promote_draft", request.clone());
+    accept_draft(&iso, &id, "cursor");
+    assert_eq!(
+        mcp.ok("promote_draft", request.clone())["status"],
+        "needsConfirmation"
+    );
+    let content = content.replace("改写的正文", "再次改写的正文");
+    mcp.ok(
+        "write_draft_file",
+        json!({"id": id, "path": "SKILL.md", "content": content}),
+    );
+    mcp.refused("promote_draft", request.clone());
+    accept_draft(&iso, &id, "cursor");
+    let wrong = json!({"id": id, "variant": "for-trae", "targets": ["trae"]});
+    mcp.refused("promote_draft", wrong);
+    assert_same(&outside, &outside_drafts(&iso), "入库前只能写草稿");
+
+    let promoted = mcp.confirmed("promote_draft", request);
+    let revision = promoted["revision"].as_str().unwrap().to_string();
+    let skill = mcp.ok("get_library_skill", json!({"name": "pdf-tools"}));
+    assert_eq!(revision_of(&skill, "general"), original, "原版修订不变");
+    assert_eq!(revision_of(&skill, "for-cursor"), revision);
+    for (path, bytes) in outside
+        .iter()
+        .filter(|(path, _)| path.starts_with("data/library/revisions/"))
+    {
+        assert_eq!(iso.snapshot().get(path), Some(bytes), "原版被改动：{path}");
+    }
+
+    // 入库没有安装；安装另走一次预览与确认，没验证过的目标装不了。
+    for target in ["claudeCode", "cursor", "trae"] {
+        assert!(!iso.installed(target, "pdf-tools").exists());
+    }
+    let to = |target: &str| json!({"name": "pdf-tools", "targets": [target]});
+    let blocked = mcp.call("distribute_library_skill", to("trae"));
+    assert!(!blocked.to_string().contains("needsConfirmation"));
+    assert!(!iso.installed("trae", "pdf-tools").exists());
+    mcp.confirmed("distribute_library_skill", to("cursor"));
+    assert!(
+        fs::read_to_string(iso.installed("cursor", "pdf-tools").join("SKILL.md"))
+            .unwrap()
+            .contains("再次改写的正文")
+    );
+}
+
+#[test]
+fn variant_with_a_script_waits_for_desktop_approval() {
+    let iso = Iso::new();
+    let mut mcp = McpSession::start(&iso);
+    let skill = mcp.ok("get_library_skill", json!({"name": "pdf-tools"}));
+    let draft = mcp.ok(
+        "create_draft",
+        json!({"revision": revision_of(&skill, "general")}),
+    );
+    let id = draft["id"].as_str().unwrap().to_string();
+    for (path, content) in [
+        ("SKILL.md", skill_md("pdf-tools", "1.3.0", "带脚本")),
+        ("scripts/run.sh", "#!/bin/sh\necho 1\n".to_string()),
+    ] {
+        mcp.ok(
+            "write_draft_file",
+            json!({"id": id, "path": path, "content": content}),
+        );
+    }
+    accept_draft(&iso, &id, "cursor");
+    let library = library_only(&iso);
+    let request = json!({"id": id, "variant": "scripted", "targets": ["cursor"]});
+    let response = mcp.call("promote_draft", request.clone());
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    let pending: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(pending["status"], "pendingApproval", "{pending}");
+    assert!(pending.get("confirmation").is_none());
+    // 编造确认码、自己改申请都没有用。
+    let mut forged = request;
+    forged["confirm_code"] = pending["approval"]["id"].clone();
+    mcp.refused("promote_draft", forged);
+    assert!(!mcp.tools().iter().any(|tool| tool.contains("approve")));
+    assert_same(&library, &library_only(&iso), "未批准前不得入库");
+
+    let done = confirm::approve_mcp(&iso.root, &response["result"]);
+    assert_eq!(done["isError"], false, "{done}");
+    let state = mcp.ok(
+        "get_change_request",
+        json!({"id": pending["approval"]["id"]}),
+    );
+    assert_eq!(state["status"], "approved", "{state}");
+    let skill = mcp.ok("get_library_skill", json!({"name": "pdf-tools"}));
+    revision_of(&skill, "scripted");
+}
+
+#[test]
+fn import_skill_flow_returns_differences_and_waits_for_a_choice_per_same_name_item() {
+    let iso = Iso::new();
+    iso.add("notes", "1.0.0", "笔记");
+    iso.install(&[(IMPORT, "claudeCode")]);
+    let mut mcp = McpSession::start(&iso);
+    let available = mcp.tools();
+    for tool in required_tools(&iso, IMPORT, "claudeCode") {
+        assert!(available.contains(&tool), "MCP 没有 {tool}");
+    }
+    for (name, version) in [
+        ("pdf-tools", "1.4.0"),
+        ("notes", "2.0.0"),
+        ("fresh", "1.0.0"),
+    ] {
+        iso.source(&format!("batch/{name}"), name, version, "外来的正文");
+    }
+    let source = iso.root.join("src/batch");
+    let originals = |iso: &Iso| {
+        let mut files = iso.snapshot();
+        files.retain(|path, _| path.starts_with("src/batch"));
+        files
+    };
+    let untouched = originals(&iso);
+
+    let scan = mcp.ok("scan_library_import", json!({"source": source}));
+    assert_eq!(scan["skills"].as_array().unwrap().len(), 3, "{scan}");
+    let compared = mcp.ok(
+        "compare_library_import",
+        json!({"source": source, "paths": ["pdf-tools", "notes"]}),
+    );
+    assert_eq!(compared["items"].as_array().unwrap().len(), 2);
+    for item in compared["items"].as_array().unwrap() {
+        let changed = &item["comparisons"][0]["modified"];
+        assert_eq!(changed.as_array().unwrap().len(), 1, "应给出差异：{item}");
+        assert!(changed.to_string().contains("外来的正文"), "{changed}");
+        assert_eq!(item["options"], json!(["history", "variant", "separate"]));
+    }
+
+    // 只答复了一个：另一个留在待决定，不套用前一个的答复。
+    let library = library_only(&iso);
+    let one = json!({
+        "source": source,
+        "select": ["pdf-tools", "notes", "fresh"],
+        "decisions": [{"path": "pdf-tools", "choice": "variant", "name": "imported"}],
+    });
+    let preview = mcp.ok("import_library_skills", one.clone());
+    assert_eq!(preview["status"], "needsConfirmation", "{preview}");
+    assert_same(&library, &library_only(&iso), "确认前不得入库");
+    let done = mcp.ok("import_library_skills", with_mcp_code(&one, &preview));
+    let imported: Vec<&str> = done["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(imported.len(), 2, "{done}");
+    assert!(!imported.contains(&"notes"));
+    assert_eq!(done["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(done["pending"][0]["path"], "notes");
+    let notes = mcp.ok("get_library_skill", json!({"name": "notes"}));
+    assert_eq!(
+        find(&notes["variants"], "name", "general")["versions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "没有答复的不得归并"
+    );
+
+    // 第二个单独答复、单独确认。
+    mcp.confirmed(
+        "import_library_skills",
+        json!({
+            "source": source,
+            "select": ["notes"],
+            "decisions": [{"path": "notes", "choice": "separate", "name": "notes-imported"}],
+        }),
+    );
+    let separate = mcp.ok("get_library_skill", json!({"name": "notes-imported"}));
+    assert_eq!(
+        mcp.ok("get_library_skill", json!({"name": "notes"})),
+        notes,
+        "同名原有 Skill 不变"
+    );
+    assert_same(&untouched, &originals(&iso), "来源文件不变");
+
+    // 导入没有安装；验证通过后，安装另走一次确认。
+    assert!(!iso.installed("cursor", "notes-imported").exists());
+    let revision = revision_of(&separate, "general");
+    let to_cursor = json!({"name": "notes-imported", "targets": ["cursor"]});
+    let blocked = mcp.call("distribute_library_skill", to_cursor.clone());
+    assert!(!blocked.to_string().contains("needsConfirmation"));
+    iso.write(&[
+        "library-verify",
+        &revision,
+        "--target",
+        "cursor",
+        "--manual",
+        "passed",
+        "--json",
+    ]);
+    mcp.confirmed("distribute_library_skill", to_cursor);
+    assert!(iso
+        .installed("cursor", "notes-imported")
+        .join("SKILL.md")
+        .is_file());
+}
+
+/// 只比较文件：首次启动会在隔离根里建好空的用户目录。
+fn files_only(iso: &Iso) -> BTreeMap<String, Vec<u8>> {
+    let mut files = iso.snapshot();
+    files.retain(|path, _| iso.root.join(path).is_file());
+    files
+}
+
+/// 工具不可用：没迁移时每个工具都报错且什么都不写；没有的工具也不会替换成别的写法。
+#[test]
+fn unavailable_tools_fail_with_a_reason_and_write_nothing() {
+    let iso = Iso::unmigrated();
+    fs::write(iso.root.join("hub/old.txt"), "旧版数据").unwrap();
+    let source = iso.source("notes", "notes", "1.0.0", "正文");
+    let mut mcp = McpSession::raw(&iso);
+    let before = files_only(&iso);
+    for (tool, arguments) in [
+        ("list_library_skills", json!({})),
+        ("import_draft", json!({"folder": source})),
+        (
+            "import_library_skills",
+            json!({"source": source, "select": ["."]}),
+        ),
+        (
+            "distribute_maintenance_skills",
+            json!({"targets": [format!("{VARIANT}=cursor")]}),
+        ),
+    ] {
+        let reason = mcp.refused(tool, arguments);
+        assert!(reason.contains("迁移"), "{tool}：{reason}");
+    }
+    assert_same(&before, &files_only(&iso), "工具不可用时不得写入");
+
+    let iso = Iso::new();
+    let mut mcp = McpSession::start(&iso);
+    let before = iso.snapshot();
+    let reason = mcp.refused("write_library_file", json!({"path": "x", "content": "y"}));
+    assert!(!reason.is_empty());
+    assert_same(&before, &iso.snapshot(), "未知工具不得写入");
+}

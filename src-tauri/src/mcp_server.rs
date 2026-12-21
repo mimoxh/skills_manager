@@ -499,7 +499,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "scan_library_import",
-            "description": "扫描文件夹、ZIP 或 Git URL 中可导入的技能（只读，默认不勾选；导入请用 CLI library-import 或桌面）",
+            "description": "扫描文件夹、ZIP 或 Git URL 中可导入的技能（只读，默认不勾选；导入用 import_library_skills）",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -529,7 +529,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "compare_library_import",
-            "description": "比较文件夹、ZIP 或 Git URL 中同名技能与资源库各变体最新修订的文件级差异（只读；确认导入请用 CLI library-import --decide 或桌面）",
+            "description": "比较文件夹、ZIP 或 Git URL 中同名技能与资源库各变体最新修订的文件级差异（只读；用户决定归并方式后用 import_library_skills 的 decisions 导入）",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -638,6 +638,11 @@ fn get_tool_definitions() -> Vec<Value> {
                     }
                 }
             }
+        }),
+        json!({
+            "name": "list_maintenance_skills",
+            "description": "只读列出内置维护 Skill 的内容、版本与各 Harness 的安装状态，结果与 CLI maintenance-skills --json 相同",
+            "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
             "name": "list_harness_links",
@@ -1334,6 +1339,14 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     .map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&preview).unwrap_or_default(),
+            ))
+        }
+        "list_maintenance_skills" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let list = crate::maintenance_skills::list(&locations).map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&list).unwrap_or_default(),
             ))
         }
         "list_harness_links" => {

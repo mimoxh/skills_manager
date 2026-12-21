@@ -625,6 +625,9 @@ pub(crate) fn add_prepared_to_library_at(
                     "资源库已有同名 Skill「{existing}」；如确认是同一技能请加 --skill {existing}（不会自动合并同名技能），未做任何改动"
                 )));
             } else {
+                if crate::maintenance_skills::is_reserved(&title) {
+                    return Err(crate::maintenance_skills::reserved_error(&title));
+                }
                 new_skill = true;
                 index.skills.push(LibrarySkill {
                     name: title.clone(),
@@ -693,6 +696,9 @@ pub(crate) fn add_prepared_to_library_at(
                 return Err(AppError::Message(format!(
                     "资源库已有同名 Skill「{name}」，未做任何改动"
                 )));
+            }
+            if crate::maintenance_skills::is_reserved(name) {
+                return Err(crate::maintenance_skills::reserved_error(name));
             }
             new_skill = true;
             index.skills.push(LibrarySkill {

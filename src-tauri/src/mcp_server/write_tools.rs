@@ -122,6 +122,7 @@ pub(super) fn call(service: &AppService, name: &str, args: &Value) -> Option<Rep
         "distribute_library_skill" => distribute_skill(service, args),
         "distribute_library_links" => distribute_links(service, args),
         "distribute_library_mcp" => distribute_mcp(service, args),
+        "distribute_maintenance_skills" => distribute_maintenance(service, args),
         "update_library_installs" => versions(service, args, VersionOperation::Update),
         "pin_library_install" => versions(service, args, VersionOperation::Pin),
         "unpin_library_install" => versions(service, args, VersionOperation::Unpin),
@@ -203,6 +204,25 @@ fn distribute_mcp(service: &AppService, args: &Value) -> Reply {
     }
     let input: Args = parse(args)?;
     let op = ops::McpDistribute {
+        targets: input.targets,
+        removes: input.removes,
+        choice: input.picks.into(),
+    };
+    change(service, args, &op)
+}
+
+fn distribute_maintenance(service: &AppService, args: &Value) -> Reply {
+    #[derive(Deserialize)]
+    struct Args {
+        #[serde(default)]
+        targets: Vec<String>,
+        #[serde(default)]
+        removes: Vec<String>,
+        #[serde(flatten)]
+        picks: Picks,
+    }
+    let input: Args = parse(args)?;
+    let op = ops::MaintenanceSkills {
         targets: input.targets,
         removes: input.removes,
         choice: input.picks.into(),
@@ -567,6 +587,15 @@ pub(super) fn definitions() -> Vec<Value> {
             json!({
                 "targets": strings("写入项，每项为 <服务>=<目标>"),
                 "removes": strings("移除项，每项为 <服务>=<目标>"),
+            }),
+            &[],
+        ),
+        pick_tool(
+            "distribute_maintenance_skills",
+            "安装、升级或移除 Skills Manager 内置的维护 Skill；都不填时预览全部可升级的安装，移除项要在 select 里勾选",
+            json!({
+                "targets": strings("安装或升级项，每项为 <维护 Skill>=<目标>"),
+                "removes": strings("移除项，每项为 <维护 Skill>=<目标>"),
             }),
             &[],
         ),

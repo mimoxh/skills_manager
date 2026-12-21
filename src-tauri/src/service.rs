@@ -1488,6 +1488,8 @@ impl AppService {
         for agent in &agents {
             copies.extend(scan_agent_skill_copies_with_lock(agent, &lock_map)?);
         }
+        // 内置维护 Skill 单独管理，不进旧列表、标签与中枢。
+        copies.retain(|copy| !crate::maintenance_skills::is_reserved_dir(Path::new(&copy.skill_path)));
         if let Some(hub) = Self::find_hub_agent(&agents) {
             let managed = self.store.list_managed_targets()?;
             for copy in &mut copies {
