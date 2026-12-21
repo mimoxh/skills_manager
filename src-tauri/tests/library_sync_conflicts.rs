@@ -951,8 +951,14 @@ fn removed_mcp_server_is_deleted_everywhere_and_never_restored_by_stale_peers() 
     sync_json(&iso_c, "C 初始同步");
     for (iso, label) in [(&iso_a, "A"), (&iso_b, "B"), (&iso_c, "C")] {
         let names = library_mcp_names(iso, &format!("{label} 初始列表"));
-        assert!(names.contains(&"sm26-gone".to_string()), "{label}：{names:?}");
-        assert!(names.contains(&"sm26-stay".to_string()), "{label}：{names:?}");
+        assert!(
+            names.contains(&"sm26-gone".to_string()),
+            "{label}：{names:?}"
+        );
+        assert!(
+            names.contains(&"sm26-stay".to_string()),
+            "{label}：{names:?}"
+        );
     }
 
     // C 保持陈旧，直到第 5 步才同步。
@@ -1038,7 +1044,11 @@ fn snapshot_tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
             if path.is_dir() {
                 stack.push(path);
             } else if path.is_file() {
-                let relative = path.strip_prefix(root).unwrap().to_string_lossy().to_string();
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string();
                 out.insert(relative, fs::read(&path).unwrap());
             }
         }
@@ -1078,7 +1088,13 @@ fn deleted_skill_is_removed_everywhere_keeps_installs_and_is_never_restored() {
     // 自动推荐停留在 r1；显式推荐 r2 即手动模式的用户改动。
     recommend(&iso_a, skill, "general", &r2);
     add_category_locked(&iso_a, skill, &token("sm26delcat"));
-    add_skill(&iso_a, "sm26-live-r1", live, "1.0.0", &token("sm26-live-r1"));
+    add_skill(
+        &iso_a,
+        "sm26-live-r1",
+        live,
+        "1.0.0",
+        &token("sm26-live-r1"),
+    );
     sync_json(&iso_a, "A 初始同步");
     sync_json(&iso_b, "B 初始同步");
     sync_json(&iso_c, "C 初始同步");
@@ -1086,7 +1102,11 @@ fn deleted_skill_is_removed_everywhere_keeps_installs_and_is_never_restored() {
     // 在 B 上模拟一份已安装副本，随后逐字节快照 B 的 home。
     let installed = iso_b.join("home/.claude/skills/sm26-del");
     fs::create_dir_all(&installed).unwrap();
-    fs::write(installed.join("SKILL.md"), "---\nname: sm26-del\n---\n\n已安装副本\n").unwrap();
+    fs::write(
+        installed.join("SKILL.md"),
+        "---\nname: sm26-del\n---\n\n已安装副本\n",
+    )
+    .unwrap();
     fs::write(installed.join("extra.txt"), "额外文件\n").unwrap();
     let before = snapshot_tree(&iso_b.join("home"));
 
@@ -1096,7 +1116,11 @@ fn deleted_skill_is_removed_everywhere_keeps_installs_and_is_never_restored() {
     assert_eq!(outcome["skill"], json!(skill), "{outcome}");
     let mut expected = vec![r1.clone(), r2.clone()];
     expected.sort();
-    assert_eq!(sorted_revisions(&outcome["revisions"]), expected, "{outcome}");
+    assert_eq!(
+        sorted_revisions(&outcome["revisions"]),
+        expected,
+        "{outcome}"
+    );
     assert!(
         !library_list_skill_names(&iso_a, "A 删除后 library-list").contains(&skill.to_string()),
         "A 删除后不应再有 {skill}"
@@ -1136,7 +1160,11 @@ fn deleted_skill_is_removed_everywhere_keeps_installs_and_is_never_restored() {
         .find(|entry| entry["skill"] == json!(skill))
         .unwrap_or_else(|| panic!("B 应有删除记录：{status_b}"));
     assert_eq!(entry_b["kind"], "skill", "{entry_b}");
-    assert_eq!(sorted_revisions(&entry_b["revisions"]), expected, "{entry_b}");
+    assert_eq!(
+        sorted_revisions(&entry_b["revisions"]),
+        expected,
+        "{entry_b}"
+    );
     assert_eq!(entry_b["source"], "sync", "{entry_b}");
     assert!(entry_b["deletedAt"].is_string(), "{entry_b}");
     let status_a = sync_status(&iso_a, "A 状态");
@@ -1253,7 +1281,11 @@ fn mcp_delete_modify_conflict_keeps_both_sides_and_resolves_either_way() {
 
     for (iso, label, local_null) in [(&iso_a, "A", true), (&iso_b, "B", false)] {
         let list = conflicts_json(iso, &format!("{label} 冲突列表"));
-        assert_eq!(list["conflictCount"], json!(2), "{label} 应恰好两个冲突：{list}");
+        assert_eq!(
+            list["conflictCount"],
+            json!(2),
+            "{label} 应恰好两个冲突：{list}"
+        );
         for id in ["mcp/sm26-dm1", "mcp/sm26-dm2"] {
             let conflict = dm_conflict(&list, id, label);
             assert_eq!(conflict["category"], json!("deleteModify"), "{conflict}");
@@ -1393,8 +1425,20 @@ fn skill_delete_modify_conflict_is_listed_on_both_ends_and_resolves() {
     let temp = tempfile::tempdir().unwrap();
     let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
 
-    let r1 = add_skill(&iso_a, "sm26-dmk-r1", "sm26-dmk", "1.0.0", &token("sm26-dmk-r1"));
-    let d1 = add_skill(&iso_a, "sm26-dmd-r1", "sm26-dmd", "1.0.0", &token("sm26-dmd-r1"));
+    let r1 = add_skill(
+        &iso_a,
+        "sm26-dmk-r1",
+        "sm26-dmk",
+        "1.0.0",
+        &token("sm26-dmk-r1"),
+    );
+    let d1 = add_skill(
+        &iso_a,
+        "sm26-dmd-r1",
+        "sm26-dmd",
+        "1.0.0",
+        &token("sm26-dmd-r1"),
+    );
     let _ = &d1;
     sync_json(&iso_a, "A 初始同步");
     sync_json(&iso_b, "B 初始同步");
@@ -1410,7 +1454,13 @@ fn skill_delete_modify_conflict_is_listed_on_both_ends_and_resolves() {
         Some("sm26-dmk"),
     );
     add_category_locked(&iso_b, "sm26-dmd", &token("sm26dmdcat"));
-    add_skill(&iso_b, "sm26-free-r1", "sm26-free", "1.0.0", &token("sm26-free-r1"));
+    add_skill(
+        &iso_b,
+        "sm26-free-r1",
+        "sm26-free",
+        "1.0.0",
+        &token("sm26-free-r1"),
+    );
     sync_json(&iso_a, "A 删除后同步");
     sync_json(&iso_b, "B 修改后同步");
     sync_json(&iso_a, "A 再同步");
@@ -1458,7 +1508,11 @@ fn skill_delete_modify_conflict_is_listed_on_both_ends_and_resolves() {
     let key_categories = "skill/sm26-dmd/categories";
     for (iso, label, deleter_side) in [(&iso_a, "A", true), (&iso_b, "B", false)] {
         let list = conflicts_json(iso, &format!("{label} 冲突列表"));
-        assert_eq!(list["conflictCount"], json!(2), "{label} 应恰好两个冲突：{list}");
+        assert_eq!(
+            list["conflictCount"],
+            json!(2),
+            "{label} 应恰好两个冲突：{list}"
+        );
         let dmk = dm_conflict(&list, "tombstone/skill/sm26-dmk", label);
         assert_eq!(dmk["category"], json!("deleteModify"), "{dmk}");
         assert_eq!(dmk["kind"], json!("skillTombstone"), "{dmk}");
@@ -1511,7 +1565,10 @@ fn skill_delete_modify_conflict_is_listed_on_both_ends_and_resolves() {
         }
     }
 
-    let keep = run_owned(&resolve_args("tombstone/skill/sm26-dmk", "--keep", None), &iso_a);
+    let keep = run_owned(
+        &resolve_args("tombstone/skill/sm26-dmk", "--keep", None),
+        &iso_a,
+    );
     json_stdout(&keep, "A --keep sm26-dmk");
     let show_a = show_json(&iso_a, "sm26-dmk", "A keep 后 library-show");
     revision_entry(&show_a, &r1);
@@ -1521,7 +1578,8 @@ fn skill_delete_modify_conflict_is_listed_on_both_ends_and_resolves() {
     );
     json_stdout(&delete, "B --delete sm26-dmd");
     assert!(
-        !library_list_skill_names(&iso_b, "B delete 后 library-list").contains(&"sm26-dmd".to_string()),
+        !library_list_skill_names(&iso_b, "B delete 后 library-list")
+            .contains(&"sm26-dmd".to_string()),
         "B --delete 后应立即没有 sm26-dmd"
     );
 
@@ -1545,11 +1603,15 @@ fn skill_delete_modify_conflict_is_listed_on_both_ends_and_resolves() {
         );
         let deletions = deletion_entries(iso, &format!("{label} 最终状态"));
         assert!(
-            deletions.iter().any(|entry| entry["skill"] == json!("sm26-dmd")),
+            deletions
+                .iter()
+                .any(|entry| entry["skill"] == json!("sm26-dmd")),
             "{label} 的删除记录应有 sm26-dmd：{deletions:?}"
         );
         assert!(
-            !deletions.iter().any(|entry| entry["skill"] == json!("sm26-dmk")),
+            !deletions
+                .iter()
+                .any(|entry| entry["skill"] == json!("sm26-dmk")),
             "{label} 的删除记录不应有 sm26-dmk：{deletions:?}"
         );
     }
@@ -1604,9 +1666,15 @@ fn skill_delete_modify_other_resolution_paths_converge() {
     sync_json(&iso_a, "A 再同步");
     sync_json(&iso_b, "B 再同步");
 
-    let delete = run_owned(&resolve_args("tombstone/skill/sm26-x", "--delete", None), &iso_a);
+    let delete = run_owned(
+        &resolve_args("tombstone/skill/sm26-x", "--delete", None),
+        &iso_a,
+    );
     json_stdout(&delete, "A --delete sm26-x");
-    let keep = run_owned(&resolve_args("tombstone/skill/sm26-y", "--keep", None), &iso_b);
+    let keep = run_owned(
+        &resolve_args("tombstone/skill/sm26-y", "--keep", None),
+        &iso_b,
+    );
     json_stdout(&keep, "B --keep sm26-y");
 
     sync_json(&iso_a, "A 收尾同步 1");
@@ -1683,12 +1751,30 @@ fn same_name_conflict_resolved_as_separate_converges_both_ends() {
     let temp = tempfile::tempdir().unwrap();
     let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
 
-    let a1 = add_skill(&iso_a, "sm26-same-a-src", "sm26-same", "1.0.0", &token("sm26-same-a1"));
+    let a1 = add_skill(
+        &iso_a,
+        "sm26-same-a-src",
+        "sm26-same",
+        "1.0.0",
+        &token("sm26-same-a1"),
+    );
     let cat_a = token("sm26-same-cat");
     add_category_locked(&iso_a, "sm26-same", &cat_a);
-    let b1 = add_skill(&iso_b, "sm26-same-b-src", "sm26-same", "1.0.0", &token("sm26-same-b1"));
+    let b1 = add_skill(
+        &iso_b,
+        "sm26-same-b-src",
+        "sm26-same",
+        "1.0.0",
+        &token("sm26-same-b1"),
+    );
     assert_ne!(a1, b1);
-    add_skill(&iso_a, "sm26-side-r1", "sm26-side", "1.0.0", &token("sm26-side-r1"));
+    add_skill(
+        &iso_a,
+        "sm26-side-r1",
+        "sm26-side",
+        "1.0.0",
+        &token("sm26-side-r1"),
+    );
     sync_json(&iso_a, "A 初始同步");
     sync_json(&iso_b, "B 初始同步");
     sync_json(&iso_a, "A 再同步");
@@ -1696,11 +1782,18 @@ fn same_name_conflict_resolved_as_separate_converges_both_ends() {
     for (iso, label, own, other) in [(&iso_a, "A", &a1, &b1), (&iso_b, "B", &b1, &a1)] {
         let _ = own;
         let list = conflicts_json(iso, &format!("{label} 冲突列表"));
-        assert_eq!(list["conflictCount"], json!(1), "{label} 应恰好一个冲突：{list}");
+        assert_eq!(
+            list["conflictCount"],
+            json!(1),
+            "{label} 应恰好一个冲突：{list}"
+        );
         let id = samename_conflict_id(&list, label);
         assert!(
-            id.starts_with("samename/sm26-same/") && id.len() == "samename/sm26-same/".len() + 12
-                && id["samename/sm26-same/".len()..].chars().all(|c| c.is_ascii_hexdigit()),
+            id.starts_with("samename/sm26-same/")
+                && id.len() == "samename/sm26-same/".len() + 12
+                && id["samename/sm26-same/".len()..]
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit()),
             "id 应为 samename/sm26-same/<12 hex>：{id}"
         );
         let conflict = dm_conflict(&list, &id, label);
@@ -1766,7 +1859,11 @@ fn same_name_conflict_resolved_as_separate_converges_both_ends() {
             !summary_main.to_string().contains(&a1),
             "{label} sm26-same 不应含 a1：{summary_main}"
         );
-        let show_new = show_json(iso, "sm26-same-a", &format!("{label} library-show sm26-same-a"));
+        let show_new = show_json(
+            iso,
+            "sm26-same-a",
+            &format!("{label} library-show sm26-same-a"),
+        );
         let summary_new = structural_summary(&show_new);
         assert!(
             summary_new.to_string().contains(&a1),
@@ -1776,15 +1873,23 @@ fn same_name_conflict_resolved_as_separate_converges_both_ends() {
             !summary_new.to_string().contains(&b1),
             "{label} sm26-same-a 不应含 b1：{summary_new}"
         );
-        let categories = show_new["categories"].as_array().cloned().unwrap_or_default();
+        let categories = show_new["categories"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         assert_eq!(
             categories,
             vec![json!({"name": cat_a, "locked": true})],
             "{label} sm26-same-a 的分类：{show_new}"
         );
-        let main_categories = show_main["categories"].as_array().cloned().unwrap_or_default();
+        let main_categories = show_main["categories"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         assert!(
-            !main_categories.iter().any(|category| category["name"] == json!(cat_a)),
+            !main_categories
+                .iter()
+                .any(|category| category["name"] == json!(cat_a)),
             "{label} sm26-same 不应有 catA：{show_main}"
         );
         assert_eq!(
@@ -1812,8 +1917,20 @@ fn same_name_conflict_resolved_as_variant_converges_both_ends() {
     let temp = tempfile::tempdir().unwrap();
     let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
 
-    let a1 = add_skill(&iso_a, "sm26-var-a-src", "sm26-var", "1.0.0", &token("sm26-var-a1"));
-    let b1 = add_skill(&iso_b, "sm26-var-b-src", "sm26-var", "1.0.0", &token("sm26-var-b1"));
+    let a1 = add_skill(
+        &iso_a,
+        "sm26-var-a-src",
+        "sm26-var",
+        "1.0.0",
+        &token("sm26-var-a1"),
+    );
+    let b1 = add_skill(
+        &iso_b,
+        "sm26-var-b-src",
+        "sm26-var",
+        "1.0.0",
+        &token("sm26-var-b1"),
+    );
     assert_ne!(a1, b1);
     sync_json(&iso_a, "A 初始同步");
     sync_json(&iso_b, "B 初始同步");
@@ -1879,8 +1996,20 @@ fn same_name_conflict_resolved_as_history_converges_both_ends() {
     let temp = tempfile::tempdir().unwrap();
     let (_s3, iso_a, iso_b) = prepare_synced_instances(temp.path());
 
-    let a1 = add_skill(&iso_a, "sm26-hist-a-src", "sm26-hist", "1.0.0", &token("sm26-hist-a1"));
-    let b1 = add_skill(&iso_b, "sm26-hist-b-src", "sm26-hist", "2.0.0", &token("sm26-hist-b1"));
+    let a1 = add_skill(
+        &iso_a,
+        "sm26-hist-a-src",
+        "sm26-hist",
+        "1.0.0",
+        &token("sm26-hist-a1"),
+    );
+    let b1 = add_skill(
+        &iso_b,
+        "sm26-hist-b-src",
+        "sm26-hist",
+        "2.0.0",
+        &token("sm26-hist-b1"),
+    );
     assert_ne!(a1, b1);
     sync_json(&iso_a, "A 初始同步");
     sync_json(&iso_b, "B 初始同步");
@@ -1968,12 +2097,19 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
         .filter_map(|item| item["server"].as_str().map(str::to_string))
         .collect();
     assert!(
-        blocked_names.contains(&"sm26-tok".to_string()) && blocked_names.contains(&"sm26-pem".to_string()),
+        blocked_names.contains(&"sm26-tok".to_string())
+            && blocked_names.contains(&"sm26-pem".to_string()),
         "两个服务都应被拦下：{report_a}"
     );
 
     let pem_decide = run(
-        &["library-sync-decide", "--mcp", "sm26-pem", "--not-sensitive", "--json"],
+        &[
+            "library-sync-decide",
+            "--mcp",
+            "sm26-pem",
+            "--not-sensitive",
+            "--json",
+        ],
         &iso_a,
     );
     assert!(
@@ -1982,7 +2118,13 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
         String::from_utf8_lossy(&pem_decide.stderr)
     );
     let exclude_decide = run(
-        &["library-sync-decide", "--mcp", "sm26-tok", "--exclude", "--json"],
+        &[
+            "library-sync-decide",
+            "--mcp",
+            "sm26-tok",
+            "--exclude",
+            "--json",
+        ],
         &iso_a,
     );
     assert!(
@@ -1991,7 +2133,13 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
         String::from_utf8_lossy(&exclude_decide.stderr)
     );
     let missing_decide = run(
-        &["library-sync-decide", "--mcp", "no-such", "--not-sensitive", "--json"],
+        &[
+            "library-sync-decide",
+            "--mcp",
+            "no-such",
+            "--not-sensitive",
+            "--json",
+        ],
         &iso_a,
     );
     assert!(
@@ -2001,7 +2149,13 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
     );
 
     let decide = run(
-        &["library-sync-decide", "--mcp", "sm26-tok", "--not-sensitive", "--json"],
+        &[
+            "library-sync-decide",
+            "--mcp",
+            "sm26-tok",
+            "--not-sensitive",
+            "--json",
+        ],
         &iso_a,
     );
     assert!(
@@ -2013,7 +2167,9 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
     assert!(
         status_a["mcpDecisions"]
             .as_array()
-            .is_some_and(|entries| entries.iter().any(|entry| entry["server"] == json!("sm26-tok"))),
+            .is_some_and(|entries| entries
+                .iter()
+                .any(|entry| entry["server"] == json!("sm26-tok"))),
         "mcpDecisions 应含 sm26-tok：{status_a}"
     );
 
@@ -2027,7 +2183,11 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
                 .collect()
         })
         .unwrap_or_default();
-    assert_eq!(blocked2, vec!["sm26-pem".to_string()], "只剩私钥服务被拦：{report_a2}");
+    assert_eq!(
+        blocked2,
+        vec!["sm26-pem".to_string()],
+        "只剩私钥服务被拦：{report_a2}"
+    );
     sync_json(&iso_b, "B 同步");
     let servers_b = {
         let output = run(&["list-library-mcp", "--json"], &iso_b);
@@ -2039,7 +2199,11 @@ fn mcp_server_blocked_before_upload_can_be_confirmed_not_sensitive() {
         .iter()
         .find(|server| server["name"] == json!("sm26-tok"))
         .unwrap_or_else(|| panic!("B 应列出 sm26-tok：{servers_b}"));
-    assert_eq!(tok_b["args"][1], json!(token_v1), "B 应拿到已确认的值：{tok_b}");
+    assert_eq!(
+        tok_b["args"][1],
+        json!(token_v1),
+        "B 应拿到已确认的值：{tok_b}"
+    );
     sync_json(&iso_b, "B 再同步");
     sync_json(&iso_a, "A 再同步");
 
