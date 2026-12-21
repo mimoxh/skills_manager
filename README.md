@@ -2,37 +2,31 @@
 
 [English](README_EN.md)
 
-Skills Manager 是一个本地 Windows 桌面工具，用于管理多个 AI 客户端中的 Agent Skills 和 MCP server 配置。它会扫描本机 Agent 目录、对比 Skill 与 MCP 覆盖情况、从本地文件或 skills 仓库安装技能，并帮助你同步配置，减少手动复制文件夹或逐个编辑配置文件的重复操作。
+Skills Manager 是一个本地 Windows 桌面工具，用于管理多个 AI 客户端中的 Agent Skills 和 MCP server 配置。Skill 与 MCP 先进资源库，再按你的选择写进本机各个 Harness；写入前都有预览，不用再手动复制文件夹或逐个编辑配置文件。
 
 <p align="center">
-  <img src="assets/preview-overview.png" alt="Skills Manager Skills 控制台（Material 3 · 钴蓝 · 杏橙）" width="900" />
+  <img src="assets/preview-overview.png" alt="Skills Manager 本机工作台：同步状态、已接入工具、待处理事项与按 Harness 分组的变更" width="900" />
 </p>
 
-<p align="center"><a href="assets/SCREENSHOTS.md">查看更多主题截图 →</a></p>
+<p align="center"><a href="assets/SCREENSHOTS.md">查看更多截图 →</a></p>
 
 ## 主要功能
 
-- **Skills 覆盖管理**：扫描本地技能目录，按标题分组匹配技能，对比已安装和缺失的 Agent，选择来源副本同步到指定 Agent，按 Agent 标签缩小同步目标范围，从指定 Agent 卸载技能，标记"不需要全覆盖"的技能，并在详情弹窗中读取 `SKILL.md` 或 README 内容。
-- **Agent 管理**：自动识别 Codex、Claude、Claude Code、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 8 个预设 Harness；主列表只显示检测到或手动添加的 Harness，其余预设位于「添加」菜单，也支持自定义技能目录。自定义 Harness 只需名称和技能目录即可作为分发目标，可同时配置 MCP 路径与格式，并通过人工验收步骤记录本机结果。Agent 预览会展示已安装和缺失的 Skills，可向该 Agent 添加选中的缺失 Skills，也可从该 Agent 删除选中的已安装 Skills。支持为 Agent 添加自定义标签，并在列表、预览、编辑和同步目标选择中按标签展示或筛选；需要时可修复 Claude Desktop Cowork 清单。支持自定义 agents 配置文件路径。
-- **Skill 导入**：导入技能文件夹或 `.zip` 压缩包，并在处理冲突时选择目标 Agent。
-- **Skills 仓库目录**：浏览内置 ClawHub、Claude、Codex 来源；支持搜索、排序、筛选、刷新缓存来源、安全模式筛选、添加自定义 Git 仓库源，并把 skills 仓库中的 skill 安装到指定 Agent。
-- **MCP 管理**：为 Codex、Claude Code、OpenCode、Trae 以及已配置 MCP 路径与格式的自定义 Harness 扫描、新增、更新、启用或禁用、同步、删除 MCP server。支持的传输类型为 `stdio`、`http` 和 `sse`。支持自定义 MCP 配置文件路径。
-- **Skills 多设备同步**：所有由本程序添加的 Skill 都先存入 exe 旁的 `skills/` 中枢，可不选 Agent。只同步中枢内容；每台设备自行选择分发目标。优先软链接、然后 Junction、最后复制；同名或同标题的 Agent 自装 Skill 会保留并跳过。
-- **外部 Agent 接入 (MCP Server & CLI)**：内置标准 stdio JSON-RPC 2.0 MCP Server (`SkillsManager.exe mcp`) 与命令行工具，支持 Claude Code、Cursor、Windsurf、Claude Desktop、Antigravity 等 Agent 远程调用管理 Skills 和 MCP。调用安装时若未提供目标目录，会自动返回候选目录列表，引导 Agent 向用户提问确认。设置页支持一键将自身配置到本机检测到的 Agent。
-- **Skill 来源更新**：通过 Git / URL 或本地目录安装的 Skill 会记录来源和安装时的内容指纹。Skills 页「检查更新」会逐个来源拉取并比对，标出「可更新」「本机已修改」；更新只覆盖中枢内容，原内容先备份到数据目录，随后刷新本机可核实的分发目标，并通过同步传到其他设备。
-- **程序自更新**：启动后静默检查 GitHub Release；设置页「程序更新」可查看新版本说明，下载便携版 zip（校验 SHA-256）、替换当前 exe 并一键重启。旧 exe 在下次启动时清理；开发构建只检查不安装。
-- **Git / GitHub URL 导入与安装**：支持 GitHub 仓库、`/tree/main/...` 子目录链接及本地路径，识别 Skill 和 MCP 配置。同一来源可分别勾选 Skill 与 MCP，在一次操作中安装技能并写入所选 MCP Agent 的配置；MCP 服务仍需具备可运行的命令及依赖。
-- **无标签筛选**：Skills 和 Agents 列表支持筛选"无标签"项目，便于快速定位未分类的技能和 Agent。
-- **视图独立滚动**：Skills、MCP、Agents 视图列表独立滚动，页面整体不跟随滚动，多列表场景下操作更流畅。
-- **多主题切换**：内置 7 个主题，默认 Material 3 Expressive「钴蓝 · 杏橙」；另有 M3「莓果 · 湖青」「青柠 · 鸢尾」「深青 · 珊瑚」、Linear / Raycast，以及经典的「清爽极简」「经典暖色」。主题同时改变配色与组件形态，均支持浅色、深色与跟随系统，可在设置页或标题栏右上角随时切换，偏好在本机持久化。
-- **分段设置页**：设置页使用单页锚点导航，按常用配置、同步连接、Agent 目标、数据维护、高级配置和程序更新分区；高级凭据默认收起，并持续显示保存状态与保存入口。
+- **本机工作台**：打开就看到同步状态、已接入的工具和待处理事项（待批准的变更、同步冲突、AI 待审、MCP 待补填、本机修改），处理完立即消失。需要执行的安装、更新和移除按 Harness 分组，逐项写明原因和文件差异，勾选后才执行；移除默认不勾选，同一目录有多个来源时由你选一个。
+- **Skills 资源库**：左侧分类、中间列表、右侧可收起的详情。文件夹、ZIP 和 Git 地址共用一个「添加」入口，也能接管各 Harness 里已有的技能。每个 Skill 保留变体、版本、来源与验证记录，可改选推荐版本、固定、回退和从回收站恢复。
+- **Harness 管理**：自动识别 Codex、Claude、Claude Code、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 8 个预设。列表只显示检测到或手动添加的 Harness，其余预设在「添加」菜单里，也可以添加自定义 Harness。给 Harness 关联分类后，该分类的 Skill 会持续出现在工作台的变更里。
+- **MCP 资源库**：从本机 Harness 勾选导入，或粘贴 JSON 添加；再逐个服务选择要写入的 Harness，预览启动命令后确认。支持 `stdio`、`http`、`sse`，密钥只存系统钥匙串。
+- **多设备同步**：通过你自己的 S3 桶同步资源库，可选客户端加密。冲突项单独暂停，其他内容照常同步；Harness 设置和安装记录只留在本机。
+- **外部 Agent 接入（MCP Server 与 CLI）**：内置 stdio MCP Server（`SkillsManager.exe mcp`）与命令行工具，另有五个维护 Skill 教 Agent 如何安全地使用它们。涉及可执行文件、MCP 启动命令或权限的变更只能由本人在桌面批准；对外输出默认遮盖用途不明的 MCP 启动参数。
+- **程序自更新**：Windows 版在「设置 → 关于与更新」检查新版本、查看版本说明并安装；下载包必须与发布页给出的 SHA-256 一致，缺少或不符都拒绝安装。macOS 版只打开发布页。
+- **外观**：默认简洁中性色，明暗跟随系统；也可以固定浅色或深色，或换用另外 7 套配色。
 
 ## 技术栈
 
 - 前端：React、TypeScript、Vite、Tailwind CSS
 - 桌面框架：Tauri 2
 - 后端：Rust
-- 数据处理：本地文件、本地 skills 仓库缓存/索引；同步层支持本地目录与 S3 兼容传输
+- 数据处理：本地文件；同步走 S3 兼容存储
 
 ## 开发方式
 
@@ -60,14 +54,11 @@ npm run desktop:dev
 npm run native:build
 ```
 
-### Skills 中枢位置
+### 数据位置
 
-中枢固定为当前 `SkillsManager.exe` 所在目录下的 `skills/`，例如 `D:\Apps\SkillsManager\skills`。旧中枢及 Agent 目录中，只有能由旧安装记录和未变化的指纹确认的管理器 Skill 会迁入；原件保留。来源不明或被 Agent 改过的目录不会自动迁移。上次预览创建的中枢链接经核实指向后登记，不重建。运行数据 `skills/` 不纳入 Git。
+资源库与本机记录保存在数据目录。旧版的 Skills 中枢（`SkillsManager.exe` 旁的 `skills/`）不再由桌面管理，迁移后原样保留；命令行 `install` 与 MCP `install_skill` 仍使用它。旧版的仓库目录、「不需要全覆盖」标记和豁免已移除：旧数据留在原处，不再使用，也不会被删除。
 
-新 Skill 可以只保存到中枢，稍后再选择本机 Agent。管理器记录每个目标的路径、分发方式和安装时指纹；取消选择只移除可核实的管理器链接或未修改副本。Agent 自装的同名或同标题 Skill 保留，需通过明确的“删除”操作并确认才会删除。另一台设备收到新 Skill 时先放进本机中枢，显示一次轻提示，等待该设备选择目标；目标选择不会跨设备同步。
-
-
-程序目录必须允许当前用户写入。若安装在受保护的 `Program Files` 下，请选择可写的安装目录，否则中枢创建和技能安装会报错。Cherry Studio 和 Claude Cowork 使用各自的专用安装协议；普通目录型 Agent 优先使用软连接或 Junction，必要时回退复制。
+便携版要自更新，程序目录必须允许当前用户写入，不要放在受保护的 `Program Files` 下。
 
 运行 Rust 测试：
 
@@ -77,7 +68,7 @@ npm run test:rust
 
 ### 预设 Harness 自动识别
 
-Skills Manager 只按安装痕迹读取本机目录来识别预设 Harness，识别过程不会创建或修改 Harness 目录。主列表只显示已检测到或手动添加的 Harness；未检测到的预设保留在 Agents 页的「添加」菜单中，可手动加入。某个预设目录不可读时只在主列表标记该项为「异常」，不影响其他预设识别。
+Skills Manager 只按安装痕迹读取本机目录来识别预设 Harness，识别过程不会创建或修改 Harness 目录。主列表只显示已检测到或手动添加的 Harness；未检测到的预设保留在 Harness 页的「添加」菜单中，可手动加入。某个预设目录不可读时只在主列表标记该项为「异常」，不影响其他预设识别。
 
 CLI 可使用 `harness-presets [--json]`（别名 `presets`）查看同一结果，用 `add-agent <type> [--path <技能目录>]`（别名 `add-harness`）添加 8 个预设之一；MCP 工具 `list_harness_presets` 返回相同 JSON。名称和技能目录留空时由程序补默认值。
 
@@ -124,29 +115,9 @@ CLI 示例：
 .\SkillsManager.exe remove-agent "<Agent ID>" --yes
 ```
 
-桌面端 Agents 页提供相同能力：自定义表单保留「不使用 MCP」选项；选择格式后必须填写 MCP 配置文件路径；自定义 Harness 详情页包含「人工验收」区。
+桌面端 Harness 页提供相同能力：自定义表单保留「不使用 MCP」选项；选择格式后必须填写 MCP 配置文件路径；自定义 Harness 详情页包含「人工验收」区。
 
-### Skills 同步（设置页）
-
-在设置页「Skills 同步」中配置：
-
-| 字段 | 说明 |
-|------|------|
-| Endpoint | S3：`http://主机:端口`；单机测试本地目录：`local://D:/path/to/bucket` |
-| Bucket | S3 必填；本地目录可留空，或填作 endpoint 下的子目录名 |
-| Access Key / Secret | 仅 S3 需要；Secret 与加密口令保存在系统钥匙串，不写入配置文件 |
-| 加密口令 | 启用加密时两端必须相同 |
-| 自动同步 | 启用后台轮询与中枢目录监听 |
-
-单机验证（无需第二台电脑或真实 S3）：
-
-```powershell
-# 同步相关测试
-cargo test --manifest-path src-tauri/Cargo.toml sync_
-
-# 双设备演示：A 发布 → B 拉取 → 制造冲突 → 解决
-cargo run --manifest-path src-tauri/Cargo.toml --bin sync_local_demo
-```
+### 同机双开
 
 同机双开第二个桌面实例时，为第二个进程设置独立数据目录（否则会争用同一 `state.json`）：
 
@@ -177,7 +148,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览和确认阶段都不上传任何内容。
 - 迁移前（有旧版数据且新版资源库尚未初始化）CLI 除 `migration-preview`、`migration-confirm`、`migration-status`、`migration-rollback`、`isolation-clean` 与帮助（`--help`/`-h`/`help`）之外的命令一律以非零退出码拒绝并提示先完成迁移，不做任何改动；stdio MCP 只响应 initialize 与 tools/list，每次工具调用都返回错误，完成迁移并重启 MCP 服务后恢复正常。
 - 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/`、本机安装记录 `library-installs.json`、变体验证运行目录 `verification/`、本机修改状态及备份 `local-edits/`、维护 Skill 安装记录 `maintenance-skills.json` 与 MCP 分发写入记录 `library-mcp-installs.json`。
-- 回退：桌面「设置 → 数据与维护 → 旧版数据迁移」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。回退不改动 Harness：计划（CLI 与桌面确认框）会先列出新版装到各 Harness 的技能和 MCP 写入，CLI 还给出对应的卸载命令，请先卸载再回退；这只是提醒，仍可直接回退，但安装记录会随资源库移走，留下的副本、失效链接与 MCP 条目要自行清理。JSON 字段为 `harnessInstalls`、`mcpWrites`，安装记录读不出来时列入 `unreadableRecords`。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
+- 回退：桌面「设置 → 高级 → 旧版数据」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。回退不改动 Harness：计划（CLI 与桌面确认框）会先列出新版装到各 Harness 的技能和 MCP 写入，CLI 还给出对应的卸载命令，请先卸载再回退；这只是提醒，仍可直接回退，但安装记录会随资源库移走，留下的副本、失效链接与 MCP 条目要自行清理。JSON 字段为 `harnessInstalls`、`mcpWrites`，安装记录读不出来时列入 `unreadableRecords`。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
 
 ### 资源库多修订
 
@@ -331,7 +302,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 自动同步在启动后先同步一次；资源库变更后在 5 秒合并窗口内触发一次（变更检测覆盖资源库索引、验证结果、MCP 服务、删除记录与同步决定）；按定时间隔定时同步（默认 15 分钟，可用 `library-sync-config --interval <1..1440|off>` 调整或关闭）；手动 `library-sync` 随时可用。桌面正常模式在后台线程运行同一运行时，CLI `library-sync-watch [--json]` 以前台长期运行方式提供同一能力（`--json` 每行一个事件 JSON）；stdio MCP 服务不做自动同步，只提供只读状态。
 - 离线期间的本地变更进入持久队列 `<数据目录>/library-sync-queue.json`（跨重启保留入队时间与重试次数）；恢复联网后自动补传，失败后按 30 秒起步、指数翻倍、上限 15 分钟的退避重试，补传失败的项留在队列中直到成功。
 - 同一时刻只有一个同步（含跨进程）：数据目录的 `library-sync.lock` 互斥，手动同步会等待进行中的自动同步结束后串行执行。
-- `library-sync-status --json` 与 MCP `get_library_sync_status` 报告 `pendingUploadCount`、`pendingUploads`（待补传修订、尝试次数、最近错误）与 `intervalMinutes`；桌面「新版同步」卡片可设置定时间隔并显示待补传数量，工作台有「待补传」统计卡。
+- `library-sync-status --json` 与 MCP `get_library_sync_status` 报告 `pendingUploadCount`、`pendingUploads`（待补传修订、尝试次数、最近错误）与 `intervalMinutes`；桌面「设置 → 同步」可设置定时间隔并显示待补传数量，工作台的「同步状态」会写明还有几项等待上传。
 
 ### 回收站、历史与版本保护
 
@@ -353,7 +324,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 命令行与 MCP 都可能由外部 Agent 调用，两者输出 MCP 定义时默认遮盖：只显示明确安全的启动参数（选项名、固定位置的包名、端口等），其余换成 `<hidden:字段名>`，报错也不带出配置内容。文本、JSON、预览和申请查询都一样，没有取消遮盖的开关；完整的新旧启动命令只在桌面「待批准」里显示。遮盖只影响显示，写入 Harness 的参数一字不差；占位不能写回资源库或 Harness。
 - `list-library-mcp --json` 的每项额外报告 `missingSecrets`、`missingLocalPaths` 与 `writable`；两类缺失都为空时 `writable=true`。
 - `library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]...` 只填写本机密钥与本机路径：密钥值只从指定环境变量读取（变量不存在或为空时报错），本机路径直接给出；任一字段不属于该服务或值为空时整条拒绝、零写入。真实密钥不出现在输出中，也不会进入资源库或同步。
-- 扫描和导入绝不修改任何 Harness 配置文件（包括失败的导入）；桌面端「MCP」页的「MCP 资源库」区提供相同的列表、手填与扫描勾选导入能力。
+- 扫描和导入绝不修改任何 Harness 配置文件（包括失败的导入）；桌面端「MCP」页提供相同的列表；「添加」菜单里可以从本机 Harness 勾选导入，或粘贴 JSON。
 
 #### 写入 Harness（MCP 分发）
 
@@ -361,7 +332,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 真实格式与路径：Codex 写入 `~\.codex\config.toml` 的 `[mcp_servers.<名>]`（stdio 为 command/args/[env]；streamable HTTP 为 url + http_headers，库中 `Authorization: Bearer ${X}` 头写成 `bearer_token_env_var = "X"`；SSE 不受 Codex 支持，直接阻止）；Claude Code 写入 `~\.claude.json` 顶层 `mcpServers`（type stdio/http/sse）；OpenCode 写入 `opencode.json(c)` 的 `mcp`（local/remote，带 `enabled`）；Trae 写入 `<应用配置目录>\Trae\User\mcp.json` 的 `mcpServers`（command/args/env 或 url/headers）；MCP 格式为 generic/claude/codex/opencode/trae 的自定义 Harness 按对应格式写入其配置的 MCP 路径。
 - 保护模型：本程序只改动自己写入过的条目——写入记录保存在 `<数据目录>\library-mcp-installs.json`（仅本机、不同步、不含密钥真实值）；未改动区域的字节、注释、顺序、缩进与换行全部原样保留。非本程序写入的同名条目、写入后被外部修改的条目一律阻止；缺失本机密钥或路径的条目为「待补填」，先用 `library-mcp-fill` 填写后重新预览。单个条目暂停或失败不影响其他条目；写入失败会把配置文件恢复原样；预览后外部改动会使预览编号失效，需重新预览；真实密钥只在写入时从机密存储读取；不保留备份副本。
 - 已写入的服务在本机重新 `library-mcp-fill` 后，预览显示需要重写（`action` 为 `update`，`cause` 以「重写：」开头），而不是「已是最新」：每次填写在 `library-mcp-local.json` 中记录该服务的填写时间 `filledAt`（不记录密钥的值或任何哈希），填写时间晚于上次写入时就需要重写，确认后配置使用新值。
-- MCP 工具 `preview_mcp_distribution` 提供同样的只读预览；`distribute_library_mcp` 只能提交申请，须本人在桌面批准。桌面端「MCP」页「MCP 资源库」区的「写入 Harness」提供相同的逐服务选目标、预览与确认能力。
+- MCP 工具 `preview_mcp_distribution` 提供同样的只读预览；`distribute_library_mcp` 只能提交申请，须本人在桌面批准。桌面端「MCP」页提供相同的逐服务选目标、预览与确认能力，取消勾选即移出，移出项要再勾选一次才执行。
 
 ### CLI 与 MCP 的变更确认
 
@@ -377,7 +348,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - 确认码 10 分钟内有效、只能用一次，只在取得它的入口有效（MCP 还限同一会话）。参数、内容或目标变化后失效，必须重新预览；与这次变更无关的改动（例如后台同步写进度）不影响它。
 - 确认码只显示给调用方；磁盘上只存它的摘要，不进入日志、同步内容或迁移备份。`--yes`、`-y` 与 `--preview-id` 都不能代替确认码。
-- 涉及可执行文件、MCP 启动命令或连接信息、`SKILL.md` 权限声明变化的操作没有确认码：CLI 与 MCP 只登记申请（`pendingApproval`），必须由本人在桌面「概览」页顶部的「待批准」里批准。那里会显示原因、改动清单与启动命令。申请之后内容变过就会失效，不执行。
+- 涉及可执行文件、MCP 启动命令或连接信息、`SKILL.md` 权限声明变化的操作没有确认码：CLI 与 MCP 只登记申请（`pendingApproval`），必须由本人在桌面「工作台」的「待批准」里批准。那里会显示原因、改动清单与启动命令。申请之后内容变过就会失效，不执行。
 - CLI 带预览编号的命令遇到这类变更时，第一次只显示预览（`needsApproval`），加 `--preview-id` 再运行才登记申请。
 - 查看申请：CLI `change-requests`、`change-request <编号>`；MCP `list_change_requests`、`get_change_request`。两者都不能批准。
 - 不需要确认码的写操作：新建、导入与验证草稿，把本机修改或被改动的修订存成草稿，手动运行同步，以及分类建议（只进入待审）。
@@ -395,7 +366,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 安装与升级：
 
-- 桌面在「Agents」页的「维护 Skill」里按 Harness 勾选，先预览再确认；那里也显示已安装的版本。
+- 桌面在「Harness」页的「维护 Skill」里按 Harness 勾选，先预览再确认；那里也显示已安装的版本。
 - CLI：`maintenance-skills [--json]` 查看状态；`maintenance-skills-distribute --target <维护 Skill>=<目标> ... [--remove <维护 Skill>=<目标> ...] [--preview-id <编号> [--select <条目>]... [--deselect <条目>]...] [--json]` 安装或移除。MCP 对应 `list_maintenance_skills` 与 `distribute_maintenance_skills`。
 - 程序更新带来新版时状态显示可升级。不带目标运行 `maintenance-skills-distribute` 会预览全部可升级的安装，列出新旧版本和文件变化，确认后才升级；已装版本比程序自带的新时不降级。
 - 移除项默认不勾选，只删除所选 Harness 里的那一份，不影响资源库。
@@ -424,7 +395,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 }
 ```
 
-*提示：在 Skills Manager 桌面端的 **设置 → 外部 Agent 接入** 中，可以一键将自身配置写入检测到的本机 Agent 中。*
+*提示：在 Skills Manager 桌面端的 **设置 → 高级 → 接入本机 Agent** 中，可以勾选要接入的 Agent，预览后一次写入。*
 
 **MCP 暴露的工具：**
 - `list_agents`: 查询本机支持的 Agent 列表与路径。

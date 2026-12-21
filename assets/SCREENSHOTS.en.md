@@ -2,24 +2,20 @@
 
 [中文](SCREENSHOTS.md) · [Back to README](../README_EN.md)
 
-Skills Manager ships 7 themes: Material 3 Expressive "Cobalt · Apricot" (default), "Berry · Lagoon", "Lime · Iris", "Teal · Coral", Linear / Raycast, and the classic "Clean Minimal" and "Classic Warm". Every theme supports light, dark, and system mode, and can be switched anytime from the title bar or Settings.
+The default look is plain and neutral and follows the system's light or dark mode. Under **设置 → 外观** (Settings → Appearance) you can fix either mode or choose one of 7 other palettes. All screenshots use sample data.
 
-## Skills console · Material 3 · Cobalt · Apricot (default, light)
+## Workbench (light)
 
-![Skills console (Material 3 · Cobalt · Apricot)](preview-overview.png)
+![Workbench: changes grouped by harness, removals unticked by default](preview-overview.png)
 
-## Material 3 · Berry · Lagoon (dark)
+## Workbench (dark)
 
-![Material 3 · Berry · Lagoon (dark)](screenshots/theme-m3-berry-dark.png)
+![Workbench (dark)](screenshots/workbench-dark.png)
 
-## Linear / Raycast (dark)
+## Skills: categories, list and details
 
-![Linear / Raycast (dark)](screenshots/theme-linear-dark.png)
+![Skills page](screenshots/skills-light.png)
 
-## Title bar theme menu · Material 3 · Lime · Iris
+## Settings (dark)
 
-![Title bar theme menu (Lime · Iris)](screenshots/theme-switcher-m3-lime.png)
-
-## Theme picker in Settings · Material 3 · Teal · Coral
-
-![Theme picker in Settings (Teal · Coral)](screenshots/settings-themes-m3-teal.png)
+![Appearance and sync settings](screenshots/settings-dark.png)

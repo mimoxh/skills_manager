@@ -37,32 +37,32 @@ try {
   await page.route('**/*', route=>new URL(route.request().url()).origin===new URL(url).origin ?
     route.continue() : (log({blocked:route.request().url()}),route.abort()))
   await page.goto(url)
-  const trigger = page.getByTitle('切换主题')
   const button = name=>page.getByRole('button',{name,exact:true})
-  await trigger.click({trial:true})
+  const settings = button('设置')
+  await settings.click({trial:true})
   const initial = await inspect()
   assert.equal(initial.title,'Skills Manager')
   assert.equal(initial.url,new URL(url).origin)
   assert.deepEqual(initial.storage,{})
   assert.equal(initial.theme,'light')
-  assert.equal(initial.palette,'m3-cobalt')
+  assert.equal(initial.palette,'neutral')
   await shot('doctor')
   if(task==='sidebar'){
-    await click(page.getByTitle('收纳侧边栏'))
-    await page.getByTitle('展开侧边栏').waitFor()
+    await click(page.getByTitle('收起侧栏'))
+    await page.getByTitle('展开侧栏').waitFor()
     await shot('collapsed')
-    await click(page.getByTitle('展开侧边栏'))
-    await page.getByTitle('收纳侧边栏').waitFor()
+    await click(page.getByTitle('展开侧栏'))
+    await page.getByTitle('收起侧栏').waitFor()
   } else if(task!=='doctor'){
     const mode = task==='mode'
     const key = 'skills-manager.'+(mode?'theme':'palette')
     const field = mode?'theme':'palette'
     for(const [entry,label,value] of [
-      ['menu',mode?'深色':'莓果 · 湖青',mode?'dark':'m3-berry'],
-      ['settings',mode?'浅色':'钴蓝 · 杏橙',mode?'light':'m3-cobalt']
+      ['change',mode?'深色':'莓果 · 湖青',mode?'dark':'m3-berry'],
+      ['restore',mode?'浅色':'中性',mode?'light':'neutral']
     ]){
-      await click(entry==='menu'?trigger:button('设置'))
-      const choice = mode ? button(label) : page.locator(entry==='menu'?'[role=menuitemradio]':'.settings-theme-option').filter({hasText:label})
+      await click(settings)
+      const choice = page.getByRole('group',{name:mode?'明暗':'配色',exact:true}).getByRole('button',{name:label})
       await choice.waitFor()
       await shot(entry+'-before')
       await click(choice)
@@ -70,7 +70,7 @@ try {
       assert.equal((await inspect()).storage[key],value)
       await shot(entry+'-after')
       await page.reload()
-      await trigger.waitFor()
+      await settings.waitFor()
       const saved = await inspect()
       assert.equal(saved.storage[key],value)
       assert.equal(saved[field],value)

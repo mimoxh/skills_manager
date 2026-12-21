@@ -20,7 +20,7 @@ The primary product is Windows Tauri (npm run desktop:dev). This preview exercis
 
 ## Doctor
 
-Run `"$V/run.mjs" doctor` first on trouble. Every journey repeats this read-only gate on its own server. Require the bound origin, Skills Manager title, actionable 切换主题 trigger (trial click), empty storage, light rendering and default cobalt palette. Wait for PASS after teardown. Inspect events on failure.
+Run `"$V/run.mjs" doctor` first on trouble. Every journey repeats this read-only gate on its own server. Require the bound origin, Skills Manager title, actionable 设置 navigation (trial click), empty storage, light rendering and default neutral palette. Wait for PASS after teardown. Inspect events on failure.
 
 ## Drive
 

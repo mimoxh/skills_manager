@@ -2,37 +2,31 @@
 
 [中文文档](README.md)
 
-Skills Manager is a local Windows desktop tool for managing Agent Skills and MCP server configuration across multiple AI clients. It scans local agent directories, compares skill and MCP coverage, installs skills from local files or skills repositories, and helps sync configuration without manually copying folders or editing each config file one by one.
+Skills Manager is a local Windows desktop tool for managing Agent Skills and MCP server configuration across multiple AI clients. Skills and MCP servers go into a library first, and you choose which harnesses on this computer receive them. Every write is previewed, so you no longer copy folders or edit config files by hand.
 
 <p align="center">
-  <img src="assets/preview-overview.png" alt="Skills Manager Skills console (Material 3 · Cobalt · Apricot)" width="900" />
+  <img src="assets/preview-overview.png" alt="Skills Manager workbench: sync status, connected tools, items that need attention, and changes grouped by harness" width="900" />
 </p>
 
-<p align="center"><a href="assets/SCREENSHOTS.en.md">More theme screenshots →</a></p>
+<p align="center"><a href="assets/SCREENSHOTS.en.md">More screenshots →</a></p>
 
 ## Features
 
-- **Skills coverage:** scan local skill directories, group matching skills by title, compare installed and missing agents, choose a source copy, narrow sync targets by Agent tag, sync to selected agents, uninstall from selected agents, mark skills that do not need full coverage, and read `SKILL.md` or README content in the detail dialog.
-- **Agent management:** auto-detect the 8 preset Harnesses Codex, Claude, Claude Code, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio. The main list only shows detected or manually added Harnesses, other presets stay in the **Add** menu, and custom skill directories are supported. A custom Harness needs only a name and skills directory to become a distribution target, can optionally pair an MCP path and format, and supports manual verification records on the local device. The agent preview shows installed and missing skills, can add selected missing skills, can delete selected installed skills from that agent, and can repair Claude Desktop Cowork manifests when needed. Agents can have custom user tags, and those tags appear in the list, preview, editor, and sync-target picker for filtering. Supports custom agents configuration file path.
-- **Skill import:** import a skill folder or `.zip` archive and choose target agents with conflict handling.
-- **Skills repository:** browse built-in ClawHub, Claude, and Codex sources; search, sort, filter, refresh cached sources, use safety-mode filtering, add custom Git sources, and install skills to selected agents.
-- **MCP management:** scan, add, update, enable or disable, sync, and remove MCP servers for Codex, Claude Code, OpenCode, Trae, and custom Harnesses configured with both an MCP path and format. Supported transports are `stdio`, `http`, and `sse`. Supports custom MCP configuration file path.
-- **Multi-device Skills sync:** every Skill added through Skills Manager first enters `skills/` beside the executable. You may select no agents. Only hub content syncs across devices; each device chooses its own targets. Distribution tries a symlink, then a Windows Junction, then a copy. Independently installed skills with the same name or title remain untouched.
-- **External Agent Integration (MCP Server & CLI):** built-in stdio JSON-RPC 2.0 MCP Server (`SkillsManager.exe mcp`) and Windows console CLI for external coding agents (Claude Code, Cursor, Windsurf, Claude Desktop, Antigravity, etc.) to manage skills and MCP servers programmatically. During installation, if target directories are omitted, it prompts with candidate agents and recommends the Universal Hub. One-click registration is available in Settings.
-- **Skill source updates:** skills installed from a Git URL or local folder record their source and a content fingerprint at install time. **Check updates** on the Skills view fetches each source once and marks skills as update available or locally modified. Updates only replace hub content, back up the old content to the data folder first, then refresh this device's verified targets and sync to other devices.
-- **App self-update:** the app silently checks GitHub Releases on startup. **Settings → App Update** shows the release notes, downloads the portable zip (SHA-256 verified), replaces the running exe, and restarts. The old exe is removed on the next launch; development builds only check.
-- **Git / GitHub URL Skill & MCP Installation:** inspect GitHub repositories, `/tree/main/...` subdirectories, and local folders for Skills and MCP configuration. Select both kinds from one source and install skills while writing MCP configuration to selected compatible agents. MCP commands still need their runtime dependencies to be available.
-- **No-tag filtering:** filter skills and agents lists by "no tag" to quickly locate uncategorized items.
-- **Independent view scrolling:** Skills, MCP, and Agents view lists scroll independently, the page no longer scrolls as a whole.
-- **Multiple Themes:** ships 7 themes, defaulting to Material 3 Expressive "Cobalt · Apricot"; also M3 "Berry · Lagoon", "Lime · Iris", "Teal · Coral", Linear / Raycast, and the classic "Clean Minimal" and "Classic Warm". Each theme changes both colors and component shapes, works in light, dark, or system mode, and can be switched anytime from Settings or the title bar, with local persistence.
-- **Sectioned Settings:** the Settings view uses single-page anchor navigation for common preferences, sync connection, Agent targets, maintenance, advanced options, and app updates. Sensitive connection details stay collapsed by default while save state and the save action remain visible.
+- **Workbench:** the first page shows sync status, connected tools, and items that need attention: changes awaiting approval, sync conflicts, AI classification reviews, MCP values to fill in, and local edits. Each item disappears once handled. Installs, updates and removals are grouped by harness with the reason and file differences, and run only when ticked. Removals are never ticked by default, and when several sources target one directory you pick one.
+- **Skills library:** categories on the left, the list in the middle, and a collapsible detail pane on the right. Folders, ZIP files and Git URLs share one Add entry, and skills already present in a harness can be taken over. Every skill keeps its variants, versions, origin and verification records, and you can change the recommended version, pin, roll back, or restore from the trash.
+- **Harness management:** auto-detects 8 presets: Codex, Claude, Claude Code, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio. The list shows only detected or manually added harnesses. Other presets stay in the Add menu, and custom harnesses are supported. Link a category to a harness and its skills keep showing up as changes on the workbench.
+- **MCP library:** import servers from harnesses on this computer or paste JSON, choose the harnesses for each server, and confirm after previewing the launch command. Supports `stdio`, `http` and `sse`. Secrets stay in the system keychain.
+- **Multi-device sync:** syncs the library through your own S3 bucket, with optional client-side encryption. A conflict pauses only the item involved. Harness settings and install records stay on each device.
+- **External agents (MCP server and CLI):** a built-in stdio MCP server (`SkillsManager.exe mcp`) and command line, plus five maintenance Skills that teach agents to use them safely. Changes that involve executable files, MCP launch commands or permissions can only be approved by you in the desktop app. MCP launch arguments of unknown purpose are masked in external output.
+- **App self-update:** on Windows, **设置 → 关于与更新** (Settings → About and updates) checks for a new version, shows release notes and installs it. The download must match the published SHA-256; a missing or different checksum is refused. On macOS the app only opens the releases page.
+- **Appearance:** a plain neutral look that follows the system's light or dark mode. You can also fix either mode or choose one of 7 other palettes.
 
 ## Tech Stack
 
 - Frontend: React, TypeScript, Vite, Tailwind CSS
 - Desktop shell: Tauri 2
 - Backend: Rust
-- Data handling: local files and local skills repository caches/indexes; sync transport for local directories and S3-compatible endpoints
+- Data handling: local files; sync uses S3-compatible storage
 
 ## Development
 
@@ -60,11 +54,11 @@ Build the Tauri app:
 npm run native:build
 ```
 
-### Central Skills folder
+### Where data lives
 
-The hub is fixed at `skills/` beside the running `SkillsManager.exe`. Migration accepts only unchanged manager installs confirmed by old records and keeps the originals. Unknown or agent-edited folders stay in place. Existing preview links are registered after their targets are verified. Each device selects targets locally; a newly received Skill stays in that device's hub until selected. Deselecting removes only verified manager distributions. Runtime `skills/` data is excluded from Git.
+The library and local records are kept in the data directory. The desktop app no longer manages the old Skills hub (`skills/` beside `SkillsManager.exe`). Migration leaves it as it was, and the CLI `install` command and MCP `install_skill` still use it. The old repository catalog, the "no full coverage needed" marks and exemptions are gone: their data stays on disk, is no longer used, and is never deleted.
 
-The executable directory must be writable by the current user. An installation under a protected `Program Files` directory will report an error when creating or changing the hub. Cherry Studio and Claude Cowork use their dedicated install paths; ordinary directory-based agents use links or Junctions when possible, then copy as a fallback.
+To self-update, the portable version needs a program directory the current user can write to, so keep it out of protected folders such as `Program Files`.
 
 Run Rust tests:
 
@@ -74,7 +68,7 @@ npm run test:rust
 
 ### Preset Harness auto-detection
 
-Skills Manager detects preset Harnesses by read-only installation traces and never creates or modifies Harness directories during detection. The main list only contains Harnesses that were detected or added manually; undetected presets stay in the **Add** menu on the Agents view. If one preset directory is unreadable, only that preset is marked **abnormal** and the others still work.
+Skills Manager detects preset Harnesses by read-only installation traces and never creates or modifies Harness directories during detection. The main list only contains Harnesses that were detected or added manually; undetected presets stay in the **添加** (Add) menu on the Harness page. If one preset directory is unreadable, only that preset is marked **abnormal** and the others still work.
 
 The CLI exposes the same result through `harness-presets [--json]` (alias `presets`) and can add one of the 8 presets with `add-agent <type> [--path <skills directory>]` (alias `add-harness`). The MCP tool `list_harness_presets` returns the same JSON. Empty names and skills paths are filled with defaults by the backend.
 
@@ -121,29 +115,9 @@ CLI examples:
 .\SkillsManager.exe remove-agent "<Agent ID>" --yes
 ```
 
-The desktop Agents view provides the same capabilities: the custom form keeps the blank “do not write MCP” option; selecting a format makes the MCP configuration path required; custom Harness details include a **Manual verification** section.
+The desktop Harness page provides the same capabilities: the custom form keeps the blank “do not write MCP” option; selecting a format makes the MCP configuration path required; custom Harness details include a **Manual verification** section.
 
-### Skills sync (Settings)
-
-Configure under **Settings → Skills Sync**:
-
-| Field | Notes |
-|-------|--------|
-| Endpoint | S3: `http://host:port`; local folder for single-machine tests: `local://D:/path/to/bucket` |
-| Bucket | Required for S3; optional for local folders (subdirectory under the endpoint path) |
-| Access Key / Secret | S3 only; secret key and encryption password live in the OS keyring, not in `state.json` |
-| Encryption password | Must match on every device when encryption is enabled |
-| Auto sync | Enables background polling and hub directory watching |
-
-Single-machine verification (no second PC or real S3 required):
-
-```powershell
-# Sync-related tests
-cargo test --manifest-path src-tauri/Cargo.toml sync_
-
-# Dual-device demo: A publishes → B pulls → conflict → resolve
-cargo run --manifest-path src-tauri/Cargo.toml --bin sync_local_demo
-```
+### Running two instances on one computer
 
 When running a second desktop instance on the same machine, give it its own data directory (otherwise both processes fight over one `state.json`):
 
@@ -174,7 +148,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Unchanged legacy data reuses the existing complete backup instead of backing up again; if the backup fails, no preview is produced and the reason is shown. "Cancel and quit" leaves legacy data, the old hub and every Harness directory and config byte-identical; preview and confirmation never upload anything.
 - Before migration (legacy data present, new library not initialized) every CLI command except `migration-preview`, `migration-confirm`, `migration-status`, `migration-rollback`, `isolation-clean` and help (`--help`/`-h`/`help`) exits non-zero with a hint to finish migration first and changes nothing; the stdio MCP server answers initialize and tools/list but every tool call returns an error until migration is done and the server is restarted.
 - Fresh installs (no legacy data) initialize an empty library automatically on the first ordinary command or desktop launch; no migration is needed and no rollback is offered. The backup and fingerprint exclude the new version's own local files: `catalog-index.sqlite` (including `-wal`/`-shm`), `harness-verifications.json`, `library-mcp-local.json`, the pending takeover registrations `harness-takeovers.json`, the new-version sync config `library-sync.json`, lock `library-sync.lock`, and pending-upload queue `library-sync-queue.json`, the drafts directory `drafts/`, the machine-local install records `library-installs.json`, the variant verification run directory `verification/`, the machine-local edit state and backups `local-edits/`, the maintenance Skill install records `maintenance-skills.json`, and the MCP distribution write records `library-mcp-installs.json`.
-- Rollback: use **Settings → Data & maintenance → Legacy data migration** in the desktop app to request rollback and restart, or run `migration-rollback [--yes] [--json]`. Without `--yes` it only shows the plan and writes nothing; with `--yes` it restores legacy data and the old hub from the backup. Rollback never changes a Harness: the plan (CLI and desktop confirmation) first lists the skills and MCP entries the new version wrote to each Harness, and the CLI prints the matching uninstall commands, so uninstall them before rolling back. This is a reminder, not a gate; if you roll back anyway, the install records leave with the library and any remaining copies, dangling links and MCP entries must be cleaned up by hand. The JSON fields are `harnessInstalls` and `mcpWrites`; install records that cannot be read are listed in `unreadableRecords`. The new library and local Harness tags move into a rollback archive under `<data directory>\migration\rollbacks\` and the library is marked uninitialized. If any step fails, moves are undone in reverse order. Backups and rollback archives are never cleaned automatically; delete them yourself when they are no longer needed.
+- Rollback: use **设置 → 高级 → 旧版数据** (Settings → Advanced → Legacy data) in the desktop app to request rollback and restart, or run `migration-rollback [--yes] [--json]`. Without `--yes` it only shows the plan and writes nothing; with `--yes` it restores legacy data and the old hub from the backup. Rollback never changes a Harness: the plan (CLI and desktop confirmation) first lists the skills and MCP entries the new version wrote to each Harness, and the CLI prints the matching uninstall commands, so uninstall them before rolling back. This is a reminder, not a gate; if you roll back anyway, the install records leave with the library and any remaining copies, dangling links and MCP entries must be cleaned up by hand. The JSON fields are `harnessInstalls` and `mcpWrites`; install records that cannot be read are listed in `unreadableRecords`. The new library and local Harness tags move into a rollback archive under `<data directory>\migration\rollbacks\` and the library is marked uninitialized. If any step fails, moves are undone in reverse order. Backups and rollback archives are never cleaned automatically; delete them yourself when they are no longer needed.
 
 ### Multi-revision library
 
@@ -328,7 +302,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Automatic sync runs once at startup, once per library change within a 5-second coalescing window (change detection covers the library index, verification results, MCP servers, deletion records, and sync decisions), and on a schedule (default 15 minutes; adjust or disable with `library-sync-config --interval <1..1440|off>`); a manual `library-sync` is always available. The desktop app runs the same runtime on a background thread in normal mode, and the CLI `library-sync-watch [--json]` provides it as a long-running foreground process (`--json` prints one event JSON per line); the stdio MCP server never auto-syncs and only exposes read-only status.
 - Offline local changes enter a persistent queue `<data dir>/library-sync-queue.json` (enqueue time and attempt counts survive restarts); once connectivity returns they are uploaded automatically, with retries backing off from 30 seconds, doubling up to a 15-minute cap, and failed items stay queued until they succeed.
 - Only one sync runs at a time, including across processes: the `library-sync.lock` file in the data directory serializes them, and a manual sync waits for an in-progress automatic sync.
-- `library-sync-status --json` and the MCP `get_library_sync_status` report `pendingUploadCount`, `pendingUploads` (queued revisions, attempts, last error), and `intervalMinutes`; the desktop "new-version sync" card configures the interval and shows the pending count, and the workbench has a pending-uploads stat card.
+- `library-sync-status --json` and the MCP `get_library_sync_status` report `pendingUploadCount`, `pendingUploads` (queued revisions, attempts, last error), and `intervalMinutes`; **设置 → 同步** (Settings → Sync) in the desktop app configures the interval and shows the pending count, and the workbench sync status says how many items are waiting to upload.
 
 ### Recycle bin, history, and version protection
 
@@ -350,7 +324,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - External agents can call both the CLI and the MCP server, so both mask MCP definitions by default. Only launch arguments known to be safe are shown (option names, package names in fixed positions, ports, and so on). Everything else becomes `<hidden:field>`, and errors never echo configuration content. This applies to text, JSON, previews, and change requests, and there is no switch to turn it off. The full launch command, before and after, is shown only under pending approvals in the desktop app. Masking affects display only: the arguments written to a harness are exact, and placeholders cannot be written back to the library or a harness.
 - Each `list-library-mcp --json` entry also reports `missingSecrets`, `missingLocalPaths`, and `writable`; `writable=true` only when both missing lists are empty.
 - `library-mcp-fill <server> [--secret <field>=<environment variable>]... [--local <field>=<value>]...` fills only local secrets and local paths: secret values are read only from the named environment variables (missing or empty variables are errors), while local paths are given directly. Any unknown field or empty value rejects the whole command with zero writes. Real secret values never appear in output, the library, or synced content.
-- Scanning and importing never modify any Harness configuration file (including failed imports); the desktop MCP view's "MCP library" section offers the same list, manual entry and scan-and-pick import.
+- Scanning and importing never modify any Harness configuration file (including failed imports); the desktop MCP page shows the same list, and its **添加** (Add) menu imports from harnesses on this computer or accepts pasted JSON.
 
 #### Writing to harnesses (MCP distribution)
 
@@ -358,7 +332,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Real formats and paths: Codex is written to `[mcp_servers.<name>]` in `~\.codex\config.toml` (stdio as command/args/[env]; streamable HTTP as url + http_headers, with a library `Authorization: Bearer ${X}` header written as `bearer_token_env_var = "X"`; SSE is not supported by Codex and is blocked); Claude Code is written to the top-level `mcpServers` of `~\.claude.json` (type stdio/http/sse); OpenCode is written to `mcp` in `opencode.json(c)` (local/remote, with `enabled`); Trae is written to `mcpServers` in `<app config directory>\Trae\User\mcp.json` (command/args/env or url/headers); a custom Harness whose MCP format is generic/claude/codex/opencode/trae uses that format at its configured MCP path.
 - Protection model: only entries written by this program are ever changed - write records live in `<data directory>\library-mcp-installs.json` (local only, never synced, no real secret values); untouched regions keep their bytes, comments, ordering, indentation and line endings exactly. Same-name entries not written by this program, and entries modified externally after writing, are blocked; entries missing local secrets or paths become "pending fill" - fill them with `library-mcp-fill` and re-preview. One paused or failed item never affects the others; a failed write restores the configuration file as it was; external changes after the preview invalidate the preview id so you preview again; real secrets are read from the secret store only at write time; no backup copies are kept.
 - After a written server is re-filled locally with `library-mcp-fill`, the preview shows it needs rewriting (`action` is `update` and `cause` starts with "重写：" (rewrite)) instead of "up to date": every fill records the server's fill time `filledAt` in `library-mcp-local.json` (never the secret value or any hash of it), and a fill time later than the last write means the entry needs rewriting; confirming writes the new values.
-- The MCP tool `preview_mcp_distribution` offers the same read-only preview ; `distribute_library_mcp` can only submit a request that you approve in the desktop app. The desktop MCP view's "Write to harnesses" area in the MCP library section offers the same per-server target selection, preview and confirmation.
+- The MCP tool `preview_mcp_distribution` offers the same read-only preview ; `distribute_library_mcp` can only submit a request that you approve in the desktop app. The desktop MCP page offers the same per-server target selection, preview and confirmation. Clearing a tick removes the server from that harness, and the removal must be ticked once more before it runs.
 
 ### Confirming changes from the CLI and MCP
 
@@ -374,7 +348,7 @@ The desktop app, CLI and MCP share the same checks, so the same invalid input is
 
 - A code is valid for 10 minutes, works once, and only at the entry point that issued it (for MCP, also only in the same session). It becomes invalid when the arguments, content or target change, and you need a new preview. Unrelated changes, such as background sync recording its progress, do not affect it.
 - The code is shown only to the caller. Only a digest is stored on disk, and it never appears in logs, synced content or migration backups. `--yes`, `-y` and `--preview-id` do not replace it.
-- Changes that involve executable files, MCP launch commands or connection details, or permission declarations in `SKILL.md` never get a code. The CLI and MCP can only file a request (`pendingApproval`), and you must approve it under **待批准** (pending approval) at the top of the desktop overview page, which shows the reasons, the list of changes and the launch command. A request whose content changed afterwards becomes invalid and is not executed.
+- Changes that involve executable files, MCP launch commands or connection details, or permission declarations in `SKILL.md` never get a code. The CLI and MCP can only file a request (`pendingApproval`), and you must approve it under **待批准** (pending approval) on the desktop workbench, which shows the reasons, the list of changes and the launch command. A request whose content changed afterwards becomes invalid and is not executed.
 - For CLI commands that use preview ids, the first run of such a change only shows the preview (`needsApproval`); run it again with `--preview-id` to file the request.
 - To look up requests, use `change-requests` and `change-request <id>` in the CLI, or `list_change_requests` and `get_change_request` in MCP. Neither can approve.
 - Writes that need no code: creating, importing and verifying drafts, saving a local edit or a modified revision as a draft, running a sync manually, and category suggestions (which only enter the review queue).
@@ -392,7 +366,7 @@ The app ships five sets of instructions for external agents. They teach an agent
 
 Installing and upgrading:
 
-- In the desktop app, tick harnesses under **维护 Skill** (maintenance Skills) on the Agents page, then preview and confirm. Installed versions are shown there too.
+- In the desktop app, tick harnesses under **维护 Skill** (maintenance Skills) on the Harness page, then preview and confirm. Installed versions are shown there too.
 - In the CLI, `maintenance-skills [--json]` shows the status. `maintenance-skills-distribute --target <maintenance Skill>=<target> ... [--remove <maintenance Skill>=<target> ...] [--preview-id <id> [--select <item>]... [--deselect <item>]...] [--json]` installs or removes. The MCP tools are `list_maintenance_skills` and `distribute_maintenance_skills`.
 - When an app update brings a newer version, the status shows that an upgrade is available. Running `maintenance-skills-distribute` without a target previews every available upgrade with both versions and the file changes, and nothing is upgraded until you confirm. An installed version newer than the bundled one is never downgraded.
 - Removals are not selected by default. They delete only the copy in the chosen harness and never affect the library.
@@ -421,7 +395,7 @@ Add to your agent's MCP configuration file:
 }
 ```
 
-*Tip: In Skills Manager desktop UI under **Settings → External Agent Integration**, you can register Skills Manager into detected local agents with a single click.*
+*Tip: In Skills Manager desktop UI under **设置 → 高级 → 接入本机 Agent** (Settings → Advanced → Connect local agents), you can tick the agents to connect, preview the change, and write it in one step.*
 
 **MCP Tools Exposed:**
 - `list_agents`: list supported local agents and their skill directories.
