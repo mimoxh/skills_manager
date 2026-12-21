@@ -215,12 +215,16 @@ fn state_agents(loc: &LegacyLocations) -> Vec<AgentProfile> {
 
 /// 本机 Harness = state.json 配置 ∪ 内置适配器现场检测；按 id 去重，排除 Universal。
 pub(crate) fn local_harnesses(loc: &LegacyLocations) -> Vec<LocalHarness> {
+    let saved = state_agents(loc);
     let mut by_id = BTreeMap::new();
-    for agent in state_agents(loc) {
-        by_id.entry(agent.id.clone()).or_insert(agent);
+    for agent in &saved {
+        by_id.entry(agent.id.clone()).or_insert(agent.clone());
     }
     for adapter in crate::adapter::built_in_adapters() {
         for agent in adapter.detect() {
+            if crate::custom_harness::is_already_saved(&agent, &saved) {
+                continue;
+            }
             by_id.entry(agent.id.clone()).or_insert(agent);
         }
     }

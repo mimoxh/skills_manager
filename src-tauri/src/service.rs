@@ -464,7 +464,8 @@ impl AppService {
         #[cfg(not(test))]
         let primary_hub_id = self.ensure_hub_agent()?.id;
         let mut agents = HashMap::new();
-        for agent in self.list_saved_agents()? {
+        let saved = self.list_saved_agents()?;
+        for agent in saved.iter().cloned() {
             #[cfg(not(test))]
             if (agent.agent_type == AgentType::Universal
                 || is_legacy_universal_skills_path(&agent.skills_path)
@@ -478,6 +479,9 @@ impl AppService {
         for agent in self.detect_agents()? {
             #[cfg(not(test))]
             if agent.agent_type == AgentType::Universal && agent.id != primary_hub_id {
+                continue;
+            }
+            if crate::custom_harness::is_already_saved(&agent, &saved) {
                 continue;
             }
             agents.entry(agent.id.clone()).or_insert(agent);

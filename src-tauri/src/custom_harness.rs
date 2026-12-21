@@ -62,6 +62,17 @@ fn same_skills_path(left: &str, right: &str) -> bool {
     lexical_path_key(left) == lexical_path_key(right)
 }
 
+/// 检测到的 Harness 是否就是某个已保存的 Harness：同类型且指向同一技能目录（写法可以不同）。
+pub(crate) fn is_already_saved<'a>(
+    detected: &AgentProfile,
+    saved: impl IntoIterator<Item = &'a AgentProfile>,
+) -> bool {
+    saved.into_iter().any(|agent| {
+        agent.agent_type == detected.agent_type
+            && same_skills_path(&agent.skills_path, &detected.skills_path)
+    })
+}
+
 fn mcp_format_extensions(format: &str) -> &'static [&'static str] {
     match format {
         "codex" => &["toml"],
