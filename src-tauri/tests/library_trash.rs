@@ -1757,12 +1757,20 @@ fn usage_records_identify_devices_only_by_anonymous_id() {
         "B 的 revisions 应含已安装修订：{b_usage}"
     );
 
-    // 桶内任何对象都不含设备名、旧 id、home 路径、Harness 显示名。
+    // 桶内任何对象都不含设备名、旧 id、home 路径；验收记录中的 targetName 是
+    // 预设 Harness 常量（#27 起同步），不是设备信息，故只对 usage/ 对象检查 Harness 名称。
     let home_b = iso_b.join("home").to_string_lossy().to_string();
     for path in bucket_files(&s3) {
         let bytes = fs::read(&path).unwrap();
         let text = String::from_utf8_lossy(&bytes);
-        for forbidden in ["sm30-laptop-of-alice", "legacy-device-sm30", "Cursor"] {
+        if path.starts_with(s3.bucket_dir(BUCKET).join("skills-manager-v2/usage")) {
+            assert!(
+                !text.contains("Cursor"),
+                "使用记录 {} 不应含 Harness 显示名",
+                path.display()
+            );
+        }
+        for forbidden in ["sm30-laptop-of-alice", "legacy-device-sm30"] {
             assert!(
                 !text.contains(forbidden),
                 "{} 不应含 {forbidden}",
@@ -2671,5 +2679,225 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
     assert!(
         iso_a.join("data/library/history.json").exists(),
         "history.json 应在 data/library 内"
+    );
+}
+
+/// —— MCP stdio 会话辅助（照 library_categories.rs 的 mcp_responses）——
+fn mcp_responses(iso: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut exchange = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("MCP 响应不是 JSON：{e}\n{line}"))
+    };
+    exchange(
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"library-trash-test","version":"0"}}}),
+    );
+    let tools_response = exchange(json!({"jsonrpc":"2.0","id":900,"method":"tools/list"}));
+    let mut responses = vec![tools_response];
+    for (index, (name, arguments)) in calls.iter().enumerate() {
+        responses.push(exchange(
+            json!({"jsonrpc":"2.0","id":index + 1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+        ));
+    }
+    drop(exchange);
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "MCP 进程退出状态失败：{status}");
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("stdin 关闭后 MCP 进程未退出");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    responses
+}
+
+fn tool_text_json(response: &Value) -> Value {
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("工具结果 text");
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("工具结果不是 JSON：{e}\n{text}"))
+}
+
+/// S11：MCP 只读暴露回收站、历史与设备，与 CLI 完全一致。
+#[test]
+fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &[BUCKET],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_sync(iso, &s3.endpoint);
+    }
+    write_harness_state(&iso_b, &["cursor"]);
+
+    let r1 = add_pdf_at(&iso_a, "1.0.0", "s11-v1 正文", false);
+    let r2 = add_pdf_at(&iso_a, "1.1.0", "s11-v2 正文", true);
+    let output = run(
+        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "recommend r2");
+    add_library_mcp(
+        &iso_a,
+        &json!({"mcpServers": {"sm30-mcp": {"command": "npx", "args": ["--a"]}}}),
+    );
+    sync_ok(&iso_a, "A 初始同步");
+    sync_ok(&iso_b, "B 初始同步");
+    verify_revision(&iso_b, &r1, "cursor");
+    verify_revision(&iso_b, &r2, "cursor");
+    let installed = confirmed(
+        vec![
+            "library-install".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "cursor".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_b,
+        "library-install",
+    );
+    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    let pinned = confirmed(
+        vec![
+            "library-pin".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "cursor".to_string(),
+            "--version".to_string(),
+            "1.0.0".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_b,
+        "library-pin",
+    );
+    assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
+    sync_ok(&iso_b, "B 发布使用记录");
+    let output = run(
+        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "删除 1.0.0");
+    sync_ok(&iso_a, "A 删除后同步");
+
+    // 前置：A 的 library-devices 有 B 且有受保护修订。
+    let output = run(&["library-devices", "--json"], &iso_a);
+    let devices = json_stdout(&output, "library-devices");
+    assert_eq!(
+        devices["devices"].as_array().expect("devices").len(),
+        2,
+        "应有 2 台设备：{devices}"
+    );
+    assert!(
+        !devices["protectedRevisions"]
+            .as_array()
+            .expect("protectedRevisions")
+            .is_empty(),
+        "应有受保护修订：{devices}"
+    );
+    // pdf-tools 至少两条历史。
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let history = json_stdout(&output, "state-history");
+    assert!(
+        history["entries"].as_array().expect("entries").len() >= 2,
+        "pdf-tools 应至少 2 条历史：{history}"
+    );
+
+    let data_before = full_snapshot(&iso_a.join("data"), &[]);
+    let responses = mcp_responses(
+        &iso_a,
+        &[
+            ("list_library_trash", json!({})),
+            ("get_library_state_history", json!({"skill": "pdf-tools"})),
+            ("get_library_state_history", json!({"mcp": "sm30-mcp"})),
+            ("list_library_devices", json!({})),
+        ],
+    );
+
+    // tools/list：恰这 3 个只读工具，无任何变更类工具。
+    let tools = responses[0]["result"]["tools"].as_array().expect("tools");
+    let names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    for required in ["list_library_trash", "get_library_state_history", "list_library_devices"] {
+        assert!(names.contains(&required), "tools/list 缺少 {required}");
+    }
+    for name in &names {
+        for forbidden in ["purge", "retire", "trash_restore", "state_restore"] {
+            assert!(
+                !name.contains(forbidden),
+                "不得有变更类工具 {name}（含 {forbidden}）"
+            );
+        }
+    }
+    let matching: Vec<&&str> = names
+        .iter()
+        .filter(|name| {
+            name.contains("trash") || name.contains("state_history") || name.contains("devices")
+        })
+        .collect();
+    assert_eq!(
+        matching.len(),
+        3,
+        "含 trash/state_history/devices 的工具应恰为 3 个：{matching:?}"
+    );
+
+    // 结果与 CLI 完全一致。
+    let output = run(&["library-trash", "--json"], &iso_a);
+    let cli_trash = json_stdout(&output, "CLI library-trash");
+    assert_eq!(tool_text_json(&responses[1]), cli_trash, "list_library_trash 应与 CLI 一致");
+
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let cli_history = json_stdout(&output, "CLI state-history skill");
+    assert_eq!(
+        tool_text_json(&responses[2]),
+        cli_history,
+        "get_library_state_history skill 应与 CLI 一致"
+    );
+
+    let output = run(&["library-state-history", "--mcp", "sm30-mcp", "--json"], &iso_a);
+    let cli_mcp_history = json_stdout(&output, "CLI state-history mcp");
+    assert_eq!(
+        tool_text_json(&responses[3]),
+        cli_mcp_history,
+        "get_library_state_history mcp 应与 CLI 一致"
+    );
+
+    let output = run(&["library-devices", "--json"], &iso_a);
+    let cli_devices = json_stdout(&output, "CLI library-devices");
+    assert_eq!(
+        tool_text_json(&responses[4]),
+        cli_devices,
+        "list_library_devices 应与 CLI 一致"
+    );
+
+    assert_eq!(
+        full_snapshot(&iso_a.join("data"), &[]),
+        data_before,
+        "MCP 调用不得写入 data"
     );
 }
