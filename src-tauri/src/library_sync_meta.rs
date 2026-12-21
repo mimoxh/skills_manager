@@ -878,6 +878,29 @@ pub(crate) fn shareable_mcp_value(server: &crate::mcp_library::StoredServer) -> 
     ShareableMcpServer::from_stored(server).value()
 }
 
+/// 纯判定（不写 report）：value 为 mcpServer 形式时按上传规则是否会被拦下。供历史发布复用。
+pub(crate) fn mcp_value_blocked(
+    name: &str,
+    value: &Value,
+    mcp_decisions: &BTreeMap<String, crate::library_sync::McpDecision>,
+) -> bool {
+    let (hard, soft) = crate::library_sync_scan::scan_mcp_server_split(value);
+    if hard.is_empty() && soft.is_empty() {
+        return false;
+    }
+    if hard.is_empty() && !soft.is_empty() {
+        let hash =
+            crate::sync::sha256_hex(serde_json::to_string(value).unwrap_or_default().as_bytes());
+        if mcp_decisions
+            .get(name)
+            .is_some_and(|decision| decision.value_hash == hash)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn scan_outgoing_mcp(
     key: &str,
     value: &Value,

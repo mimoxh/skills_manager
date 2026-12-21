@@ -1969,6 +1969,7 @@ fn sync_inner(
     state: &mut LibrarySyncState,
     resolved: &ResolvedConfig,
 ) -> AppResult<(SyncReport, BTreeSet<String>, Vec<SameNameConflict>)> {
+    let _history_scope = crate::library_history::enter_sync_scope();
     let remote = open_remote_access(state, resolved, true)?;
     let transport = remote.transport;
     let encrypted = remote.encrypted;
@@ -2053,6 +2054,12 @@ fn sync_inner(
         &mut report,
     )?;
     crate::library_usage::publish_and_read(loc, &transport, state, crypto.as_ref())?;
+    crate::library_history::publish_and_read_history(
+        &transport,
+        state,
+        crypto.as_ref(),
+        &loc.data_dir,
+    )?;
     write_device_manifest(&transport, state, manifest_entries, crypto.as_ref())?;
     state.meta_base = next_base
         .into_iter()

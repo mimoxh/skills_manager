@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+fn default_origin() -> String {
+    "local".to_string()
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HistoryEntry {
@@ -20,6 +24,10 @@ pub(crate) struct HistoryEntry {
     pub(crate) display: String,
     pub(crate) at: String,
     pub(crate) value: Value,
+    #[serde(default = "default_origin")]
+    pub(crate) origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) device: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -28,16 +36,24 @@ struct HistoryFile {
     format_version: u32,
     #[serde(default)]
     entries: Vec<HistoryEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    purged_before: Option<String>,
 }
 
 fn history_path(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join("library/history.json")
 }
 
-fn read_entries(data_dir: &Path) -> AppResult<Vec<HistoryEntry>> {
+fn read_file(data_dir: &Path) -> AppResult<HistoryFile> {
     let text = match std::fs::read_to_string(history_path(data_dir)) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(HistoryFile {
+                format_version: 1,
+                entries: Vec::new(),
+                purged_before: None,
+            })
+        }
         Err(error) => return Err(error.into()),
     };
     let file: HistoryFile = serde_json::from_str(&text)
@@ -48,13 +64,29 @@ fn read_entries(data_dir: &Path) -> AppResult<Vec<HistoryEntry>> {
             file.format_version
         )));
     }
-    Ok(file.entries)
+    Ok(file)
+}
+
+fn read_entries(data_dir: &Path) -> AppResult<Vec<HistoryEntry>> {
+    Ok(read_file(data_dir)?.entries)
 }
 
 fn write_entries(data_dir: &Path, entries: &[HistoryEntry]) -> AppResult<()> {
+    let purged_before = read_file(data_dir)
+        .map(|file| file.purged_before)
+        .unwrap_or(None);
+    write_file(data_dir, entries, purged_before)
+}
+
+fn write_file(
+    data_dir: &Path,
+    entries: &[HistoryEntry],
+    purged_before: Option<String>,
+) -> AppResult<()> {
     let file = HistoryFile {
         format_version: 1,
         entries: entries.to_vec(),
+        purged_before,
     };
     crate::mcp_library::atomic_write_str(
         &history_path(data_dir),
@@ -146,6 +178,28 @@ fn current_values(data_dir: &Path) -> BTreeMap<(String, String), (String, Value)
     out
 }
 
+thread_local! {
+    static SYNC_CAPTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 同步作用域守卫：作用域内采集的历史记为 origin=sync（DESIGN §10）。
+pub(crate) struct HistorySyncScope;
+
+impl Drop for HistorySyncScope {
+    fn drop(&mut self) {
+        SYNC_CAPTURE.with(|flag| flag.set(false));
+    }
+}
+
+pub(crate) fn enter_sync_scope() -> HistorySyncScope {
+    SYNC_CAPTURE.with(|flag| flag.set(true));
+    HistorySyncScope
+}
+
+fn capture_origin() -> &'static str {
+    SYNC_CAPTURE.with(|flag| if flag.get() { "sync" } else { "local" })
+}
+
 fn capture_inner(data_dir: &Path) -> AppResult<()> {
     let current = current_values(data_dir);
     let mut entries = read_entries(data_dir)?;
@@ -169,7 +223,9 @@ fn capture_inner(data_dir: &Path) -> AppResult<()> {
         let last = entries
             .iter()
             .rev()
-            .find(|entry| entry.kind == kind && entry.name == name)
+            .find(|entry| {
+                entry.kind == kind && entry.name == name && entry.origin != "remote"
+            })
             .map(|entry| entry.value.clone());
         if last.as_ref() == Some(&value) {
             continue;
@@ -185,6 +241,8 @@ fn capture_inner(data_dir: &Path) -> AppResult<()> {
             display,
             at: at.clone(),
             value,
+            origin: capture_origin().to_string(),
+            device: None,
         });
         changed = true;
     }
@@ -219,9 +277,13 @@ pub fn state_history(
         }
     };
     let entries = read_entries(&loc.data_dir)?;
+    let this_device = crate::library_sync::load_state(loc)
+        .ok()
+        .flatten()
+        .map(|state| state.device_id);
     let mut mine: Vec<&HistoryEntry> = entries
         .iter()
-        .filter(|entry| entry.kind == kind && entry.name == name)
+        .filter(|entry| entry.kind == kind && entry.name == name && entry.origin != "sync")
         .collect();
     mine.reverse();
     let current_value = current_values(&loc.data_dir)
@@ -241,6 +303,13 @@ pub fn state_history(
                 "at": entry.at,
                 "value": entry.value,
                 "current": is_current,
+                "origin": entry.origin,
+                "device": if entry.origin == "remote" {
+                    entry.device.clone()
+                } else {
+                    this_device.clone()
+                },
+                "thisDevice": entry.origin != "remote",
             })
         })
         .collect();
@@ -556,7 +625,11 @@ pub(crate) fn purge_expired(
     });
     let removed = before - entries.len();
     if removed > 0 {
-        write_entries(data_dir, &entries)?;
+        write_file(
+            data_dir,
+            &entries,
+            Some(cutoff.to_rfc3339_opts(SecondsFormat::Millis, true)),
+        )?;
     }
     Ok(removed)
 }
@@ -575,4 +648,189 @@ pub(crate) fn expired_count(data_dir: &Path, cutoff: chrono::DateTime<chrono::Ut
                 .count()
         })
         .unwrap_or(0)
+}
+
+// —— 历史随新版同步（DESIGN §10）——
+
+pub(crate) const HISTORY_PREFIX: &str = "skills-manager-v2/history/";
+
+fn history_key(device_id: &str, encrypted: bool) -> String {
+    format!(
+        "{HISTORY_PREFIX}{deviceId}.{}",
+        if encrypted { "bin" } else { "json" },
+        deviceId = device_id
+    )
+}
+
+fn parse_history_key(key: &str) -> Option<(&str, bool)> {
+    let rest = key.strip_prefix(HISTORY_PREFIX)?;
+    if let Some(device) = rest.strip_suffix(".json") {
+        return Some((device, false));
+    }
+    rest.strip_suffix(".bin").map(|device| (device, true))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryObject {
+    format_version: u32,
+    device_id: String,
+    updated_at: String,
+    #[serde(default)]
+    entries: Vec<Value>,
+}
+
+fn decode_history_object(
+    bytes: &[u8],
+    key: &str,
+    crypto: Option<&crate::sync::Crypto>,
+) -> Result<HistoryObject, String> {
+    let Some((device_id, encrypted)) = parse_history_key(key) else {
+        return Err("不是历史对象键".to_string());
+    };
+    let plain = if encrypted {
+        let crypto = crypto.ok_or_else(|| "历史对象已加密但本机未配置加密".to_string())?;
+        crypto
+            .decrypt(bytes, &format!("history:{device_id}"))
+            .map_err(|error| error.to_string())?
+    } else {
+        bytes.to_vec()
+    };
+    let object: HistoryObject =
+        serde_json::from_slice(&plain).map_err(|error| error.to_string())?;
+    if object.format_version != 1 || object.device_id != device_id {
+        return Err("历史对象格式无效".to_string());
+    }
+    Ok(object)
+}
+
+/// 同步过程中发布本机历史对象并读取其他设备对象（DESIGN §10）。
+/// 本机只发布 origin=local 条目；MCP 条目按 meta 上传同款判定过滤被拦下的值。
+/// 远端条目按设备整体替换缓存，丢弃早于 purgedBefore 的条目；某设备不可读时保留旧缓存。
+pub(crate) fn publish_and_read_history(
+    transport: &crate::sync::S3Transport,
+    state: &mut crate::library_sync::LibrarySyncState,
+    crypto: Option<&crate::sync::Crypto>,
+    data_dir: &Path,
+) -> AppResult<()> {
+    use crate::sync::SyncTransport;
+    let now = now_text();
+    let file = read_file(data_dir)?;
+    let purged_before = file.purged_before.clone();
+
+    // 发布：origin=local 条目；被拦下的 MCP 值不发布。
+    let mut publish_entries = Vec::new();
+    for entry in &file.entries {
+        if entry.origin != "local" {
+            continue;
+        }
+        if entry.kind == "mcpServer"
+            && !entry.value.is_null()
+            && crate::library_sync_meta::mcp_value_blocked(
+                &entry.name,
+                &entry.value,
+                &state.mcp_decisions,
+            )
+        {
+            continue;
+        }
+        publish_entries.push(json!({
+            "id": entry.id,
+            "kind": entry.kind,
+            "name": entry.name,
+            "display": entry.display,
+            "at": entry.at,
+            "value": entry.value,
+        }));
+    }
+    let object = HistoryObject {
+        format_version: 1,
+        device_id: state.device_id.clone(),
+        updated_at: now,
+        entries: publish_entries,
+    };
+    let bytes = serde_json::to_vec_pretty(&object)?;
+    let (key, bytes) = match crypto {
+        Some(crypto) => (
+            history_key(&state.device_id, true),
+            crypto.encrypt_random_nonce(&bytes, &format!("history:{}", state.device_id))?,
+        ),
+        None => (history_key(&state.device_id, false), bytes),
+    };
+    transport.put(&key, &bytes)?;
+
+    // 读取：按设备整体替换 remote 缓存；不可读设备保留旧缓存。
+    let keys = transport.list(HISTORY_PREFIX).unwrap_or_default();
+    let mut entries = file.entries.clone();
+    for key in keys {
+        let Some((device, _)) = parse_history_key(&key) else {
+            continue;
+        };
+        if device == state.device_id {
+            continue;
+        }
+        let parsed = transport
+            .get(&key)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| bytes.ok_or_else(|| "历史对象不存在".to_string()))
+            .and_then(|bytes| decode_history_object(&bytes, &key, crypto));
+        let Ok(object) = parsed else {
+            continue;
+        };
+        entries.retain(|entry| {
+            !(entry.origin == "remote" && entry.device.as_deref() == Some(device))
+        });
+        for value in object.entries {
+            let at = value
+                .get("at")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if let Some(before) = &purged_before {
+                let expired = chrono::DateTime::parse_from_rfc3339(&at)
+                    .map(|at| {
+                        let cutoff = chrono::DateTime::parse_from_rfc3339(before);
+                        cutoff
+                            .map(|cutoff| at < cutoff)
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if expired {
+                    continue;
+                }
+            }
+            let id = value
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if id.is_empty() || entries.iter().any(|entry| entry.id == id) {
+                continue;
+            }
+            entries.push(HistoryEntry {
+                id,
+                kind: value
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                name: value
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                display: value
+                    .get("display")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                at,
+                value: value.get("value").cloned().unwrap_or(Value::Null),
+                origin: "remote".to_string(),
+                device: Some(device.to_string()),
+            });
+        }
+    }
+    write_file(data_dir, &entries, purged_before)?;
+    Ok(())
 }
