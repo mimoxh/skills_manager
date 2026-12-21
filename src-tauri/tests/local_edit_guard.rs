@@ -1331,3 +1331,235 @@ fn replace_without_backup_never_touches_local_content() {
         assert_eq!(state["backups"], json!([]), "备份失败不得登记 backups");
     }
 }
+
+fn install_records_json(iso: &Path) -> Value {
+    match fs::read(iso.join("data/library-installs.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).expect("install records json"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            json!({ "installs": [] })
+        }
+        Err(error) => panic!("install records 不可读：{error}"),
+    }
+}
+
+#[test]
+fn occupied_directory_requires_choosing_local_or_library_source() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    verify_revision(&fix.iso, &r1, "cursor");
+    let cursor_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    fs::create_dir_all(&cursor_dir).unwrap();
+    fs::write(
+        cursor_dir.join("SKILL.md"),
+        "---\nname: pdf-tools\ndescription: foreign\n---\n\n外来实现。\n",
+    )
+    .unwrap();
+    fs::write(cursor_dir.join("foreign.txt"), "foreign\n").unwrap();
+    let foreign_snapshot = full_snapshot(&cursor_dir, &[]);
+
+    let default_preview = run(
+        &[
+            "library-distribute",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let default_json = json_stdout(&default_preview, "occupied default preview");
+    let default_item = item(&default_json, "pdf-tools@cursor");
+    assert_eq!(default_item["status"], "skipped");
+    assert!(
+        default_item["reason"]
+            .as_str()
+            .expect("default reason")
+            .contains("已存在"),
+        "默认预览应保持旧的已存在行为：{default_item}"
+    );
+
+    let before_replace_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let replace_output = run_owned(&replace_args("cursor"), &fix.iso);
+    let replace = json_stdout(&replace_output, "occupied replace preview");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_replace_preview,
+        "occupied 替换预览必须零写入"
+    );
+    let replace_item = item(&replace, "pdf-tools@cursor");
+    assert_eq!(replace_item["action"], "replace");
+    assert_eq!(replace_item["status"], "ready");
+    assert_eq!(replace_item["defaultSelected"], false);
+    assert_eq!(replace_item["localEdit"]["state"], "occupied");
+    assert_eq!(replace_item["localEdit"]["label"], "目录已被其他来源占用");
+    let local_item = item(&replace, "pdf-tools@cursor#local");
+    assert_eq!(local_item["action"], "keepLocal");
+    assert_eq!(local_item["status"], "ready");
+    let conflicts = replace["conflicts"].as_array().expect("conflicts");
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(
+        conflicts[0]["path"],
+        cursor_dir.to_string_lossy().to_string()
+    );
+    assert_eq!(
+        conflicts[0]["items"],
+        json!(["pdf-tools@cursor", "pdf-tools@cursor#local"])
+    );
+
+    let preview_id = replace["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
+    for extra in [
+        vec![],
+        vec![
+            "--select",
+            "pdf-tools@cursor",
+            "--select",
+            "pdf-tools@cursor#local",
+        ],
+    ] {
+        let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+        let mut args = replace_args("cursor");
+        args.insert(2, preview_id.clone());
+        args.insert(2, "--preview-id".to_string());
+        args.extend(extra.iter().map(|value| (*value).to_string()));
+        let output = run_owned(&args, &fix.iso);
+        assert_zero_writes(&output, "occupied 冲突数量错误", &fix.iso, &before);
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("必须选择其一"),
+            "stderr 应说明必须选择其一：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let before_keep = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let mut keep_args = replace_args("cursor");
+    keep_args.insert(2, preview_id.clone());
+    keep_args.insert(2, "--preview-id".to_string());
+    keep_args.push("--select".to_string());
+    keep_args.push("pdf-tools@cursor#local".to_string());
+    let keep_output = run_owned(&keep_args, &fix.iso);
+    let kept_result = json_stdout(&keep_output, "occupied keepLocal confirm");
+    assert_eq!(
+        item(&kept_result, "pdf-tools@cursor#local")["status"],
+        "kept"
+    );
+    assert_eq!(full_snapshot(&cursor_dir, &[]), foreign_snapshot);
+    let changed = changed_snapshot_keys(&before_keep, &full_snapshot(&fix.iso, &CACHE_EXCLUDES));
+    assert!(
+        !changed.is_empty()
+            && changed
+                .iter()
+                .all(|key| key == "data/local-edits" || key.starts_with("data/local-edits/")),
+        "keepLocal 只应写 data/local-edits：{changed:?}"
+    );
+    let records = install_records_json(&fix.iso);
+    assert!(
+        !records["installs"]
+            .as_array()
+            .expect("installs")
+            .iter()
+            .any(|record| record["target"] == "cursor"),
+        "keepLocal 不得创建 cursor 安装记录"
+    );
+
+    let default_after = run(
+        &[
+            "library-distribute",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let default_after = json_stdout(&default_after, "occupied default after keep");
+    let guarded = item(&default_after, "pdf-tools@cursor");
+    assert_eq!(guarded["status"], "skipped");
+    assert_eq!(guarded["localEdit"]["state"], "kept");
+    let reason = guarded["reason"].as_str().expect("kept default reason");
+    assert!(reason.contains("本机自管"), "reason 缺少本机自管：{reason}");
+    assert!(reason.contains("已存在"), "reason 缺少已存在：{reason}");
+
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "occupied listing");
+    let entry = listing["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|entry| entry["id"] == "pdf-tools@cursor")
+        .expect("kept unmanaged entry");
+    assert_eq!(entry["state"], "kept");
+    assert_eq!(entry["method"], "unmanaged");
+    assert!(
+        entry.get("revision").is_none(),
+        "无记录自管项不应有 revision：{entry}"
+    );
+    assert_eq!(entry["options"], json!(["replace"]));
+
+    let second_output = run_owned(&replace_args("cursor"), &fix.iso);
+    let second = json_stdout(&second_output, "occupied second replace preview");
+    let second_item = item(&second, "pdf-tools@cursor");
+    assert_eq!(second_item["status"], "ready");
+    assert_eq!(second_item["localEdit"]["state"], "kept");
+    assert!(
+        !second["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|entry| entry["id"] == "pdf-tools@cursor#local"),
+        "kept 后不应再出现 keepLocal 竞争项"
+    );
+    assert_eq!(second["conflicts"], json!([]));
+
+    let second_id = second["previewId"].as_str().expect("previewId").to_string();
+    let mut confirm = replace_args("cursor");
+    confirm.insert(2, second_id);
+    confirm.insert(2, "--preview-id".to_string());
+    confirm.push("--select".to_string());
+    confirm.push("pdf-tools@cursor".to_string());
+    let confirm_output = run_owned(&confirm, &fix.iso);
+    let confirmed = json_stdout(&confirm_output, "occupied replace confirm");
+    let replaced = item(&confirmed, "pdf-tools@cursor");
+    assert_eq!(replaced["status"], "replaced");
+    let backup_path = replaced["backup"]["path"]
+        .as_str()
+        .expect("backup path")
+        .to_string();
+    assert_eq!(
+        full_snapshot(Path::new(&backup_path), &[]),
+        foreign_snapshot,
+        "替换备份必须等于外来目录原内容"
+    );
+    let revision_content = fix
+        .iso
+        .join("data/library/revisions")
+        .join(revision_hex(&r1))
+        .join("content");
+    assert_eq!(
+        fs::read_link(&cursor_dir).unwrap(),
+        revision_content,
+        "替换后 cursor 应链接到 R1"
+    );
+    let records = install_records_json(&fix.iso);
+    let record = records["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|record| record["target"] == "cursor")
+        .expect("replace 后应有 cursor 安装记录");
+    assert_eq!(record["revision"], json!(r1));
+    assert_eq!(record["method"], "link");
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "occupied final listing");
+    assert!(
+        !listing["installs"]
+            .as_array()
+            .expect("installs")
+            .iter()
+            .any(|entry| entry["id"] == "pdf-tools@cursor"),
+        "替换后 cursor 不应再列入本机修改"
+    );
+}
