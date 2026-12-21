@@ -226,7 +226,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - An uninstall suggestion appears only for an install that was made through linked distribution, has since lost every link, and is not manually kept — and it is unchecked by default. Skills installed manually (`library-distribute` / `library-install`) are unaffected by link changes. Skills deleted from the library (via `library-delete` or a synced deletion record) produce uninstall suggestions on every target where they are installed (linked, manually kept, and manually installed alike), unchecked by default, and Harness installs stay untouched until confirmed.
 - `library-install-keep <Skill> --target <target>` manually keeps an install so link changes no longer affect it (the preview shows it as a non-selectable "manually kept" item); `library-install-unkeep` removes the keep and restores link semantics.
 - As with unified distribution, every change only happens through a `library-link-distribute` preview confirmed with its `--preview-id`; stale or forged preview ids are refused with zero writes, and linking, keeping, and category changes themselves never touch Harness directories or install records.
-- Renaming a category rewrites the links to follow the new name; deleting a linked category lists the linked Harnesses in the confirmation prompt, and afterwards the link is kept but shown as missing and matches nothing.
+- Renaming a category rewrites the links to follow the new name; when a category rename arrives from another device through sync, local links follow the new name too. Deleting a linked category lists the linked Harnesses in the confirmation prompt, and afterwards the link is kept but shown as missing and matches nothing.
 - MCP is read-only: `list_harness_links` and `preview_link_distribution` return exactly the same result as the corresponding CLI `--json` output and never execute or write.
 
 ### Pinning versions, updates, and rollback
@@ -281,6 +281,14 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Adding requires a non-duplicate name; renaming updates every Skill entry without changing lock state, and is refused when the target collides with another category (case-only renames are allowed). `library-category-set` only accepts existing categories — unknown ones are refused with the available categories listed.
 - `library-category-delete <name>` first shows the impact when the category is still used by Skills or linked to Harnesses (which Skills use it and their lock state, which Skills would become uncategorized, linked Harnesses); without `--yes` the exit code is still 0 and nothing is written — pass `--yes` to confirm.
 - MCP is read-only: `list_library_categories` queries the category listing, `list_library_skills` supports the `category` / `uncategorized` filter parameters (mutually exclusive), and no category mutation tools are exposed.
+
+### AI auto-classification
+
+- `library-ai-config --endpoint <http(s) URL> --model <model> --api-key-env <env var>` configures an OpenAI-compatible endpoint. The key is read only from the named environment variable into the local secret store; it is never written to `library-ai.json`, echoed back, or synchronized. `--clear-api-key` removes only the key, while `--clear` clears both config and key. Without configuration, ingestion and manual classification send no requests and do not create `library-ai.json`.
+- Once configured, `library-add`, `library-import`, and draft promotion (`draft-promote`) automatically classify newly ingested revisions; `library-ai-classify [Skill...]` runs classification manually. The first request contains only the Skill name and description; a second request with a sanitized SKILL.md body is made only when confidence is low. Attachments, references, and script contents are never sent.
+- Sanitization removes code blocks and masks email addresses, local paths, URL credentials, common token/key shapes, and assignments such as `api_key`; requests and error summaries never contain the API key.
+- High-confidence results using existing categories are applied directly (without locking). Proposed new categories, low confidence, or call failures go to `library-ai-review`. `library-ai-approve <Skill>` applies the review suggestion and locks the categories, while `library-ai-dismiss <Skill>` dismisses it; failed items can only be retried or dismissed. Locked Skills, including locks arriving through sync, send no requests.
+- Transport errors, HTTP 408, 429, and 5xx are retried up to 3 attempts with 500 ms and 1000 ms backoff; other 4xx responses and malformed successful responses are not retried. The desktop Settings page edits the same configuration, and the Skills page's "AI review" panel can approve, dismiss, or reclassify.
 
 ### New-version sync (S3)
 
@@ -359,6 +367,8 @@ Add to your agent's MCP configuration file:
 - `get_library_sync_status`: read-only view of new-version S3 sync status, pending sensitive-content review, and user decisions; the result matches CLI `library-sync-status --json`.
 - `list_library_sync_conflicts`: read-only list of sync conflicts; the result matches CLI `library-sync-conflicts --json`.
 - `get_library_sync_conflict`: read-only detail of one sync conflict by `id`; the result matches CLI `library-sync-conflict <id> --json`.
+- `get_ai_classify_status`: read-only AI auto-classification configuration status; the result matches CLI `library-ai-config --json` and never contains the key.
+- `list_ai_classify_reviews`: read-only list of AI auto-classification review items; the result matches CLI `library-ai-review --json`.
 
 ### 2. CLI Usage
 
@@ -468,6 +478,13 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --json
 .\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --preview-id <preview id> --deselect pdf-tools@claudeCode --select pdf-tools@cursor --json
 .\SkillsManager.exe library-installs --json
+
+# Configure and run AI auto-classification; the key is read from the environment variable into the local secret store
+.\SkillsManager.exe library-ai-config --endpoint https://api.example.com/v1 --model <model> --api-key-env OPENAI_API_KEY
+.\SkillsManager.exe library-ai-review --json
+.\SkillsManager.exe library-ai-approve pdf-tools
+.\SkillsManager.exe library-ai-dismiss pdf-tools
+.\SkillsManager.exe library-ai-classify pdf-tools --json
 
 # Maintain Harness category links and preview linked distribution; uninstall suggestions are unchecked by default and need an explicit select
 .\SkillsManager.exe harness-category-link opencode 开发 文档
