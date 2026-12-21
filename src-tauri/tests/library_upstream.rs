@@ -1543,11 +1543,8 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
     for target in ["opencode", "trae", "cursor"] {
         verify_manual(&fix.iso, &r1, target, "passed");
     }
-    let installed = install_copy_skill_confirmed(
-        &fix.iso,
-        "notes-kit",
-        &["opencode", "trae", "cursor"],
-    );
+    let installed =
+        install_copy_skill_confirmed(&fix.iso, "notes-kit", &["opencode", "trae", "cursor"]);
     assert_eq!(installed["executed"], true);
 
     append_local_edit(&fix.iso, "opencode", "notes-kit", "X 本机修改\n");
@@ -1669,7 +1666,10 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
 
     let update_id = update["previewId"].as_str().expect("previewId").to_string();
     let confirm_output = run_owned(
-        &confirm_args(vec!["library-update".to_string(), "--json".to_string()], &update_id),
+        &confirm_args(
+            vec!["library-update".to_string(), "--json".to_string()],
+            &update_id,
+        ),
         &fix.iso,
     );
     let confirmed = json_stdout(&confirm_output, "library-update confirm");
