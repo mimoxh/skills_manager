@@ -754,3 +754,160 @@ fn writes_and_updates_leave_unrelated_bytes_comments_order_and_style_untouched()
         assert_eq!(entry["selectable"], false, "{entry}");
     }
 }
+
+fn files_containing(root: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.is_dir() {
+                stack.push(path);
+            } else if metadata.is_file()
+                && fs::read(&path).is_ok_and(|bytes| {
+                    bytes
+                        .windows(needle.len())
+                        .any(|window| window == needle.as_bytes())
+                })
+            {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 同步来的服务缺本机路径和密钥：预览显示「待补填」并暂停；用 library-mcp-fill 补填后
+/// 旧预览编号失效，重新预览即可写入，真实值只出现在机密存储与 Harness 配置里。
+#[test]
+fn missing_local_path_and_secret_pause_until_filled_then_writing_continues() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_s3, iso_a, iso_b) = synced_pair(temp.path());
+
+    let secret_a = token("FAKE-sm22-gamma-a");
+    add_library_mcp(
+        &iso_a,
+        &json!({"mcpServers": {"gamma": {
+            "command": iso_a.join("home/bin/gamma-server").to_string_lossy(),
+            "args": ["--stdio"],
+            "env": {"GAMMA_API_KEY": secret_a}
+        }}}),
+    );
+    sync(&iso_a, "A 同步");
+    sync(&iso_b, "B 同步");
+
+    let claude_config = iso_b.join("home/.claude.json");
+    let claude_original = "{\n  \"numStartups\": 1\n}\n";
+    write_file(&claude_config, claude_original);
+    add_agent(&iso_b, &["claudeCode"]);
+
+    let args = ["--target", "gamma=claudeCode"];
+    let human = run(
+        &["library-mcp-distribute", "--target", "gamma=claudeCode"],
+        &iso_b,
+    );
+    assert!(human.status.success(), "{}", stderr_text(&human));
+    assert!(
+        stdout_text(&human).contains("待补填"),
+        "人类输出应显示待补填：\n{}",
+        stdout_text(&human)
+    );
+    let paused = preview(&iso_b, &args);
+    let gamma = item(&paused, "gamma@claudeCode");
+    assert_eq!(gamma["status"], "pendingFill", "{gamma}");
+    assert_eq!(gamma["missingSecrets"], json!(["env.GAMMA_API_KEY"]));
+    assert_eq!(gamma["missingLocalPaths"], json!(["command"]));
+    assert_eq!(gamma["selectable"], false);
+    let select_paused = distribute(
+        &iso_b,
+        &[
+            "--target",
+            "gamma=claudeCode",
+            "--preview-id",
+            paused["previewId"].as_str().unwrap(),
+            "--select",
+            "gamma@claudeCode",
+        ],
+    );
+    assert!(!select_paused.status.success(), "待补填项不能勾选");
+    assert_eq!(fs::read_to_string(&claude_config).unwrap(), claude_original);
+
+    let secret_b = token("FAKE-sm22-gamma-b");
+    let command_b = iso_b.join("home/opt/gamma-server-b");
+    let local_arg = format!("command={}", command_b.to_string_lossy());
+    let filled = run_with_env(
+        &[
+            "library-mcp-fill",
+            "gamma",
+            "--secret",
+            "env.GAMMA_API_KEY=SM22_GAMMA_SECRET",
+            "--local",
+            &local_arg,
+            "--json",
+        ],
+        &iso_b,
+        &[("SM22_GAMMA_SECRET", secret_b.as_str())],
+    );
+    assert_eq!(json_stdout(&filled, "library-mcp-fill")["writable"], true);
+
+    let stale = distribute(
+        &iso_b,
+        &[
+            "--target",
+            "gamma=claudeCode",
+            "--preview-id",
+            paused["previewId"].as_str().unwrap(),
+        ],
+    );
+    assert!(!stale.status.success(), "补填后旧预览编号应失效");
+    assert!(stderr_text(&stale).contains("预览编号已失效"), "{}", stderr_text(&stale));
+    assert_eq!(fs::read_to_string(&claude_config).unwrap(), claude_original);
+
+    let ready = preview(&iso_b, &args);
+    let gamma = item(&ready, "gamma@claudeCode");
+    assert_eq!(gamma["status"], "ready", "{gamma}");
+    assert_eq!(gamma["defaultSelected"], true);
+    let entry_text = gamma["entry"].as_str().unwrap_or_default();
+    assert!(
+        entry_text.contains("<secret:env.GAMMA_API_KEY>") && entry_text.contains("<local:command>"),
+        "预览条目只显示占位符：{entry_text}"
+    );
+    let confirm_output = distribute(
+        &iso_b,
+        &[
+            "--target",
+            "gamma=claudeCode",
+            "--preview-id",
+            ready["previewId"].as_str().unwrap(),
+        ],
+    );
+    assert_no_secret_in(&confirm_output, &[&secret_b], "确认");
+    let done = json_stdout(&confirm_output, "确认");
+    assert_eq!(item(&done, "gamma@claudeCode")["result"], "succeeded", "{done}");
+
+    let claude = read_json(&claude_config);
+    assert_eq!(
+        claude["mcpServers"]["gamma"],
+        json!({
+            "type": "stdio",
+            "command": command_b.to_string_lossy(),
+            "args": ["--stdio"],
+            "env": {"GAMMA_API_KEY": secret_b}
+        })
+    );
+    let holders: Vec<PathBuf> = files_containing(&iso_b, &secret_b)
+        .into_iter()
+        .map(|path| path.strip_prefix(&iso_b).unwrap().to_path_buf())
+        .collect();
+    assert_eq!(
+        holders,
+        vec![PathBuf::from("home/.claude.json"), PathBuf::from("secrets/secrets.json")],
+        "真实密钥只能在 Harness 配置与机密存储中"
+    );
+    assert!(files_containing(&iso_b, &secret_a).is_empty(), "A 的密钥不得到达 B");
+}
