@@ -446,3 +446,74 @@ fn locally_modified_install_is_paused_while_other_targets_update() {
         .expect("cursor 记录");
     assert_eq!(cursor_record["revision"], json!(r2));
 }
+
+#[test]
+fn local_edits_lists_paused_item_with_diff_and_options() {
+    let (fix, r1) = prepare_copy_installs();
+    hand_edit_trae(&fix.iso);
+    fs::write(
+        fix.iso.join("home/.trae/skills/pdf-tools/notes-local.txt"),
+        "本机新增\n",
+    )
+    .unwrap();
+    let before_listing = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+
+    let output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&output, "library-local-edits");
+    let installs = listing["installs"].as_array().expect("installs");
+    assert_eq!(installs.len(), 1, "只有 trae 应列入本机修改：{listing}");
+    let entry = &installs[0];
+    assert_eq!(entry["id"], "pdf-tools@trae");
+    assert_eq!(entry["skill"], "pdf-tools");
+    assert_eq!(entry["target"], "trae");
+    assert_eq!(entry["state"], "localModified");
+    assert_eq!(entry["label"], "本机已修改");
+    assert_eq!(entry["revision"], json!(r1));
+    assert!(
+        entry["diff"]["modified"]
+            .as_array()
+            .expect("modified")
+            .iter()
+            .any(|path| path == "SKILL.md"),
+        "diff.modified 应含 SKILL.md：{entry}"
+    );
+    assert!(
+        entry["diff"]["added"]
+            .as_array()
+            .expect("added")
+            .iter()
+            .any(|path| path == "notes-local.txt"),
+        "diff.added 应含 notes-local.txt：{entry}"
+    );
+    assert_eq!(entry["options"], json!(["keep", "save", "replace"]));
+    assert!(
+        !installs.iter().any(|entry| entry["target"] == "cursor"),
+        "未修改的 cursor 不应列出：{listing}"
+    );
+    assert_eq!(listing["revisions"], json!([]));
+    assert_eq!(listing["backups"], json!([]));
+
+    let filtered = run(
+        &["library-local-edits", "--skill", "other", "--json"],
+        &fix.iso,
+    );
+    let filtered = json_stdout(&filtered, "library-local-edits filtered");
+    assert_eq!(filtered["installs"], json!([]));
+
+    let human = run(&["library-local-edits"], &fix.iso);
+    assert!(
+        human.status.success(),
+        "人类输出应成功：{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&human.stdout).contains("本机已修改"),
+        "人类输出应含本机已修改：{}",
+        String::from_utf8_lossy(&human.stdout)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_listing,
+        "library-local-edits 必须只读，不得写入隔离根"
+    );
+}
