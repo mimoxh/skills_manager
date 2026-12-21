@@ -55,6 +55,8 @@ pub struct DistributionItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<RevisionDiff>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_edit: Option<crate::local_edits::LocalEditView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
     pub observed: String,
     pub selectable: bool,
@@ -322,6 +324,7 @@ fn wrap_item(
         },
         from_revision,
         diff,
+        local_edit: None,
         install,
         result: None,
     })
@@ -684,6 +687,40 @@ pub fn preview_distribution(
             format!("移除：请求从 {} 移除 {}", install.target_name, req.skill),
             from_revision,
         )?);
+    }
+    let local_state = crate::local_edits::read_state(loc)?;
+    for item in &mut items {
+        let Some(agent_id) = item.install.agent_id.as_deref() else {
+            continue;
+        };
+        let Some(record) = store
+            .installs
+            .iter()
+            .find(|record| record.skill == req.skill && record.agent_id == agent_id)
+        else {
+            continue;
+        };
+        let Some(local_edit) = crate::local_edits::classify_record(loc, &local_state, record)
+        else {
+            continue;
+        };
+        let guarded = crate::local_edits::guarded_reason(&local_edit.state);
+        let original_action = item.action.clone();
+        if local_edit.state == "kept" {
+            item.action = "keep".to_string();
+            item.install.status = "skipped".to_string();
+            item.install.reason = Some(if original_action == "remove" {
+                "本机自管：本机自管的内容不会被移除；如需恢复跟踪请使用 --replace".to_string()
+            } else {
+                guarded.to_string()
+            });
+        } else {
+            item.install.status = "blocked".to_string();
+            item.install.reason = Some(guarded.to_string());
+        }
+        item.selectable = false;
+        item.default_selected = false;
+        item.local_edit = Some(local_edit);
     }
     items.extend(takeover_registration_items(loc, &req.skill, &harnesses)?);
     finish_preview(&req.skill, &normalized, items)
