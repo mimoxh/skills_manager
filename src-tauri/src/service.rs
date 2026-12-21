@@ -2581,7 +2581,10 @@ impl AppService {
     }
 
     /// 从资源库删除 MCP 服务（不改动任何 Harness 配置与本机填写；#29）。
-    pub fn remove_library_mcp_server(&self, name: &str) -> AppResult<crate::mcp_library::RemovedServer> {
+    pub fn remove_library_mcp_server(
+        &self,
+        name: &str,
+    ) -> AppResult<crate::mcp_library::RemovedServer> {
         crate::mcp_library::remove_library_server(self, name)
     }
 
