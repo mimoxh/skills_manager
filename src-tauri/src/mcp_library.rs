@@ -1575,6 +1575,7 @@ pub fn remove_library_server(service: &AppService, name: &str) -> AppResult<Remo
     let Some(server) = find_stored(&stored, name) else {
         return Err(AppError::Message(format!("资源库中没有 MCP 服务 {name}")));
     };
+    crate::library_trash::record_mcp_trash_in(&service.data_dir(), server, "local")?;
     let file =
         servers_dir(&service.data_dir()).join(format!("{}.json", encode_filename(&server.name)));
     match std::fs::remove_file(&file) {

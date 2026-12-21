@@ -31,6 +31,8 @@ pub(crate) struct TrashItem {
     pub(crate) entries: Vec<DeletionEntry>,
     #[serde(default)]
     pub(crate) parked_meta: BTreeMap<String, MetaItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) server: Option<crate::mcp_library::StoredServer>,
     pub(crate) value: Value,
     pub(crate) deleted_at: String,
     pub(crate) source: String,
@@ -47,12 +49,16 @@ struct TrashFile {
     items: Vec<TrashItem>,
 }
 
-fn trash_path(loc: &LegacyLocations) -> std::path::PathBuf {
-    loc.data_dir.join("library/trash.json")
+fn trash_path_in(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("library/trash.json")
 }
 
 pub(crate) fn read_items(loc: &LegacyLocations) -> AppResult<Vec<TrashItem>> {
-    let text = match std::fs::read_to_string(trash_path(loc)) {
+    read_items_in(&loc.data_dir)
+}
+
+pub(crate) fn read_items_in(data_dir: &std::path::Path) -> AppResult<Vec<TrashItem>> {
+    let text = match std::fs::read_to_string(trash_path_in(data_dir)) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
@@ -69,12 +75,19 @@ pub(crate) fn read_items(loc: &LegacyLocations) -> AppResult<Vec<TrashItem>> {
 }
 
 pub(crate) fn write_items(loc: &LegacyLocations, items: &[TrashItem]) -> AppResult<()> {
+    write_items_in(&loc.data_dir, items)
+}
+
+pub(crate) fn write_items_in(
+    data_dir: &std::path::Path,
+    items: &[TrashItem],
+) -> AppResult<()> {
     let file = TrashFile {
         format_version: 1,
         items: items.to_vec(),
     };
     crate::mcp_library::atomic_write_str(
-        &trash_path(loc),
+        &trash_path_in(data_dir),
         &format!("{}\n", serde_json::to_string_pretty(&file)?),
     )
 }
@@ -185,11 +198,6 @@ pub(crate) fn delete_version(
         )));
     };
     let variant = &index.skills[skill_position].variants[variant_position];
-    if variant.versions.len() == 1 {
-        return Err(AppError::Message(
-            "删除后变体将没有版本，请改为删除变体".to_string(),
-        ));
-    }
     let version = &variant.versions[version_position];
     if let Some(recommended) = &variant.recommended {
         if recommended.version == version.version
@@ -202,6 +210,11 @@ pub(crate) fn delete_version(
                 "不能删除变体当前推荐修订所在的版本，请先改选推荐版本".to_string(),
             ));
         }
+    }
+    if variant.versions.len() == 1 {
+        return Err(AppError::Message(
+            "删除后变体将没有版本，请改为删除变体".to_string(),
+        ));
     }
 
     let display = index.skills[skill_position].name.clone();
@@ -246,6 +259,7 @@ pub(crate) fn delete_version(
         version: Some(version.version.clone()),
         entries,
         parked_meta: BTreeMap::new(),
+        server: None,
         value,
         deleted_at: deleted_at.clone(),
         source: "local".to_string(),
@@ -267,6 +281,475 @@ pub(crate) fn delete_version(
         deleted_at,
         expires_at: expires,
     })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteVariantOutcome {
+    pub kind: String,
+    pub trash_id: String,
+    pub skill: String,
+    pub variant: String,
+    pub revisions: Vec<String>,
+    pub deleted_at: String,
+    pub expires_at: String,
+}
+
+fn variant_meta_prefix(normalized: &str, variant: &str) -> String {
+    format!(
+        "variant/{}/{}",
+        crate::library_sync_meta::encode_key_part(normalized),
+        crate::library_sync_meta::encode_key_part(variant)
+    )
+}
+
+/// 构造变体当前的 targets/recommended 元数据值（与 collect_local_items 一致）。
+fn current_variant_meta(
+    skill_position: usize,
+    variant_position: usize,
+    index: &LibraryIndex,
+    normalized: &str,
+    variant_name: &str,
+    baseline: &BTreeMap<String, MetaItem>,
+    now: &str,
+) -> BTreeMap<String, MetaItem> {
+    let variant = &index.skills[skill_position].variants[variant_position];
+    let prefix = variant_meta_prefix(normalized, variant_name);
+    let mut out = BTreeMap::new();
+    let mut targets = variant.targets.clone();
+    targets.sort();
+    targets.dedup();
+    let mut values = BTreeMap::new();
+    values.insert(
+        format!("{prefix}/targets"),
+        Value::Array(targets.into_iter().map(Value::String).collect()),
+    );
+    if let Some(recommended) = &variant.recommended {
+        if let Ok(value) = serde_json::to_value(recommended) {
+            values.insert(format!("{prefix}/recommended"), value);
+        }
+    }
+    for (key, value) in values {
+        let item = match baseline.get(&key) {
+            Some(base) => MetaItem {
+                value,
+                stamp: base.stamp.clone(),
+                clock: base.clock.clone(),
+            },
+            None => MetaItem {
+                value,
+                stamp: crate::library_sync_meta::MetaStamp {
+                    at: now.to_string(),
+                    device: "local".to_string(),
+                },
+                clock: BTreeMap::new(),
+            },
+        };
+        out.insert(key, item);
+    }
+    out
+}
+
+/// 删除整个变体：条目移入 trash.json，variant scoped 元数据停入 parkedMeta。
+pub(crate) fn delete_variant(
+    loc: &LegacyLocations,
+    skill_name: &str,
+    variant_name: &str,
+) -> AppResult<DeleteVariantOutcome> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let _lock_file = crate::library_sync::lock_library_sync(loc)?;
+    let mut index = crate::library_revisions::read_index(loc)?;
+    let normalized = crate::util::normalize_title(skill_name);
+    let Some(skill_position) = index
+        .skills
+        .iter()
+        .position(|skill| crate::util::normalize_title(&skill.name) == normalized)
+    else {
+        return Err(AppError::Message(format!("资源库中没有 Skill {skill_name}")));
+    };
+    let Some(variant_position) = index.skills[skill_position]
+        .variants
+        .iter()
+        .position(|variant| variant.name == variant_name)
+    else {
+        return Err(AppError::Message(format!(
+            "资源库中没有 {skill_name} 的变体 {variant_name}"
+        )));
+    };
+    if index.skills[skill_position].variants.len() == 1 {
+        return Err(AppError::Message(
+            "删除后 Skill 将没有变体，请改为删除整个 Skill".to_string(),
+        ));
+    }
+
+    // scoped 元数据：base 中的键停入 parkedMeta；值用本机当前值（保证无同步配置时也能恢复）。
+    let now_time = now_text();
+    let now = rfc3339(now_time);
+    let mut state = crate::library_sync::load_state(loc)?;
+    let prefix = variant_meta_prefix(&normalized, variant_name);
+    let mut baseline = BTreeMap::new();
+    if let Some(state) = state.as_mut() {
+        let scoped: Vec<String> = state
+            .meta_base
+            .keys()
+            .filter(|key| key.starts_with(&format!("{prefix}/")))
+            .cloned()
+            .collect();
+        for key in scoped {
+            if let Some(item) = state.meta_base.remove(&key) {
+                baseline.insert(key, item);
+            }
+        }
+    }
+    let parked_meta = current_variant_meta(
+        skill_position,
+        variant_position,
+        &index,
+        &normalized,
+        variant_name,
+        &baseline,
+        &now,
+    );
+
+    let display = index.skills[skill_position].name.clone();
+    let variant = index.skills[skill_position].variants.remove(variant_position);
+    let mut entries = Vec::new();
+    for version in &variant.versions {
+        for revision in &version.revisions {
+            entries.push(DeletionEntry {
+                variant: variant.name.clone(),
+                version: version.version.clone(),
+                version_inferred: version.version_inferred,
+                revision: revision.revision.clone(),
+                imported_at: revision.imported_at.clone(),
+                origins: revision.origins.clone(),
+            });
+        }
+    }
+    crate::library_revisions::sort_index(&mut index);
+    crate::library_revisions::write_index_atomic(&loc.data_dir.join("library"), &index)?;
+
+    let expires = rfc3339(now_time + chrono::Duration::days(RETENTION_DAYS));
+    let trash_id = format!("variant:{normalized}/{variant_name}");
+    let value = json!({
+        "skill": display,
+        "variant": variant_name,
+        "version": Value::Null,
+        "entries": tombstone_entries(&entries),
+        "deletedAt": now,
+    });
+    let mut revisions: Vec<String> = entries.iter().map(|entry| entry.revision.clone()).collect();
+    revisions.sort();
+    revisions.dedup();
+    let item = TrashItem {
+        id: trash_id.clone(),
+        kind: "variant".to_string(),
+        skill: Some(display.clone()),
+        normalized: Some(normalized),
+        variant: Some(variant_name.to_string()),
+        version: None,
+        entries,
+        parked_meta,
+        server: None,
+        value,
+        deleted_at: now.clone(),
+        source: "local".to_string(),
+        recorded_at: now.clone(),
+        purged_at: None,
+    };
+    let mut items = read_items(loc)?;
+    items.retain(|kept| kept.id != trash_id);
+    items.push(item);
+    write_items(loc, &items)?;
+    if let Some(state) = state.as_mut() {
+        crate::library_sync::save_state(loc, state)?;
+    }
+
+    Ok(DeleteVariantOutcome {
+        kind: "variant".to_string(),
+        trash_id,
+        skill: display,
+        variant: variant_name.to_string(),
+        revisions,
+        deleted_at: now,
+        expires_at: expires,
+    })
+}
+
+/// MCP 服务进回收站：删除前把完整 StoredServer 存入 trash.json。
+pub(crate) fn record_mcp_trash_in(
+    data_dir: &std::path::Path,
+    server: &crate::mcp_library::StoredServer,
+    source: &str,
+) -> AppResult<()> {
+    let now = rfc3339(now_text());
+    let id = format!("mcp:{}", server.name.to_lowercase());
+    let mut items = read_items_in(data_dir)?;
+    items.retain(|kept| kept.id != id);
+    items.push(TrashItem {
+        id,
+        kind: "mcpServer".to_string(),
+        skill: None,
+        normalized: None,
+        variant: None,
+        version: None,
+        entries: Vec::new(),
+        parked_meta: BTreeMap::new(),
+        server: Some(server.clone()),
+        value: Value::Null,
+        deleted_at: now.clone(),
+        source: source.to_string(),
+        recorded_at: now,
+        purged_at: None,
+    });
+    write_items_in(data_dir, &items)
+}
+
+fn restore_version_item(
+    loc: &LegacyLocations,
+    index: &mut LibraryIndex,
+    item: &TrashItem,
+) -> AppResult<()> {
+    let normalized = item.normalized.clone().unwrap_or_default();
+    let Some(skill) = index
+        .skills
+        .iter_mut()
+        .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+    else {
+        return Err(AppError::Message(
+            "版本所属 Skill 已不存在，请先恢复变体/Skill".to_string(),
+        ));
+    };
+    let variant_name = item.variant.clone().unwrap_or_default();
+    let Some(variant) = skill
+        .variants
+        .iter_mut()
+        .find(|variant| variant.name == variant_name)
+    else {
+        return Err(AppError::Message(
+            "版本所属变体已不存在，请先恢复变体/Skill".to_string(),
+        ));
+    };
+    let version_name = item.version.clone().unwrap_or_default();
+    if variant.versions.iter().any(|v| v.version == version_name) {
+        return Err(AppError::Message(format!(
+            "版本 {version_name} 已存在于资源库"
+        )));
+    }
+    let mut revisions: Vec<crate::library::LibraryRevision> = item
+        .entries
+        .iter()
+        .map(|entry| crate::library::LibraryRevision {
+            revision: entry.revision.clone(),
+            imported_at: entry.imported_at.clone(),
+            origins: entry.origins.clone(),
+        })
+        .collect();
+    revisions.sort_by(|a, b| a.revision.cmp(&b.revision));
+    let version_inferred = item
+        .entries
+        .first()
+        .map(|entry| entry.version_inferred)
+        .unwrap_or(false);
+    variant.versions.push(crate::library::LibraryVersion {
+        version: version_name,
+        version_inferred,
+        revisions,
+    });
+    crate::library_revisions::sort_index(index);
+    crate::library_recommend::fill_missing_recommendations(index);
+    crate::library_revisions::write_index_atomic(&loc.data_dir.join("library"), index)?;
+    Ok(())
+}
+
+fn restore_variant_item(
+    loc: &LegacyLocations,
+    index: &mut LibraryIndex,
+    meta_base: &mut BTreeMap<String, MetaItem>,
+    item: &TrashItem,
+) -> AppResult<()> {
+    let normalized = item.normalized.clone().unwrap_or_default();
+    let Some(skill_position) = index
+        .skills
+        .iter()
+        .position(|skill| crate::util::normalize_title(&skill.name) == normalized)
+    else {
+        return Err(AppError::Message(
+            "变体所属 Skill 已不存在，请先恢复 Skill".to_string(),
+        ));
+    };
+    let variant_name = item.variant.clone().unwrap_or_default();
+    if index.skills[skill_position]
+        .variants
+        .iter()
+        .any(|variant| variant.name == variant_name)
+    {
+        return Err(AppError::Message(format!(
+            "变体 {variant_name} 已存在于资源库"
+        )));
+    }
+    let mut versions: Vec<crate::library::LibraryVersion> = Vec::new();
+    for entry in &item.entries {
+        let position = versions
+            .iter()
+            .position(|version| version.version == entry.version)
+            .unwrap_or_else(|| {
+                versions.push(crate::library::LibraryVersion {
+                    version: entry.version.clone(),
+                    version_inferred: entry.version_inferred,
+                    revisions: Vec::new(),
+                });
+                versions.len() - 1
+            });
+        versions[position]
+            .revisions
+            .push(crate::library::LibraryRevision {
+                revision: entry.revision.clone(),
+                imported_at: entry.imported_at.clone(),
+                origins: entry.origins.clone(),
+            });
+    }
+    index.skills[skill_position]
+        .variants
+        .push(crate::library::LibraryVariant {
+            name: variant_name,
+            targets: Vec::new(),
+            recommended: None,
+            versions,
+        });
+    for (scoped_key, meta) in &item.parked_meta {
+        crate::library_sync_meta::apply_remote_item(loc, index, scoped_key, &meta.value)
+            .map_err(|reason| AppError::Message(format!("回收站项元数据无法应用：{reason}")))?;
+        meta_base.insert(scoped_key.clone(), meta.clone());
+    }
+    crate::library_revisions::sort_index(index);
+    crate::library_recommend::fill_missing_recommendations(index);
+    crate::library_revisions::write_index_atomic(&loc.data_dir.join("library"), index)?;
+    Ok(())
+}
+
+/// 恢复回收站项：显式 id 即确认；不碰 Harness。
+pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let _lock_file = crate::library_sync::lock_library_sync(loc)?;
+
+    if let Some(normalized) = id.strip_prefix("skill:") {
+        let mut index = crate::library_revisions::read_index(loc)?;
+        let records = crate::library_deletions::read_records(loc)?;
+        let Some(record) = records
+            .iter()
+            .find(|record| record.normalized == normalized && !record.value.is_null())
+        else {
+            return Err(AppError::Message(format!("回收站中没有 {id}")));
+        };
+        if record.purged_at.is_some() {
+            return Err(AppError::Message(format!("回收站项 {id} 已被清理，不能恢复")));
+        }
+        if index
+            .skills
+            .iter()
+            .any(|skill| crate::util::normalize_title(&skill.name) == normalized)
+        {
+            return Err(AppError::Message("已有同名 Skill，不能恢复".to_string()));
+        }
+        let mut state = crate::library_sync::load_state(loc)?;
+        let mut base = state
+            .as_ref()
+            .map(|state| state.meta_base.clone())
+            .unwrap_or_default();
+        let restored = crate::library_deletions::restore_from_record(loc, &mut index, &mut base, normalized)
+            .map_err(|reason| AppError::Message(format!("恢复失败：{reason}")))?;
+        if !restored {
+            return Err(AppError::Message(format!("回收站中没有 {id}")));
+        }
+        crate::library_revisions::sort_index(&mut index);
+        crate::library_revisions::write_index_atomic(&loc.data_dir.join("library"), &index)?;
+        if let Some(state) = state.as_mut() {
+            state.meta_base = base;
+            crate::library_sync::save_state(loc, state)?;
+        }
+        return Ok(json!({
+            "id": id,
+            "kind": "skill",
+            "restored": true,
+            "harnessImpact": [],
+        }));
+    }
+
+    let kind = if id.starts_with("version:") {
+        "version"
+    } else if id.starts_with("variant:") {
+        "variant"
+    } else if id.starts_with("mcp:") {
+        "mcpServer"
+    } else {
+        return Err(AppError::Message(format!("回收站中没有 {id}")));
+    };
+    let mut items = read_items(loc)?;
+    let Some(position) = items.iter().position(|item| item.id == id) else {
+        return Err(AppError::Message(format!("回收站中没有 {id}")));
+    };
+    if items[position].purged_at.is_some() {
+        return Err(AppError::Message(format!("回收站项 {id} 已被清理，不能恢复")));
+    }
+    let item = items[position].clone();
+
+    if kind == "mcpServer" {
+        let Some(server) = item.server.clone() else {
+            return Err(AppError::Message(format!("回收站项 {id} 缺少服务数据")));
+        };
+        let stored = crate::mcp_library::list_stored_servers(&loc.data_dir)?;
+        if stored
+            .iter()
+            .any(|existing| existing.name.eq_ignore_ascii_case(&server.name))
+        {
+            return Err(AppError::Message(format!(
+                "资源库中已有同名 MCP 服务 {}",
+                server.name
+            )));
+        }
+        let file = loc.data_dir.join("library/mcp/servers").join(format!(
+            "{}.json",
+            crate::mcp_library::encode_filename(&server.name)
+        ));
+        let text = format!("{}\n", serde_json::to_string_pretty(&server)?);
+        crate::mcp_library::atomic_write_str(&file, &text)?;
+    } else {
+        let mut index = crate::library_revisions::read_index(loc)?;
+        let mut state = crate::library_sync::load_state(loc)?;
+        let mut base = state
+            .as_ref()
+            .map(|state| state.meta_base.clone())
+            .unwrap_or_default();
+        if kind == "version" {
+            restore_version_item(loc, &mut index, &item)?;
+        } else {
+            restore_variant_item(loc, &mut index, &mut base, &item)?;
+        }
+        if let Some(state) = state.as_mut() {
+            state.meta_base = base;
+            crate::library_sync::save_state(loc, state)?;
+        }
+    }
+
+    items.remove(position);
+    write_items(loc, &items)?;
+    Ok(json!({
+        "id": id,
+        "kind": kind,
+        "restored": true,
+        "harnessImpact": [],
+    }))
 }
 
 fn item_revisions(item: &TrashItem) -> Vec<String> {
@@ -299,6 +782,7 @@ fn trash_view_item(
         "deletedAt": item.deleted_at,
         "expiresAt": expires.map(rfc3339),
         "expired": expired,
+        "source": item.source,
         "protectedRevisions": protected,
     });
     if let Some(purged_at) = &item.purged_at {
@@ -357,6 +841,7 @@ pub fn list_trash(loc: &LegacyLocations) -> AppResult<Value> {
                     "deletedAt": record.value.get("deletedAt").and_then(Value::as_str).unwrap_or(&record.recorded_at),
                     "expiresAt": expires.map(rfc3339),
                     "expired": expires.is_some_and(|time| now >= time),
+                    "source": record.source,
                     "protectedRevisions": crate::library_usage::protected_list(&protection, &revisions),
                 }));
             }

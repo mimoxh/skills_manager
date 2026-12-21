@@ -1056,6 +1056,7 @@ pub fn print_help() {
     );
     println!("  skills-manager library-trash     列出回收站项与保护状态（支持 --json）");
     println!("  skills-manager library-purge     预览到期回收站清理；--preview-id <编号> 确认（支持 --json）");
+    println!("  skills-manager library-trash-restore <id> 恢复回收站项（支持 --json）");
     println!("  skills-manager library-sync-conflicts 列出同步冲突（支持 --json）");
     println!("  skills-manager library-sync-conflict <id> 查看单个同步冲突详情（支持 --json）");
     println!("  skills-manager library-sync-resolve <id> (--local | --remote [<设备>] | --keep | --delete | --decide <选择>) 解决同步冲突（支持 --json）");
@@ -2311,9 +2312,18 @@ pub fn library_delete(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     if let Some(variant) = variant {
         let Some(version) = version else {
-            return Err(AppError::Message(
-                "本切片暂只支持版本删除：请同时提供 --version".into(),
-            ));
+            let outcome = crate::library_trash::delete_variant(&locations, &skill, &variant)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!(
+                    "已将 {} / {} 变体移入回收站（修订 {} 个；未改动任何 Harness 安装）",
+                    outcome.skill,
+                    outcome.variant,
+                    outcome.revisions.len()
+                );
+            }
+            return Ok(());
         };
         let outcome =
             crate::library_trash::delete_version(&locations, &skill, &variant, &version)?;
@@ -2406,6 +2416,40 @@ pub fn library_purge(args: &[String]) -> AppResult<()> {
         println!("清理完成。");
     } else {
         println!("清理预览：{}", outcome["previewId"].as_str().unwrap_or_default());
+    }
+    Ok(())
+}
+
+/// 按回收站 id 恢复（显式 id 即确认）。
+pub fn library_trash_restore(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-trash-restore"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut id: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if id.is_some() {
+                    return Err(AppError::Message(format!("多余的 id 参数：{value}")));
+                }
+                id = Some(value.to_string());
+            }
+        }
+    }
+    let Some(id) = id else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-trash-restore <id> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_trash::restore_trash_item(&locations, &id)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!("已恢复回收站项 {id}。");
     }
     Ok(())
 }
