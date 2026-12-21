@@ -1563,3 +1563,263 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
         "替换后 cursor 不应再列入本机修改"
     );
 }
+
+fn add_other_skill(iso: &Path) -> String {
+    let folder = iso.join("tmp/other-skill");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: other-skill\ndescription: other\nversion: \"1.0.0\"\n---\n\nother\n",
+    )
+    .unwrap();
+    let output = run(&["library-add", folder.to_str().unwrap(), "--json"], iso);
+    let added = json_stdout(&output, "library-add other-skill");
+    assert_eq!(added["status"], "added");
+    general_revision(iso, "other-skill")
+}
+
+#[test]
+fn library_modified_through_link_pauses_distribution_and_offers_import_only_without_source() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae", "cursor"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    let installed = install_link_confirmed(&fix.iso, &["trae", "cursor"]);
+    assert_eq!(installed["executed"], true);
+    let records = install_records_json(&fix.iso);
+    for target in ["trae", "cursor"] {
+        let record = records["installs"]
+            .as_array()
+            .expect("installs")
+            .iter()
+            .find(|record| record["target"] == target)
+            .expect("install record");
+        assert!(
+            matches!(record["method"].as_str(), Some("link" | "junction")),
+            "默认安装应为 link/junction：{record}"
+        );
+    }
+    let other_revision = add_other_skill(&fix.iso);
+    verify_revision(&fix.iso, &other_revision, "cursor");
+    let original_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
+
+    let linked_file = fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md");
+    let mut text = fs::read_to_string(&linked_file).unwrap();
+    text.push_str("经链接修改资源库\n");
+    fs::write(&linked_file, text).unwrap();
+    let modified_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
+    assert_ne!(original_revision_snapshot, modified_revision_snapshot);
+
+    let before_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let preview_output = run(
+        &[
+            "library-distribute",
+            "pdf-tools",
+            "--target",
+            "trae",
+            "--target",
+            "cursor",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let preview = json_stdout(&preview_output, "libraryModified distribution preview");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_preview,
+        "libraryModified 预览必须零写入"
+    );
+    for target in ["trae", "cursor"] {
+        let entry = item(&preview, &format!("pdf-tools@{target}"));
+        assert_eq!(entry["status"], "blocked");
+        assert_eq!(entry["selectable"], false);
+        assert_eq!(entry["localEdit"]["state"], "libraryModified");
+        assert_eq!(entry["localEdit"]["label"], "资源库内容被直接修改");
+        assert_eq!(entry["localEdit"]["revision"], json!(r1));
+        let reason = entry["reason"].as_str().expect("reason");
+        assert!(reason.contains("资源库内容被直接修改"), "{reason}");
+        assert!(reason.contains("library-revision-import"), "{reason}");
+    }
+    let opencode = item(&preview, "pdf-tools@opencode");
+    assert_eq!(opencode["status"], "blocked");
+    assert_eq!(opencode["localEdit"]["state"], "libraryModified");
+    assert!(
+        opencode["reason"]
+            .as_str()
+            .expect("opencode reason")
+            .starts_with("资源库内容被直接修改："),
+        "opencode reason 应以资源库修改说明开头：{opencode}"
+    );
+
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "libraryModified listing");
+    let revisions = listing["revisions"].as_array().expect("revisions");
+    assert_eq!(revisions.len(), 1, "只应列出一个被修改修订：{listing}");
+    let entry = &revisions[0];
+    assert_eq!(entry["revision"], json!(r1));
+    assert_eq!(entry["skill"], "pdf-tools");
+    assert_eq!(entry["variant"], "general");
+    assert_eq!(entry["version"], "1.2.0");
+    assert_eq!(entry["state"], "libraryModified");
+    let current_fingerprint = entry["currentFingerprint"]
+        .as_str()
+        .expect("currentFingerprint")
+        .to_string();
+    assert_ne!(current_fingerprint, r1);
+    assert!(
+        entry["diff"]["modified"]
+            .as_array()
+            .expect("modified")
+            .iter()
+            .any(|path| path == "SKILL.md"),
+        "diff 应含 SKILL.md：{entry}"
+    );
+    assert_eq!(
+        entry["affectedInstalls"],
+        json!(["pdf-tools@cursor", "pdf-tools@trae"])
+    );
+    assert_eq!(entry["restoreSources"], json!([]));
+    assert_eq!(entry["restorable"], false);
+    let reason = entry["reason"].as_str().expect("revision reason");
+    assert!(reason.contains("没有可靠来源"), "{reason}");
+    assert!(reason.contains("library-revision-import"), "{reason}");
+    assert_eq!(entry["options"], json!(["import"]));
+    assert_eq!(entry["importedDrafts"], json!([]));
+    for target in ["trae", "cursor"] {
+        let install_entry = listing["installs"]
+            .as_array()
+            .expect("installs")
+            .iter()
+            .find(|value| value["id"] == format!("pdf-tools@{target}"))
+            .expect("install entry");
+        assert_eq!(install_entry["state"], "libraryModified");
+        assert_eq!(install_entry["options"], json!(["import"]));
+    }
+
+    let before_restore_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let restore_preview_output = run(&["library-revision-restore", &r1, "--json"], &fix.iso);
+    let restore_preview = json_stdout(&restore_preview_output, "restore preview");
+    assert_eq!(restore_preview["executed"], false);
+    assert_eq!(restore_preview["restorable"], false);
+    let restore_preview_id = restore_preview["previewId"]
+        .as_str()
+        .expect("restore previewId")
+        .to_string();
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_restore_preview,
+        "restore 预览必须零写入"
+    );
+    let before_restore_confirm = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let restore_confirm = run(
+        &[
+            "library-revision-restore",
+            &r1,
+            "--preview-id",
+            &restore_preview_id,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(restore_confirm.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&restore_confirm.stderr).contains("没有可靠来源"),
+        "stderr 应说明没有可靠来源：{}",
+        String::from_utf8_lossy(&restore_confirm.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_restore_confirm,
+        "不可恢复确认必须零写入"
+    );
+
+    let revision_dir = fix
+        .iso
+        .join("data/library/revisions")
+        .join(revision_hex(&r1))
+        .join("content");
+    let harness_before = full_snapshot(&fix.iso.join("home"), &[]);
+    let import_output = run(&["library-revision-import", &r1, "--json"], &fix.iso);
+    let imported = json_stdout(&import_output, "revision import");
+    assert_eq!(imported["status"], "imported");
+    assert_eq!(imported["draft"]["source"]["kind"], "revision");
+    assert_eq!(imported["draft"]["source"]["revision"], json!(r1));
+    assert_eq!(imported["draft"]["source"]["skill"], "pdf-tools");
+    assert_eq!(imported["draft"]["source"]["variant"], "general");
+    assert_eq!(imported["draft"]["fingerprint"], json!(current_fingerprint));
+    let draft_path = PathBuf::from(imported["draft"]["path"].as_str().expect("draft path"));
+    assert_eq!(full_snapshot(&draft_path, &[]), modified_revision_snapshot);
+    assert_eq!(
+        revision_content_snapshot(&fix.iso, &r1),
+        modified_revision_snapshot
+    );
+    assert_eq!(full_snapshot(&fix.iso.join("home"), &[]), harness_before);
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "listing after import");
+    let draft_id = imported["draft"]["id"].as_str().expect("draft id");
+    assert!(
+        listing["revisions"][0]["importedDrafts"]
+            .as_array()
+            .expect("importedDrafts")
+            .iter()
+            .any(|id| id == draft_id),
+        "导入后应记录草稿：{listing}"
+    );
+
+    for (revision, expected) in [
+        (other_revision.as_str(), "未被修改"),
+        (
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "修订不存在",
+        ),
+    ] {
+        let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+        let output = run(&["library-revision-import", revision, "--json"], &fix.iso);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "stderr 应含 {expected}：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(full_snapshot(&fix.iso, &CACHE_EXCLUDES), before);
+    }
+    let _ = revision_dir;
+
+    let other_preview_output = run(
+        &[
+            "library-distribute",
+            "other-skill",
+            "--target",
+            "cursor",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let other_preview = json_stdout(&other_preview_output, "other-skill preview");
+    assert_eq!(
+        item(&other_preview, "other-skill@cursor")["status"],
+        "ready"
+    );
+    let preview_id = other_preview["previewId"].as_str().expect("previewId");
+    let confirm = run(
+        &[
+            "library-distribute",
+            "other-skill",
+            "--target",
+            "cursor",
+            "--preview-id",
+            preview_id,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let confirmed = json_stdout(&confirm, "other-skill confirm");
+    assert_eq!(
+        item(&confirmed, "other-skill@cursor")["status"],
+        "installed"
+    );
+}
