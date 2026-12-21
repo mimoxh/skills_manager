@@ -391,6 +391,15 @@ pub(crate) fn follow_update_block(
     target_name: &str,
     revision: &str,
 ) -> Option<FollowUpdateBlock> {
+    if crate::library_sync::recommendation_conflict_paused(loc, &record.skill, &record.variant) {
+        return Some(FollowUpdateBlock {
+            reason: format!(
+                "变体 {} 的推荐版本存在同步冲突，冲突解决前暂停更新（用 library-sync-conflicts 查看）",
+                record.variant
+            ),
+            outside_links: Vec::new(),
+        });
+    }
     if !record_matches_disk(record) {
         return Some(FollowUpdateBlock {
             reason: "已安装目录与安装记录不一致（可能被本机修改），暂不更新".to_string(),
@@ -732,7 +741,9 @@ pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<In
                 )
             })
             .unwrap_or_default();
-        let update_suggestion = if record.mode == "follow" {
+        let update_suggestion = if record.mode == "follow"
+            && !crate::library_sync::recommendation_conflict_paused(loc, &record.skill, &record.variant)
+        {
             library_skill
                 .and_then(|library_skill| {
                     library_skill

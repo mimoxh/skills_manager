@@ -409,6 +409,26 @@ pub(crate) fn load_state(loc: &LegacyLocations) -> AppResult<Option<LibrarySyncS
     Ok(Some(state))
 }
 
+/// 该变体的推荐版本是否存在未解决的同步冲突；读取失败时按没有冲突处理。
+pub(crate) fn recommendation_conflict_paused(
+    loc: &LegacyLocations,
+    skill: &str,
+    variant: &str,
+) -> bool {
+    let Ok(Some(state)) = load_state(loc) else {
+        return false;
+    };
+    let key = format!(
+        "variant/{}/{}/recommended",
+        crate::library_sync_meta::encode_key_part(&crate::util::normalize_title(skill)),
+        crate::library_sync_meta::encode_key_part(variant)
+    );
+    state
+        .metadata_conflicts
+        .iter()
+        .any(|conflict| conflict.key == key)
+}
+
 pub(crate) fn save_state(loc: &LegacyLocations, state: &LibrarySyncState) -> AppResult<()> {
     fs::create_dir_all(&loc.data_dir)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
