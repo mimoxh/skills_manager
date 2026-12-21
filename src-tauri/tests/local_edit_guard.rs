@@ -707,3 +707,139 @@ fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
         }
     }
 }
+
+#[test]
+fn save_copies_local_content_into_draft_that_must_pass_verification() {
+    let (fix, r1) = prepare_copy_installs();
+    hand_edit_trae(&fix.iso);
+    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let trae_after_edit = full_snapshot(&trae_dir, &[]);
+    let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
+    let before_listing = run(&["library-local-edits", "--json"], &fix.iso);
+    let before_listing = json_stdout(&before_listing, "local edits before save");
+    let current_fingerprint = before_listing["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|entry| entry["id"] == "pdf-tools@trae")
+        .expect("trae local edit")["currentFingerprint"]
+        .as_str()
+        .expect("currentFingerprint")
+        .to_string();
+
+    let save = run(
+        &[
+            "library-local-save",
+            "pdf-tools",
+            "--target",
+            "trae",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let saved = json_stdout(&save, "library-local-save");
+    assert_eq!(saved["status"], "saved");
+    let draft_id = saved["draft"]["id"].as_str().expect("draft id").to_string();
+    assert_eq!(saved["draft"]["fingerprint"], json!(current_fingerprint));
+    assert_eq!(saved["draft"]["source"]["kind"], "revision");
+    assert_eq!(saved["draft"]["source"]["revision"], json!(r1));
+    assert_eq!(saved["draft"]["source"]["skill"], "pdf-tools");
+    assert_eq!(saved["draft"]["source"]["variant"], "general");
+    assert!(
+        saved["draft"]["source"]["version"].as_str().is_some(),
+        "draft source 应含版本：{saved}"
+    );
+    let draft_path = PathBuf::from(saved["draft"]["path"].as_str().expect("draft path"));
+    assert_eq!(
+        full_snapshot(&draft_path, &[]),
+        trae_after_edit,
+        "草稿内容应与 trae 本机目录一致"
+    );
+    assert_eq!(
+        full_snapshot(&trae_dir, &[]),
+        trae_after_edit,
+        "save 不得改动 Harness 目录"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso.join("data/library"), &[]),
+        library_before,
+        "save 不得改动资源库"
+    );
+
+    let before_refused = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let refused = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    assert_zero_writes(&refused, "未验证 draft-promote", &fix.iso, &before_refused);
+
+    let verify = run(
+        &[
+            "draft-verify",
+            &draft_id,
+            "--target",
+            "trae",
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&verify, "draft-verify")["status"], "passed");
+    let promote = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    let promoted = json_stdout(&promote, "draft-promote");
+    assert_eq!(promoted["status"], "added");
+    assert_eq!(promoted["revision"], json!(current_fingerprint));
+
+    let show = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
+    let show = json_stdout(&show, "library-show after promote");
+    let revision_entry = show["variants"]
+        .as_array()
+        .expect("variants")
+        .iter()
+        .flat_map(|variant| variant["versions"].as_array().expect("versions").iter())
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .find(|revision| revision["revision"] == current_fingerprint)
+        .expect("新修订应出现在 library-show");
+    assert!(
+        revision_entry["origins"]
+            .as_array()
+            .expect("origins")
+            .iter()
+            .any(|origin| origin["derivedFrom"] == r1),
+        "新修订 origin 应标出 derivedFrom R1：{revision_entry}"
+    );
+
+    let listing = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing, "local edits after save");
+    let entry = listing["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|entry| entry["id"] == "pdf-tools@trae")
+        .expect("trae local edit after save");
+    assert_eq!(entry["state"], "localModified");
+    assert!(
+        entry["savedDrafts"]
+            .as_array()
+            .expect("savedDrafts")
+            .iter()
+            .any(|id| id == &draft_id),
+        "savedDrafts 应含草稿 id：{entry}"
+    );
+
+    let before_failed_save = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let failed_save = run(
+        &[
+            "library-local-save",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_zero_writes(
+        &failed_save,
+        "未修改安装 save",
+        &fix.iso,
+        &before_failed_save,
+    );
+}
