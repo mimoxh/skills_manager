@@ -649,6 +649,11 @@ select.input:focus {
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
+.library-detail-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
 .library-detail-categories {
   display: flex;
   flex-wrap: wrap;

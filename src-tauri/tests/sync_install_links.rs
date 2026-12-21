@@ -1170,3 +1170,62 @@ fn recommendation_conflict_pauses_update_suggestions() {
         );
     }
 }
+
+/// 只手动安装过、没有任何分类关联的 Harness，删除后同样要在总的变更预览里看到卸载建议；
+/// 桌面工作台用的就是这份预览，删除后的 Skill 在别处已经打不开。
+#[test]
+fn deleted_skill_installed_by_hand_is_suggested_for_uninstall_everywhere() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = isolated_instance(temp.path(), "iso");
+    write_harness_state(&iso, &["cursor", "opencode"]);
+    migrate(&iso);
+    let r1 = add_pdf(&iso, "1.0.0", "手动安装。");
+    for target in ["cursor", "opencode"] {
+        verify_revision(&iso, &r1, target);
+        install_confirmed(&iso, "pdf-tools", target);
+    }
+    let output = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &iso));
+    json_stdout(&output, "library-delete");
+    let home_before = full_snapshot(&iso.join("home"), &[]);
+
+    let all = ["library-link-distribute", "--json"];
+    let preview = distribute_preview(&iso, &all, "删除后总预览");
+    for target in ["cursor", "opencode"] {
+        let entry = item(&preview, &format!("pdf-tools@{target}"));
+        assert_eq!(entry["action"], "remove", "{entry}");
+        assert_eq!(entry["defaultSelected"], false, "{entry}");
+        assert!(entry["cause"].as_str().unwrap().contains("已从资源库删除"));
+        assert!(
+            preview["groups"].as_array().unwrap().iter().any(|group| {
+                group["target"] == target
+                    && group["items"] == serde_json::json!([format!("pdf-tools@{target}")])
+            }),
+            "分组里也要有这一项：{preview}"
+        );
+    }
+    let only = ["library-link-distribute", "--target", "cursor", "--json"];
+    let filtered = distribute_preview(&iso, &only, "只看 Cursor");
+    let ids: Vec<&str> = filtered["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["pdf-tools@cursor"], "按目标筛选仍然有效");
+    assert_eq!(full_snapshot(&iso.join("home"), &[]), home_before);
+
+    let preview_id = preview["previewId"].as_str().unwrap();
+    let select = ["--select", "pdf-tools@cursor"];
+    let args = confirm_args(
+        all.iter().map(|arg| arg.to_string()).collect(),
+        preview_id,
+        &select,
+    );
+    let done = json_stdout(&confirm::write(|| run_owned(&args, &iso)), "勾选确认");
+    assert_eq!(item(&done, "pdf-tools@cursor")["result"], "succeeded");
+    assert!(!skill_dir(&iso, "cursor", "pdf-tools").exists());
+    assert!(
+        skill_dir(&iso, "opencode", "pdf-tools").exists(),
+        "没勾选的安装不动"
+    );
+}

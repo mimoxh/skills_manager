@@ -388,15 +388,16 @@ struct TargetLink {
     kept_installs: Vec<String>,
 }
 
+/// 请求里点名的目标；空表示全部。
+fn target_filter(loc: &LegacyLocations, targets: &[String]) -> AppResult<BTreeSet<String>> {
+    targets
+        .iter()
+        .map(|target| canonical_target(loc, target))
+        .collect()
+}
+
 fn target_links(loc: &LegacyLocations, targets: &[String]) -> AppResult<Vec<TargetLink>> {
-    let mut filter = Vec::new();
-    for target in targets {
-        let canonical = canonical_target(loc, target)?;
-        if !filter.contains(&canonical) {
-            filter.push(canonical);
-        }
-    }
-    filter.sort();
+    let filter = target_filter(loc, targets)?;
     let store = read_store(loc)?;
     let mut out = Vec::new();
     for entry in store["harnessTags"].as_array().into_iter().flatten() {
@@ -406,7 +407,7 @@ fn target_links(loc: &LegacyLocations, targets: &[String]) -> AppResult<Vec<Targ
         if canonical_target(loc, target).ok().as_deref() != Some(target) {
             continue;
         }
-        if !filter.is_empty() && !filter.iter().any(|item| item == target) {
+        if !filter.is_empty() && !filter.contains(target) {
             continue;
         }
         let linked = TargetLink {
@@ -474,30 +475,27 @@ fn kept_item_value(
     })
 }
 
-fn merge_groups(
-    loc: &LegacyLocations,
-    links: &[TargetLink],
-    items: &[serde_json::Value],
-) -> Vec<serde_json::Value> {
+fn merge_groups(loc: &LegacyLocations, items: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let targets: BTreeSet<&str> = items
+        .iter()
+        .filter_map(|item| item["target"].as_str())
+        .collect();
     let mut groups = Vec::new();
-    for link in links {
+    for target in targets {
         let ids: Vec<String> = items
             .iter()
-            .filter(|item| item["target"].as_str() == Some(link.target.as_str()))
+            .filter(|item| item["target"].as_str() == Some(target))
             .filter_map(|item| item["id"].as_str().map(str::to_string))
             .collect();
-        if ids.is_empty() {
-            continue;
-        }
         let first = items
             .iter()
-            .find(|item| item["target"].as_str() == Some(link.target.as_str()));
+            .find(|item| item["target"].as_str() == Some(target));
         let mut group = serde_json::json!({
-            "target": link.target,
+            "target": target,
             "targetName": first
                 .and_then(|item| item["targetName"].as_str())
                 .map(str::to_string)
-                .unwrap_or_else(|| target_name(loc, &link.target)),
+                .unwrap_or_else(|| target_name(loc, target)),
             "items": ids,
         });
         if let Some(agent_id) = first.and_then(|item| item["agentId"].as_str()) {
@@ -520,6 +518,7 @@ pub fn preview_link_distribution(
         return Err(uninitialized_error());
     }
     let links = target_links(loc, &req.targets)?;
+    let filter = target_filter(loc, &req.targets)?;
     let links_listing = list_links(loc, None)?["links"].clone();
     let index = read_index(loc)?;
     let installs = install_records(loc)?;
@@ -627,15 +626,15 @@ pub fn preview_link_distribution(
 
     for display in crate::library_deletions::deleted_skill_names(loc, &index) {
         let normalized_name = normalize(&display);
-        let mut removes = Vec::new();
-        for link in &links {
-            let has_install = installs.iter().any(|record| {
-                normalize(&record.skill) == normalized_name && record.target == link.target
-            });
-            if has_install {
-                removes.push(link.target.clone());
-            }
-        }
+        // 卸载建议不看有没有分类关联：手动安装的也要在这里出现。
+        let removes: Vec<String> = installs
+            .iter()
+            .filter(|record| normalize(&record.skill) == normalized_name)
+            .map(|record| record.target.clone())
+            .filter(|target| filter.is_empty() || filter.contains(target))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         if removes.is_empty() {
             continue;
         }
@@ -673,7 +672,7 @@ pub fn preview_link_distribution(
     }
 
     let normalized_targets: Vec<String> = links.iter().map(|link| link.target.clone()).collect();
-    let groups = merge_groups(loc, &links, &items);
+    let groups = merge_groups(loc, &items);
     let fingerprint = crate::hash::stable_fingerprint(&LinkPreviewFingerprint {
         format_version: 1,
         targets: &normalized_targets,

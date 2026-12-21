@@ -6,6 +6,7 @@ import { LibraryDraftsPanel } from "./LibraryDraftsPanel";
 import { LibraryInstallPanel } from "./LibraryInstallPanel";
 import { LibraryTrashPanel } from "./LibraryTrashPanel";
 import { Menu, type MenuEntry } from "../ui/Menu";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { AiClassifyReviewPanel } from "./AiClassifyReviewPanel";
 import { LocalEditsPanel } from "./LocalEditsPanel";
 import { LibraryUpstreamPanel } from "./LibraryUpstreamPanel";
@@ -409,6 +410,9 @@ export function LibrarySkillsPanel({
   const [filePreviews, setFilePreviews] = useState<Record<string, FilePreviewState>>({});
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [currentListing, setCurrentListing] = useState(listing);
+  const [removal, setRemoval] = useState<{ variant?: string; version?: string } | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [removalError, setRemovalError] = useState<string | null>(null);
   const [copyingDraftRevision, setCopyingDraftRevision] = useState<string | null>(null);
   const [draftCopyError, setDraftCopyError] = useState<string | null>(null);
   const draftPanelRef = useRef<LibraryDraftsHandle | null>(null);
@@ -623,6 +627,29 @@ export function LibrarySkillsPanel({
     if (selectedName) {
       const freshDetail = await api.getLibrarySkill(selectedName);
       setDetail(freshDetail);
+    }
+  }
+
+  async function confirmRemoval() {
+    if (!detail || !removal) return;
+    setRemoving(true);
+    setRemovalError(null);
+    try {
+      await api.deleteLibraryItem(detail.name, removal.variant, removal.version);
+      if (removal.variant) {
+        await refreshLibraryData();
+      } else {
+        setSelectedName(null);
+        setDetail(null);
+        setCurrentListing(await api.listLibrarySkills());
+      }
+      setRemoval(null);
+      await reloadCategories();
+      await onImported();
+    } catch (error) {
+      setRemovalError(String(error));
+    } finally {
+      setRemoving(false);
     }
   }
 
@@ -1315,9 +1342,16 @@ export function LibrarySkillsPanel({
                   <div className="library-error">{categoryError}</div>
                 )}
               </div>
-              <button className="btn btn-secondary btn-sm" onClick={() => setDetailCollapsed(true)} type="button">
-                收起详情
-              </button>
+              <div className="library-detail-actions">
+                {detail && !detailLoading && (
+                  <button className="btn btn-secondary btn-sm" onClick={() => setRemoval({})} type="button">
+                    删除 Skill
+                  </button>
+                )}
+                <button className="btn btn-secondary btn-sm" onClick={() => setDetailCollapsed(true)} type="button">
+                  收起详情
+                </button>
+              </div>
             </div>
             {!selectedName && <div className="library-empty">选择一个 Skill 查看详情</div>}
             {detailLoading && <div className="library-empty">加载详情中…</div>}
@@ -1330,6 +1364,11 @@ export function LibrarySkillsPanel({
                   <section className="library-variant" key={variant.name}>
                     <div className="library-variant-title">
                       变体 {variant.name} · {variant.targets.length ? variant.targets.join("、") : "通用"}
+                      {detail.variants.length > 1 && (
+                        <button className="btn btn-secondary btn-sm" onClick={() => setRemoval({ variant: variant.name })} type="button">
+                          删除变体
+                        </button>
+                      )}
                     </div>
                     {variant.recommended && (
                       <div className="library-recommend-line">
@@ -1345,6 +1384,15 @@ export function LibrarySkillsPanel({
                         <div className="library-version-title">
                           版本 {version.version}
                           {version.versionInferred && <span className="badge badge-muted">推断</span>}
+                          {!version.revisions.some((revision) => revision.revision === variant.recommended?.revision) && (
+                            <button
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => setRemoval({ variant: variant.name, version: version.version })}
+                              type="button"
+                            >
+                              删除版本
+                            </button>
+                          )}
                         </div>
                         {version.revisions.map((revision) => (
                           <article className="library-revision" key={revision.revision}>
@@ -1476,6 +1524,21 @@ export function LibrarySkillsPanel({
           </aside>
         )}
       </div>
+      {detail && removal && (
+        <ConfirmDialog
+          title={`删除 ${[detail.name, removal.variant, removal.version].filter(Boolean).join(" / ")}？`}
+          message="会移入资源库回收站，30 天内可以恢复。各 Harness 里已安装的内容不变，要卸载需另外确认。"
+          confirmLabel={removing ? "删除中…" : "移入回收站"}
+          busy={removing}
+          onClose={() => {
+            setRemoval(null);
+            setRemovalError(null);
+          }}
+          onConfirm={() => void confirmRemoval()}
+        >
+          {removalError && <div className="library-error" role="alert">{removalError}</div>}
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
