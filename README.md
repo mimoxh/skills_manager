@@ -176,7 +176,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 确认迁移是一次性初始化：桌面点击「确认迁移」，或运行 `migration-confirm --preview-id <id> [--decide <旧目录名>=<history|variant|separate>] [--json]`。成功后新版资源库位于 `<数据目录>\library\`，本机 Harness 标签位于 `<数据目录>\harness-tags.json`；迁移只执行一次，重复确认不会重复迁移。可用 `migration-status [--json]` 查看是否已初始化、是否需要预览及来源备份。
 - 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览和确认阶段都不上传任何内容。
 - 迁移前（有旧版数据且新版资源库尚未初始化）CLI 除 `migration-preview`、`migration-confirm`、`migration-status`、`migration-rollback`、`isolation-clean` 与帮助（`--help`/`-h`/`help`）之外的命令一律以非零退出码拒绝并提示先完成迁移，不做任何改动；stdio MCP 只响应 initialize 与 tools/list，每次工具调用都返回错误，完成迁移并重启 MCP 服务后恢复正常。
-- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/`、本机安装记录 `library-installs.json`、变体验证运行目录 `verification/`、本机修改状态及备份 `local-edits/` 与 MCP 分发写入记录 `library-mcp-installs.json`。
+- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/`、本机安装记录 `library-installs.json`、变体验证运行目录 `verification/`、本机修改状态及备份 `local-edits/`、维护 Skill 安装记录 `maintenance-skills.json` 与 MCP 分发写入记录 `library-mcp-installs.json`。
 - 回退：桌面「设置 → 数据与维护 → 旧版数据迁移」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。回退不改动 Harness：计划（CLI 与桌面确认框）会先列出新版装到各 Harness 的技能和 MCP 写入，CLI 还给出对应的卸载命令，请先卸载再回退；这只是提醒，仍可直接回退，但安装记录会随资源库移走，留下的副本、失效链接与 MCP 条目要自行清理。JSON 字段为 `harnessInstalls`、`mcpWrites`，安装记录读不出来时列入 `unreadableRecords`。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
 
 ### 资源库多修订
@@ -382,6 +382,25 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 不需要确认码的写操作：新建、导入与验证草稿，把本机修改或被改动的修订存成草稿，手动运行同步，以及分类建议（只进入待审）。
 - 工具、来源或资源库不可用时停止并说明原因，不留下部分写入。同一时间只执行一个变更，桌面操作也遵守。
 
+### 内置维护 Skill
+
+程序自带两份给外部 Agent 用的操作说明，教它通过本程序的 MCP 工具完成维护，不直接改资源库或 Harness 目录：
+
+- `skills-manager-variant`：从资源库的一个修订建草稿，改写、逐个目标验证，确认后存成变体；原版不变。
+- `skills-manager-import`：扫描文件夹、ZIP 或 Git 仓库，同名的逐个比较并等你决定归并方式，确认后导入。
+
+安装与升级：
+
+- 桌面在「Agents」页的「维护 Skill」里按 Harness 勾选，先预览再确认；那里也显示已安装的版本。
+- CLI：`maintenance-skills [--json]` 查看状态；`maintenance-skills-distribute --target <维护 Skill>=<目标> ... [--remove <维护 Skill>=<目标> ...] [--preview-id <编号> [--select <条目>]... [--deselect <条目>]...] [--json]` 安装或移除。MCP 对应 `list_maintenance_skills` 与 `distribute_maintenance_skills`。
+- 程序更新带来新版时状态显示可升级。不带目标运行 `maintenance-skills-distribute` 会预览全部可升级的安装，列出新旧版本和文件变化，确认后才升级；已装版本比程序自带的新时不降级。
+- 移除项默认不勾选，只删除所选 Harness 里的那一份，不影响资源库。
+- 本机改过的内容或同名的其他目录默认不动；明确勾选替换时先备份到 `local-edits/`。其他目录不会被移除。
+
+它们是系统工具：不进资源库，不出现在分类、待分类和接管扫描里，也不同步，安装记录只在本机。这两个名称不能用作资源库 Skill 的名称。
+
+入库和安装到 Harness 各自预览、各自确认，涉及可执行文件等变化时仍须本人在桌面批准。需要的 MCP 工具缺少或报错时，Agent 应停止写入并说明原因。
+
 ## 外部 Agent 接入 (MCP Server & CLI)
 
 SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台 CLI 接口，方便外部 Coding Agent（如 Claude Code, Claude Desktop, Cursor, Windsurf 等）自动化管理技能和 MCP 服务。
@@ -424,6 +443,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `match_library_variants`: 只读计算变体匹配的安装/更新分发预览；结果与 CLI `library-install ... --json` 一致，绝不执行安装。
 - `preview_distribution`: 只读生成统一分发预览（安装、更新与 `--remove` 移除）；结果与 CLI `library-distribute --json` 一致，绝不写入。
 - `preview_mcp_distribution`: 只读生成 MCP 写入 Harness 预览；结果与 CLI `library-mcp-distribute --json` 预览一致，绝不写入。
+- `list_maintenance_skills`: 只读列出内置维护 Skill 的内容、版本与各 Harness 的安装状态；结果与 CLI `maintenance-skills --json` 一致。
 - `list_harness_links`: 只读列出 Harness 分类持续关联；结果与 CLI `harness-category-links --json` 一致。
 - `preview_link_distribution`: 只读生成关联分类分发预览；结果与 CLI `library-link-distribute --json` 一致，绝不执行或写入。
 - `preview_library_update`: 只读生成批量更新预览；结果与 CLI `library-update --json` 一致，绝不执行或写入。
@@ -442,6 +462,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `get_library_state_history`: 按参数 `skill` 或 `mcp`（恰传其一）只读查看状态历史；结果与 CLI `library-state-history --json` 一致。
 - `list_library_devices`: 只读列出参与同步的匿名设备；结果与 CLI `library-devices --json` 一致。
 - `distribute_library_skill`、`distribute_library_links`、`distribute_library_mcp`: 把资源库内容装到或移出 Harness。
+- `distribute_maintenance_skills`: 安装、升级或移除内置维护 Skill；不填目标时预览全部可升级的安装。
 - `update_library_installs`、`pin_library_install`、`unpin_library_install`、`rollback_library_install`: 更新、固定、取消固定与回退；批量更新会跳过固定的安装。
 - `apply_library_upstream`、`add_library_skill`、`import_library_skills`: 采用上游更新、入库文件夹与勾选导入。
 - `create_draft`、`import_draft`、`get_draft`、`read_draft_file`、`write_draft_file`、`delete_draft_file`、`verify_draft`、`promote_draft`: 在隔离草稿里修改内容，验证后入库。只有入库需要确认。
@@ -643,6 +664,11 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 预览把资源库 MCP 服务写入 Harness（不写任何配置），再用预览编号确认执行；移除默认不勾选，需显式 --select
 .\SkillsManager.exe library-mcp-distribute --target github=codex --target github=claudeCode --remove notes=trae --json
 .\SkillsManager.exe library-mcp-distribute --target github=codex --target github=claudeCode --remove notes=trae --preview-id <预览编号> --select notes@trae --json
+
+# 安装内置维护 Skill；不带目标时预览全部可升级的安装
+.\SkillsManager.exe maintenance-skills
+.\SkillsManager.exe maintenance-skills-distribute --target skills-manager-variant=claudeCode --target skills-manager-import=claudeCode
+.\SkillsManager.exe maintenance-skills-distribute
 ```
 
 资源库命令说明：同名文件夹不带 `--skill` 会被拒绝，不会自动合并同名 Skill；资源库未初始化时这些命令拒绝并提示先完成迁移。

@@ -2809,6 +2809,22 @@ select.input:focus {
   gap: 12px;
 }
 
+.maintenance-skills .badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.maintenance-skill-content {
+  background: var(--surface-muted, rgba(127, 127, 127, 0.12));
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.6;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px;
+  white-space: pre-wrap;
+}
+
 .harness-links-note {
   color: var(--text-muted, #6b7280);
   font-size: 12px;

@@ -819,10 +819,7 @@ pub(crate) struct MaintenanceSkills {
 }
 
 impl MaintenanceSkills {
-    fn request(
-        &self,
-        preview_id: Option<String>,
-    ) -> crate::maintenance_skills::MaintenanceRequest {
+    fn request(&self, preview_id: Option<String>) -> crate::maintenance_skills::MaintenanceRequest {
         crate::maintenance_skills::MaintenanceRequest {
             targets: self.targets.clone(),
             removes: self.removes.clone(),

@@ -1175,6 +1175,62 @@ pub async fn confirm_link_distribution(
     .await
 }
 
+/// 正常模式下列出内置维护 Skill 与各 Harness 的安装状态。
+#[tauri::command]
+pub async fn list_maintenance_skills(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::maintenance_skills::MaintenanceSkillList> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::maintenance_skills::list(&locations)).await
+}
+
+/// 正常模式下只读预览维护 Skill 的安装、升级与移除。
+#[tauri::command]
+pub async fn preview_maintenance_skills(
+    targets: Vec<String>,
+    removes: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::maintenance_skills::MaintenancePreview> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::maintenance_skills::preview(
+            &locations,
+            &crate::maintenance_skills::MaintenanceRequest {
+                targets,
+                removes,
+                ..Default::default()
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下按预览编号确认维护 Skill 的安装、升级与移除。
+#[tauri::command]
+pub async fn confirm_maintenance_skills(
+    targets: Vec<String>,
+    removes: Vec<String>,
+    preview_id: String,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::maintenance_skills::MaintenancePreview> {
+    let locations = category_locations(mode.inner())?;
+    run_change(locations.clone(), move || {
+        crate::maintenance_skills::confirm(
+            &locations,
+            &crate::maintenance_skills::MaintenanceRequest {
+                targets,
+                removes,
+                preview_id: Some(preview_id),
+                select,
+                deselect,
+            },
+        )
+    })
+    .await
+}
+
 /// 正常模式下只读列出本机修改、资源库直改与备份。
 #[tauri::command]
 pub async fn list_local_edits(

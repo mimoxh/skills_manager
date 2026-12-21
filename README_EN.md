@@ -173,7 +173,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Confirming the migration is a one-time initialization: click "Confirm migration" in the desktop preview, or run `migration-confirm --preview-id <id> [--decide <legacy dir>=<history|variant|separate>] [--json]`. The new library is created at `<data directory>\library\`, and local Harness tags at `<data directory>\harness-tags.json`; migration runs only once and repeated confirmation does not migrate again. Use `migration-status [--json]` to check initialization, whether a preview is needed, and the source backup.
 - Unchanged legacy data reuses the existing complete backup instead of backing up again; if the backup fails, no preview is produced and the reason is shown. "Cancel and quit" leaves legacy data, the old hub and every Harness directory and config byte-identical; preview and confirmation never upload anything.
 - Before migration (legacy data present, new library not initialized) every CLI command except `migration-preview`, `migration-confirm`, `migration-status`, `migration-rollback`, `isolation-clean` and help (`--help`/`-h`/`help`) exits non-zero with a hint to finish migration first and changes nothing; the stdio MCP server answers initialize and tools/list but every tool call returns an error until migration is done and the server is restarted.
-- Fresh installs (no legacy data) initialize an empty library automatically on the first ordinary command or desktop launch; no migration is needed and no rollback is offered. The backup and fingerprint exclude the new version's own local files: `catalog-index.sqlite` (including `-wal`/`-shm`), `harness-verifications.json`, `library-mcp-local.json`, the pending takeover registrations `harness-takeovers.json`, the new-version sync config `library-sync.json`, lock `library-sync.lock`, and pending-upload queue `library-sync-queue.json`, the drafts directory `drafts/`, the machine-local install records `library-installs.json`, the variant verification run directory `verification/`, the machine-local edit state and backups `local-edits/`, and the MCP distribution write records `library-mcp-installs.json`.
+- Fresh installs (no legacy data) initialize an empty library automatically on the first ordinary command or desktop launch; no migration is needed and no rollback is offered. The backup and fingerprint exclude the new version's own local files: `catalog-index.sqlite` (including `-wal`/`-shm`), `harness-verifications.json`, `library-mcp-local.json`, the pending takeover registrations `harness-takeovers.json`, the new-version sync config `library-sync.json`, lock `library-sync.lock`, and pending-upload queue `library-sync-queue.json`, the drafts directory `drafts/`, the machine-local install records `library-installs.json`, the variant verification run directory `verification/`, the machine-local edit state and backups `local-edits/`, the maintenance Skill install records `maintenance-skills.json`, and the MCP distribution write records `library-mcp-installs.json`.
 - Rollback: use **Settings → Data & maintenance → Legacy data migration** in the desktop app to request rollback and restart, or run `migration-rollback [--yes] [--json]`. Without `--yes` it only shows the plan and writes nothing; with `--yes` it restores legacy data and the old hub from the backup. Rollback never changes a Harness: the plan (CLI and desktop confirmation) first lists the skills and MCP entries the new version wrote to each Harness, and the CLI prints the matching uninstall commands, so uninstall them before rolling back. This is a reminder, not a gate; if you roll back anyway, the install records leave with the library and any remaining copies, dangling links and MCP entries must be cleaned up by hand. The JSON fields are `harnessInstalls` and `mcpWrites`; install records that cannot be read are listed in `unreadableRecords`. The new library and local Harness tags move into a rollback archive under `<data directory>\migration\rollbacks\` and the library is marked uninitialized. If any step fails, moves are undone in reverse order. Backups and rollback archives are never cleaned automatically; delete them yourself when they are no longer needed.
 
 ### Multi-revision library
@@ -379,6 +379,25 @@ The desktop app, CLI and MCP share the same checks, so the same invalid input is
 - Writes that need no code: creating, importing and verifying drafts, saving a local edit or a modified revision as a draft, running a sync manually, and category suggestions (which only enter the review queue).
 - When a tool, source or the library is unavailable, the operation stops with a reason and leaves no partial writes. Only one change runs at a time, including changes made in the desktop app.
 
+### Built-in maintenance Skills
+
+The app ships two sets of instructions for external agents. They teach an agent to do maintenance through this app's MCP tools instead of editing the library or harness folders directly:
+
+- `skills-manager-variant`: creates a draft from a library revision, edits it, verifies it for each target, and stores it as a variant once you confirm. The original stays unchanged.
+- `skills-manager-import`: scans a folder, ZIP or Git repository, compares same-name items one by one, waits for you to choose how to merge each, and imports them once you confirm.
+
+Installing and upgrading:
+
+- In the desktop app, tick harnesses under **维护 Skill** (maintenance Skills) on the Agents page, then preview and confirm. Installed versions are shown there too.
+- In the CLI, `maintenance-skills [--json]` shows the status. `maintenance-skills-distribute --target <maintenance Skill>=<target> ... [--remove <maintenance Skill>=<target> ...] [--preview-id <id> [--select <item>]... [--deselect <item>]...] [--json]` installs or removes. The MCP tools are `list_maintenance_skills` and `distribute_maintenance_skills`.
+- When an app update brings a newer version, the status shows that an upgrade is available. Running `maintenance-skills-distribute` without a target previews every available upgrade with both versions and the file changes, and nothing is upgraded until you confirm. An installed version newer than the bundled one is never downgraded.
+- Removals are not selected by default. They delete only the copy in the chosen harness and never affect the library.
+- Locally edited copies and other folders with the same name are left alone by default. If you explicitly select a replacement, the old content is backed up to `local-edits/` first. Other folders are never removed.
+
+These are system tools: they are not in the library, do not appear in categories, the uncategorized list or the takeover scan, and are not synced. Their install records stay on this computer. Library Skills cannot use these two names.
+
+Adding to the library and installing into a harness are previewed and confirmed separately, and changes that involve executable files still need your approval in the desktop app. If a required MCP tool is missing or fails, the agent should stop writing and explain why.
+
 ## External Agent Integration (MCP Server & CLI)
 
 SkillsManager comes with a built-in standard stdio JSON-RPC 2.0 MCP server and Windows console CLI for AI coding agents (such as Claude Code, Claude Desktop, Cursor, Windsurf, etc.) to manage skills and MCP servers programmatically.
@@ -421,6 +440,7 @@ Add to your agent's MCP configuration file:
 - `match_library_variants`: read-only variant-match install/update distribution preview; the result matches CLI `library-install ... --json`, and installation is never executed.
 - `preview_distribution`: read-only unified distribution preview (installs, updates, and `--remove` removals); the result matches CLI `library-distribute --json` and never writes.
 - `preview_mcp_distribution`: read-only MCP write-to-harness preview; the result matches the CLI `library-mcp-distribute --json` preview and never writes.
+- `list_maintenance_skills`: read-only view of the built-in maintenance Skills, their versions and their status in each harness; the result matches CLI `maintenance-skills --json`.
 - `list_harness_links`: read-only list of persistent Harness category links; the result matches CLI `harness-category-links --json`.
 - `preview_link_distribution`: read-only link distribution preview; the result matches CLI `library-link-distribute --json` and never executes or writes.
 - `preview_library_update`: read-only batch-update preview; the result matches CLI `library-update --json`, and it never executes or writes.
@@ -439,6 +459,7 @@ Add to your agent's MCP configuration file:
 - `get_library_state_history`: read-only state history for `skill` or `mcp` (exactly one); the result matches CLI `library-state-history --json`.
 - `list_library_devices`: read-only list of anonymous syncing devices; the result matches CLI `library-devices --json`.
 - `distribute_library_skill`, `distribute_library_links`, `distribute_library_mcp`: install library content into harnesses or remove it.
+- `distribute_maintenance_skills`: install, upgrade or remove the built-in maintenance Skills; without targets it previews every available upgrade.
 - `update_library_installs`, `pin_library_install`, `unpin_library_install`, `rollback_library_install`: update, pin, unpin and roll back; batch updates skip pinned installs.
 - `apply_library_upstream`, `add_library_skill`, `import_library_skills`: adopt upstream updates, add a folder, and import selected skills.
 - `create_draft`, `import_draft`, `get_draft`, `read_draft_file`, `write_draft_file`, `delete_draft_file`, `verify_draft`, `promote_draft`: edit content in an isolated draft, verify it, and add it to the library. Only the last step needs confirmation.
@@ -640,6 +661,11 @@ Add to your agent's MCP configuration file:
 # Preview writing library MCP servers into harnesses (writes nothing), then confirm with the preview id; removals are unchecked by default and need an explicit --select
 .\SkillsManager.exe library-mcp-distribute --target github=codex --target github=claudeCode --remove notes=trae --json
 .\SkillsManager.exe library-mcp-distribute --target github=codex --target github=claudeCode --remove notes=trae --preview-id <preview id> --select notes@trae --json
+
+# Install the built-in maintenance Skills; without a target, preview every available upgrade
+.\SkillsManager.exe maintenance-skills
+.\SkillsManager.exe maintenance-skills-distribute --target skills-manager-variant=claudeCode --target skills-manager-import=claudeCode
+.\SkillsManager.exe maintenance-skills-distribute
 ```
 
 Library command notes: a same-named folder without `--skill` is refused instead of being merged automatically; before the library is initialized, these commands refuse and ask you to complete migration first.

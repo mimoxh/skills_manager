@@ -1539,6 +1539,50 @@ export interface LinkDistributionPreview {
   summary?: DistributionSummary;
 }
 
+export interface MaintenanceSkillHarness {
+  target: string;
+  targetName: string;
+  path: string;
+  status: "notInstalled" | "current" | "upgradable" | "newer" | "modified" | "occupied" | "unsupported";
+  installedVersion: string | null;
+  reason: string | null;
+}
+
+export interface MaintenanceSkillList {
+  skills: Array<{
+    name: string;
+    description: string;
+    version: string;
+    content: string;
+    harnesses: MaintenanceSkillHarness[];
+  }>;
+}
+
+export interface MaintenanceSkillItem {
+  id: string;
+  skill: string;
+  target: string;
+  targetName: string;
+  path: string;
+  action: "install" | "update" | "replace" | "register" | "remove" | "keep";
+  cause: string;
+  reason: string | null;
+  fromVersion: string | null;
+  toVersion: string | null;
+  diff: { added: string[]; removed: string[]; modified: string[] } | null;
+  selectable: boolean;
+  defaultSelected: boolean;
+  backup?: string;
+  result?: "succeeded" | "skipped" | "failed";
+}
+
+export interface MaintenanceSkillPreview {
+  previewId: string;
+  executed: boolean;
+  items: MaintenanceSkillItem[];
+  summary?: DistributionSummary;
+}
+
 export type VersionOperation = "update" | "pin" | "unpin" | "rollback";
 
 export interface VersionPreview {

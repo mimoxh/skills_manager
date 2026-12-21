@@ -4,6 +4,7 @@ import { handleCardActivation, matchesTags } from "../../lib/utils";
 import type { AgentProfile, AgentType, ConflictPolicy, GroupedSkill, HarnessPreset, HarnessVerification, InstallResult } from "../../types";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
+import { MaintenanceSkillsPanel } from "./MaintenanceSkillsPanel";
 import { UserTagEditor } from "./UserTagEditor";
 
 const agentTypeOptions: Array<{ value: AgentType; label: string }> = [
@@ -339,6 +340,7 @@ export function AgentsView({ agents, skills, presets, customAgent, busy, onAddPr
               </div>
             )}
           </div>
+          <MaintenanceSkillsPanel />
         </div>
       </div>
 

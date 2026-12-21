@@ -75,6 +75,8 @@ import type {
   InstallListing,
   HarnessCategoryLinkListing,
   LinkDistributionPreview,
+  MaintenanceSkillList,
+  MaintenanceSkillPreview,
   AiClassifyConfigView,
   AiClassifyReviewListing,
   AiClassifyReport,
@@ -848,6 +850,30 @@ export const api = {
       { targets, previewId, select, deselect },
       () => {
         throw new Error("Link distribution confirmation is available in the desktop app");
+      },
+    );
+  },
+  // ── 内置维护 Skill ──
+  listMaintenanceSkills() {
+    return command<MaintenanceSkillList>("list_maintenance_skills", {}, () => ({ skills: [] }));
+  },
+  previewMaintenanceSkills(targets: string[], removes: string[]) {
+    return command<MaintenanceSkillPreview>("preview_maintenance_skills", { targets, removes }, () => {
+      throw new Error("Maintenance skill preview is available in the desktop app");
+    });
+  },
+  confirmMaintenanceSkills(
+    targets: string[],
+    removes: string[],
+    previewId: string,
+    select: string[],
+    deselect: string[],
+  ) {
+    return command<MaintenanceSkillPreview>(
+      "confirm_maintenance_skills",
+      { targets, removes, previewId, select, deselect },
+      () => {
+        throw new Error("Maintenance skill confirmation is available in the desktop app");
       },
     );
   },
