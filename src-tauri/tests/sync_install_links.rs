@@ -844,3 +844,160 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
         "B 不应有接管登记"
     );
 }
+
+fn revision_hex(revision: &str) -> &str {
+    revision.strip_prefix("sha256:").expect("sha256 修订指纹")
+}
+
+/// 从既有修订建草稿、升版本并提升为同变体新修订；对给定目标做人工验证。
+fn promote_higher_revision(
+    iso: &Path,
+    base_revision: &str,
+    from_version: &str,
+    to_version: &str,
+    verify_targets: &[&str],
+) -> String {
+    let output = run(&["draft-create", "--from", base_revision, "--json"], iso);
+    let created = json_stdout(&output, "draft-create");
+    let draft_id = created["id"].as_str().expect("draft id").to_string();
+    let draft_path = PathBuf::from(created["path"].as_str().expect("draft path"));
+    let skill_md = draft_path.join("SKILL.md");
+    let text = fs::read_to_string(&skill_md)
+        .unwrap()
+        .replace(
+            &format!("version: \"{from_version}\""),
+            &format!("version: \"{to_version}\""),
+        )
+        + "\nR2-MARKER\n";
+    fs::write(&skill_md, text).unwrap();
+    for target in verify_targets {
+        let output = run(
+            &[
+                "draft-verify",
+                &draft_id,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        );
+        assert_eq!(json_stdout(&output, "draft-verify")["status"], "passed");
+    }
+    let output = run(
+        &["draft-promote", &draft_id, "--variant", "general", "--json"],
+        iso,
+    );
+    let promoted = json_stdout(&output, "draft-promote");
+    assert_eq!(promoted["status"], "added");
+    promoted["revision"]
+        .as_str()
+        .expect("新修订")
+        .to_string()
+}
+
+fn recommend(iso: &Path, skill: &str, variant: &str, revision: &str) {
+    let prefix = &revision_hex(revision)[..12];
+    let output = run(
+        &[
+            "library-recommend",
+            skill,
+            "--variant",
+            variant,
+            "--revision",
+            prefix,
+            "--json",
+        ],
+        iso,
+    );
+    json_stdout(&output, "library-recommend");
+}
+
+fn list_installs_json(iso: &Path) -> Value {
+    let output = run(&["library-installs", "--json"], iso);
+    json_stdout(&output, "library-installs")
+}
+
+/// T4（集成 09 F3）：对端推荐前进后，跟随安装出更新建议、固定安装不出。
+#[test]
+fn peer_recommendation_advance_suggests_update_for_follow_not_pinned() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        write_harness_state(iso, &["cursor", "opencode"]);
+        configure_sync(iso, &s3.endpoint, "nas-skills");
+    }
+
+    let r1 = add_pdf(&iso_a, "1.0.0", "T4 正文。");
+    verify_revision(&iso_a, &r1, "cursor");
+    verify_revision(&iso_a, &r1, "opencode");
+    sync_ok(&iso_a, "A 初始同步");
+    sync_ok(&iso_b, "B 初始同步");
+
+    for target in ["cursor", "opencode"] {
+        let installed = install_confirmed(&iso_b, "pdf-tools", target);
+        assert_eq!(
+            item(&installed, &format!("pdf-tools@{target}"))["result"],
+            "succeeded"
+        );
+    }
+    let pinned = confirmed(
+        vec![
+            "library-pin".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "cursor".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_b,
+        "library-pin",
+    );
+    assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
+
+    let r2 = promote_higher_revision(&iso_a, &r1, "1.0.0", "1.1.0", &["cursor", "opencode"]);
+    assert_ne!(r1, r2);
+    recommend(&iso_a, "pdf-tools", "general", &r2);
+    sync_ok(&iso_a, "A 推荐后同步");
+    sync_ok(&iso_b, "B 推荐后同步");
+
+    let listing = list_installs_json(&iso_b);
+    let suggestions = listing["updateSuggestions"]
+        .as_array()
+        .expect("updateSuggestions 应为数组");
+    let follow = suggestions
+        .iter()
+        .find(|suggestion| suggestion["target"] == "opencode")
+        .unwrap_or_else(|| panic!("跟随目标应有更新建议：{listing}"));
+    assert_eq!(follow["status"], "ready", "跟随项应可更新：{follow}");
+    assert_eq!(follow["revision"], json!(r2), "跟随项建议应为 r2：{follow}");
+    assert!(
+        !suggestions
+            .iter()
+            .any(|suggestion| suggestion["target"] == "cursor"),
+        "固定目标不应有更新建议：{listing}"
+    );
+
+    let output = run(&["library-update", "--json"], &iso_b);
+    let update = json_stdout(&output, "library-update preview");
+    let follow_item = item(&update, "pdf-tools@opencode");
+    assert_eq!(follow_item["action"], "update", "{follow_item}");
+    assert_eq!(follow_item["selectable"], true, "{follow_item}");
+    let pinned_item = item(&update, "pdf-tools@cursor");
+    assert_eq!(pinned_item["action"], "keep", "{pinned_item}");
+    assert!(
+        pinned_item["reason"]
+            .as_str()
+            .expect("固定项 reason")
+            .contains("固定"),
+        "固定项 reason 应含「固定」：{pinned_item}"
+    );
+}
