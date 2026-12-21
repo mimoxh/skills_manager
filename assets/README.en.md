@@ -173,7 +173,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Confirming the migration is a one-time initialization: click "Confirm migration" in the desktop preview, or run `migration-confirm --preview-id <id> [--decide <legacy dir>=<history|variant|separate>] [--json]`. The new library is created at `<data directory>\library\`, and local Harness tags at `<data directory>\harness-tags.json`; migration runs only once and repeated confirmation does not migrate again. Use `migration-status [--json]` to check initialization, whether a preview is needed, and the source backup.
 - Unchanged legacy data reuses the existing complete backup instead of backing up again; if the backup fails, no preview is produced and the reason is shown. "Cancel and quit" leaves legacy data, the old hub and every Harness directory and config byte-identical; preview and confirmation never upload anything.
 - Before migration (legacy data present, new library not initialized) every CLI command except `migration-preview`, `migration-confirm`, `migration-status`, `migration-rollback`, `isolation-clean` and help (`--help`/`-h`/`help`) exits non-zero with a hint to finish migration first and changes nothing; the stdio MCP server answers initialize and tools/list but every tool call returns an error until migration is done and the server is restarted.
-- Fresh installs (no legacy data) initialize an empty library automatically on the first ordinary command or desktop launch; no migration is needed and no rollback is offered. The backup and fingerprint exclude the new version's own local files: `catalog-index.sqlite` (including `-wal`/`-shm`), `harness-verifications.json`, `library-mcp-local.json`, the pending takeover registrations `harness-takeovers.json`, the new-version sync config `library-sync.json`, lock `library-sync.lock`, and pending-upload queue `library-sync-queue.json`, the drafts directory `drafts/`, the machine-local install records `library-installs.json`, and the variant verification run directory `verification/`.
+- Fresh installs (no legacy data) initialize an empty library automatically on the first ordinary command or desktop launch; no migration is needed and no rollback is offered. The backup and fingerprint exclude the new version's own local files: `catalog-index.sqlite` (including `-wal`/`-shm`), `harness-verifications.json`, `library-mcp-local.json`, the pending takeover registrations `harness-takeovers.json`, the new-version sync config `library-sync.json`, lock `library-sync.lock`, and pending-upload queue `library-sync-queue.json`, the drafts directory `drafts/`, the machine-local install records `library-installs.json`, the variant verification run directory `verification/`, and the machine-local edit state and backups `local-edits/`.
 - Rollback: use **Settings → Data & maintenance → Legacy data migration** in the desktop app to request rollback and restart, or run `migration-rollback [--yes] [--json]`. Without `--yes` it only shows the plan and writes nothing; with `--yes` it restores legacy data and the old hub from the backup. The new library and local Harness tags move into a rollback archive under `<data directory>\migration\rollbacks\` and the library is marked uninitialized. If any step fails, moves are undone in reverse order. Backups and rollback archives are never cleaned automatically; delete them yourself when they are no longer needed.
 
 ### Multi-revision library
@@ -228,6 +228,15 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - As with unified distribution, every change only happens through a `library-link-distribute` preview confirmed with its `--preview-id`; stale or forged preview ids are refused with zero writes, and linking, keeping, and category changes themselves never touch Harness directories or install records.
 - Renaming a category rewrites the links to follow the new name; deleting a linked category lists the linked Harnesses in the confirmation prompt, and afterwards the link is kept but shown as missing and matches nothing.
 - MCP is read-only: `list_harness_links` and `preview_link_distribution` return exactly the same result as the corresponding CLI `--json` output and never execute or write.
+
+### Local edits and directory-conflict protection
+
+- Detection: `locally modified` means a copied install directory no longer matches its install-record fingerprint; `library content modified directly` means revision content no longer matches the revision manifest fingerprint; `locally managed` means the user chose to keep local content and future distribution must not overwrite it; `install directory missing` means the install record remains but the directory is gone. Detection and pausing are scoped to the affected item only — other skills, Harnesses, and unaffected revisions continue to preview and distribute normally.
+- `library-local-edits [--skill <name>] [--json]` read-only lists these live states, file-level diffs, saved drafts, directly modified library revisions, and backups. For a locally modified install with a record, the choices are: keep (`library-local-keep <Skill> --target <target>`, turning it locally managed); save back (`library-local-save <Skill> --target <target>`, copying it into a draft that still needs `draft-verify` / `draft-promote`); or replace (`library-distribute <Skill> --replace <target>`).
+- The replace preview shows the diff from local content to the target library revision. Before an actual replace, the current local content is always backed up under `<data directory>\local-edits\backups\`; if backup fails nothing is written. When both the replace item and the local content are selectable they form a same-path conflict, and confirmation must choose exactly one of `<Skill>@<target>` (replace with library content) or `<Skill>@<target>#local` (keep local content).
+- When a foreign directory occupies the target path without an install record, ordinary distribution keeps the existing "already exists" skip behaviour; only an explicit `--replace` offers the "replace / keep local content" choice. Choosing keep registers the directory as locally managed so it is never removed or overwritten; a later `--replace` can still restore library tracking.
+- Link and junction installs point at the library revision itself, so editing those files inside a Harness modifies the library revision directly and is detected as `library content modified directly`. New-version sync skips that revision, neither overwriting the remote object nor the local content. `library-revision-import <revision>` imports the current content as a draft pending verification. When an intact copy install or the new-version-sync remote object is available, `library-revision-restore <revision>` previews and confirms restoration; the modified content is backed up first. Without a reliable source, import is the only option.
+- MCP is read-only: `list_local_edits` returns the same result as CLI `library-local-edits --json`; it exposes no keep, save, replace, import, or restore tools. Those changes still require CLI or desktop confirmation.
 
 ### Recommended versions and history
 
@@ -335,6 +344,7 @@ Add to your agent's MCP configuration file:
 - `preview_distribution`: read-only unified distribution preview (installs, updates, and `--remove` removals); the result matches CLI `library-distribute --json` and never writes.
 - `list_harness_links`: read-only list of persistent Harness category links; the result matches CLI `harness-category-links --json`.
 - `preview_link_distribution`: read-only link distribution preview; the result matches CLI `library-link-distribute --json` and never executes or writes.
+- `list_local_edits`: read-only list of local edits, locally managed items, directly modified library revisions, and backups; the result matches CLI `library-local-edits --json`.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
 - `compare_library_import`: read-only comparison of same-name candidates with the latest revision of each variant, including file-level differences and both sources; the result matches CLI `library-compare <source> --json`.
@@ -457,6 +467,15 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-link-distribute --preview-id <preview id> --select pdf-tools@opencode --json
 .\SkillsManager.exe library-install-keep pdf-tools --target opencode
 .\SkillsManager.exe library-install-unkeep pdf-tools --target opencode
+
+# List local edits and directly modified library revisions; keep, save back, or replace as needed (a replace conflict needs exactly one choice)
+.\SkillsManager.exe library-local-edits --json
+.\SkillsManager.exe library-local-keep pdf-tools --target trae
+.\SkillsManager.exe library-local-save pdf-tools --target trae
+.\SkillsManager.exe library-distribute pdf-tools --replace trae --json
+.\SkillsManager.exe library-distribute pdf-tools --replace trae --preview-id <preview id> --select pdf-tools@trae --json
+.\SkillsManager.exe library-revision-import <revision>
+.\SkillsManager.exe library-revision-restore <revision> --preview-id <restore preview id>
 
 # Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
 .\SkillsManager.exe scan-mcp --json

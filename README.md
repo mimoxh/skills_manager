@@ -176,7 +176,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 确认迁移是一次性初始化：桌面点击「确认迁移」，或运行 `migration-confirm --preview-id <id> [--decide <旧目录名>=<history|variant|separate>] [--json]`。成功后新版资源库位于 `<数据目录>\library\`，本机 Harness 标签位于 `<数据目录>\harness-tags.json`；迁移只执行一次，重复确认不会重复迁移。可用 `migration-status [--json]` 查看是否已初始化、是否需要预览及来源备份。
 - 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览和确认阶段都不上传任何内容。
 - 迁移前（有旧版数据且新版资源库尚未初始化）CLI 除 `migration-preview`、`migration-confirm`、`migration-status`、`migration-rollback`、`isolation-clean` 与帮助（`--help`/`-h`/`help`）之外的命令一律以非零退出码拒绝并提示先完成迁移，不做任何改动；stdio MCP 只响应 initialize 与 tools/list，每次工具调用都返回错误，完成迁移并重启 MCP 服务后恢复正常。
-- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/`、本机安装记录 `library-installs.json` 与变体验证运行目录 `verification/`。
+- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/`、本机安装记录 `library-installs.json`、变体验证运行目录 `verification/` 与本机修改状态及备份 `local-edits/`。
 - 回退：桌面「设置 → 数据与维护 → 旧版数据迁移」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
 
 ### 资源库多修订
@@ -231,6 +231,15 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 与统一分发一样，所有变更只能经 `library-link-distribute` 预览加 `--preview-id` 确认执行；预览编号失效或伪造同样拒绝且零写入，关联、保留与分类变更本身永远不触碰 Harness 目录或安装记录。
 - 分类重命名会跟随改写关联；删除被关联的分类时确认提示会列出关联的 Harness，删除后关联保留但标记为已缺失、不再匹配任何内容。
 - MCP 只读：`list_harness_links` 与 `preview_link_distribution` 返回与对应 CLI `--json` 完全相同的结果，绝不执行或写入。
+
+### 本机修改与目录冲突保护
+
+- 检测口径：`本机已修改` 是复制安装目录与安装记录指纹不一致；`资源库内容被直接修改` 是资源库修订内容与修订清单指纹不一致；`本机自管` 是用户已选择保留、之后不再被分发覆盖的本机内容；`安装目录不存在` 是安装记录仍在但目录已缺失。检测与暂停只针对受影响项，其他 Skill、其他 Harness 与未受影响的修订照常预览和分发。
+- `library-local-edits [--skill <名>] [--json]` 只读列出这些现场状态、文件级差异、已存回草稿、资源库直改修订与备份。对有安装记录的本机修改，可选择：`保留`（`library-local-keep <Skill> --target <目标>`，转为本机自管）；`存回`（`library-local-save <Skill> --target <目标>`，复制为待验证草稿，之后仍需 `draft-verify` / `draft-promote`）；或 `替换`（`library-distribute <Skill> --replace <目标>`）。
+- 替换预览展示本机内容到目标资源库修订的差异；确认替换前一定先把当前本机内容备份到 `<数据目录>\local-edits\backups\`，备份失败则零写入。若替换项与本机内容同时可选，二者进入同一路径冲突，确认时必须只选择 `<Skill>@<目标>`（用资源库内容替换）或 `<Skill>@<目标>#local`（保留本机内容）之一。
+- 目标目录被外来内容占用但没有安装记录时，普通分发仍保持「已存在」并跳过；显式 `--replace` 才会给出「替换 / 保留本机内容」选择。选择保留后该目录登记为本机自管，不会被移除或覆盖；之后仍可再次 `--replace` 恢复资源库跟踪。
+- 链接/联接安装指向资源库修订本身，因此在 Harness 中编辑这些文件会直接修改资源库修订，并被检测为 `资源库内容被直接修改`。新版同步会跳过该修订，既不覆盖远端也不覆盖本机；可用 `library-revision-import <修订>` 把当前内容导入为待验证草稿。存在完好的 copy 安装或新版同步远端对象时，可用 `library-revision-restore <修订>` 预览并确认恢复原状；恢复前同样先备份被修改内容。没有可靠来源时只能导入为新修订。
+- MCP 只读：`list_local_edits` 返回与 CLI `library-local-edits --json` 相同的结果，不提供保留、存回、替换、导入或恢复工具；这些变更只能由 CLI 或桌面确认执行。
 
 ### 推荐版本与历史版本
 
@@ -338,6 +347,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `preview_distribution`: 只读生成统一分发预览（安装、更新与 `--remove` 移除）；结果与 CLI `library-distribute --json` 一致，绝不写入。
 - `list_harness_links`: 只读列出 Harness 分类持续关联；结果与 CLI `harness-category-links --json` 一致。
 - `preview_link_distribution`: 只读生成关联分类分发预览；结果与 CLI `library-link-distribute --json` 一致，绝不执行或写入。
+- `list_local_edits`: 只读列出本机修改、自管项、资源库直改修订与备份；结果与 CLI `library-local-edits --json` 一致。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
 - `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
@@ -460,6 +470,15 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-link-distribute --preview-id <预览编号> --select pdf-tools@opencode --json
 .\SkillsManager.exe library-install-keep pdf-tools --target opencode
 .\SkillsManager.exe library-install-unkeep pdf-tools --target opencode
+
+# 查看本机修改与资源库直改；按需保留、存回或替换（替换冲突必须二选一）
+.\SkillsManager.exe library-local-edits --json
+.\SkillsManager.exe library-local-keep pdf-tools --target trae
+.\SkillsManager.exe library-local-save pdf-tools --target trae
+.\SkillsManager.exe library-distribute pdf-tools --replace trae --json
+.\SkillsManager.exe library-distribute pdf-tools --replace trae --preview-id <预览编号> --select pdf-tools@trae --json
+.\SkillsManager.exe library-revision-import <修订>
+.\SkillsManager.exe library-revision-restore <修订> --preview-id <恢复预览编号>
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json
