@@ -121,6 +121,7 @@ export function AgentsView({ agents, skills, presets, busy, onAddPreset, onSave,
                     <span className="hz-path">{agent.skillsPath}</span>
                     {broken && <span className="hz-broken">{preset?.message ?? "目录不可读"}</span>}
                   </span>
+                  {(agent.userTags ?? []).map((tag) => <span className="wb-tag" key={`tag-${tag}`} title="本机标签">{tag}</span>)}
                   {agent.type === "custom" && <span className="wb-tag">自定义</span>}
                   {mcp && <span className="wb-tag">MCP</span>}
                   <span className="hz-count">{installedIn(agent.id).length} 个 Skill</span>
@@ -208,6 +209,7 @@ function HarnessDetail({ agent, installed, busy, onClose, onEdit, onDelete, onRe
     ["MCP 配置", adapterText(agent, "mcpConfigPath")],
     ["插件包", adapterText(agent, "pluginRoot")],
     ["Cowork 清单", adapterText(agent, "manifestPath")],
+    ["标签", (agent.userTags ?? []).join("、")],
   ].filter(([, value]) => value);
   const copyOf = (skill: GroupedSkill) => skill.copies.find((copy) => copy.agentId === agent.id);
   const unregistered = installed.some((skill) => copyOf(skill)?.isRegistered === false);
@@ -258,6 +260,7 @@ function HarnessForm({ agent, busy, onChange, onClose, onSave }: {
   onClose: () => void;
   onSave: () => void;
 }) {
+  const [tagText, setTagText] = useState((agent.userTags ?? []).join("、"));
   const custom = agent.type === "custom";
   const format = adapterText(agent, "mcpFormat");
   const mcpPath = adapterText(agent, "mcpConfigPath");
@@ -325,6 +328,20 @@ function HarnessForm({ agent, busy, onChange, onClose, onSave }: {
             <small>{mcpHint(agent.type, format)}</small>
           </div>
         )}
+        <label className="hz-field">
+          <span>标签（选填）</span>
+          <input
+            aria-label="标签"
+            className="input"
+            onChange={(event) => {
+              setTagText(event.target.value);
+              onChange({ ...agent, userTags: [...new Set(event.target.value.split(/[,，、]/).map((tag) => tag.trim()).filter(Boolean))] });
+            }}
+            placeholder="例如：工作、试用"
+            value={tagText}
+          />
+          <small>只留在这台电脑，不同步，也不影响按分类分发</small>
+        </label>
       </div>
       <div className="hz-dialog-foot">
         <div className="page-head-space" />

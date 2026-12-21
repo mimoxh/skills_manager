@@ -65,6 +65,18 @@ pub fn add_agent(profile: AgentProfile, service: State<AppService>) -> AppResult
     })
 }
 
+/// 本机 Harness 标签：只属于这台电脑，不同步，也不与分类关联。
+#[tauri::command(async)]
+pub fn set_agent_tags(
+    agent_id: String,
+    tags: Vec<String>,
+    service: State<AppService>,
+) -> AppResult<Vec<String>> {
+    exclusive(&service.locations()?, || {
+        service.set_agent_tags(&agent_id, tags)
+    })
+}
+
 #[tauri::command(async)]
 pub fn remove_agent(agent_id: String, service: State<AppService>) -> AppResult<()> {
     exclusive(&service.locations()?, || {

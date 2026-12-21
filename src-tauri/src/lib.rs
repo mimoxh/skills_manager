@@ -178,6 +178,7 @@ pub fn run() {
             list_agents,
             list_harness_presets,
             add_agent,
+            set_agent_tags,
             remove_agent,
             get_harness_verification,
             record_harness_verification,

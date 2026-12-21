@@ -457,6 +457,9 @@ export const api = {
   addAgent(profile: AgentProfile) {
     return command<AgentProfile>("add_agent", { profile }, () => profile).then(normalizeProfile);
   },
+  setAgentTags(agentId: string, tags: string[]) {
+    return command<string[]>("set_agent_tags", { agentId, tags }, () => tags);
+  },
   removeAgent(agentId: string) {
     return command<void>("remove_agent", { agentId }, () => undefined);
   },

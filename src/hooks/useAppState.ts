@@ -63,6 +63,8 @@ export function useAppState() {
     }
     return run(async () => {
       const saved = await api.addAgent(agent);
+      const before = agents.find((item) => item.id === source.id)?.userTags ?? [];
+      if (agent.userTags.join("\n") !== before.join("\n")) await api.setAgentTags(saved.id, agent.userTags);
       await load();
       showToast(`已保存 ${saved.name || agent.name}。`, "success");
       return true;
