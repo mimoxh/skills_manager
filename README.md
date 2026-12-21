@@ -176,7 +176,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 确认迁移是一次性初始化：桌面点击「确认迁移」，或运行 `migration-confirm --preview-id <id> [--decide <旧目录名>=<history|variant|separate>] [--json]`。成功后新版资源库位于 `<数据目录>\library\`，本机 Harness 标签位于 `<数据目录>\harness-tags.json`；迁移只执行一次，重复确认不会重复迁移。可用 `migration-status [--json]` 查看是否已初始化、是否需要预览及来源备份。
 - 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览和确认阶段都不上传任何内容。
 - 迁移前（有旧版数据且新版资源库尚未初始化）CLI 除 `migration-preview`、`migration-confirm`、`migration-status`、`migration-rollback`、`isolation-clean` 与帮助（`--help`/`-h`/`help`）之外的命令一律以非零退出码拒绝并提示先完成迁移，不做任何改动；stdio MCP 只响应 initialize 与 tools/list，每次工具调用都返回错误，完成迁移并重启 MCP 服务后恢复正常。
-- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/`、本机安装记录 `library-installs.json`、变体验证运行目录 `verification/` 与本机修改状态及备份 `local-edits/`。
+- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/`、本机安装记录 `library-installs.json`、变体验证运行目录 `verification/`、本机修改状态及备份 `local-edits/` 与 MCP 分发写入记录 `library-mcp-installs.json`。
 - 回退：桌面「设置 → 数据与维护 → 旧版数据迁移」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
 
 ### 资源库多修订
@@ -251,20 +251,21 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 替换预览展示本机内容到目标资源库修订的差异；确认替换前一定先把当前本机内容备份到 `<数据目录>\local-edits\backups\`，备份失败则零写入。若替换项与本机内容同时可选，二者进入同一路径冲突，确认时必须只选择 `<Skill>@<目标>`（用资源库内容替换）或 `<Skill>@<目标>#local`（保留本机内容）之一。
 - 目标目录被外来内容占用但没有安装记录时，普通分发仍保持「已存在」并跳过；显式 `--replace` 才会给出「替换 / 保留本机内容」选择。选择保留后该目录登记为本机自管，不会被移除或覆盖；之后仍可再次 `--replace` 恢复资源库跟踪。
 - 链接/联接安装指向资源库修订本身，因此在 Harness 中编辑这些文件会直接修改资源库修订，并被检测为 `资源库内容被直接修改`。新版同步会跳过该修订，既不覆盖远端也不覆盖本机；可用 `library-revision-import <修订>` 把当前内容导入为待验证草稿。存在完好的 copy 安装或新版同步远端对象时，可用 `library-revision-restore <修订>` 预览并确认恢复原状；恢复前同样先备份被修改内容。没有可靠来源时只能导入为新修订。
+- 暂停同样作用于版本更新与删除后的卸载建议：本机已修改、本机自管、资源库直改或目录缺失的跟随安装，在 `library-installs` 的 `updateSuggestions` 与 `library-update` 预览中为 `blocked`，`reason` 与分发预览相同；上游更新入库或推荐推进都不会改动这些安装，其他安装照常更新。已删除 Skill 的卸载建议也不会移除本机已修改或本机自管的内容。
 - MCP 只读：`list_local_edits` 返回与 CLI `library-local-edits --json` 相同的结果，不提供保留、存回、替换、导入或恢复工具；这些变更只能由 CLI 或桌面确认执行。
 
 ### 上游更新检查与批量更新
 
 - `library-upstream-check` 与桌面资源库列表的「上游更新」只在显式运行命令或点击「检查上游更新」时访问来源；检查按来源去重浅克隆 Git 仓库，再读取记录中的仓库内路径。
 - 每项有四种状态：「可更新」是上游内容与当前推荐修订不同；「已最新」是两者一致；「本机已修改」是推荐修订不是来自该来源且更晚入库，或推荐修订内容与指纹不符（例如经链接安装在 Harness 里直接改动）；「失败」是来源拉取失败、记录路径不存在或没有技能清单。单项失败不影响其他来源。
-- 检查本身只读。确认必须使用以 `up-` 开头的预览编号；可更新项默认勾选，可用 `--select` / `--deselect` 调整，编号失效后重新检查。
+- 检查本身只读。确认必须使用以 `up-` 开头的预览编号；可更新项默认勾选，但上游版本号低于当前推荐的项默认不勾选，并在 `reason` 中写明，需要时用 `--select` 采用；可用 `--select` / `--deselect` 调整，编号失效后重新检查。
 - 确认后，未入库的上游内容会作为同变体新版本入库，版本号取 `SKILL.md` frontmatter，缺省为 `1.0.0`；已入库且通过验证的内容只推进推荐。
 - 新入库修订通过至少一个目标验证后，再次检查并确认才会推进推荐；未通过验证或验证失败时，推荐与已安装版本不变。
-- 推荐推进后，跟随安装在 `library-installs` 的 `updateSuggestions` 中出现更新建议，固定安装不出现；用 `library-update` 预览并更新这些安装。
+- 推荐推进后，跟随安装在 `library-installs` 的 `updateSuggestions` 中出现更新建议，固定安装不出现；用 `library-update` 预览并更新这些安装。本机已修改或本机自管的安装只给出带暂停原因的 `blocked` 建议，不会被覆盖。
 
 ### 推荐版本与历史版本
 
-- 每个变体的首个入库版本自动成为推荐版本（迁移时全部修订时间相同，取版本最高者）；之后入库更早版本、同版本新修订甚至更高版本都不推进推荐，推进只通过手动改选（以后还有上游更新确认）。
+- 每个变体的首个入库版本自动成为推荐版本（迁移时全部修订时间相同，取版本最高者）；之后入库更早版本、同版本新修订甚至更高版本都不推进推荐，推进只通过手动改选，或上游更新检查中验证通过后的确认（见「上游更新检查与批量更新」）。
 - `library-recommend <名称> [--variant <变体>] (--version <版本> | --revision <修订>)` 手动改选推荐；改选只写资源库索引，不动任何 Harness、state.json 或中枢，目标缺失或不唯一时一律拒绝且零写入。
 - `library-history <名称> [--variant <变体>]` 按入库时间倒序列出历史版本（新的在前），含版本、修订、来源、完整性与验证状态；验证状态取自变体隔离加载验证的记录，按目标逐一列出（目标名与通过 / 未通过 / 未验证）：任一目标在修订完好时通过即为「已验证」，否则有未通过记录即为「验证未通过」，没有记录时为「未验证」。
 - 桌面资源库详情显示每个变体的推荐版本与历史版本列表，非推荐修订可一键「设为推荐」；MCP 只提供查询（`get_library_skill` 结果含推荐、`get_library_skill_history`），不提供改选。
@@ -307,7 +308,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - 新版同步可以复用同一个桶，但只读写独立的 `skills-manager-v2/` 前缀；旧版同步的 `blobs/`、`devices/`、`_format.json` 等对象保持原样，不会被读取或改动。
 - 同步的内容包括技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。#27 起还同步专用变体的目标、推荐版本与改选记录（`mode`、`setAt`）、分类清单（含预设改名/删除）与锁定状态、预设 Harness 的验证结果（`passed` / `failed`，按修订 × 目标），以及可分享的 MCP 服务。MCP 服务中的密钥与本机路径只以 `<secret:…>` / `<local:…>` 占位符同步；对端用 `library-mcp-fill` 填齐本机值后，服务才标记为可写入。元数据保存在 `skills-manager-v2/meta/<设备>.json|.bin`；启用客户端加密时元数据同样加密。推荐所指修订本机尚未就绪时会推迟应用，不会让推荐指向不存在的修订；含疑似密钥的 MCP 服务会在上传前拦下并列入 `mcpBlocked`（`status=needsReview`）；每个元数据项都带版本向量；两端修改同一元数据项时双方值都保留，且只有这一项在每一端（包括先同步的一端）暂停同步，其他内容照常同步。冲突项在 `library-sync-conflicts` / `library-sync-conflict <id>` / MCP 只读工具 `list_library_sync_conflicts` 与 `get_library_sync_conflict` / 桌面工作台中列出，用 `library-sync-resolve <id> --local | --remote [<设备>]` 解决后各端收敛；三个及以上设备并发修改时所有并发值都会列出。
-- 环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；自定义 Harness 的验证结果、验证备注里的本机路径、草稿、分发关系、本机安装记录与固定状态（`library-installs.json`）、Harness 设置、`harness-tags.json`、`library-mcp-local.json` 也不同步；验证运行目录、接管登记（含待确认与已确认），以及同步自己的配置、锁与待补传队列都只留在本机。
+- 环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；自定义 Harness 的验证结果、验证备注里的本机路径、草稿、分发关系、本机安装记录与固定状态（`library-installs.json`）、Harness 设置、`harness-tags.json`、`library-mcp-local.json`、本机修改状态与备份（`local-edits/`）、MCP 分发写入记录（`library-mcp-installs.json`）也不同步；验证运行目录、接管登记（含待确认与已确认），以及同步自己的配置、锁与待补传队列都只留在本机。
 - 下载时不自动归并同名 Skill：本机已有同名 Skill、且与远端某设备的同名项没有任何共同修订时，跳过该设备的这些修订，并在同步结果的 `skipped` 中注明「同名」，本机内容不变；同一 Skill 在其他设备上的后续修订（与本机有共同修订）照常并入。被跳过的项在 `library-sync-status` 与 MCP `get_library_sync_status` 中列为「同名冲突待处理」（`sameNameConflicts`：远端 Skill 名、本机 Skill 名、来源设备、涉及的修订、发现时间），每次成功同步后按当时情况刷新，同步失败时保留上一次的列表；同名冲突用 `library-sync-resolve <id> --decide history[:变体]|variant[:名称]|separate[:名称]` 处理（用词与 `library-import --decide` 相同），决定随同步传达到每一端，由持有方改名或合并后两端收敛——本机的 Skill 或变体可能被别处的决定改名。
 - 删除：`library-delete <Skill>` 只从资源库删除该 Skill——修订内容保留在本机磁盘，不改动任何 Harness 安装，暂无回收站（#30 提供）；`remove-library-mcp <服务>` 只删除服务文件，Harness 配置与已填写的本机值保留。删除以删除记录（墓碑）同步，其他设备上的旧数据不会回灌。一端删除而另一端修改时双方保留，用 `--keep | --delete` 解决。删除记录列在 `library-sync-status` 的 `libraryDeletions` 中；`library-distribute <Skill>`（不带目标时覆盖全部已安装目标）与 `library-link-distribute` 对已删除的 Skill 给出默认不勾选的卸载建议。
 - `envFile` 与 `privateKey` 属于硬排除；疑似密钥、令牌或本机路径的修订会先拦截为「待确认」，用户可查看脱敏摘录后选择「排除」或「确认非敏感」。含硬排除内容的修订不能确认为非敏感。含疑似密钥的 MCP 服务可用 `library-sync-decide --mcp <服务> --not-sensitive` 确认非敏感；确认绑定当前配置内容，配置变更后需重新确认；私钥块属于硬规则，不能确认。
@@ -334,6 +335,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - `library-mcp-distribute --target <服务>=<目标> ... [--remove <服务>=<目标> ...] [--preview-id <编号> [--select <条目>]... [--deselect <条目>]...] [--json]`：先只读预览（不写任何 Harness 配置），再用相同参数加 `--preview-id` 确认执行。目标为预设 Harness 类型（`codex`、`claudeCode`、`opencode`、`trae`）或自定义 Harness 的 `custom:<id>`；每个服务各自选择写入或移除目标，移除项默认不勾选，需显式 `--select`。
 - 真实格式与路径：Codex 写入 `~\.codex\config.toml` 的 `[mcp_servers.<名>]`（stdio 为 command/args/[env]；streamable HTTP 为 url + http_headers，库中 `Authorization: Bearer ${X}` 头写成 `bearer_token_env_var = "X"`；SSE 不受 Codex 支持，直接阻止）；Claude Code 写入 `~\.claude.json` 顶层 `mcpServers`（type stdio/http/sse）；OpenCode 写入 `opencode.json(c)` 的 `mcp`（local/remote，带 `enabled`）；Trae 写入 `<应用配置目录>\Trae\User\mcp.json` 的 `mcpServers`（command/args/env 或 url/headers）；MCP 格式为 generic/claude/codex/opencode/trae 的自定义 Harness 按对应格式写入其配置的 MCP 路径。
 - 保护模型：本程序只改动自己写入过的条目——写入记录保存在 `<数据目录>\library-mcp-installs.json`（仅本机、不同步、不含密钥真实值）；未改动区域的字节、注释、顺序、缩进与换行全部原样保留。非本程序写入的同名条目、写入后被外部修改的条目一律阻止；缺失本机密钥或路径的条目为「待补填」，先用 `library-mcp-fill` 填写后重新预览。单个条目暂停或失败不影响其他条目；写入失败会把配置文件恢复原样；预览后外部改动会使预览编号失效，需重新预览；真实密钥只在写入时从机密存储读取；不保留备份副本。
+- 已写入的服务在本机重新 `library-mcp-fill` 后，预览显示需要重写（`action` 为 `update`，`cause` 以「重写：」开头），而不是「已是最新」：每次填写在 `library-mcp-local.json` 中记录该服务的填写时间 `filledAt`（不记录密钥的值或任何哈希），填写时间晚于上次写入时就需要重写，确认后配置使用新值。
 - MCP 工具 `preview_mcp_distribution` 提供同样的只读预览（输出与 CLI `--json` 预览一致），不提供执行工具；桌面端「MCP」页「MCP 资源库」区的「写入 Harness」提供相同的逐服务选目标、预览与确认能力。
 
 ## 外部 Agent 接入 (MCP Server & CLI)
