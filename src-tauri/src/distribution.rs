@@ -656,12 +656,9 @@ pub fn preview_distribution(
         return Err(uninitialized_error());
     }
     let index = read_index(loc)?;
-    let Some(skill) = index
-        .skills
-        .iter()
-        .find(|skill| skill.name == req.skill)
-    else {
-        if let Some(display) = crate::library_deletions::deleted_skill_display(loc, &index, &req.skill)
+    let Some(skill) = index.skills.iter().find(|skill| skill.name == req.skill) else {
+        if let Some(display) =
+            crate::library_deletions::deleted_skill_display(loc, &index, &req.skill)
         {
             return preview_deleted_distribution(loc, req, &display);
         }
@@ -761,7 +758,8 @@ fn preview_deleted_distribution(
     let mut items = Vec::new();
     for target in &normalized.removes {
         let record = store.installs.iter().find(|record| {
-            record.target == *target && crate::util::normalize_title(&record.skill) == normalized_name
+            record.target == *target
+                && crate::util::normalize_title(&record.skill) == normalized_name
         });
         let record_skill = record
             .map(|record| record.skill.clone())

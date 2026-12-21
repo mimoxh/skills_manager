@@ -742,8 +742,11 @@ pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<In
             })
             .unwrap_or_default();
         let update_suggestion = if record.mode == "follow"
-            && !crate::library_sync::recommendation_conflict_paused(loc, &record.skill, &record.variant)
-        {
+            && !crate::library_sync::recommendation_conflict_paused(
+                loc,
+                &record.skill,
+                &record.variant,
+            ) {
             library_skill
                 .and_then(|library_skill| {
                     library_skill

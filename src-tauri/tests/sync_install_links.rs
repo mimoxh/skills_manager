@@ -319,19 +319,13 @@ fn set_categories(iso: &Path, skill: &str, categories: &[&str]) {
 }
 
 fn link_target(iso: &Path, target: &str, category: &str) {
-    let output = run(
-        &["harness-category-link", target, category, "--json"],
-        iso,
-    );
+    let output = run(&["harness-category-link", target, category, "--json"], iso);
     json_stdout(&output, "harness-category-link");
 }
 
 fn link_install_confirmed(iso: &Path) -> Value {
     confirmed(
-        vec![
-            "library-link-distribute".to_string(),
-            "--json".to_string(),
-        ],
+        vec!["library-link-distribute".to_string(), "--json".to_string()],
         iso,
         "library-link-distribute",
     )
@@ -434,7 +428,10 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
             "{target} cause 应说明已删除：{entry}"
         );
     }
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
 
     let link_preview = distribute_preview(
         &iso,
@@ -454,7 +451,13 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
 
     let data_before = full_snapshot(&iso.join("data"), &[]);
     let output = run(
-        &["library-distribute", "pdf-tools", "--target", "cursor", "--json"],
+        &[
+            "library-distribute",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--json",
+        ],
         &iso,
     );
     assert!(
@@ -500,7 +503,10 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
         &["library-distribute", "pdf-tools", "--json"],
         "第二次删除后分发预览",
     );
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let confirmed = run_owned(
         &confirm_args(
             vec![
@@ -517,10 +523,9 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
     assert_eq!(item(&confirmed, "pdf-tools@cursor")["result"], "succeeded");
     assert!(!cursor_dir.exists(), "勾选确认后 cursor 安装应被移除");
     assert!(opencode_dir.exists(), "opencode 安装应保持不变");
-    let installs: Value = serde_json::from_str(
-        &fs::read_to_string(iso.join("data/library-installs.json")).unwrap(),
-    )
-    .unwrap();
+    let installs: Value =
+        serde_json::from_str(&fs::read_to_string(iso.join("data/library-installs.json")).unwrap())
+            .unwrap();
     let records = installs["installs"].as_array().expect("installs");
     assert!(
         !records
@@ -547,10 +552,7 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
         .to_string();
     let confirmed = run_owned(
         &confirm_args(
-            vec![
-                "library-link-distribute".to_string(),
-                "--json".to_string(),
-            ],
+            vec!["library-link-distribute".to_string(), "--json".to_string()],
             &link_preview_id,
             &["--select", "pdf-tools@opencode"],
         ),
@@ -757,7 +759,13 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
 
     // 手动保留（keptInstalls）。
     let output = run(
-        &["library-install-keep", "pdf-tools", "--target", "trae", "--json"],
+        &[
+            "library-install-keep",
+            "pdf-tools",
+            "--target",
+            "trae",
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "library-install-keep");
@@ -771,11 +779,11 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
     sync_ok(&iso_a, "A 同步");
 
     // 遍历本地 S3 磁盘上的全部对象文件：不得含本机安装/关联/接管数据。
-    let agent_id_a = format!(
-        "cursor:{}",
-        iso_a.join("home/.cursor/skills").display()
-    );
-    let skills_path_a = iso_a.join("home/.cursor/skills").to_string_lossy().to_string();
+    let agent_id_a = format!("cursor:{}", iso_a.join("home/.cursor/skills").display());
+    let skills_path_a = iso_a
+        .join("home/.cursor/skills")
+        .to_string_lossy()
+        .to_string();
     let forbidden = [
         "linkedInstalls".to_string(),
         "keptInstalls".to_string(),
@@ -822,7 +830,10 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
         let text = fs::read_to_string(&installs_b).unwrap();
         let value: Value = serde_json::from_str(&text).unwrap();
         assert!(
-            value["installs"].as_array().map(Vec::is_empty).unwrap_or(true),
+            value["installs"]
+                .as_array()
+                .map(Vec::is_empty)
+                .unwrap_or(true),
             "B 不应有任何安装记录：{text}"
         );
     }
@@ -862,13 +873,10 @@ fn promote_higher_revision(
     let draft_id = created["id"].as_str().expect("draft id").to_string();
     let draft_path = PathBuf::from(created["path"].as_str().expect("draft path"));
     let skill_md = draft_path.join("SKILL.md");
-    let text = fs::read_to_string(&skill_md)
-        .unwrap()
-        .replace(
-            &format!("version: \"{from_version}\""),
-            &format!("version: \"{to_version}\""),
-        )
-        + "\nR2-MARKER\n";
+    let text = fs::read_to_string(&skill_md).unwrap().replace(
+        &format!("version: \"{from_version}\""),
+        &format!("version: \"{to_version}\""),
+    ) + "\nR2-MARKER\n";
     fs::write(&skill_md, text).unwrap();
     for target in verify_targets {
         let output = run(
@@ -891,10 +899,7 @@ fn promote_higher_revision(
     );
     let promoted = json_stdout(&output, "draft-promote");
     assert_eq!(promoted["status"], "added");
-    promoted["revision"]
-        .as_str()
-        .expect("新修订")
-        .to_string()
+    promoted["revision"].as_str().expect("新修订").to_string()
 }
 
 fn recommend(iso: &Path, skill: &str, variant: &str, revision: &str) {
@@ -1030,7 +1035,10 @@ fn recommendation_conflict_pauses_update_suggestions() {
 
     for iso in [&iso_a, &iso_b] {
         let installed = install_confirmed(iso, "pdf-tools", "opencode");
-        assert_eq!(item(&installed, "pdf-tools@opencode")["result"], "succeeded");
+        assert_eq!(
+            item(&installed, "pdf-tools@opencode")["result"],
+            "succeeded"
+        );
     }
 
     recommend(&iso_a, "pdf-tools", "general", &r2);
@@ -1122,10 +1130,7 @@ fn recommendation_conflict_pauses_update_suggestions() {
     for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
         let output = run(&["library-sync-conflicts", "--json"], iso);
         let list = json_stdout(&output, format!("{label} 解决后冲突列表").as_str());
-        assert_eq!(
-            list["conflictCount"], 0,
-            "{label} 解决后冲突应清零：{list}"
-        );
+        assert_eq!(list["conflictCount"], 0, "{label} 解决后冲突应清零：{list}");
         let listing = list_installs_json(iso);
         let suggestions = listing["updateSuggestions"]
             .as_array()
