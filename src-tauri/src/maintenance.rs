@@ -864,7 +864,11 @@ impl ChangeOp for MaintenanceSkills {
                     // 自带内容没有可执行文件；会被换掉或移走的本机内容可能有。
                     if item["id"].as_str().is_some_and(|id| ids.contains(id)) {
                         reasons.extend(content_risks(
-                            item["cause"].as_str().unwrap_or_default(),
+                            &format!(
+                                "{} 中现有的「{}」",
+                                item["targetName"].as_str().unwrap_or("Harness"),
+                                item["skill"].as_str().unwrap_or_default()
+                            ),
                             &[PathBuf::from(item["path"].as_str().unwrap_or_default())],
                             None,
                             true,

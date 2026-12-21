@@ -419,6 +419,19 @@ fn decide(
         (false, "notInstalled") => ("install", format!("安装 {to}"), true, true),
         (false, "current") if recorded => ("keep", format!("已是 {to}"), false, false),
         (false, "current") => ("register", format!("已是 {to}，补上安装记录"), true, true),
+        (false, "upgradable") => ("update", format!("从 {from} 升级到 {to}"), true, true),
+        (false, "modified") => (
+            "replace",
+            format!("本机改过；勾选后先备份，再换成自带的 {to}"),
+            true,
+            false,
+        ),
+        (false, "occupied") if !observed.files.is_empty() => (
+            "replace",
+            format!("目录里是别的内容；勾选后先备份，再换成自带的 {to}"),
+            true,
+            false,
+        ),
         _ => ("keep", "不改动".to_string(), false, false),
     }
 }
