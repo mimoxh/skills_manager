@@ -1173,6 +1173,25 @@ impl LeftBehind {
                 .unreadable_records
                 .push(format!("library-installs.json：{error}")),
         }
+        match crate::maintenance_skills::records(&loc.data_dir) {
+            Ok(records) => {
+                left.harness_installs
+                    .extend(records.into_iter().map(|record| LeftBehindInstall {
+                        next: format!(
+                            "maintenance-skills-distribute --remove {}={}",
+                            record.skill, record.target
+                        ),
+                        linked: false,
+                        skill: record.skill,
+                        target: record.target,
+                        target_name: record.target_name,
+                        path: record.path,
+                    }))
+            }
+            Err(error) => left
+                .unreadable_records
+                .push(format!("{}：{error}", crate::maintenance_skills::FILE)),
+        }
         match crate::mcp_distribution::written_entries(&loc.data_dir) {
             Ok(writes) => left.mcp_writes = writes,
             Err(error) => left

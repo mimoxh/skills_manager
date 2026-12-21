@@ -570,3 +570,145 @@ fn failed_upgrade_restores_the_previous_install() {
     assert_eq!(installed_text(&iso, VARIANT, "cursor"), old);
     assert_eq!(iso.status(VARIANT, "cursor")["status"], "upgradable");
 }
+
+// ── 移除 ──────────────────────────────────────────────────────────────
+
+fn library_only(iso: &Iso) -> BTreeMap<String, Vec<u8>> {
+    let mut files = iso.snapshot();
+    files.retain(|path, _| path.starts_with("data/library"));
+    assert!(!files.is_empty());
+    files
+}
+
+#[test]
+fn removing_only_uninstalls_the_chosen_copy() {
+    let iso = Iso::new();
+    iso.install(&[
+        (VARIANT, "claudeCode"),
+        (VARIANT, "cursor"),
+        (IMPORT, "cursor"),
+    ]);
+    let user_skill = iso.skills_dir("cursor").join("my-own");
+    fs::create_dir_all(&user_skill).unwrap();
+    fs::write(
+        user_skill.join("SKILL.md"),
+        skill_md("my-own", "1.0.0", "自己的"),
+    )
+    .unwrap();
+    let before = iso.snapshot();
+    let library = library_only(&iso);
+    let pair = format!("{VARIANT}=cursor");
+    let args = ["maintenance-skills-distribute", "--remove", &pair, "--json"];
+    let first = iso.run(&args);
+    let preview: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(preview["items"][0]["action"], "remove", "{preview}");
+    assert_eq!(
+        preview["items"][0]["defaultSelected"], false,
+        "移除不默认勾选"
+    );
+    assert_eq!(preview["status"], "previewOnly", "{preview}");
+    assert_same(&before, &iso.snapshot(), "预览不得写入");
+
+    let id = format!("{VARIANT}@cursor");
+    let mut chosen = args.to_vec();
+    chosen.extend(["--select", &id]);
+    let done = iso.write(&chosen);
+    assert_eq!(done["summary"]["succeeded"], 1, "{done}");
+    assert_eq!(iso.status(VARIANT, "cursor")["status"], "notInstalled");
+    assert!(!iso.installed("cursor", VARIANT).exists());
+    assert_eq!(iso.status(VARIANT, "claudeCode")["status"], "current");
+    assert_eq!(iso.status(IMPORT, "cursor")["status"], "current");
+    assert_same(&library, &library_only(&iso), "移除不得影响资源库");
+    // 只少了这一份与它的安装记录。
+    let after = iso.snapshot();
+    let changed: Vec<&String> = before
+        .keys()
+        .chain(after.keys().filter(|path| !before.contains_key(*path)))
+        .filter(|path| before.get(*path) != after.get(*path))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            "data/maintenance-skills.json",
+            &format!("home/.cursor/skills/{VARIANT}"),
+            &format!("home/.cursor/skills/{VARIANT}/SKILL.md"),
+        ]
+    );
+    let again = iso.json(&args);
+    assert_eq!(again["items"][0]["action"], "keep", "{again}");
+    assert_eq!(again["items"][0]["selectable"], false);
+}
+
+#[test]
+fn removing_an_edited_copy_backs_it_up_and_foreign_directories_are_never_removed() {
+    let iso = Iso::new();
+    iso.install(&[(VARIANT, "cursor")]);
+    let edited = iso.installed("cursor", VARIANT);
+    fs::write(edited.join("SKILL.md"), "我改过的说明").unwrap();
+    let foreign = iso.installed("trae", VARIANT);
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(foreign.join("SKILL.md"), "别人的").unwrap();
+    let pairs = [format!("{VARIANT}=cursor"), format!("{VARIANT}=trae")];
+    let ids = [format!("{VARIANT}@cursor"), format!("{VARIANT}@trae")];
+    let refused = iso.refused(&[
+        "maintenance-skills-distribute",
+        "--remove",
+        &pairs[1],
+        "--select",
+        &ids[1],
+        "--json",
+    ]);
+    assert!(refused.contains("不可执行"), "{refused}");
+    let done = iso.write(&[
+        "maintenance-skills-distribute",
+        "--remove",
+        &pairs[0],
+        "--select",
+        &ids[0],
+        "--json",
+    ]);
+    let backup = PathBuf::from(done["items"][0]["backup"].as_str().unwrap());
+    let kept = walkdir::WalkDir::new(backup)
+        .into_iter()
+        .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
+        .any(|text| text == "我改过的说明");
+    assert!(kept, "移除前应先备份：{done}");
+    assert!(!edited.exists());
+    assert_eq!(
+        fs::read_to_string(foreign.join("SKILL.md")).unwrap(),
+        "别人的"
+    );
+}
+
+/// 回退不动 Harness：回退前列出仍装着的维护 Skill 与移除命令；回退后迁移保护照旧拒绝写入。
+#[test]
+fn rollback_lists_the_leftover_installs_and_migration_protection_still_holds() {
+    let iso = Iso::new();
+    iso.install(&[(IMPORT, "cursor"), (VARIANT, "trae")]);
+    let plan = iso.json(&["migration-rollback", "--json"]);
+    let left = find(&plan["harnessInstalls"], "skill", IMPORT);
+    assert_eq!(left["target"], "cursor", "{plan}");
+    assert_eq!(left["linked"], false);
+    let next = left["next"].as_str().unwrap();
+    assert_eq!(
+        next,
+        format!("maintenance-skills-distribute --remove {IMPORT}=cursor")
+    );
+    // 列出的命令确实能移除它。
+    let id = format!("{IMPORT}@cursor");
+    let mut args: Vec<&str> = next.split(' ').collect();
+    args.extend(["--select", &id, "--json"]);
+    assert_eq!(iso.write(&args)["summary"]["succeeded"], 1);
+
+    iso.write(&["migration-rollback", "--yes", "--json"]);
+    let before = iso.snapshot();
+    for (flag, pair) in [
+        ("--target", format!("{IMPORT}=cursor")),
+        ("--remove", format!("{VARIANT}=trae")),
+    ] {
+        let error = iso.refused(&["maintenance-skills-distribute", flag, &pair, "--json"]);
+        assert!(error.contains("请先完成迁移"), "{error}");
+    }
+    assert_same(&before, &iso.snapshot(), "未迁移时不得写入");
+    assert!(iso.installed("trae", VARIANT).join("SKILL.md").is_file());
+}

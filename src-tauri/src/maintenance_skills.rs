@@ -432,6 +432,22 @@ fn decide(
             true,
             false,
         ),
+        (true, "current" | "upgradable" | "newer") => {
+            ("remove", format!("移除 {from}"), true, false)
+        }
+        (true, "modified") => (
+            "remove",
+            "本机改过；勾选后先备份再移除".to_string(),
+            true,
+            false,
+        ),
+        (true, "notInstalled") if recorded => (
+            "remove",
+            "目录已不在，清掉安装记录".to_string(),
+            true,
+            false,
+        ),
+        (true, "notInstalled") => ("keep", "没有安装".to_string(), false, false),
         _ => ("keep", "不改动".to_string(), false, false),
     }
 }
