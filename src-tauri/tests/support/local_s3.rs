@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         mpsc, Arc, Mutex,
     },
     thread::JoinHandle,
@@ -37,6 +37,17 @@ pub struct RecordedRequest {
     pub access_key: Option<String>,
 }
 
+/// 网关对 If-None-Match 的处理方式。
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Conditions {
+    Honour,
+    /// 当作没看见，照样覆盖并返回成功。
+    Ignore,
+    /// 以 501 拒绝带条件的写入。
+    Reject,
+}
+
 pub struct LocalS3 {
     pub endpoint: String,
     root: PathBuf,
@@ -46,7 +57,7 @@ pub struct LocalS3 {
     delay_ms: Arc<AtomicU64>,
     records: Arc<Mutex<Vec<RecordedRequest>>>,
     holds: Holds,
-    ignore_conditions: Arc<AtomicBool>,
+    conditions: Arc<AtomicU8>,
     shutdown: Arc<AtomicBool>,
     address: std::net::SocketAddr,
     join: Option<JoinHandle<()>>,
@@ -170,7 +181,7 @@ struct ServerConfig {
     delay_ms: Arc<AtomicU64>,
     records: Arc<Mutex<Vec<RecordedRequest>>>,
     holds: Holds,
-    ignore_conditions: Arc<AtomicBool>,
+    conditions: Arc<AtomicU8>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -237,12 +248,24 @@ fn spawn_server(
                 }
                 let io = hyper_util::rt::TokioIo::new(socket);
                 let service = service.clone();
-                let ignore_conditions = Arc::clone(&config.ignore_conditions);
+                let conditions = Arc::clone(&config.conditions);
                 let service = hyper::service::service_fn(move |mut request: hyper::Request<_>| {
-                    if ignore_conditions.load(Ordering::SeqCst) {
+                    let mode = conditions.load(Ordering::SeqCst);
+                    let reject = mode == Conditions::Reject as u8
+                        && request.headers().contains_key("if-none-match");
+                    if mode == Conditions::Ignore as u8 {
                         request.headers_mut().remove("if-none-match");
                     }
-                    hyper::service::Service::call(&service, request)
+                    let call = hyper::service::Service::call(&service, request);
+                    async move {
+                        if reject {
+                            let body = s3s::Body::from("NotImplemented".to_string());
+                            let mut response = hyper::Response::new(body);
+                            *response.status_mut() = hyper::StatusCode::NOT_IMPLEMENTED;
+                            return Ok(response);
+                        }
+                        call.await
+                    }
                 });
                 tokio::spawn(async move {
                     let _ = hyper::server::conn::http1::Builder::new()
@@ -273,7 +296,7 @@ impl LocalS3 {
         ));
         let delay_ms = Arc::new(AtomicU64::new(0));
         let holds = Arc::new(Mutex::new(Vec::new()));
-        let ignore_conditions = Arc::new(AtomicBool::new(false));
+        let conditions = Arc::new(AtomicU8::new(Conditions::Honour as u8));
         let credentials: Vec<(String, String)> = credentials
             .iter()
             .map(|(access, secret)| ((*access).to_string(), (*secret).to_string()))
@@ -289,7 +312,7 @@ impl LocalS3 {
             delay_ms: Arc::clone(&delay_ms),
             records: Arc::clone(&records),
             holds: Arc::clone(&holds),
-            ignore_conditions: Arc::clone(&ignore_conditions),
+            conditions: Arc::clone(&conditions),
             shutdown: Arc::clone(&shutdown),
         };
         let join = spawn_server(
@@ -312,7 +335,7 @@ impl LocalS3 {
             delay_ms,
             records,
             holds,
-            ignore_conditions,
+            conditions,
             shutdown,
             address,
             join: Some(join),
@@ -354,7 +377,7 @@ impl LocalS3 {
             delay_ms: Arc::clone(&self.delay_ms),
             records: Arc::clone(&self.records),
             holds: Arc::clone(&self.holds),
-            ignore_conditions: Arc::clone(&self.ignore_conditions),
+            conditions: Arc::clone(&self.conditions),
             shutdown: Arc::clone(&self.shutdown),
         };
         let join = spawn_server(config, self.address, true, ready_tx);
@@ -388,9 +411,8 @@ impl LocalS3 {
         self.holds.lock().expect("holds poisoned").clear();
     }
 
-    /// 模拟不认识条件写入的网关：忽略 If-None-Match，一律覆盖。
-    pub fn ignore_conditional_writes(&self) {
-        self.ignore_conditions.store(true, Ordering::SeqCst);
+    pub fn set_conditions(&self, conditions: Conditions) {
+        self.conditions.store(conditions as u8, Ordering::SeqCst);
     }
 
     /// 设置每个请求的额外延迟（毫秒），模拟慢网络。

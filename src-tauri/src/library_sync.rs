@@ -11,7 +11,9 @@ use crate::{
     },
     library_revisions::{revision_integrity, RevisionIntegrity},
     library_sync_meta::{MetaItem, MetadataConflict, MetadataReportItem},
-    sync::{create_shared_object, Crypto, S3Transport, SyncTransport},
+    sync::{
+        create_shared_object, transport::s3::PROBE_DIR, Crypto, S3Transport, SyncTransport,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -833,7 +835,7 @@ pub(crate) fn test_connection(
     )?;
     match transport.list(PREFIX) {
         Ok(_) => {
-            let probe_key = format!("{PREFIX}.probe/{}", uuid::Uuid::new_v4().simple());
+            let probe_key = format!("{PREFIX}{PROBE_DIR}{}", uuid::Uuid::new_v4().simple());
             match transport
                 .put(&probe_key, b"")
                 .and_then(|()| transport.delete(&probe_key))
@@ -1875,7 +1877,13 @@ pub(crate) fn open_remote_access(
     )?;
     let mut remote_format = transport.get(FORMAT_KEY)?;
     if remote_format.is_none() && create_format {
-        remote_format = if transport.list(PREFIX)?.is_empty() {
+        // 其他设备正在探测存储能力时会有短暂的探测对象，不算已有内容。
+        let probes = format!("{PREFIX}{PROBE_DIR}");
+        let empty = transport
+            .list(PREFIX)?
+            .iter()
+            .all(|key| key.starts_with(&probes));
+        remote_format = if empty {
             let format = new_remote_format(state, resolved)?;
             // 其他设备可能同时在初始化：一律以最终生效的内容为准，走下面的常规校验。
             Some(create_shared_object(&transport, FORMAT_KEY, &format)?)

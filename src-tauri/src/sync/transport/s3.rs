@@ -2,7 +2,7 @@
 //!
 //! 采用 **path-style + 手写 SigV4**：不依赖条件请求（ETag/If-None-Match）与 checksum，
 //! 只用 ureq 发出的最简请求，header 完全可控（见 Phase 0 结论）。
-//! `put_if_absent` 会尝试 If-None-Match，但先验证后端确实遵守；不遵守就如实报告不支持。
+//! `put_if_absent` 会用 If-None-Match，但先拿一次性探测对象验证后端确实遵守；不遵守就不写入并如实报告。
 //!
 //! 只实现 `put/get/list/delete` 四个原语。`list` 用 ListObjectsV2 并处理分页。
 
@@ -17,6 +17,8 @@ use std::time::Duration;
 type HmacSha256 = Hmac<Sha256>;
 
 const SERVICE: &str = "s3";
+/// 探测对象所在目录；判断同步目录是否为空时要忽略。
+pub(crate) const PROBE_DIR: &str = ".probe/";
 const MAX_S3_OBJECT_BYTES: u64 = 256 * 1024 * 1024;
 
 pub struct S3Transport {
@@ -177,6 +179,21 @@ impl S3Transport {
         }
     }
 
+    /// 后端是否真的遵守 `If-None-Match: *`。有的网关会忽略该条件并照样返回成功，
+    /// 所以对同一个探测对象写两次，第二次被拒绝才算数；正式对象在此之前不会被碰到。
+    fn honours_conditions(&self, key: &str) -> AppResult<bool> {
+        let probe = probe_key(key);
+        let honoured = match self.conditional_put(&probe, b"")? {
+            Ok(()) => self
+                .conditional_put(&probe, b"")
+                .map(|second| matches!(second, Err(409 | 412))),
+            Err(_) => return Ok(false),
+        };
+        // 清理失败只会留下一个空的探测对象，不影响结论。
+        let _ = self.delete(&probe);
+        honoured
+    }
+
     /// 连通性自检：对 bucket 执行一次列表。
     pub fn test_connection(&self) -> AppResult<()> {
         self.list("").map(|_| ())
@@ -190,15 +207,13 @@ impl SyncTransport for S3Transport {
     }
 
     fn put_if_absent(&self, key: &str, bytes: &[u8]) -> AppResult<PutIfAbsent> {
-        match self.conditional_put(key, bytes)? {
-            Err(409 | 412) => return Ok(PutIfAbsent::Exists),
-            Err(_) => return Ok(PutIfAbsent::Unsupported),
-            Ok(()) => {}
+        if !self.honours_conditions(key)? {
+            return Ok(PutIfAbsent::Unsupported);
         }
-        // 有的网关会忽略该条件并照样返回成功：对同一内容再写一次，被拒绝才说明条件有效。
         Ok(match self.conditional_put(key, bytes)? {
-            Err(409 | 412) => PutIfAbsent::Created,
-            _ => PutIfAbsent::Unsupported,
+            Ok(()) => PutIfAbsent::Created,
+            Err(409 | 412) => PutIfAbsent::Exists,
+            Err(_) => PutIfAbsent::Unsupported,
         })
     }
 
@@ -258,6 +273,15 @@ impl SyncTransport for S3Transport {
             }
             Err(error) => Err(AppError::Message(format!("S3 请求失败: {error}"))),
         }
+    }
+}
+
+/// 与正式对象同一前缀下的一次性探测对象，不越出本程序使用的目录。
+fn probe_key(key: &str) -> String {
+    let id = uuid::Uuid::new_v4().simple();
+    match key.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/{PROBE_DIR}{id}"),
+        None => format!("{PROBE_DIR}{id}"),
     }
 }
 

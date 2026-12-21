@@ -43,10 +43,6 @@ pub fn is_local_endpoint(endpoint: &str) -> bool {
 }
 
 use crate::error::{AppError, AppResult};
-use std::time::Duration;
-
-/// 不支持条件写入时，写完后等这么久再回读：远大于「读到没有」到「写入到达」的一次请求往返。
-const SETTLE: Duration = Duration::from_secs(3);
 
 /// 「仅当对象不存在时写入」的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +51,7 @@ pub enum PutIfAbsent {
     Created,
     /// 对象已存在，本次没有写入。
     Exists,
-    /// 后端不能保证；对象可能已写入，也可能没有。
+    /// 后端不能保证只有一方写成；本次没有写入 `key`。
     Unsupported,
 }
 
@@ -74,10 +70,12 @@ pub trait SyncTransport: Send + Sync {
     }
 }
 
+const UNSAFE_CREATION: &str = "未创建同步目录：远端还没有同步数据，而该存储不能保证「仅当对象不存在时写入」（S3 需支持 If-None-Match 条件写入，共享文件夹需支持硬链接）。两台设备同时首次启用时，后到的写入会盖掉先写的，使已上传的加密内容再也无法解开。本次未上传任何内容，也不会改为未加密。请升级或改用支持条件写入的存储后再首次启用；已经建好的同步目录不受影响，可照常使用。";
+
 /// 创建所有设备共用、确定后不再改变的对象，返回最终生效的内容（可能是别的设备写的）。
 ///
 /// 调用方必须以返回值为准，不得继续使用自己准备的内容。后端支持条件写入时只有一方能写成；
-/// 不支持时后写者会覆盖，因此写完要等其他已经读到「没有」的设备写完，再回读定论。
+/// 不支持时，已经读到「没有」的设备可能任意晚才写入并盖掉先写的，等待多久都不够，因此拒绝新建。
 pub fn create_shared_object(
     transport: &dyn SyncTransport,
     key: &str,
@@ -87,10 +85,10 @@ pub fn create_shared_object(
         PutIfAbsent::Created => return Ok(bytes.to_vec()),
         PutIfAbsent::Exists => {}
         PutIfAbsent::Unsupported => {
-            if transport.get(key)?.is_none() {
-                transport.put(key, bytes)?;
-            }
-            std::thread::sleep(SETTLE);
+            // 探测期间可能已由别的设备建好：已有的照常采用。
+            return transport
+                .get(key)?
+                .ok_or_else(|| AppError::Message(UNSAFE_CREATION.to_string()));
         }
     }
     transport

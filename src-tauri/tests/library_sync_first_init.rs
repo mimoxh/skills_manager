@@ -4,7 +4,7 @@
 #[path = "support/local_s3.rs"]
 mod local_s3;
 
-use local_s3::{LocalS3, Policy, RecordedRequest};
+use local_s3::{Conditions, LocalS3, Policy, RecordedRequest};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -154,8 +154,8 @@ fn both_read_before_anyone_writes(s3: &LocalS3) {
     );
 }
 
-/// A 等 B 也走到写入这一步；B 的写入再等 A 写完并开始上传修订（最多等 `patience`）。
-fn b_writes_after_a(s3: &LocalS3, patience: Duration) {
+/// A 等 B 也走到写入这一步；B 的写入再等 A 写完并开始上传修订。
+fn b_writes_after_a(s3: &LocalS3) {
     s3.hold(
         |request| is(request, KEY_A, "PutObject", FORMAT_KEY),
         |requests| seen(requests, KEY_B, "PutObject", FORMAT_KEY),
@@ -164,7 +164,7 @@ fn b_writes_after_a(s3: &LocalS3, patience: Duration) {
     s3.hold(
         |request| is(request, KEY_B, "PutObject", FORMAT_KEY),
         |requests| seen(requests, KEY_A, "PutObject", REVISIONS),
-        patience,
+        ORDERED,
     );
 }
 
@@ -227,7 +227,7 @@ fn simultaneous_first_encrypted_sync_converges() {
     let temp = tempfile::tempdir().unwrap();
     let s3 = start(temp.path());
     both_read_before_anyone_writes(&s3);
-    b_writes_after_a(&s3, ORDERED);
+    b_writes_after_a(&s3);
     let (a, b, outputs) = race(temp.path(), &s3);
     for output in &outputs {
         json(output, "并发首次同步");
@@ -235,19 +235,108 @@ fn simultaneous_first_encrypted_sync_converges() {
     assert_converged(temp.path(), &s3, &a, &b);
 }
 
-/// 网关忽略条件写入时，B 的写入会真的盖掉 A 的；A 必须发现并改用最终那一份。
+/// 不能保证只有一方写成时必须拒绝新建：说清原因、远端零残留，也不改成未加密。
+fn assert_refused_without_residue(s3: &LocalS3, output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "应拒绝新建");
+    for expected in ["If-None-Match", "未创建", "未上传", "不会改为未加密"] {
+        assert!(stderr.contains(expected), "提示应包含 {expected}：{stderr}");
+    }
+    let left = objects(&s3.bucket_dir(BUCKET));
+    assert!(left.is_empty(), "远端不得留下任何对象：{:?}", left.keys());
+}
+
+/// 网关忽略条件写入，且 B 的写入在 A 定论并开始上传之后才到（超过任何固定等待时间）：
+/// 谁先写都可能被盖掉，双方都不得新建；换成支持条件写入的网关后照常收敛。
 #[test]
-fn simultaneous_first_sync_converges_when_gateway_ignores_conditions() {
+fn late_writer_cannot_split_devices_when_gateway_ignores_conditions() {
     let temp = tempfile::tempdir().unwrap();
     let s3 = start(temp.path());
-    s3.ignore_conditional_writes();
+    s3.set_conditions(Conditions::Ignore);
     both_read_before_anyone_writes(&s3);
-    b_writes_after_a(&s3, Duration::from_secs(1));
+    b_writes_after_a(&s3);
     let (a, b, outputs) = race(temp.path(), &s3);
     for output in &outputs {
-        json(output, "并发首次同步");
+        assert_refused_without_residue(&s3, output);
     }
+    assert!(
+        !s3.requests()
+            .iter()
+            .any(|request| request.op == "PutObject"
+                && !request.key.as_deref().unwrap_or("").contains("/.probe/")),
+        "拒绝前不得写过正式对象"
+    );
+    for (device, skill) in [(&a, "from-a"), (&b, "from-b")] {
+        assert_eq!(device.skills(), [skill], "本机内容不受影响");
+        let output = device
+            .command(&["library-sync-status", "--json"])
+            .output()
+            .unwrap();
+        let status = json(&output, "library-sync-status");
+        assert_eq!(status["encrypt"], true, "加密设置不得被关闭：{status}");
+        assert!(
+            status["lastError"].as_str().unwrap_or("").contains("If-None-Match"),
+            "状态里应保留原因：{status}"
+        );
+    }
+
+    s3.set_conditions(Conditions::Honour);
+    a.sync();
+    b.sync();
     assert_converged(temp.path(), &s3, &a, &b);
+}
+
+/// 未加密的新建同样要拒绝：它可能盖掉另一台设备同时创建的加密目录。
+#[test]
+fn gateway_rejecting_conditions_refuses_encrypted_and_plain_creation() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = start(temp.path());
+    for (mode, name) in [(Conditions::Reject, "reject"), (Conditions::Ignore, "ignore")] {
+        s3.set_conditions(mode);
+        for encrypt in [true, false] {
+            let device = Device::new(
+                temp.path(),
+                &format!("{name}-{encrypt}"),
+                &s3,
+                KEY_A,
+                encrypt,
+            );
+            device.add_skill("from-a");
+            let output = device.start_sync().wait_with_output().unwrap();
+            assert_refused_without_residue(&s3, &output);
+        }
+    }
+}
+
+/// 已有加密目录不需要新建：网关不支持条件写入也照常读写，原对象逐字节不变。
+#[test]
+fn existing_encrypted_library_stays_usable_without_conditional_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = start(temp.path());
+    let a = Device::new(temp.path(), "a", &s3, KEY_A, true);
+    a.add_skill("from-a");
+    a.sync();
+    let format_path = s3.bucket_dir(BUCKET).join(FORMAT_KEY);
+    let format = fs::read(&format_path).unwrap();
+    let revisions = objects(&s3.bucket_dir(BUCKET).join(REVISIONS));
+
+    for (mode, name, key) in [
+        (Conditions::Ignore, "b", KEY_B),
+        (Conditions::Reject, "c", KEY_C),
+    ] {
+        s3.set_conditions(mode);
+        let device = Device::new(temp.path(), name, &s3, key, true);
+        device.add_skill(&format!("from-{name}"));
+        device.sync();
+        a.sync();
+        assert!(device.skills().contains(&"from-a".to_string()));
+        assert!(a.skills().contains(&format!("from-{name}")));
+    }
+    assert_eq!(fs::read(&format_path).unwrap(), format);
+    let after = objects(&s3.bucket_dir(BUCKET).join(REVISIONS));
+    for (path, bytes) in &revisions {
+        assert_eq!(after.get(path), Some(bytes), "{} 被改动", path.display());
+    }
 }
 
 /// B 读到「没有 format.json」后 A 已经写完：B 应采用 A 的结果，而不是报目录损坏。
@@ -274,7 +363,7 @@ fn plaintext_device_never_downgrades_an_encrypted_first_init() {
     let temp = tempfile::tempdir().unwrap();
     let s3 = start(temp.path());
     both_read_before_anyone_writes(&s3);
-    b_writes_after_a(&s3, ORDERED);
+    b_writes_after_a(&s3);
     let a = Device::new(temp.path(), "a", &s3, KEY_A, true);
     let b = Device::new(temp.path(), "b", &s3, KEY_B, false);
     a.add_skill("from-a");
@@ -300,7 +389,11 @@ fn plaintext_device_never_downgrades_an_encrypted_first_init() {
         .requests()
         .iter()
         .filter(|request| request.access_key.as_deref() == Some(KEY_B) && request.op == "PutObject")
-        .filter(|request| request.key.as_deref() != Some(FORMAT_KEY))
+        .filter(|request| {
+            // 空的能力探测对象不含任何内容。
+            let key = request.key.as_deref().unwrap_or_default();
+            key != FORMAT_KEY && !key.contains("/.probe/")
+        })
         .count();
     assert_eq!(uploaded, 0, "未加密的设备不得上传任何内容");
     a.sync();
