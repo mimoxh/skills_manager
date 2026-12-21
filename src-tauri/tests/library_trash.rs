@@ -3266,3 +3266,362 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
         "MCP 调用不得写入 data"
     );
 }
+
+fn configure_sync_encrypted(iso: &Path, endpoint: &str) {
+    let output = run_with_env(
+        &[
+            "library-sync-config",
+            "--endpoint",
+            endpoint,
+            "--bucket",
+            BUCKET,
+            "--access-key-id-env",
+            "SM27_AK",
+            "--secret-access-key-env",
+            "SM27_SK",
+            "--encrypt",
+            "on",
+            "--password-env",
+            "SM27_PW",
+            "--json",
+        ],
+        iso,
+        &[
+            ("SM27_AK", ACCESS_KEY),
+            ("SM27_SK", SECRET_KEY),
+            ("SM27_PW", "sm30-history-password"),
+        ],
+    );
+    json_stdout(&output, "library-sync-config encrypted");
+}
+
+fn sync_at(iso: &Path, days: i64, label: &str) {
+    let output = run_at(&["library-sync", "--json"], iso, days);
+    assert!(
+        output.status.success(),
+        "{label} 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn history_object_texts(s3: &LocalS3) -> Vec<(String, String)> {
+    let dir = s3.bucket_dir(BUCKET).join("skills-manager-v2/history");
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).to_string();
+            out.push((
+                path.file_name().unwrap().to_string_lossy().to_string(),
+                text,
+            ));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// H1：历史跟随新版同步，可恢复到对端产生的状态。
+#[test]
+fn history_syncs_between_instances_and_restores_remote_states() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &[BUCKET],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_sync(iso, &s3.endpoint);
+        write_harness_state_with_extras(
+            iso,
+            &["cursor"],
+            json!({"deviceName": "sm30-laptop-of-alice"}),
+        );
+    }
+
+    let r1 = add_pdf_at(&iso_a, "1.0.0", "h1-v1 正文", false);
+    let r2 = add_pdf_at(&iso_a, "1.1.0", "h1-v2 正文", true);
+    let output = run_at(
+        &["library-category-set", "pdf-tools", "--category", "开发", "--json"],
+        &iso_a,
+        1,
+    );
+    json_stdout(&output, "category-set 开发");
+    let output = run_at(
+        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &iso_a,
+        2,
+    );
+    json_stdout(&output, "recommend r2");
+    let output = run_at(
+        &[
+            "add-library-mcp",
+            "--config",
+            "{\"mcpServers\":{\"sm30-hist\":{\"command\":\"npx\",\"args\":[],\"env\":{\"SM30_TOKEN\":\"sm30-history-secret-value\"}}}}",
+            "--json",
+        ],
+        &iso_a,
+        3,
+    );
+    json_stdout(&output, "add sm30-hist");
+    let token = format!("ghp_{}", "a1".repeat(18));
+    let output = run_at(
+        &[
+            "add-library-mcp",
+            "--config",
+            &format!("{{\"mcpServers\":{{\"sm30-tok\":{{\"command\":\"npx\",\"args\":[\"{token}\"]}}}}}}"),
+            "--json",
+        ],
+        &iso_a,
+        3,
+    );
+    json_stdout(&output, "add sm30-tok");
+    // sm30-tok 的 ghp_ 令牌触发软规则，同步报告为 needsReview 是设计行为（只跳过该 mcp 上传）。
+    sync_at(&iso_a, 3, "A 初始同步");
+    sync_at(&iso_b, 3, "B 初始同步");
+    sync_at(&iso_a, 3, "A 再同步");
+
+    let output = run(&["library-sync-status", "--json"], &iso_a);
+    let device_a = json_stdout(&output, "A sync-status")["deviceId"]
+        .as_str()
+        .expect("A deviceId")
+        .to_string();
+    let output = run(&["library-sync-status", "--json"], &iso_b);
+    let device_b = json_stdout(&output, "B sync-status")["deviceId"]
+        .as_str()
+        .expect("B deviceId")
+        .to_string();
+
+    // —— 桶内对象：两端各一个；A 含改动条目、B 为空；无隐私串。
+    let objects = history_object_texts(&s3);
+    assert_eq!(objects.len(), 2, "history/ 应有 2 个对象：{objects:?}");
+    let a_object = objects
+        .iter()
+        .find(|(name, _)| name == &format!("{device_a}.json"))
+        .unwrap_or_else(|| panic!("应有 A 的对象：{objects:?}"));
+    let b_object = objects
+        .iter()
+        .find(|(name, _)| name == &format!("{device_b}.json"))
+        .unwrap_or_else(|| panic!("应有 B 的对象：{objects:?}"));
+    let a_entries: Value = serde_json::from_str(&a_object.1).unwrap();
+    let a_entries = a_entries["entries"].as_array().expect("A entries");
+    let entry_has = |entries: &[Value], category: &str, revision: &str| {
+        entries.iter().any(|entry| {
+            entry["value"]["categories"]
+                .as_array()
+                .is_some_and(|cats| cats.iter().any(|c| c["name"] == category))
+            && entry["value"]["variants"]["general"]["recommended"]["revision"] == revision
+        })
+    };
+    assert!(entry_has(a_entries, "开发", &r1), "A 对象应含 开发+r1：{}", a_object.1);
+    assert!(entry_has(a_entries, "开发", &r2), "A 对象应含 开发+r2：{}", a_object.1);
+    assert!(
+        a_entries.iter().any(|entry| entry["kind"] == "mcpServer" && entry["name"] == "sm30-hist"),
+        "A 对象应含 sm30-hist 条目：{}",
+        a_object.1
+    );
+    let b_entries: Value = serde_json::from_str(&b_object.1).unwrap();
+    assert_eq!(
+        b_entries["entries"],
+        json!([]),
+        "B 没有本机发起的改动，entries 应为空：{}",
+        b_object.1
+    );
+    let home_a = iso_a.join("home").to_string_lossy().to_string();
+    let home_b = iso_b.join("home").to_string_lossy().to_string();
+    for (name, text) in &objects {
+        for forbidden in ["sm30-laptop-of-alice", "sm30-history-secret-value", token.as_str()] {
+            assert!(!text.contains(forbidden), "{name} 不应含 {forbidden}");
+        }
+        assert!(!text.contains(&home_a), "{name} 不应含 A home 路径");
+        assert!(!text.contains(&home_b), "{name} 不应含 B home 路径");
+    }
+
+    // —— B 的视图：看到 A 的条目，标注 remote。
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_b);
+    let history = json_stdout(&output, "B state-history skill");
+    let entries = history["entries"].as_array().expect("entries");
+    let dev_r1 = entries
+        .iter()
+        .find(|entry| entry_categories(entry) == vec!["开发"] && entry_revision(entry) == r1)
+        .unwrap_or_else(|| panic!("B 应看到 开发+r1：{history}"));
+    assert_eq!(dev_r1["origin"], json!("remote"), "{dev_r1}");
+    assert_eq!(dev_r1["device"], json!(device_a), "{dev_r1}");
+    assert_eq!(dev_r1["thisDevice"], json!(false), "{dev_r1}");
+    let dev_r2_count = entries
+        .iter()
+        .filter(|entry| entry_categories(entry) == vec!["开发"] && entry_revision(entry) == r2)
+        .count();
+    assert_eq!(dev_r2_count, 1, "开发+r2 应恰出现一次：{history}");
+    let history_text = serde_json::to_string(&history).unwrap();
+    assert!(
+        !history_text.contains("sm30-laptop-of-alice"),
+        "输出不应含设备名：{history_text}"
+    );
+    let output = run(&["library-state-history", "--mcp", "sm30-hist", "--json"], &iso_b);
+    let mcp_history = json_stdout(&output, "B state-history mcp");
+    assert!(
+        !mcp_history["entries"].as_array().expect("entries").is_empty(),
+        "B 应看到 sm30-hist 条目：{mcp_history}"
+    );
+
+    // —— B 恢复 A 产生的 开发+r1 条目。
+    let dev_r1_id = dev_r1["id"].as_str().expect("entry id").to_string();
+    let output = run_at(&["library-state-restore", &dev_r1_id, "--json"], &iso_b, 4);
+    json_stdout(&output, "B 恢复 remote 条目");
+    let output = run(&["library-show", "pdf-tools", "--json"], &iso_b);
+    let shown = json_stdout(&output, "B 恢复后 show");
+    let categories: Vec<&str> = shown["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert_eq!(categories, vec!["开发"], "B 应为 开发：{shown}");
+    let general = variant(&shown, "general").expect("general");
+    assert_eq!(general["recommended"]["revision"], r1, "B 推荐应为 r1");
+    assert_eq!(general["recommended"]["mode"], "manual");
+
+    sync_at(&iso_b, 4, "B 恢复后同步");
+    sync_at(&iso_a, 4, "A 拉取");
+    sync_at(&iso_b, 4, "B 再同步");
+    let output = run(&["library-show", "pdf-tools", "--json"], &iso_a);
+    let shown_a = json_stdout(&output, "A show");
+    let categories: Vec<&str> = shown_a["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert_eq!(categories, vec!["开发"], "A 应收敛为 开发：{shown_a}");
+    assert_eq!(
+        variant(&shown_a, "general").expect("general")["recommended"]["revision"],
+        json!(r1),
+        "A 推荐应收敛为 r1"
+    );
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let history_a = json_stdout(&output, "A state-history");
+    assert!(
+        history_a["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .any(|entry| entry["origin"] == "remote" && entry["device"] == json!(device_b)),
+        "A 应看到 B 产生的恢复条目：{history_a}"
+    );
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        let output = run(&["library-sync-status", "--json"], iso);
+        let status = json_stdout(&output, format!("{label} sync-status").as_str());
+        assert_eq!(
+            status["metadataConflicts"],
+            json!([]),
+            "{label} 不应有 metadataConflicts：{status}"
+        );
+    }
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_b);
+    let history_b = json_stdout(&output, "B state-history 2");
+    assert_eq!(
+        history_a["current"], history_b["current"],
+        "两端 current 应相同：A={} B={}",
+        history_a["current"], history_b["current"]
+    );
+
+    // —— 清理：同步来的条目也计入；purgedBefore 挡住旧条目回灌。
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let before = json_stdout(&output, "A 清理前 history");
+    let local_count = before["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter(|entry| entry["origin"] == "local")
+        .count();
+    let output = run_at(&["library-purge", "--json"], &iso_a, 35);
+    let preview = json_stdout(&output, "A +35 清理预览");
+    let expired = preview["history"]["expiredEntries"].as_u64().expect("expiredEntries") as usize;
+    assert!(
+        expired > local_count,
+        "expiredEntries {expired} 应大于本机条目数 {local_count}（含同步来的条目）"
+    );
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let output = run_at(&["library-purge", "--preview-id", &preview_id, "--json"], &iso_a, 35);
+    json_stdout(&output, "A +35 清理确认");
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let after = json_stdout(&output, "A 清理后 history");
+    assert_eq!(after["entries"], json!([]), "清理后 entries 应为空：{after}");
+    assert!(after["current"].is_object(), "current 应仍为现状：{after}");
+
+    sync_at(&iso_a, 35, "A 清理后同步");
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let after_sync = json_stdout(&output, "A 同步后 history");
+    assert_eq!(
+        after_sync["entries"],
+        json!([]),
+        "B 对象的旧条目不应回灌：{after_sync}"
+    );
+
+    let output = run_at(&["library-purge", "--json"], &iso_b, 35);
+    let preview_b = json_stdout(&output, "B +35 清理预览");
+    let preview_id = preview_b["previewId"].as_str().expect("previewId").to_string();
+    let output = run_at(&["library-purge", "--preview-id", &preview_id, "--json"], &iso_b, 35);
+    json_stdout(&output, "B +35 清理确认");
+    sync_at(&iso_b, 35, "B 清理后同步");
+    let objects = history_object_texts(&s3);
+    let b_object = objects
+        .iter()
+        .find(|(name, _)| name == &format!("{device_b}.json"))
+        .expect("B 对象");
+    let b_entries: Value = serde_json::from_str(&b_object.1).unwrap();
+    assert_eq!(
+        b_entries["entries"],
+        json!([]),
+        "B 清理后对象 entries 应为空：{}",
+        b_object.1
+    );
+}
+
+/// H2：加密模式下历史对象不落明文且对端可读。
+#[test]
+fn encrypted_history_hides_plaintext_and_peer_reads_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &[BUCKET],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_sync_encrypted(iso, &s3.endpoint);
+    }
+    let _r1 = add_pdf_at(&iso_a, "1.0.0", "h2-v1 正文", false);
+    let output = run(
+        &["library-category-set", "pdf-tools", "--category", "开发", "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "category-set 开发");
+    sync_ok(&iso_a, "A 同步");
+    sync_ok(&iso_b, "B 同步");
+
+    let objects = history_object_texts(&s3);
+    assert!(!objects.is_empty(), "history/ 应有对象");
+    for (name, text) in &objects {
+        assert!(name.ends_with(".bin"), "加密模式应只有 .bin 对象：{name}");
+        assert!(!text.contains("开发"), "{name} 不应含明文分类");
+        assert!(!text.contains("pdf-tools"), "{name} 不应含明文 Skill 名");
+    }
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_b);
+    let history = json_stdout(&output, "B state-history");
+    let entry = history["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|entry| entry_categories(entry) == vec!["开发"])
+        .unwrap_or_else(|| panic!("B 应看到 A 的 开发条目：{history}"));
+    assert_eq!(entry["origin"], json!("remote"), "{entry}");
+}
