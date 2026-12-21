@@ -1295,11 +1295,13 @@ struct ItemExecution {
     record: Option<InstallRecord>,
     remove_record: bool,
     applied: Option<AppliedChange>,
+    clear_kept: bool,
 }
 
 struct CompletedChange {
     index: usize,
     applied: Option<AppliedChange>,
+    clear_kept: bool,
 }
 
 fn execute_item(
@@ -1451,8 +1453,6 @@ fn execute_item(
                                 id: backup.id,
                                 path: backup.path,
                             });
-                            let _ =
-                                crate::local_edits::clear_kept(loc, skill, &item.install.target);
                             Ok("replaced")
                         }
                         Err(error) => Err(error),
@@ -1489,6 +1489,7 @@ fn execute_item(
                     record: None,
                     remove_record: true,
                     applied,
+                    clear_kept: false,
                 });
             }
             if matches!(item.action.as_str(), "register" | "keepLocal") {
@@ -1496,6 +1497,7 @@ fn execute_item(
                     record: None,
                     remove_record: false,
                     applied,
+                    clear_kept: false,
                 });
             }
             if let Some(record) = metadata_record {
@@ -1504,6 +1506,7 @@ fn execute_item(
                     record: Some(record),
                     remove_record: false,
                     applied,
+                    clear_kept: false,
                 });
             }
             let method = placement
@@ -1543,6 +1546,7 @@ fn execute_item(
                 }),
                 remove_record: false,
                 applied,
+                clear_kept: item.action == "replace",
             })
         }
         Err(error) => {
@@ -1627,6 +1631,13 @@ fn rollback_completed(
                 residual.display()
             ),
         };
+        let reason = match item.backup.as_ref() {
+            Some(backup) => format!(
+                "{reason}；替换前的本机内容备份保留在 {}（备份 {}）",
+                backup.path, backup.id
+            ),
+            None => reason,
+        };
         item.install.status = "failed".to_string();
         item.install.reason = Some(reason);
         item.result = Some("failed".to_string());
@@ -1659,6 +1670,7 @@ pub(crate) fn execute_selected(
                 record,
                 remove_record,
                 applied,
+                clear_kept,
             } = execution;
             let record_changed = record.is_some() || remove_record;
             if let Some(record) = record {
@@ -1675,7 +1687,11 @@ pub(crate) fn execute_selected(
                 changed = true;
             }
             if record_changed {
-                completed.push(CompletedChange { index, applied });
+                completed.push(CompletedChange {
+                    index,
+                    applied,
+                    clear_kept,
+                });
             }
         }
     }
@@ -1684,7 +1700,15 @@ pub(crate) fn execute_selected(
             .installs
             .sort_by(|a, b| (&a.skill, &a.agent_id).cmp(&(&b.skill, &b.agent_id)));
         match write_store(loc, &store) {
-            Ok(()) => cleanup_completed(entries, &completed),
+            Ok(()) => {
+                cleanup_completed(entries, &completed);
+                for change in &completed {
+                    if change.clear_kept {
+                        let (skill, item) = &entries[change.index];
+                        let _ = crate::local_edits::clear_kept(loc, skill, &item.install.target);
+                    }
+                }
+            }
             Err(error) => rollback_completed(entries, &completed, &error),
         }
     }
