@@ -36,6 +36,9 @@ pub(crate) struct DeletionRecord {
     pub(crate) recorded_at: String,
     #[serde(default)]
     pub(crate) purged_at: Option<String>,
+    /// 本机删除时索引中的 Skill 原样（分类含锁定、变体目标与推荐）；只供本机回收站恢复，不进墓碑、不同步。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) local_skill: Option<crate::library::LibrarySkill>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -300,7 +303,7 @@ pub(crate) fn delete_skill(loc: &LegacyLocations, name: &str) -> AppResult<Delet
     }
     let value = build_tombstone_value(&display, &entries, &clocks, &now);
 
-    index.skills.remove(skill_position);
+    let removed_skill = index.skills.remove(skill_position);
     crate::library_revisions::sort_index(&mut index);
     crate::library_revisions::write_index_atomic(&loc.data_dir.join("library"), &index)?;
 
@@ -319,6 +322,7 @@ pub(crate) fn delete_skill(loc: &LegacyLocations, name: &str) -> AppResult<Delet
         source: "local".to_string(),
         recorded_at: now.clone(),
         purged_at: None,
+        local_skill: Some(removed_skill),
     };
     records.retain(|kept| kept.normalized != normalized);
     records.push(record);
@@ -419,6 +423,7 @@ fn upsert_sync_record(
             source: "sync".to_string(),
             recorded_at: now,
             purged_at: None,
+            local_skill: None,
         });
     }
     write_records(loc, &records).map_err(|_| "writeFailed".to_string())
@@ -1044,6 +1049,7 @@ pub(crate) fn resolve_tombstone_conflict(
             source: "local".to_string(),
             recorded_at: now.clone(),
             purged_at: None,
+            local_skill: None,
         });
         write_records(loc, &updated)?;
         new_value

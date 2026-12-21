@@ -100,7 +100,7 @@ pub(crate) struct LibraryMigrationRecord {
     pub(crate) decisions: BTreeMap<String, ConflictChoice>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibrarySkill {
     pub(crate) name: String,
@@ -132,7 +132,7 @@ pub(crate) struct LibraryRecommendation {
     pub(crate) set_at: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryVariant {
     pub(crate) name: String,
@@ -148,7 +148,7 @@ impl LibraryVariant {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryVersion {
     pub(crate) version: String,
@@ -156,7 +156,7 @@ pub(crate) struct LibraryVersion {
     pub(crate) revisions: Vec<LibraryRevision>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryRevision {
     pub(crate) revision: String,

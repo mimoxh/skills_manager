@@ -634,6 +634,45 @@ fn restore_variant_item(
     Ok(())
 }
 
+/// 本机回收站恢复：用删除时的本机分类（含锁定）、变体目标与推荐覆盖按同步基线重建的元数据。
+fn overlay_local_skill(
+    index: &mut LibraryIndex,
+    normalized: &str,
+    local: Option<&crate::library::LibrarySkill>,
+) {
+    let Some(local) = local else {
+        return;
+    };
+    let Some(skill) = index
+        .skills
+        .iter_mut()
+        .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+    else {
+        return;
+    };
+    skill.categories = local.categories.clone();
+    for variant in skill.variants.iter_mut() {
+        let Some(local_variant) = local
+            .variants
+            .iter()
+            .find(|candidate| candidate.name == variant.name)
+        else {
+            continue;
+        };
+        variant.targets = local_variant.targets.clone();
+        if let Some(recommended) = &local_variant.recommended {
+            let exists = variant
+                .versions
+                .iter()
+                .flat_map(|version| version.revisions.iter())
+                .any(|revision| revision.revision == recommended.revision);
+            if exists {
+                variant.recommended = Some(recommended.clone());
+            }
+        }
+    }
+}
+
 /// 恢复回收站项：显式 id 即确认；不碰 Harness。
 pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
     check_isolation_containment(loc)?;
@@ -670,12 +709,14 @@ pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
             .as_ref()
             .map(|state| state.meta_base.clone())
             .unwrap_or_default();
+        let local_skill = record.local_skill.clone();
         let restored =
             crate::library_deletions::restore_from_record(loc, &mut index, &mut base, normalized)
                 .map_err(|reason| AppError::Message(format!("恢复失败：{reason}")))?;
         if !restored {
             return Err(AppError::Message(format!("回收站中没有 {id}")));
         }
+        overlay_local_skill(&mut index, normalized, local_skill.as_ref());
         crate::library_revisions::sort_index(&mut index);
         crate::library_revisions::write_index_atomic(&loc.data_dir.join("library"), &index)?;
         if let Some(state) = state.as_mut() {
