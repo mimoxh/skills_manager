@@ -91,8 +91,7 @@ fn local_fixture(name: &str) -> Fixture {
         }),
     );
     let state_path = fix.iso.join("data/state.json");
-    let mut state: Value =
-        serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    let mut state: Value = serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
     state["syncConfig"]["endpoint"] =
         json!(format!("local://{}", fix.iso.join("remote").display()));
     fs::write(state_path, serde_json::to_string_pretty(&state).unwrap()).unwrap();
