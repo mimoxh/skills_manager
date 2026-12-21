@@ -911,3 +911,119 @@ fn missing_local_path_and_secret_pause_until_filled_then_writing_continues() {
     );
     assert!(files_containing(&iso_b, &secret_a).is_empty(), "A 的密钥不得到达 B");
 }
+
+/// 移除本程序写入的 MCP 条目：预览中默认不勾选；不勾选时什么都不删；勾选后只删本程序的条目，
+/// 文件回到写入前的字节；服务已从资源库删除也能移除；被外部改过的条目不移除。
+#[test]
+fn removing_written_servers_is_unchecked_by_default_and_restores_original_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = single_instance(temp.path());
+    let home = iso.join("home");
+    add_library_mcp(
+        &iso,
+        &json!({"mcpServers": {
+            "alpha": {"command": "npx", "args": ["-y", "alpha-mcp"]},
+            "omega": {"command": "npx", "args": ["-y", "omega-mcp"]}
+        }}),
+    );
+    let claude_config = home.join(".claude.json");
+    write_file(&claude_config, CLAUDE_USER_JSON);
+    let codex_config = home.join(".codex/config.toml");
+    write_file(&codex_config, CODEX_USER_TOML);
+    add_agent(&iso, &["claudeCode"]);
+    add_agent(&iso, &["codex"]);
+
+    let write_args = [
+        "--target",
+        "alpha=claudeCode",
+        "--target",
+        "alpha=codex",
+        "--target",
+        "omega=claudeCode",
+    ];
+    let planned = preview(&iso, &write_args);
+    let done = confirm(&iso, &write_args, &planned, &[]);
+    assert_eq!(done["summary"]["succeeded"], 3, "{done}");
+    let claude_written = fs::read_to_string(&claude_config).unwrap();
+    let codex_written = fs::read_to_string(&codex_config).unwrap();
+
+    let remove_args = [
+        "--remove",
+        "alpha=claudeCode",
+        "--remove",
+        "alpha=codex",
+    ];
+    let planned = preview(&iso, &remove_args);
+    for id in ["alpha@claudeCode", "alpha@codex"] {
+        let entry = item(&planned, id);
+        assert_eq!(entry["action"], "remove", "{entry}");
+        assert_eq!(entry["status"], "ready", "{entry}");
+        assert_eq!(entry["selectable"], true, "{entry}");
+        assert_eq!(entry["defaultSelected"], false, "移除项默认不勾选：{entry}");
+    }
+    let human = run(
+        &[
+            "library-mcp-distribute",
+            "--remove",
+            "alpha=claudeCode",
+            "--remove",
+            "alpha=codex",
+        ],
+        &iso,
+    );
+    assert!(
+        stdout_text(&human).contains("[ ] alpha@codex"),
+        "人类输出中移除项应未勾选：\n{}",
+        stdout_text(&human)
+    );
+
+    let untouched = confirm(&iso, &remove_args, &planned, &[]);
+    assert_eq!(item(&untouched, "alpha@claudeCode")["result"], "skipped");
+    assert_eq!(item(&untouched, "alpha@codex")["result"], "skipped");
+    assert_eq!(fs::read_to_string(&claude_config).unwrap(), claude_written);
+    assert_eq!(fs::read_to_string(&codex_config).unwrap(), codex_written);
+
+    // 资源库里删掉 alpha 后仍可按写入记录移除；只勾选 Codex 一项。
+    json_stdout(
+        &run(&["remove-library-mcp", "alpha", "--json"], &iso),
+        "remove-library-mcp",
+    );
+    let planned = preview(&iso, &remove_args);
+    let done = confirm(&iso, &remove_args, &planned, &["--select", "alpha@codex"]);
+    assert_eq!(item(&done, "alpha@codex")["result"], "succeeded", "{done}");
+    assert_eq!(item(&done, "alpha@claudeCode")["result"], "skipped", "{done}");
+    assert_eq!(
+        fs::read_to_string(&codex_config).unwrap(),
+        CODEX_USER_TOML,
+        "移除后 Codex 配置应回到写入前的字节"
+    );
+    assert_eq!(fs::read_to_string(&claude_config).unwrap(), claude_written);
+
+    // Claude Code 里的 alpha 被外部改过：不移除；omega 仍可移除，移除后文件只少了 omega。
+    let tampered = claude_written.replace("alpha-mcp", "alpha-mcp-edited-by-user");
+    assert_ne!(tampered, claude_written);
+    fs::write(&claude_config, &tampered).unwrap();
+    let both = [
+        "--remove",
+        "alpha=claudeCode",
+        "--remove",
+        "omega=claudeCode",
+    ];
+    let planned = preview(&iso, &both);
+    let alpha = item(&planned, "alpha@claudeCode");
+    assert_eq!(alpha["status"], "blocked", "被外部修改的条目不移除：{alpha}");
+    assert!(alpha["reason"].as_str().is_some_and(|r| r.contains("修改")), "{alpha}");
+    let done = confirm(&iso, &both, &planned, &["--select", "omega@claudeCode"]);
+    assert_eq!(item(&done, "omega@claudeCode")["result"], "succeeded", "{done}");
+    let after = read_json(&claude_config);
+    assert!(after["mcpServers"].get("omega").is_none());
+    assert_eq!(
+        after["mcpServers"]["alpha"]["args"],
+        json!(["-y", "alpha-mcp-edited-by-user"])
+    );
+    assert_eq!(after["mcpServers"]["mine"]["command"], "my-own-mcp");
+
+    // 没有写入记录的服务不能移除。
+    let planned = preview(&iso, &["--remove", "mine=claudeCode"]);
+    assert_eq!(item(&planned, "mine@claudeCode")["status"], "blocked");
+}
