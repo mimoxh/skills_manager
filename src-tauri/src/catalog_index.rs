@@ -75,11 +75,9 @@ fn map_row(
 impl CatalogIndex {
     pub fn new(data_dir: &Path) -> AppResult<Self> {
         std::fs::create_dir_all(data_dir)?;
-        let index = Self {
+        Ok(Self {
             db_path: data_dir.join("catalog-index.sqlite"),
-        };
-        index.init()?;
-        Ok(index)
+        })
     }
 
     fn connect(&self) -> AppResult<Connection> {
@@ -89,8 +87,13 @@ impl CatalogIndex {
         Ok(conn)
     }
 
-    fn init(&self) -> AppResult<()> {
+    fn connect_initialized(&self) -> AppResult<Connection> {
         let conn = self.connect()?;
+        Self::init_with_conn(&conn)?;
+        Ok(conn)
+    }
+
+    fn init_with_conn(conn: &Connection) -> AppResult<()> {
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS catalog_skills (
@@ -167,7 +170,7 @@ impl CatalogIndex {
     }
 
     pub fn save_refresh_state(&self, patch: RefreshStatePatch<'_>) -> AppResult<()> {
-        let conn = self.connect()?;
+        let conn = self.connect_initialized()?;
         self.save_refresh_state_with_conn(&conn, patch)
     }
 
@@ -211,6 +214,19 @@ impl CatalogIndex {
         source_id: &str,
         safety_mode: CatalogSafetyMode,
     ) -> AppResult<CatalogRefreshStatus> {
+        if !self.db_path.exists() {
+            return Ok(CatalogRefreshStatus {
+                source_id: source_id.to_string(),
+                safety_mode,
+                is_running: false,
+                is_complete: false,
+                fetched_count: 0,
+                next_cursor: None,
+                generation: 0,
+                last_error: None,
+                updated_at: None,
+            });
+        }
         let conn = self.connect()?;
         let mut stmt = conn.prepare(
             r#"
@@ -253,7 +269,7 @@ impl CatalogIndex {
         generation: i64,
         skills: &[CatalogSkill],
     ) -> AppResult<()> {
-        let mut conn = self.connect()?;
+        let mut conn = self.connect_initialized()?;
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare(
@@ -323,7 +339,7 @@ impl CatalogIndex {
         fetched_count: usize,
     ) -> AppResult<()> {
         // DELETE 与状态写入放在同一事务，避免数据已删但状态未置 complete 的中间态
-        let mut conn = self.connect()?;
+        let mut conn = self.connect_initialized()?;
         let tx = conn.transaction()?;
         tx.execute(
             "DELETE FROM catalog_skills WHERE source_id = ?1 AND safety_mode = ?2 AND generation <> ?3",
@@ -344,6 +360,9 @@ impl CatalogIndex {
     }
 
     pub fn count(&self, source_id: &str, safety_mode: CatalogSafetyMode) -> AppResult<usize> {
+        if !self.db_path.exists() {
+            return Ok(0);
+        }
         let conn = self.connect()?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM catalog_skills WHERE source_id = ?1 AND safety_mode = ?2",
@@ -372,6 +391,15 @@ impl CatalogIndex {
             page_size.clamp(1, 500)
         };
         let offset = page.saturating_sub(1).saturating_mul(page_size);
+        if !self.db_path.exists() {
+            return Ok(CatalogSearchResult {
+                has_more: false,
+                items: Vec::new(),
+                total: 0,
+                page,
+                page_size,
+            });
+        }
         let conn = self.connect()?;
         let mut clauses = vec!["source_id = ?".to_string(), "safety_mode = ?".to_string()];
         let mut values = vec![
@@ -526,6 +554,9 @@ impl CatalogIndex {
 
     /// 按完整 id（如 `clawhub::{slug}`）跨 safety_mode 直接查找单个技能，避免受分页窗口限制。
     pub fn find_by_id(&self, source_id: &str, id: &str) -> AppResult<Option<CatalogSkill>> {
+        if !self.db_path.exists() {
+            return Ok(None);
+        }
         let conn = self.connect()?;
         let query_sql = format!(
             "SELECT {SKILL_SELECT_COLUMNS} FROM catalog_skills WHERE source_id = ? AND id = ? ORDER BY safety_mode LIMIT 1"

@@ -637,6 +637,20 @@ fn get_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "check_library_upstream",
+            "description": "只读检查资源库 Skill 的上游更新，结果与 CLI library-upstream-check --json 相同；绝不执行、确认或写入，不提供确认工具",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "skills": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "只检查这些 Skill（可选）"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1159,6 +1173,24 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     targets,
                     version: None,
                     revision: None,
+                    preview_id: None,
+                    select: Vec::new(),
+                    deselect: Vec::new(),
+                },
+            )
+            .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&preview).unwrap_or_default(),
+            ))
+        }
+        "check_library_upstream" => {
+            let skills = parse_targets(args, "skills")?.unwrap_or_default();
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let preview = crate::library_upstream::preview_upstream(
+                &locations,
+                &crate::library_upstream::UpstreamRequest {
+                    skills,
                     preview_id: None,
                     select: Vec::new(),
                     deselect: Vec::new(),
