@@ -1473,3 +1473,219 @@ fn upstream_lower_than_current_recommendation_is_not_default_selected() {
     assert_eq!(recommended["revision"], json!(r2));
     assert_eq!(recommended["version"], "1.1.0");
 }
+
+fn install_copy_skill_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Value {
+    let mut args = vec!["library-install".to_string(), skill.to_string()];
+    for target in targets {
+        args.push("--target".to_string());
+        args.push((*target).to_string());
+    }
+    args.push("--json".to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let preview_output = Command::new(BIN)
+        .args(&refs)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env("SKILLS_MANAGER_TEST_FAIL_POINT", "distribution:link")
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_NOW")
+        .output()
+        .expect("启动程序失败");
+    let preview = json_stdout(&preview_output, "library-install copy preview");
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("copy install previewId")
+        .to_string();
+    let confirmed_args = confirm_args(args, &preview_id);
+    let refs: Vec<&str> = confirmed_args.iter().map(String::as_str).collect();
+    let confirm_output = Command::new(BIN)
+        .args(&refs)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env("SKILLS_MANAGER_TEST_FAIL_POINT", "distribution:link")
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_NOW")
+        .output()
+        .expect("启动程序失败");
+    json_stdout(&confirm_output, "library-install copy confirm")
+}
+
+fn install_dir_for_target(iso: &Path, target: &str, skill: &str) -> PathBuf {
+    let leaf = match target {
+        "opencode" => ".config/opencode/skills",
+        "trae" => ".trae/skills",
+        "cursor" => ".cursor/skills",
+        other => panic!("未知测试目标 {other}"),
+    };
+    iso.join("home").join(leaf).join(skill)
+}
+
+fn append_local_edit(iso: &Path, target: &str, skill: &str, marker: &str) {
+    let skill_md = install_dir_for_target(iso, target, skill).join("SKILL.md");
+    let mut text = fs::read_to_string(&skill_md).unwrap();
+    text.push_str(marker);
+    fs::write(skill_md, text).unwrap();
+}
+
+/// 上游导入与推荐推进不得覆盖本机已修改或本机自管安装；更新建议要写出具体暂停原因。
+#[test]
+fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let repo = fix.iso.join("inbox/guarded-upstream-repo");
+    init_git_repo(&repo, &fix.git_home);
+    write_repo_file(
+        &repo,
+        "skills/notes-kit/SKILL.md",
+        &notes_skill_md("1.0.0", "V1"),
+    );
+    commit_git_repo(&repo, &fix.git_home);
+    let url = file_url(&repo);
+    let r1 = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "notes-kit");
+    for target in ["opencode", "trae", "cursor"] {
+        verify_manual(&fix.iso, &r1, target, "passed");
+    }
+    let installed = install_copy_skill_confirmed(
+        &fix.iso,
+        "notes-kit",
+        &["opencode", "trae", "cursor"],
+    );
+    assert_eq!(installed["executed"], true);
+
+    append_local_edit(&fix.iso, "opencode", "notes-kit", "X 本机修改\n");
+    append_local_edit(&fix.iso, "cursor", "notes-kit", "Z 本机修改\n");
+    let keep = run(
+        &[
+            "library-local-keep",
+            "notes-kit",
+            "--target",
+            "cursor",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
+    let dirs = [
+        install_dir_for_target(&fix.iso, "opencode", "notes-kit"),
+        install_dir_for_target(&fix.iso, "trae", "notes-kit"),
+        install_dir_for_target(&fix.iso, "cursor", "notes-kit"),
+    ];
+    let snapshots_before = dirs
+        .iter()
+        .map(|dir| full_snapshot(dir, &[]))
+        .collect::<Vec<_>>();
+
+    write_repo_file(
+        &repo,
+        "skills/notes-kit/SKILL.md",
+        &notes_skill_md("1.1.0", "V2"),
+    );
+    commit_git_repo(&repo, &fix.git_home);
+    let first = check(&fix.iso, &[]);
+    let first_item = preview_item(&first, "notes-kit/general");
+    let r2 = first_item["upstream"]["revision"]
+        .as_str()
+        .expect("r2")
+        .to_string();
+    let first_id = first["previewId"].as_str().expect("previewId").to_string();
+    let imported = confirm(&fix.iso, &first_id, &[]);
+    assert_eq!(
+        preview_item(&imported, "notes-kit/general")["result"]["status"],
+        "imported"
+    );
+    for (dir, before) in dirs.iter().zip(&snapshots_before) {
+        assert_eq!(
+            full_snapshot(dir, &[]),
+            *before,
+            "上游入库不得改动 {} 的安装目录",
+            dir.display()
+        );
+    }
+
+    for target in ["opencode", "trae", "cursor"] {
+        verify_manual(&fix.iso, &r2, target, "passed");
+    }
+    let second = check(&fix.iso, &[]);
+    let second_id = second["previewId"].as_str().expect("previewId").to_string();
+    let advanced = confirm(&fix.iso, &second_id, &[]);
+    assert_eq!(
+        preview_item(&advanced, "notes-kit/general")["result"]["status"],
+        "advanced"
+    );
+    for (dir, before) in dirs.iter().zip(&snapshots_before) {
+        assert_eq!(
+            full_snapshot(dir, &[]),
+            *before,
+            "推荐推进不得改动 {} 的安装目录",
+            dir.display()
+        );
+    }
+
+    let listing = list_installs(&fix.iso);
+    let x = update_suggestion(&listing, "opencode").expect("X 更新建议");
+    assert_eq!(x["status"], "blocked", "{x}");
+    assert!(
+        x["reason"]
+            .as_str()
+            .expect("X reason")
+            .starts_with("本机已修改："),
+        "X reason 应以本机已修改开头：{x}"
+    );
+    let z = update_suggestion(&listing, "cursor").expect("Z 更新建议");
+    assert_eq!(z["status"], "blocked", "{z}");
+    assert!(
+        z["reason"]
+            .as_str()
+            .expect("Z reason")
+            .starts_with("本机自管："),
+        "Z reason 应以本机自管开头：{z}"
+    );
+    let y = update_suggestion(&listing, "trae").expect("Y 更新建议");
+    assert_eq!(y["status"], "ready", "{y}");
+
+    let output = run(&["library-update", "--json"], &fix.iso);
+    let update = json_stdout(&output, "library-update preview");
+    let x_item = preview_item(&update, "notes-kit@opencode");
+    assert_eq!(x_item["status"], "blocked", "{x_item}");
+    assert_eq!(x_item["selectable"], false, "{x_item}");
+    assert!(
+        x_item["reason"]
+            .as_str()
+            .expect("X update reason")
+            .starts_with("本机已修改："),
+        "library-update X reason：{x_item}"
+    );
+    let z_item = preview_item(&update, "notes-kit@cursor");
+    assert_eq!(z_item["status"], "blocked", "{z_item}");
+    assert_eq!(z_item["selectable"], false, "{z_item}");
+    assert!(
+        z_item["reason"]
+            .as_str()
+            .expect("Z update reason")
+            .starts_with("本机自管："),
+        "library-update Z reason：{z_item}"
+    );
+    let y_item = preview_item(&update, "notes-kit@trae");
+    assert_eq!(y_item["status"], "ready", "{y_item}");
+    assert_eq!(y_item["defaultSelected"], true, "{y_item}");
+
+    let update_id = update["previewId"].as_str().expect("previewId").to_string();
+    let confirm_output = run_owned(
+        &confirm_args(vec!["library-update".to_string(), "--json".to_string()], &update_id),
+        &fix.iso,
+    );
+    let confirmed = json_stdout(&confirm_output, "library-update confirm");
+    assert_eq!(
+        preview_item(&confirmed, "notes-kit@trae")["result"],
+        "succeeded",
+        "{confirmed}"
+    );
+    for (index, dir) in [&dirs[0], &dirs[2]].into_iter().enumerate() {
+        let before = &snapshots_before[if index == 0 { 0 } else { 2 }];
+        assert_eq!(
+            full_snapshot(dir, &[]),
+            *before,
+            "library-update 不得改动 {} 的本机内容",
+            dir.display()
+        );
+    }
+    assert_points_to_revision(&fix.iso, &dirs[1], &r2);
+}
