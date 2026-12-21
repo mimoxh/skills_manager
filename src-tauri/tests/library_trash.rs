@@ -807,3 +807,259 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
         "全程不得改动 home"
     );
 }
+
+fn assert_content_absent(iso: &Path, label: &str) {
+    let shown = show_json(iso, "pdf-tools", label);
+    let general = variant(&shown, "general").expect("general 变体仍在");
+    let versions: Vec<&str> = general["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .filter_map(|version| version["version"].as_str())
+        .collect();
+    assert_eq!(versions, vec!["1.1.0"], "{label} pdf-tools 应只剩 1.1.0：{shown}");
+    let shown_doc = show_json(iso, "doc-tools", label);
+    assert!(
+        variant(&shown_doc, "cursor-only").is_none(),
+        "{label} cursor-only 应不可见：{shown_doc}"
+    );
+    let output = run(&["library-list", "--json"], iso);
+    let list = json_stdout(&output, label);
+    assert!(
+        !list["skills"]
+            .as_array()
+            .expect("skills")
+            .iter()
+            .any(|skill| skill["name"] == "old-tools"),
+        "{label} old-tools 应不可见：{list}"
+    );
+    assert!(
+        list_library_mcp(iso, label)
+            .iter()
+            .all(|server| server["name"] != "sm30-mcp"),
+        "{label} sm30-mcp 应不可见"
+    );
+}
+
+fn assert_content_present(iso: &Path, label: &str, r1: &str, mcp_before: &Value) {
+    let shown = show_json(iso, "pdf-tools", label);
+    let general = variant(&shown, "general").expect("general 变体");
+    let revisions: Vec<&str> = general["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .filter(|version| version["version"] == "1.0.0")
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .filter_map(|revision| revision["revision"].as_str())
+        .collect();
+    assert!(revisions.contains(&r1), "{label} r1 应在 1.0.0：{shown}");
+    let shown_doc = show_json(iso, "doc-tools", label);
+    assert_eq!(
+        variant(&shown_doc, "cursor-only")
+            .unwrap_or_else(|| panic!("{label} cursor-only 应存在：{shown_doc}"))["targets"],
+        json!(["cursor"]),
+        "{label} cursor-only targets"
+    );
+    let output = run(&["library-list", "--json"], iso);
+    let list = json_stdout(&output, label);
+    assert!(
+        list["skills"]
+            .as_array()
+            .expect("skills")
+            .iter()
+            .any(|skill| skill["name"] == "old-tools"),
+        "{label} old-tools 应存在：{list}"
+    );
+    let server = list_library_mcp(iso, label)
+        .into_iter()
+        .find(|server| server["name"] == "sm30-mcp")
+        .unwrap_or_else(|| panic!("{label} sm30-mcp 应存在"));
+    for key in ["command", "args", "env", "transport"] {
+        assert_eq!(server[key], mcp_before[key], "{label} sm30-mcp {key} 应一致");
+    }
+}
+
+fn trash_ids(iso: &Path, label: &str) -> Vec<(String, String)> {
+    let output = run(&["library-trash", "--json"], iso);
+    json_stdout(&output, label)["items"]
+        .as_array()
+        .expect("items 应为数组")
+        .iter()
+        .map(|item| {
+            (
+                item["id"].as_str().expect("id").to_string(),
+                item["source"].as_str().expect("source").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn prepare_four_resources(iso: &Path) -> (String, Value) {
+    let r1 = add_pdf_at(iso, "1.0.0", "s2b-v1 正文", false);
+    let r2 = add_pdf_at(iso, "1.1.0", "s2b-v2 正文", true);
+    let r2_prefix = &r2[..20];
+    let output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            r2_prefix,
+            "--json",
+        ],
+        iso,
+    );
+    json_stdout(&output, "library-recommend r2");
+    let doc_base = add_skill_named(iso, "doc-tools", "1.0.0", "s2b-doc-base");
+    create_dedicated_variant(iso, &doc_base, "cursor-only", "cursor", "s2b-doc-cursor");
+    add_skill_named(iso, "old-tools", "1.0.0", "s2b-old-base");
+    add_library_mcp(
+        iso,
+        &json!({
+            "mcpServers": {
+                "sm30-mcp": {
+                    "command": "npx",
+                    "args": ["-y", "sm30-server"],
+                }
+            }
+        }),
+    );
+    let mcp = list_library_mcp(iso, "准备后 list-library-mcp")
+        .into_iter()
+        .find(|server| server["name"] == "sm30-mcp")
+        .expect("应有 sm30-mcp");
+    (r1, mcp)
+}
+
+fn delete_four_resources(iso: &Path) {
+    let output = run(
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
+        iso,
+    );
+    json_stdout(&output, "删除 pdf-tools 1.0.0");
+    let output = run(
+        &[
+            "library-delete",
+            "doc-tools",
+            "--variant",
+            "cursor-only",
+            "--json",
+        ],
+        iso,
+    );
+    json_stdout(&output, "删除 doc-tools cursor-only");
+    let output = run(&["library-delete", "old-tools", "--json"], iso);
+    json_stdout(&output, "删除 old-tools");
+    let output = run(&["remove-library-mcp", "sm30-mcp", "--json"], iso);
+    json_stdout(&output, "删除 sm30-mcp");
+}
+
+fn restore_ids(iso: &Path, ids: &[&str], label: &str) {
+    for id in ids {
+        let output = run(&["library-trash-restore", id, "--json"], iso);
+        let restored = json_stdout(&output, label);
+        assert_eq!(restored["restored"], true, "{label} 恢复 {id}：{restored}");
+    }
+}
+
+/// S2b：删除与恢复经同步在对端生效，离线设备的旧数据不回灌。
+#[test]
+fn trash_deletions_and_restores_sync_between_instances_without_stale_reflow() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &[BUCKET],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    let iso_c = isolated_instance(temp.path(), "iso-c");
+    for iso in [&iso_a, &iso_b, &iso_c] {
+        initialize_library(iso);
+        configure_sync(iso, &s3.endpoint);
+    }
+
+    let (r1, mcp_before) = prepare_four_resources(&iso_a);
+    sync_ok(&iso_a, "A 初始同步");
+    sync_ok(&iso_b, "B 初始同步");
+    sync_ok(&iso_c, "C 初始同步");
+    for (iso, name) in [(&iso_a, "A"), (&iso_b, "B"), (&iso_c, "C")] {
+        assert_content_present(iso, &format!("{name} 初始"), &r1, &mcp_before);
+    }
+
+    delete_four_resources(&iso_a);
+    sync_ok(&iso_a, "A 删除后同步");
+    sync_ok(&iso_b, "B 删除后同步");
+    assert_content_absent(&iso_b, "B 删除后");
+    let ids_b = trash_ids(&iso_b, "B library-trash");
+    assert_eq!(ids_b.len(), 4, "B 回收站应恰好 4 项：{ids_b:?}");
+    for (id, source) in &ids_b {
+        assert_eq!(source, "sync", "B 的 {id} 应来自同步");
+    }
+    for expected in [
+        "version:pdf-tools/general/1.0.0",
+        "variant:doc-tools/cursor-only",
+        "skill:old-tools",
+        "mcp:sm30-mcp",
+    ] {
+        assert!(
+            ids_b.iter().any(|(id, _)| id == expected),
+            "B 回收站缺少 {expected}：{ids_b:?}"
+        );
+    }
+
+    // 防回灌：C 带旧清单与旧 meta 同步一次；A、B 再同步；C 再同步。
+    sync_ok(&iso_c, "C 首次追同步");
+    sync_ok(&iso_a, "A 防回灌同步");
+    sync_ok(&iso_b, "B 防回灌同步");
+    assert_content_absent(&iso_a, "A 防回灌后");
+    assert_content_absent(&iso_b, "B 防回灌后");
+    sync_ok(&iso_c, "C 第二次同步");
+    assert_content_absent(&iso_c, "C 第二次同步后");
+    let ids_c = trash_ids(&iso_c, "C library-trash");
+    assert_eq!(ids_c.len(), 4, "C 回收站应恰好 4 项：{ids_c:?}");
+
+    // 恢复双向同步：B 恢复 version+mcp，A 恢复 variant+skill。
+    restore_ids(
+        &iso_b,
+        &["version:pdf-tools/general/1.0.0", "mcp:sm30-mcp"],
+        "B 恢复",
+    );
+    restore_ids(
+        &iso_a,
+        &["variant:doc-tools/cursor-only", "skill:old-tools"],
+        "A 恢复",
+    );
+    sync_ok(&iso_b, "B 恢复后同步");
+    sync_ok(&iso_a, "A 恢复后同步");
+    sync_ok(&iso_b, "B 收敛同步");
+    sync_ok(&iso_c, "C 恢复后同步");
+    for (iso, name) in [(&iso_a, "A"), (&iso_b, "B"), (&iso_c, "C")] {
+        assert_content_present(iso, &format!("{name} 恢复后"), &r1, &mcp_before);
+        let ids = trash_ids(iso, &format!("{name} 恢复后 library-trash"));
+        assert!(ids.is_empty(), "{name} 恢复后回收站应为空：{ids:?}");
+    }
+    // 最后让所有端再收敛一次并检查无元数据冲突。
+    sync_ok(&iso_a, "A 最终收敛");
+    sync_ok(&iso_b, "B 最终收敛");
+    sync_ok(&iso_c, "C 最终收敛");
+    for (iso, name) in [(&iso_a, "A"), (&iso_b, "B"), (&iso_c, "C")] {
+        let output = run(&["library-sync-status", "--json"], iso);
+        let status = json_stdout(&output, "library-sync-status");
+        assert!(
+            status["metadataConflicts"]
+                .as_array()
+                .expect("metadataConflicts")
+                .is_empty(),
+            "{name} 不应有元数据冲突：{status}"
+        );
+    }
+}
