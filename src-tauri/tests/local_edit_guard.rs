@@ -1823,3 +1823,172 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
         "installed"
     );
 }
+
+#[test]
+fn library_modified_revision_restores_from_intact_copy_install() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["trae", "cursor"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    assert_eq!(
+        install_link_confirmed(&fix.iso, &["trae"])["executed"],
+        true
+    );
+    assert_eq!(
+        install_copy_confirmed(&fix.iso, &["cursor"])["executed"],
+        true
+    );
+    let cursor_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let cursor_before = full_snapshot(&cursor_dir, &[]);
+    let original_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
+
+    let linked_file = fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md");
+    let mut text = fs::read_to_string(&linked_file).unwrap();
+    text.push_str("经 trae 链接修改\n");
+    fs::write(&linked_file, text).unwrap();
+    let modified_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
+    assert_ne!(original_revision_snapshot, modified_revision_snapshot);
+
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "copy restore listing");
+    let entry = &listing["revisions"][0];
+    assert_eq!(
+        entry["restoreSources"],
+        json!([{
+            "kind": "install",
+            "id": "pdf-tools@cursor",
+            "path": cursor_dir.to_string_lossy().to_string(),
+        }])
+    );
+    assert_eq!(entry["restorable"], true);
+    assert_eq!(entry["options"], json!(["import", "restore"]));
+    let old_current_fingerprint = entry["currentFingerprint"]
+        .as_str()
+        .expect("currentFingerprint")
+        .to_string();
+
+    let before_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let preview_output = run(&["library-revision-restore", &r1, "--json"], &fix.iso);
+    let preview = json_stdout(&preview_output, "copy restore preview");
+    assert_eq!(preview["source"]["kind"], "install");
+    assert!(
+        preview["affected"]
+            .as_array()
+            .expect("affected")
+            .iter()
+            .any(|item| item["id"] == "pdf-tools@trae"),
+        "affected 应包含链接安装：{preview}"
+    );
+    assert!(
+        !preview["affected"]
+            .as_array()
+            .expect("affected")
+            .iter()
+            .any(|item| item["id"] == "pdf-tools@cursor"),
+        "copy 来源不应列为受影响链接安装：{preview}"
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_preview,
+        "copy restore 预览必须零写入"
+    );
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
+
+    let before_failed = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let failed = run_owned_with_fail_point(
+        &[
+            "library-revision-restore".to_string(),
+            r1.clone(),
+            "--preview-id".to_string(),
+            preview_id.clone(),
+            "--json".to_string(),
+        ],
+        &fix.iso,
+        "local-edit:backup",
+    );
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("备份"),
+        "失败应说明备份：{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_failed,
+        "备份失败的恢复必须零写入"
+    );
+    assert_eq!(
+        revision_content_snapshot(&fix.iso, &r1),
+        modified_revision_snapshot,
+        "备份失败时修订内容不得变化"
+    );
+    let backups_dir = fix.iso.join("data/local-edits/backups");
+    assert_eq!(
+        fs::read_dir(&backups_dir)
+            .map(|entries| entries.count())
+            .unwrap_or(0),
+        0
+    );
+
+    let confirm = run(
+        &[
+            "library-revision-restore",
+            &r1,
+            "--preview-id",
+            &preview_id,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let restored = json_stdout(&confirm, "copy restore confirm");
+    assert_eq!(restored["status"], "restored");
+    let backup_path = restored["backup"]["path"]
+        .as_str()
+        .expect("backup path")
+        .to_string();
+    assert_eq!(
+        full_snapshot(Path::new(&backup_path), &[]),
+        modified_revision_snapshot,
+        "备份必须等于恢复前被修改的修订内容"
+    );
+    assert_eq!(
+        revision_content_snapshot(&fix.iso, &r1),
+        original_revision_snapshot,
+        "恢复后修订内容必须回到原状"
+    );
+    assert_eq!(full_snapshot(&cursor_dir, &[]), cursor_before);
+
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "listing after copy restore");
+    assert_eq!(listing["revisions"], json!([]));
+    let backups = listing["backups"].as_array().expect("backups");
+    assert_eq!(backups.len(), 1);
+    assert_eq!(backups[0]["kind"], "revision");
+    assert_eq!(backups[0]["revision"], json!(r1));
+    assert_eq!(backups[0]["fingerprint"], json!(old_current_fingerprint));
+    assert_eq!(backups[0]["path"], json!(backup_path));
+
+    let distribution_output = run(
+        &[
+            "library-distribute",
+            "pdf-tools",
+            "--target",
+            "trae",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let distribution = json_stdout(&distribution_output, "distribution after restore");
+    let trae = item(&distribution, "pdf-tools@trae");
+    assert_eq!(trae["action"], "keep");
+    assert!(
+        trae.get("localEdit").is_none(),
+        "恢复后不应再有 localEdit：{trae}"
+    );
+    assert_eq!(full_snapshot(&cursor_dir, &[]), cursor_before);
+}
