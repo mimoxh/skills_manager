@@ -1096,3 +1096,113 @@ fn s7_pending_reviews_are_not_suggested_for_link_distribution_until_approved() {
         );
     }
 }
+
+fn set_locked_category(iso: &Path, skill: &str, category: &str) {
+    let output = run(
+        &[
+            "library-category-set",
+            skill,
+            "--category",
+            category,
+            "--json",
+        ],
+        iso,
+    );
+    assert_eq!(
+        json_stdout(&output, "library-category-set")["status"],
+        "updated"
+    );
+}
+
+fn add_revision_to_existing(iso: &Path, name: &str, body: &str) -> Value {
+    let folder = iso.join("inbox").join(format!("{name}-next"));
+    write_rich_skill(&folder, name, body);
+    let arg = folder.to_string_lossy().to_string();
+    let output = run(&["library-add", &arg, "--skill", name, "--json"], iso);
+    json_stdout(&output, "library-add existing")
+}
+
+#[test]
+fn s8_locked_skill_gets_zero_requests_for_manual_and_ingest() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    configure_ai(&fix.iso, &server.endpoint());
+    server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
+    let output = add_rich_skill(&fix.iso, "locked-local", "第一版");
+    json_stdout(&output, "library-add locked-local");
+    assert_eq!(server.requests().len(), 1);
+    set_locked_category(&fix.iso, "locked-local", "开发");
+
+    let before = server.requests().len();
+    let output = run(&["library-ai-classify", "locked-local", "--json"], &fix.iso);
+    let manual = json_stdout(&output, "library-ai-classify locked-local");
+    assert_eq!(manual["results"][0]["outcome"], "skippedLocked");
+    assert_eq!(manual["results"][0]["requests"], 0);
+    let output = run(&["library-ai-classify", "--json"], &fix.iso);
+    json_stdout(&output, "library-ai-classify no-arg");
+    assert_eq!(server.requests().len(), before, "锁定后手动分类应零请求");
+
+    let added = add_revision_to_existing(&fix.iso, "locked-local", "第二版");
+    assert_eq!(added["status"], "added");
+    assert_eq!(
+        server.requests().len(),
+        before,
+        "锁定 Skill 入库新修订应零请求"
+    );
+}
+
+#[test]
+fn s8_synced_locked_skill_gets_zero_requests_on_remote_instance() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[("FAKEAKIDSM23TEST", "fake-secret-sm23-do-not-use")],
+        Policy::default(),
+    );
+    let iso_a = make_iso(temp.path(), "iso-a");
+    let iso_b = make_iso(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_sync(iso, &s3.endpoint, "nas-skills");
+    }
+
+    let output = add_rich_skill(&iso_a, "locked-synced", "第一版");
+    let added = json_stdout(&output, "A library-add");
+    assert_eq!(added["status"], "added");
+    assert!(
+        added.get("autoClassification").is_none(),
+        "A 未配置 AI 不应分类：{added}"
+    );
+    set_locked_category(&iso_a, "locked-synced", "开发");
+    let output = run(&["library-sync", "--json"], &iso_a);
+    assert_eq!(json_stdout(&output, "A library-sync")["status"], "ok");
+
+    let server = LocalOpenAi::start();
+    configure_ai(&iso_b, &server.endpoint());
+    let output = run(&["library-sync", "--json"], &iso_b);
+    assert_eq!(json_stdout(&output, "B library-sync")["status"], "ok");
+    let output = run(&["library-show", "locked-synced", "--json"], &iso_b);
+    let show = json_stdout(&output, "B library-show");
+    assert_eq!(
+        show["categories"],
+        serde_json::json!([{"name":"开发","locked":true}]),
+        "{show}"
+    );
+
+    assert_eq!(server.requests().len(), 0, "同步本身不得触发 AI 请求");
+    let output = run(&["library-ai-classify", "locked-synced", "--json"], &iso_b);
+    let manual = json_stdout(&output, "B library-ai-classify locked-synced");
+    assert_eq!(manual["results"][0]["outcome"], "skippedLocked");
+    let output = run(&["library-ai-classify", "--json"], &iso_b);
+    json_stdout(&output, "B library-ai-classify no-arg");
+    assert_eq!(server.requests().len(), 0, "同步锁定后手动分类应零请求");
+
+    let added = add_revision_to_existing(&iso_b, "locked-synced", "第二版");
+    assert_eq!(added["status"], "added");
+    assert_eq!(
+        server.requests().len(),
+        0,
+        "同步锁定 Skill 入库新修订应零请求"
+    );
+}
