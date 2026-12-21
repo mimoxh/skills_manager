@@ -1071,13 +1071,6 @@ fn c4_fixture() -> C4Fixture {
     }
 }
 
-fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
-}
-
 /// 收集远端对象的明文内容；zip blob 同时解码条目，使明文搜索对压缩内容也有意义。
 fn remote_plaintext_parts(remote: &Path) -> Vec<(String, Vec<u8>)> {
     let mut parts = Vec::new();
@@ -1186,40 +1179,25 @@ fn legacy_tags_become_locked_categories_and_agent_tags_stay_local() {
         "旧 state.json（含 agentTags）必须原样保留"
     );
 
-    // 旧版 sync 可上传旧中枢内容，但迁移产物绝不进入任何同步对象。
+    // 负责人决定：资源库初始化后旧版同步停用（#3、#26）
     let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
     let harness_before = fs::read(fix.iso.join("data/harness-tags.json")).unwrap();
     let output = run(&["sync"], &fix.iso);
     assert!(
-        output.status.success(),
-        "sync 应成功：{}",
-        String::from_utf8_lossy(&output.stderr)
+        !output.status.success(),
+        "资源库初始化后旧版 sync 应非零退出"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("旧版同步已停用"),
+        "stderr 应说明旧版同步已停用：{stderr}"
     );
     std::thread::sleep(std::time::Duration::from_secs(1));
     let remote = fix.iso.join("remote");
-    assert!(remote.is_dir(), "local 同步应创建远端目录");
-    let parts = remote_plaintext_parts(&remote);
-    assert!(!parts.is_empty(), "远端应有同步对象");
     assert!(
-        parts
-            .iter()
-            .any(|(_, bytes)| bytes_contain(bytes, "正文。".as_bytes())),
-        "正对照：远端解码内容应含 hub 技能正文标记"
+        !remote.exists() || remote_plaintext_parts(&remote).is_empty(),
+        "被拒绝的旧版 sync 不得写入远端同步对象"
     );
-    for (path, _) in &parts {
-        assert!(
-            !path.contains("harness-tags") && !path.contains("library"),
-            "远端对象路径不应含迁移产物：{path}"
-        );
-    }
-    for forbidden in [preview_id.as_str(), "localOnly", "linkedCategories"] {
-        assert!(
-            !parts
-                .iter()
-                .any(|(_, bytes)| bytes_contain(bytes, forbidden.as_bytes())),
-            "远端内容不应包含 {forbidden}"
-        );
-    }
     assert_eq!(
         full_snapshot(&fix.iso.join("data/library"), &[]),
         library_before,
