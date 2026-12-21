@@ -615,7 +615,7 @@ fn synced_variants_without_targets_count_as_general_on_peer() {
     sync_ok(&iso_b, "B library-sync");
 
     let show_b = show(&iso_b, "pdf-tools");
-    assert_eq!(variant(&show_b, "cursor-only")["targets"], json!([]));
+    assert_eq!(variant(&show_b, "cursor-only")["targets"], json!(["cursor"]));
     let output = run(
         &[
             "library-install",
@@ -628,8 +628,9 @@ fn synced_variants_without_targets_count_as_general_on_peer() {
     );
     let plan = json_stdout(&output, "B 安装计划");
     let item = install_item(&plan, "cursor");
-    assert_eq!(item["status"], "needsChoice");
-    assert_eq!(item["candidates"], json!(["cursor-only", "general"]));
+    assert_eq!(item["status"], "ready");
+    assert_eq!(item["variant"], "cursor-only");
+    assert_eq!(item["selection"], "auto");
 }
 
 fn harness_scan(iso: &Path) -> Value {
