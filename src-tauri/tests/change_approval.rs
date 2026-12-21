@@ -1028,11 +1028,155 @@ fn codes_never_reach_disk_logs_or_backups() {
             "{path} 含有确认码"
         );
     }
-    // 迁移备份与同步内容都不带登记目录。
-    assert!(!iso
-        .everything()
-        .keys()
-        .any(|path| path.contains("backup") && path.contains("change-gate")));
+    // 登记目录还在时重新备份：真实的迁移备份不带它。
+    iso.confirmed(&["migration-rollback", "--yes", "--json"]);
+    assert!(iso.root.join("data/change-gate/codes.json").is_file());
+    let preview = iso.json(&["migration-preview", "--json"]);
+    let backup = preview["backup"]["path"].as_str().unwrap();
+    let kept: Vec<String> = walkdir::WalkDir::new(backup)
+        .into_iter()
+        .map(|entry| entry.unwrap().path().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        kept.iter().any(|path| path.ends_with("state.json")),
+        "{kept:?}"
+    );
+    assert!(!kept.iter().any(|path| path.contains("change-gate")));
+}
+
+/// 工具清单里有确认码参数还不够：真实调用时首次零写入，确认后只动指定目标。
+#[test]
+fn mcp_writes_touch_only_the_confirmed_target() {
+    let iso = Iso::new();
+    iso.confirmed(&["library-category-add", "写作", "--json"]);
+    iso.confirmed(&[
+        "library-category-set",
+        "pdf-tools",
+        "--category",
+        "写作",
+        "--json",
+    ]);
+    for target in ["cursor", "trae"] {
+        iso.confirmed(&["harness-category-link", target, "写作", "--json"]);
+        let copy = iso.root.join(format!("home/.{target}/skills/loose"));
+        write_files(&copy, &PLAIN.replace("pdf-tools", "loose"), &[]);
+    }
+    let mut mcp = McpSession::start(&iso);
+
+    let mut link = json!({"targets": ["cursor"]});
+    let before = iso.snapshot();
+    let preview = mcp.ok("distribute_library_links", link.clone());
+    assert_eq!(preview["status"], "needsConfirmation", "{preview}");
+    assert_eq!(iso.snapshot(), before, "按分类分发未确认前不得写入");
+    link["confirm_code"] = json!(code(&preview));
+    mcp.ok("distribute_library_links", link.clone());
+    assert!(iso.installed("cursor", "pdf-tools"));
+    assert!(!iso.installed("trae", "pdf-tools"), "没选的目标不动");
+    let after = iso.snapshot();
+    let reason = mcp.refused("distribute_library_links", link);
+    assert!(reason.contains("已使用"), "{reason}");
+    assert_eq!(iso.snapshot(), after);
+
+    // 删除：确认前不删；确认码换了目标或内容变化后都作废；最后只删指定的一处。
+    let request = |harness: &str, code: Option<&str>| {
+        let mut value = json!({"skill_id": "loose", "agent_ids": [iso.agent(harness)]});
+        if let Some(code) = code {
+            value["confirm_code"] = json!(code);
+        }
+        value
+    };
+    let first = code(&mcp.ok("uninstall_skill", request("cursor", None)));
+    assert_eq!(iso.snapshot(), after, "删除未确认前不得改动");
+    let reason = mcp.refused("uninstall_skill", request("trae", Some(&first)));
+    assert!(reason.contains("参数"), "{reason}");
+    assert_eq!(iso.snapshot(), after);
+    let notes = iso.root.join("home/.cursor/skills/loose/notes.md");
+    fs::write(&notes, "预览之后加的内容").unwrap();
+    let changed = iso.snapshot();
+    let reason = mcp.refused("uninstall_skill", request("cursor", Some(&first)));
+    assert!(reason.contains("变化"), "{reason}");
+    assert_eq!(iso.snapshot(), changed, "没预览过的内容不得被删");
+
+    let again = code(&mcp.ok("uninstall_skill", request("cursor", None)));
+    mcp.ok("uninstall_skill", request("cursor", Some(&again)));
+    assert!(!iso.installed("cursor", "loose"));
+    assert!(iso.installed("trae", "loose"), "没指定的那份要保留");
+    assert!(iso.installed("cursor", "pdf-tools"), "别的 Skill 不受影响");
+    let done = iso.snapshot();
+    let reason = mcp.refused("uninstall_skill", request("cursor", Some(&again)));
+    assert!(reason.contains("已使用"), "{reason}");
+    assert_eq!(iso.snapshot(), done);
+}
+
+/// 高风险变更：申请编号、别的操作的有效确认码、--yes 和各种命令名都不能代替本人批准。
+#[test]
+fn no_cli_or_mcp_call_can_stand_in_for_the_desktop() {
+    let iso = Iso::new();
+    iso.add_skill("runner", &PLAIN.replace("pdf-tools", "runner"), SCRIPT);
+    let mut mcp = McpSession::start(&iso);
+    let pending = mcp.ok(
+        "distribute_library_skill",
+        json!({"name": "runner", "targets": ["cursor"]}),
+    );
+    let id = pending["approval"]["id"].as_str().unwrap().to_string();
+    let from_mcp = code(&mcp.ok(
+        "distribute_library_skill",
+        json!({"name": "pdf-tools", "targets": ["cursor"]}),
+    ));
+    let from_cli = code(&iso.json(&[
+        "library-install",
+        "pdf-tools",
+        "--target",
+        "cursor",
+        "--json",
+    ]));
+    let before = iso.snapshot();
+
+    for code in [&id, &from_mcp, &from_cli, "AAAA-BBBB-CCCC"] {
+        mcp.refused(
+            "distribute_library_skill",
+            json!({"name": "runner", "targets": ["cursor"], "confirm_code": code}),
+        );
+        for command in ["library-install", "library-distribute"] {
+            iso.refused(&[
+                command,
+                "runner",
+                "--target",
+                "cursor",
+                "--confirm-code",
+                code,
+            ]);
+        }
+        assert_eq!(iso.snapshot(), before, "带 {code} 也不得执行");
+    }
+    for action in ["approve", "confirm", "decide", "reject"] {
+        for name in [
+            format!("{action}-change-request"),
+            format!("change-request-{action}"),
+        ] {
+            iso.refused(&[&name, &id]);
+        }
+        for name in [
+            format!("{action}_change_request"),
+            format!("{action}_change"),
+        ] {
+            mcp.refused(&name, json!({"id": id}));
+        }
+    }
+    iso.refused(&["change-request", &id, "--yes"]);
+    iso.refused(&["change-request", &id, "--confirm-code", &from_cli]);
+    mcp.ok(
+        "get_change_request",
+        json!({"id": id, "confirm_code": from_mcp, "approve": true}),
+    );
+    assert_eq!(iso.snapshot(), before);
+    assert_eq!(
+        iso.json(&["change-request", &id, "--json"])["status"],
+        "pending"
+    );
+    // 只有本人在桌面批准后才执行。
+    assert_eq!(iso.desktop("approve", &id)["status"], "approved");
+    assert!(iso.installed("cursor", "runner"));
 }
 
 #[test]
