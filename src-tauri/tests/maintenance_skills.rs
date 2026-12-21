@@ -1815,3 +1815,108 @@ fn outside_reviews(iso: &Iso) -> BTreeMap<String, Vec<u8>> {
     files.retain(|path, _| path != "data/library-ai.json");
     files
 }
+
+// ── 五份共同的规则 ────────────────────────────────────────────────────
+
+/// 五份都装上：真实 Harness 全部识别；资源库、分类、待分类、接管、旧列表里一份都没有，
+/// 也不能经任何入库途径混进去。
+#[test]
+fn all_five_load_in_the_real_harness_and_never_become_library_skills() {
+    let iso = Iso::new();
+    iso.install(&ALL.map(|name| (name, "claudeCode")));
+    let library = library_only(&iso);
+    for args in [
+        vec!["library-list", "--json"],
+        vec!["library-list", "--uncategorized", "--json"],
+        vec!["library-categories", "--json"],
+        vec!["library-ai-review", "--json"],
+        vec!["harness-scan", "--json"],
+        vec!["library-installs", "--json"],
+        vec!["list-skills", "--json"],
+    ] {
+        let output = text(&iso.run(&args));
+        // 扫描结果里会有技能目录的路径，只看名称。
+        for name in ALL {
+            assert!(!output.contains(name), "{args:?} 不应出现 {name}：{output}");
+        }
+    }
+    let mut mcp = McpSession::start(&iso);
+    for name in ALL {
+        let copy = iso.installed("claudeCode", name);
+        let reason = mcp.refused("add_library_skill", json!({"source": copy}));
+        assert!(reason.contains("内置的维护 Skill"), "{name}：{reason}");
+        // 经草稿入库也一样。
+        let draft = mcp.ok("import_draft", json!({"folder": copy}));
+        let id = draft["id"].as_str().unwrap();
+        accept_draft(&iso, id, "cursor");
+        let reason = mcp.refused("promote_draft", json!({"id": id}));
+        assert!(reason.contains("内置的维护 Skill"), "{name}：{reason}");
+        // 接管要指定修订编号；扫描已不列出，编造的编号也会被拒绝。
+        iso.refused(&["harness-takeover", "--select", name, "--json"]);
+    }
+    assert_same(&library, &library_only(&iso), "资源库不得变化");
+    match claude_skills(&iso) {
+        Some(skills) => {
+            for name in ALL {
+                assert!(skills.iter().any(|skill| skill == name), "{skills:?}");
+            }
+        }
+        None => eprintln!("T4 未验证：本机没有 claude"),
+    }
+}
+
+/// 五份正文里列出的每一个工具，在资源库不可用时都报错并说明原因，什么都不写。
+#[test]
+fn every_tool_the_skills_rely_on_stops_when_the_library_is_unavailable() {
+    let iso = Iso::unmigrated();
+    fs::write(iso.root.join("hub/old.txt"), "旧版数据").unwrap();
+    let mut mcp = McpSession::raw(&iso);
+    let before = files_only(&iso);
+    let mut checked = 0;
+    for name in ALL {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("maintenance-skills")
+            .join(name)
+            .join("SKILL.md");
+        let text = fs::read_to_string(path).unwrap();
+        let section = text.split("\n## ").nth(1).unwrap();
+        assert!(section.starts_with("先检查工具"), "{name}：{section}");
+        assert!(section.contains("停止所有写入"), "{name}");
+        assert!(section.contains("把原因原样告诉用户"), "{name}");
+        for tool in section.split('`').skip(1).step_by(2) {
+            let reason = mcp.refused(tool, json!({}));
+            assert!(reason.contains("迁移"), "{tool}：{reason}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 40, "{checked}");
+    assert_same(&before, &files_only(&iso), "工具不可用时不得写入");
+}
+
+/// 五份一起升级：只列可升级的，已是最新的不动，可以只选其中几份。
+#[test]
+fn upgrades_cover_all_five_and_can_be_picked_one_by_one() {
+    let iso = Iso::new();
+    iso.install(&ALL.map(|name| (name, "cursor")));
+    for name in [UPDATE, CLASSIFY, MCP] {
+        installed_by_other_version(&iso, name, "cursor", "0.9.0");
+    }
+    let skip = format!("{MCP}@cursor");
+    let args = [
+        "maintenance-skills-distribute",
+        "--deselect",
+        &skip,
+        "--json",
+    ];
+    let first = iso.run(&args);
+    let preview: Value = serde_json::from_slice(&first.stdout).unwrap();
+    let items = preview["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{preview}");
+    assert!(items.iter().all(|item| item["action"] == "update"));
+    let done = iso.json(&confirm::with_code(&args, &confirm::code_of(&first)));
+    assert_eq!(done["summary"]["succeeded"], 2, "{done}");
+    for name in ALL {
+        let wanted = if name == MCP { "upgradable" } else { "current" };
+        assert_eq!(iso.status(name, "cursor")["status"], wanted, "{name}");
+    }
+}
