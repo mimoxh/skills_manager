@@ -1,5 +1,9 @@
 //! 工单 #15「发现并接管已有技能」验收测试：只通过真实程序的 CLI/MCP 与公开 Rust 接缝观察。
 
+#[path = "support/native_path.rs"]
+mod native_path;
+
+use native_path::native;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -127,7 +131,7 @@ fn write_codex_skill(
     description: &str,
     body: &str,
 ) -> PathBuf {
-    let dir = iso.join("home/.codex/skills").join(dir_name);
+    let dir = native(iso.join("home/.codex/skills").join(dir_name));
     write_skill(&dir, name, description, body);
     dir
 }
@@ -201,7 +205,7 @@ fn write_harness_skill(
     description: &str,
     body: &str,
 ) -> PathBuf {
-    let dir = iso.join(harness_dir).join(dir_name);
+    let dir = native(iso.join(harness_dir).join(dir_name));
     write_skill(&dir, name, description, body);
     dir
 }
@@ -251,20 +255,20 @@ fn scan_lists_unmanaged_skills_per_harness_with_name_description_and_harness() {
         "Beta 技能",
         "Beta 正文。",
     );
-    let acme_skills = iso.join("home/tools/acme/skills");
+    let acme_skills = native(iso.join("home/tools/acme/skills"));
     let gamma_dir = acme_skills.join("gamma");
     write_skill(&gamma_dir, "gamma", "Gamma 技能", "Gamma 正文。");
     add_custom_harness(&iso, "Acme", &acme_skills);
 
-    let hidden = iso.join("home/.codex/skills/.hidden-skill");
+    let hidden = native(iso.join("home/.codex/skills/.hidden-skill"));
     write_skill(&hidden, "hidden", "隐藏技能", "不应列出。");
     fs::create_dir_all(iso.join("home/.codex/skills/notes")).unwrap();
     fs::write(iso.join("home/.codex/skills/notes/readme.txt"), "不是技能").unwrap();
 
-    let managed_source = iso.join("inbox/managed-skill");
+    let managed_source = native(iso.join("inbox/managed-skill"));
     write_skill(&managed_source, "managed-skill", "受管技能", "受管正文。");
     let managed_source_text = managed_source.to_string_lossy().to_string();
-    let codex_skills = iso.join("home/.codex/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
     let codex_id = format!("codex:{}", codex_skills.to_string_lossy());
     let output = run(
         &["install", &managed_source_text, "--target", &codex_id, "-y"],
@@ -282,7 +286,7 @@ fn scan_lists_unmanaged_skills_per_harness_with_name_description_and_harness() {
         ("Codex", codex_skills.to_string_lossy().to_string(), "codex"),
         (
             "Claude Code",
-            iso.join("home/.claude/skills")
+            native(iso.join("home/.claude/skills"))
                 .to_string_lossy()
                 .to_string(),
             "claudeCode",
@@ -732,7 +736,7 @@ fn revision_count(show: &Value) -> usize {
 #[test]
 fn same_name_takeover_goes_through_compare_and_decide() {
     let (_temp, iso) = fixture();
-    let library_alpha = iso.join("inbox/alpha");
+    let library_alpha = native(iso.join("inbox/alpha"));
     write_skill(&library_alpha, "alpha", "资源库甲", "甲正文。");
     let library_alpha_text = library_alpha.to_string_lossy().to_string();
     let output = run(
@@ -748,7 +752,7 @@ fn same_name_takeover_goes_through_compare_and_decide() {
     json_stdout(&output, "预先入库 alpha 甲");
 
     let codex_alpha = write_codex_skill(&iso, "alpha", "alpha", "Codex 乙", "乙正文。");
-    let claude_same = iso.join("home/.claude/skills/alpha-same");
+    let claude_same = native(iso.join("home/.claude/skills/alpha-same"));
     write_skill(&claude_same, "alpha", "资源库甲", "甲正文。");
 
     let scan = scan_json(&iso);
@@ -855,7 +859,7 @@ fn scan_and_takeover_never_delete_move_or_rewrite_harness_files() {
         "Beta 技能",
         "Beta 正文。",
     );
-    let existing_source = iso.join("inbox/conflict");
+    let existing_source = native(iso.join("inbox/conflict"));
     write_skill(&existing_source, "conflict", "既有冲突", "既有正文。");
     let existing_source_text = existing_source.to_string_lossy().to_string();
     let output = run(
@@ -970,9 +974,20 @@ fn symlink_dir(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
+/// 当前账户没有符号链接权限时改建目录联接：同样是指向别处的目录链接，产品按同一规则处理。
 #[cfg(windows)]
 fn symlink_dir(target: &Path, link: &Path) {
-    std::os::windows::fs::symlink_dir(target, link).unwrap();
+    if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+        return;
+    }
+    let status = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(native(link))
+        .arg(native(target))
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "建立目录联接失败：{}", link.display());
 }
 
 #[cfg(unix)]
@@ -980,21 +995,24 @@ fn symlink_file(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
+/// 当前账户没有符号链接权限时改用硬链接：两个名字共用同一份内容，经它写入仍会改到原文件。
 #[cfg(windows)]
 fn symlink_file(target: &Path, link: &Path) {
-    std::os::windows::fs::symlink_file(target, link).unwrap();
+    if std::os::windows::fs::symlink_file(target, link).is_err() {
+        fs::hard_link(target, link).unwrap();
+    }
 }
 
 #[test]
 fn links_outside_library_are_read_but_never_written_through() {
     let (temp, iso) = fixture();
-    let elsewhere = iso.join("home/elsewhere");
+    let elsewhere = native(iso.join("home/elsewhere"));
     let ext_target = elsewhere.join("ext-skill");
     write_skill(&ext_target, "ext-skill", "外部技能", "外部正文。");
     fs::write(ext_target.join("notes.md"), "外部笔记\n").unwrap();
     fs::write(elsewhere.join("shared.md"), "共享文件\n").unwrap();
 
-    let codex_skills = iso.join("home/.codex/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
     fs::create_dir_all(&codex_skills).unwrap();
     let ext_link = codex_skills.join("ext");
     symlink_dir(&ext_target, &ext_link);
@@ -1002,9 +1020,9 @@ fn links_outside_library_are_read_but_never_written_through() {
     write_skill(&inner, "inner", "内部技能", "内部正文。");
     symlink_file(&elsewhere.join("shared.md"), &inner.join("ref.md"));
 
-    let hub_skill = iso.join("hub/x");
+    let hub_skill = native(iso.join("hub/x"));
     write_skill(&hub_skill, "hub-skill", "中枢技能", "中枢正文。");
-    let cursor_skills = iso.join("home/.cursor/skills");
+    let cursor_skills = native(iso.join("home/.cursor/skills"));
     fs::create_dir_all(&cursor_skills).unwrap();
     let hub_link = cursor_skills.join("hub-link");
     symlink_dir(&hub_skill, &hub_link);
@@ -1016,7 +1034,7 @@ fn links_outside_library_are_read_but_never_written_through() {
         "隔离外技能",
         "隔离外正文。",
     );
-    let trae_skills = iso.join("home/.trae/skills");
+    let trae_skills = native(iso.join("home/.trae/skills"));
     fs::create_dir_all(&trae_skills).unwrap();
     let outside_link = trae_skills.join("outside");
     symlink_dir(&outside_target, &outside_link);
@@ -1160,7 +1178,7 @@ fn links_outside_library_are_read_but_never_written_through() {
 #[test]
 fn decide_given_twice_for_one_item_via_short_and_full_id_is_rejected() {
     let (_temp, iso) = fixture();
-    let library_alpha = iso.join("inbox/alpha");
+    let library_alpha = native(iso.join("inbox/alpha"));
     write_skill(&library_alpha, "alpha", "资源库甲", "甲正文。");
     let library_alpha_text = library_alpha.to_string_lossy().to_string();
     let output = run(
@@ -1230,9 +1248,9 @@ fn decide_given_twice_for_one_item_via_short_and_full_id_is_rejected() {
 #[test]
 fn pending_record_matches_only_the_exact_copy_path_not_another_link_to_the_same_target() {
     let (_temp, iso) = fixture();
-    let ext_target = iso.join("home/elsewhere/ext-skill");
+    let ext_target = native(iso.join("home/elsewhere/ext-skill"));
     write_skill(&ext_target, "ext-skill", "外部技能", "外部正文。");
-    let codex_skills = iso.join("home/.codex/skills");
+    let codex_skills = native(iso.join("home/.codex/skills"));
     fs::create_dir_all(&codex_skills).unwrap();
     let link_a = codex_skills.join("link-a");
     symlink_dir(&ext_target, &link_a);
@@ -1281,7 +1299,7 @@ fn links_outside_isolation_root_are_reported_before_any_other_check() {
     let plain_file = temp.path().join("outside-file.md");
     fs::write(&plain_file, "纯文件\n").unwrap();
 
-    let trae_skills = iso.join("home/.trae/skills");
+    let trae_skills = native(iso.join("home/.trae/skills"));
     fs::create_dir_all(&trae_skills).unwrap();
     let dir_link = trae_skills.join("dir-link");
     symlink_dir(&no_manifest, &dir_link);
