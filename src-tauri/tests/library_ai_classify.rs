@@ -2,8 +2,11 @@
 
 #[path = "support/local_openai.rs"]
 mod local_openai;
+#[path = "support/local_s3.rs"]
+mod local_s3;
 
 use local_openai::LocalOpenAi;
+use local_s3::{LocalS3, Policy};
 use serde_json::Value;
 use std::{
     fs,
@@ -207,4 +210,360 @@ fn s1_library_add_classifies_with_name_and_description_only() {
     assert_eq!(categories, ["开发"]);
     assert_eq!(show["categories"][0]["locked"], false);
     assert_eq!(show["categoriesLocked"], false);
+}
+
+fn make_iso(root: &Path, name: &str) -> PathBuf {
+    let iso = root.join(name);
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    iso
+}
+
+fn initialize_library(iso: &Path) {
+    let output = run(&["library-list", "--json"], iso);
+    let listing = json_stdout(&output, "library-list 初始化");
+    assert_eq!(listing["initialized"], true);
+}
+
+fn configure_sync(iso: &Path, endpoint: &str, bucket: &str) {
+    let output = run_with_env(
+        &[
+            "library-sync-config",
+            "--endpoint",
+            endpoint,
+            "--bucket",
+            bucket,
+            "--access-key-id-env",
+            "SM23_AK",
+            "--secret-access-key-env",
+            "SM23_SK",
+            "--encrypt",
+            "off",
+            "--json",
+        ],
+        iso,
+        &[
+            ("SM23_AK", "FAKEAKIDSM23TEST"),
+            ("SM23_SK", "fake-secret-sm23-do-not-use"),
+        ],
+    );
+    json_stdout(&output, "library-sync-config");
+}
+
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if !root.exists() {
+        return out;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if fs::symlink_metadata(&path).unwrap().is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn bucket_corpus(prefix_dir: &Path) -> Vec<u8> {
+    let mut corpus = Vec::new();
+    for path in files_under(prefix_dir) {
+        let bytes = fs::read(&path).unwrap();
+        if path.extension().is_some_and(|extension| extension == "zip") {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            for index in 0..archive.len() {
+                use std::io::Read as _;
+                let mut file = archive.by_index(index).unwrap();
+                let mut content = Vec::new();
+                file.read_to_end(&mut content).unwrap();
+                corpus.extend_from_slice(&content);
+                corpus.push(0);
+            }
+        } else {
+            corpus.extend_from_slice(&bytes);
+            corpus.push(0);
+        }
+    }
+    corpus
+}
+
+fn corpus_contains(corpus: &[u8], needle: &str) -> bool {
+    corpus
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+fn assert_failed(output: &Output, label: &str) {
+    assert!(
+        !output.status.success(),
+        "{label} 应失败：stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn s2_config_storage_secret_and_clear_api_key_stay_local() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    let endpoint = server.endpoint();
+
+    let output = run(
+        &[
+            "library-ai-config",
+            "--endpoint",
+            "not-a-url",
+            "--model",
+            "fake-model",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_failed(&output, "非法 endpoint");
+    assert!(
+        !fix.iso.join("data/library-ai.json").exists(),
+        "非法 endpoint 不得写配置"
+    );
+
+    let output = run(
+        &[
+            "library-ai-config",
+            "--endpoint",
+            &endpoint,
+            "--model",
+            "fake-model",
+            "--api-key-env",
+            "SM18_AI_KEY",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_failed(&output, "空 api-key-env");
+    assert!(
+        !fix.iso.join("data/library-ai.json").exists(),
+        "空密钥环境变量不得写配置"
+    );
+    assert!(
+        !fix.iso.join("secrets/secrets.json").exists(),
+        "空密钥环境变量不得写机密存储"
+    );
+
+    let output = run_with_env(
+        &[
+            "library-ai-config",
+            "--endpoint",
+            &endpoint,
+            "--model",
+            "fake-model",
+            "--api-key-env",
+            "SM18_AI_KEY",
+            "--json",
+        ],
+        &fix.iso,
+        &[("SM18_AI_KEY", API_KEY)],
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains(API_KEY),
+        "配置输出不得含密钥"
+    );
+    let view = json_stdout(&output, "library-ai-config");
+    assert_eq!(view["configured"], true);
+    assert_eq!(view["hasApiKey"], true);
+
+    let state_text = fs::read_to_string(fix.iso.join("data/library-ai.json")).unwrap();
+    assert!(state_text.contains(&endpoint), "配置应含 endpoint");
+    assert!(state_text.contains("fake-model"), "配置应含 model");
+    assert!(!state_text.contains(API_KEY), "library-ai.json 不得含密钥");
+    let secrets_text = fs::read_to_string(fix.iso.join("secrets/secrets.json")).unwrap();
+    let secrets: Value = serde_json::from_str(&secrets_text).unwrap();
+    assert_eq!(secrets["library-ai:api-key"], API_KEY);
+
+    server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
+    let output = add_rich_skill(&fix.iso, "secret-first", "正文");
+    json_stdout(&output, "library-add secret-first");
+    let first = server.requests();
+    assert_eq!(
+        header(&first[0], "authorization"),
+        Some(format!("Bearer {API_KEY}").as_str())
+    );
+
+    let output = run(
+        &["library-ai-config", "--clear-api-key", "--json"],
+        &fix.iso,
+    );
+    let view = json_stdout(&output, "library-ai-config --clear-api-key");
+    assert_eq!(view["configured"], true);
+    assert_eq!(view["hasApiKey"], false);
+    let secrets_text = fs::read_to_string(fix.iso.join("secrets/secrets.json")).unwrap();
+    assert!(
+        !secrets_text.contains("library-ai:api-key"),
+        "清除后机密存储不得保留该键"
+    );
+
+    server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
+    let before = server.requests().len();
+    let output = add_rich_skill(&fix.iso, "secret-second", "正文");
+    json_stdout(&output, "library-add secret-second");
+    let requests = server.requests();
+    assert_eq!(requests.len(), before + 1);
+    assert_eq!(header(requests.last().unwrap(), "authorization"), None);
+}
+
+#[test]
+fn s2_ai_config_and_secret_do_not_sync_between_instances() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[("FAKEAKIDSM23TEST", "fake-secret-sm23-do-not-use")],
+        Policy::default(),
+    );
+    let iso_a = make_iso(temp.path(), "iso-a");
+    let iso_b = make_iso(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_sync(iso, &s3.endpoint, "nas-skills");
+    }
+
+    let ai = LocalOpenAi::start();
+    let ai_endpoint = ai.endpoint();
+    let output = run_with_env(
+        &[
+            "library-ai-config",
+            "--endpoint",
+            &ai_endpoint,
+            "--model",
+            "fake-model",
+            "--api-key-env",
+            "SM18_AI_KEY",
+            "--json",
+        ],
+        &iso_a,
+        &[("SM18_AI_KEY", API_KEY)],
+    );
+    json_stdout(&output, "A library-ai-config");
+
+    let output = run(&["library-sync", "--json"], &iso_a);
+    let report = json_stdout(&output, "A library-sync");
+    assert_eq!(report["status"], "ok", "{report}");
+    let output = run(&["library-sync", "--json"], &iso_b);
+    let report = json_stdout(&output, "B library-sync");
+    assert_eq!(report["status"], "ok", "{report}");
+
+    let corpus = bucket_corpus(&s3.bucket_dir("nas-skills").join("skills-manager-v2"));
+    for needle in [&ai_endpoint, "fake-model", API_KEY] {
+        assert!(
+            !corpus_contains(&corpus, needle),
+            "同步对象不得包含 {needle}"
+        );
+    }
+
+    let output = run(&["library-ai-config", "--json"], &iso_b);
+    let view = json_stdout(&output, "B library-ai-config");
+    assert_eq!(view["configured"], false);
+    assert_eq!(view["endpoint"], Value::Null);
+    assert_eq!(view["model"], Value::Null);
+    assert_eq!(view["hasApiKey"], false);
+    let secrets = iso_b.join("secrets/secrets.json");
+    if secrets.exists() {
+        let text = fs::read_to_string(secrets).unwrap();
+        assert!(
+            !text.contains("library-ai:api-key") && !text.contains(API_KEY),
+            "B 不得同步到 A 的 AI 密钥"
+        );
+    }
+}
+
+fn legacy_sandbox(root: &Path) {
+    fs::create_dir_all(root).unwrap();
+    fs::write(root.join(MARKER), "").unwrap();
+    let pdf = root.join("hub/pdf-tools");
+    fs::create_dir_all(&pdf).unwrap();
+    fs::write(
+        pdf.join("SKILL.md"),
+        "---\nname: pdf-tools\ndescription: PDF 工具\n---\n\n正文。\n",
+    )
+    .unwrap();
+    let codex_skills = root.join("home/.codex/skills");
+    fs::create_dir_all(&codex_skills).unwrap();
+    let state = serde_json::json!({
+        "agents": [{
+            "id": format!("custom:{}", codex_skills.display()),
+            "name": "Codex Custom",
+            "type": "custom",
+            "skillsPath": codex_skills.to_string_lossy(),
+        }],
+        "skillTags": {},
+        "agentTags": {},
+    });
+    fs::create_dir_all(root.join("data")).unwrap();
+    fs::write(
+        root.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+}
+
+fn preview_json(root: &Path) -> Value {
+    let output = run(&["migration-preview", "--json"], root);
+    assert!(
+        output.status.success(),
+        "migration-preview 失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap()
+}
+
+#[test]
+fn s2_library_ai_config_is_excluded_from_legacy_backup() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("iso");
+    legacy_sandbox(&root);
+
+    let first = preview_json(&root);
+    let preview_id = first["previewId"].as_str().unwrap().to_string();
+    assert_eq!(first["backup"]["reused"], false);
+
+    fs::write(
+        root.join("data/library-ai.json"),
+        "{\"formatVersion\":1,\"endpoint\":\"http://127.0.0.1:1/v1\",\"model\":\"fake-model\",\"reviews\":[]}",
+    )
+    .unwrap();
+
+    let second = preview_json(&root);
+    assert_eq!(
+        second["previewId"].as_str().unwrap(),
+        preview_id,
+        "AI 本机配置不得改变 legacyFingerprint"
+    );
+    assert_eq!(second["backup"]["reused"], true, "指纹未变应复用备份");
+    let backup = PathBuf::from(second["backup"]["path"].as_str().unwrap());
+    assert!(
+        !backup.join("data/library-ai.json").exists(),
+        "备份不得包含 library-ai.json"
+    );
+    let manifest_text = fs::read_to_string(backup.join("manifest.json")).unwrap();
+    let manifest: Value = serde_json::from_str(&manifest_text).unwrap();
+    assert!(
+        !manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| { file["path"].as_str().unwrap() == "data/library-ai.json" }),
+        "manifest 文件清单不得包含 data/library-ai.json"
+    );
+    assert!(
+        manifest["excluded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.as_str() == Some("library-ai.json")),
+        "manifest excluded 应列出 library-ai.json"
+    );
 }
