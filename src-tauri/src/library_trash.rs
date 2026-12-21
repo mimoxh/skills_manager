@@ -678,11 +678,18 @@ pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
             state.meta_base = base;
             crate::library_sync::save_state(loc, state)?;
         }
+        let display = index
+            .skills
+            .iter()
+            .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+            .map(|skill| skill.name.clone())
+            .unwrap_or_else(|| normalized.to_string());
+        let impact = trash_harness_impact(loc, &display);
         return Ok(json!({
             "id": id,
             "kind": "skill",
             "restored": true,
-            "harnessImpact": [],
+            "harnessImpact": impact,
         }));
     }
 
@@ -745,12 +752,55 @@ pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
 
     items.remove(position);
     write_items(loc, &items)?;
+    let impact = if kind == "mcpServer" {
+        Vec::new()
+    } else {
+        trash_harness_impact(loc, item.skill.as_deref().unwrap_or(id))
+    };
     Ok(json!({
         "id": id,
         "kind": kind,
         "restored": true,
-        "harnessImpact": [],
+        "harnessImpact": impact,
     }))
+}
+
+
+/// 恢复对本机 Harness 的影响：该 Skill 的安装记录需要经分发预览确认才会变化。
+fn trash_harness_impact(loc: &LegacyLocations, skill_display: &str) -> Vec<Value> {
+    let records = crate::library_install::install_records(loc).unwrap_or_default();
+    let index = crate::library_revisions::read_index(loc).ok();
+    let normalized = crate::util::normalize_title(skill_display);
+    let mut impact = Vec::new();
+    for record in &records {
+        if crate::util::normalize_title(&record.skill) != normalized {
+            continue;
+        }
+        let to_revision = index.as_ref().and_then(|index| {
+            index
+                .skills
+                .iter()
+                .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+                .and_then(|skill| {
+                    skill
+                        .variants
+                        .iter()
+                        .find(|variant| variant.name == record.variant)
+                })
+                .and_then(|variant| variant.recommended.clone())
+                .map(|recommended| recommended.revision)
+        });
+        impact.push(json!({
+            "skill": record.skill,
+            "variant": record.variant,
+            "target": record.target,
+            "targetName": record.target_name,
+            "fromRevision": record.revision,
+            "toRevision": to_revision,
+            "next": format!("library-distribute {}", record.skill),
+        }));
+    }
+    impact
 }
 
 fn item_revisions(item: &TrashItem) -> Vec<String> {
@@ -1027,6 +1077,7 @@ pub fn confirm_purge(loc: &LegacyLocations, preview_id: &str) -> AppResult<Value
             "使用记录不可读，未清理任何内容".to_string(),
         ));
     }
+
     if plan["previewId"].as_str() != Some(preview_id) {
         return Err(AppError::Message("清理预览已过期，请重新预览".to_string()));
     }
