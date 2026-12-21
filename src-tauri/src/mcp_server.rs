@@ -619,6 +619,25 @@ fn get_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "preview_mcp_distribution",
+            "description": "只读生成 MCP 分发预览，结果与 CLI library-mcp-distribute --json 相同；绝不执行或写入",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targets": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "安装/更新目标数组，每项为 <服务>=<目标>（可选）"
+                    },
+                    "removes": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "移除目标数组，每项为 <服务>=<目标>（可选）"
+                    }
+                }
+            }
+        }),
+        json!({
             "name": "list_harness_links",
             "description": "只读列出 Harness 分类持续关联，结果与 CLI harness-category-links --json 相同",
             "inputSchema": {
@@ -733,6 +752,33 @@ fn get_tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {}
+            }
+        }),
+        json!({
+            "name": "list_local_edits",
+            "description": "只读列出本机修改、资源库直改、备份与导入记录，结果与 CLI library-local-edits --json 相同；绝不修改任何文件",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "skill": {
+                        "type": "string",
+                        "description": "只列出该 Skill 的本机修改（可选）"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "check_library_upstream",
+            "description": "只读检查资源库 Skill 的上游更新，结果与 CLI library-upstream-check --json 相同；绝不执行、确认或写入，不提供确认工具",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "skills": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "只检查这些 Skill（可选）"
+                    }
+                }
             }
         }),
     ]
@@ -1182,6 +1228,16 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 serde_json::to_string_pretty(&listing).unwrap_or_default(),
             ))
         }
+        "list_local_edits" => {
+            let skill = args.get("skill").and_then(|value| value.as_str());
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let listing =
+                crate::local_edits::list_local_edits(&locations, skill).map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&listing).unwrap_or_default(),
+            ))
+        }
         "match_library_variants" => {
             let name = args
                 .get("name")
@@ -1201,6 +1257,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     skill: name.to_string(),
                     targets,
                     removes: Vec::new(),
+                    replaces: Vec::new(),
                     choices,
                     preview_id: None,
                     select: Vec::new(),
@@ -1233,6 +1290,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     skill: name.to_string(),
                     targets,
                     removes,
+                    replaces: Vec::new(),
                     choices,
                     preview_id: None,
                     select: Vec::new(),
@@ -1240,6 +1298,21 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 },
             )
             .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&preview).unwrap_or_default(),
+            ))
+        }
+        "preview_mcp_distribution" => {
+            let targets = parse_targets(args, "targets")?.unwrap_or_default();
+            let removes = parse_targets(args, "removes")?.unwrap_or_default();
+            if targets.is_empty() && removes.is_empty() {
+                return Ok(tool_error(
+                    "参数 'targets' 与 'removes' 不能都为空".to_string(),
+                ));
+            }
+            let preview =
+                crate::mcp_distribution::preview_mcp_distribution(service, &targets, &removes)
+                    .map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&preview).unwrap_or_default(),
             ))
@@ -1285,6 +1358,24 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     targets,
                     version: None,
                     revision: None,
+                    preview_id: None,
+                    select: Vec::new(),
+                    deselect: Vec::new(),
+                },
+            )
+            .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&preview).unwrap_or_default(),
+            ))
+        }
+        "check_library_upstream" => {
+            let skills = parse_targets(args, "skills")?.unwrap_or_default();
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let preview = crate::library_upstream::preview_upstream(
+                &locations,
+                &crate::library_upstream::UpstreamRequest {
+                    skills,
                     preview_id: None,
                     select: Vec::new(),
                     deselect: Vec::new(),

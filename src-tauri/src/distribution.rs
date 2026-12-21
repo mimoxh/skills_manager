@@ -24,6 +24,7 @@ pub struct DistributionRequest {
     pub skill: String,
     pub targets: Vec<String>,
     pub removes: Vec<String>,
+    pub replaces: Vec<String>,
     pub choices: Vec<(String, String)>,
     pub preview_id: Option<String>,
     pub select: Vec<String>,
@@ -44,6 +45,13 @@ pub struct DistributionGroup {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DistributionBackup {
+    pub id: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DistributionItem {
     pub id: String,
     pub action: String,
@@ -54,6 +62,10 @@ pub struct DistributionItem {
     pub from_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<RevisionDiff>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_edit: Option<crate::local_edits::LocalEditView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<DistributionBackup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
     pub observed: String,
@@ -322,6 +334,8 @@ pub(crate) fn wrap_item(
         },
         from_revision,
         diff,
+        local_edit: None,
+        backup: None,
         install,
         result: None,
     })
@@ -412,9 +426,143 @@ fn takeover_registration_items(
     Ok(items)
 }
 
+fn convert_local_diff(diff: crate::local_edits::LocalContentDiff) -> RevisionDiff {
+    RevisionDiff {
+        added: diff.added,
+        removed: diff.removed,
+        modified: diff.modified,
+    }
+}
+
+/// 构造某个目标的替换项；ready 且非自管时附带 keepLocal 竞争项。
+fn replace_preview_items(
+    loc: &LegacyLocations,
+    skill: &crate::library::LibrarySkill,
+    skill_name: &str,
+    harnesses: &[crate::library_install::LocalHarness],
+    store: &crate::library_install::InstallStore,
+    target: &str,
+    choices: &BTreeMap<String, String>,
+    local_state: &crate::local_edits::LocalEditsState,
+) -> AppResult<Vec<DistributionItem>> {
+    let install = plan_item(loc, skill, harnesses, store, target, choices);
+    let agent_id = install.agent_id.clone().unwrap_or_default();
+    let record = store
+        .installs
+        .iter()
+        .find(|record| record.skill == skill_name && record.agent_id == agent_id);
+    let harness_path = install.skills_path.as_ref().map(|skills_path| {
+        PathBuf::from(skills_path)
+            .join(crate::library_install::sanitize_component(skill_name))
+            .to_string_lossy()
+            .to_string()
+    });
+    let path = install
+        .path
+        .clone()
+        .or(harness_path)
+        .or_else(|| record.map(|record| record.path.clone()));
+    let mut install = install;
+    if install.path.is_none() {
+        install.path = path.clone();
+    }
+    let exists = path
+        .as_deref()
+        .is_some_and(|path| fs::symlink_metadata(Path::new(path)).is_ok());
+    let kept = crate::local_edits::kept_entry(local_state, skill_name, &agent_id);
+    let local_edit = if let Some(record) = record {
+        crate::local_edits::classify_record(loc, local_state, record)
+    } else {
+        path.as_deref().map(|path| {
+            crate::local_edits::unmanaged_view(
+                if kept.is_some() { "kept" } else { "occupied" },
+                kept.and_then(|entry| entry.base_revision.clone()),
+                crate::legacy_migration::revision_fingerprint(Path::new(path)).ok(),
+            )
+        })
+    };
+    let revision = install.revision.clone();
+    let target_revision_missing = revision.is_none();
+    let unmodified = record.is_some_and(record_matches_disk) && kept.is_none();
+    if target_revision_missing {
+        // 保留 plan_item 对变体缺失/多 Harness 的原始说明。
+    } else if !exists {
+        install.status = "skipped".to_string();
+        install.reason = Some("替换目标不存在，不能替换".to_string());
+    } else if unmodified {
+        install.status = "skipped".to_string();
+        install.reason = Some("没有本机修改，不能替换".to_string());
+    } else {
+        let revision = revision.clone().unwrap_or_default();
+        if !crate::library_revisions::revision_distributable_to(loc, &revision, target) {
+            install.status = "blocked".to_string();
+            install.reason = Some(format!(
+                "目标修订未通过对 {} 的验证，不能替换",
+                install.target_name
+            ));
+        } else {
+            let links = crate::library::outside_symlinks(&revision_content_dir(loc, &revision))?;
+            if links.is_empty() {
+                install.status = "ready".to_string();
+                install.reason = None;
+            } else {
+                install.status = "blocked".to_string();
+                install.reason = Some("目标修订包含越界符号链接，不能替换".to_string());
+            }
+            install.outside_links = links;
+        }
+    }
+    let from_revision = record
+        .map(|record| record.revision.clone())
+        .or_else(|| kept.and_then(|entry| entry.base_revision.clone()));
+    let revision_text = install.revision.clone().unwrap_or_default();
+    let cause = if revision_text.is_empty() {
+        "替换：备份本机内容后恢复资源库跟踪".to_string()
+    } else {
+        format!("替换：备份本机内容后安装修订 {revision_text}，恢复资源库跟踪")
+    };
+    let mut wrapped = wrap_item(loc, skill_name, install, "replace", cause, from_revision)?;
+    wrapped.selectable = wrapped.install.status == "ready";
+    wrapped.default_selected = false;
+    wrapped.method = Some("link".to_string());
+    wrapped.local_edit = local_edit.clone();
+    if let (Some(path), Some(revision)) = (
+        wrapped.install.path.clone(),
+        wrapped.install.revision.clone(),
+    ) {
+        wrapped.diff =
+            crate::local_edits::diff_for_replace(loc, &path, &revision).map(convert_local_diff);
+    }
+    let mut items = vec![wrapped];
+    let replace_item = &items[0];
+    if replace_item.install.status == "ready"
+        && local_edit.as_ref().is_some_and(|view| view.state != "kept")
+    {
+        let mut local_install = replace_item.install.clone();
+        local_install.revision = None;
+        local_install.variant = None;
+        local_install.version = None;
+        let mut companion = wrap_item(
+            loc,
+            skill_name,
+            local_install,
+            "keepLocal",
+            "保留本机内容：不再由资源库覆盖，之后可用替换恢复跟踪".to_string(),
+            None,
+        )?;
+        companion.id = format!("{skill_name}@{target}#local");
+        companion.selectable = true;
+        companion.default_selected = false;
+        companion.local_edit = local_edit;
+        items.push(companion);
+    }
+    Ok(items)
+}
+
 struct NormalizedRequest {
     targets: Vec<String>,
     removes: Vec<String>,
+    replaces: Vec<String>,
     choices: BTreeMap<String, String>,
 }
 
@@ -444,16 +592,34 @@ fn normalized_request(
             removes.push(canonical);
         }
     }
-    if targets.is_empty() && removes.is_empty() {
+    let mut replaces = Vec::new();
+    let mut seen_replaces = BTreeSet::new();
+    for target in &req.replaces {
+        let canonical = canonical_target(loc, target)?;
+        if seen_targets.contains(&canonical) {
+            return Err(AppError::Message(format!(
+                "同一目标不能同时出现在 --target 与 --replace 中：{canonical}"
+            )));
+        }
+        if seen_removes.contains(&canonical) {
+            return Err(AppError::Message(format!(
+                "同一目标不能同时出现在 --remove 与 --replace 中：{canonical}"
+            )));
+        }
+        if seen_replaces.insert(canonical.clone()) {
+            replaces.push(canonical);
+        }
+    }
+    if targets.is_empty() && removes.is_empty() && replaces.is_empty() {
         return Err(AppError::Message(
-            "用法: skills-manager library-distribute <Skill> (--target <目标>... | --remove <目标>...) [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]".to_string(),
+            "用法: skills-manager library-distribute <Skill> (--target <目标>... | --remove <目标>... | --replace <目标>...) [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]".to_string(),
         ));
     }
 
     let mut choices = BTreeMap::new();
     for (target, variant) in &req.choices {
         let canonical = canonical_target(loc, target)?;
-        if !targets.contains(&canonical) {
+        if !targets.contains(&canonical) && !replaces.contains(&canonical) {
             return Err(AppError::Message(format!(
                 "--variant 指定的目标 {canonical} 不在 --target 中"
             )));
@@ -471,6 +637,7 @@ fn normalized_request(
     Ok(NormalizedRequest {
         targets,
         removes,
+        replaces,
         choices,
     })
 }
@@ -482,6 +649,7 @@ struct PreviewFingerprint<'a> {
     skill: &'a str,
     targets: &'a [String],
     removes: &'a [String],
+    replaces: &'a [String],
     choices: &'a BTreeMap<String, String>,
     items: &'a [DistributionItem],
     conflicts: &'a [DistributionConflict],
@@ -494,7 +662,12 @@ fn finish_preview(
 ) -> AppResult<DistributionPreview> {
     let mut by_path: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (index, item) in items.iter().enumerate() {
-        if item.selectable && matches!(item.action.as_str(), "install" | "update") {
+        if item.selectable
+            && matches!(
+                item.action.as_str(),
+                "install" | "update" | "replace" | "keepLocal"
+            )
+        {
             if let Some(path) = &item.install.path {
                 by_path.entry(path.clone()).or_default().push(index);
             }
@@ -513,12 +686,16 @@ fn finish_preview(
             .iter()
             .map(|index| {
                 let item = &items[*index];
-                format!(
-                    "{} / {} / {}",
-                    item.install.target_name,
-                    item.install.variant.as_deref().unwrap_or(""),
-                    item.install.revision.as_deref().unwrap_or("")
-                )
+                if item.action == "keepLocal" {
+                    "本机内容".to_string()
+                } else {
+                    format!(
+                        "{} / {} / {}",
+                        item.install.target_name,
+                        item.install.variant.as_deref().unwrap_or(""),
+                        item.install.revision.as_deref().unwrap_or("")
+                    )
+                }
             })
             .collect::<Vec<_>>()
             .join("；");
@@ -535,7 +712,12 @@ fn finish_preview(
     }
 
     let mut groups = Vec::new();
-    for target in normalized.targets.iter().chain(normalized.removes.iter()) {
+    for target in normalized
+        .targets
+        .iter()
+        .chain(normalized.removes.iter())
+        .chain(normalized.replaces.iter())
+    {
         let target_items: Vec<&DistributionItem> = items
             .iter()
             .filter(|item| item.install.target == *target)
@@ -560,6 +742,7 @@ fn finish_preview(
         .targets
         .iter()
         .chain(normalized.removes.iter())
+        .chain(normalized.replaces.iter())
         .cloned()
         .collect();
     for item in &items {
@@ -583,6 +766,7 @@ fn finish_preview(
         skill: skill_name,
         targets: &normalized.targets,
         removes: &normalized.removes,
+        replaces: &normalized.replaces,
         choices: &normalized.choices,
         items: &items,
         conflicts: &conflicts,
@@ -647,6 +831,85 @@ pub(crate) fn target_item(
     wrap_item(loc, &skill.name, install, action, cause, from_revision)
 }
 
+fn apply_local_edit_guards(
+    loc: &LegacyLocations,
+    store: &crate::library_install::InstallStore,
+    local_state: &crate::local_edits::LocalEditsState,
+    items: &mut [DistributionItem],
+    skill: &str,
+    record_matches: impl Fn(&InstallRecord, &DistributionItem) -> bool,
+) {
+    for item in items {
+        if matches!(item.action.as_str(), "replace" | "keepLocal") {
+            continue;
+        }
+        let Some(agent_id) = item.install.agent_id.as_deref() else {
+            continue;
+        };
+        let Some(record) = store
+            .installs
+            .iter()
+            .find(|record| record_matches(record, item))
+        else {
+            if let Some(kept) = crate::local_edits::kept_entry(local_state, skill, agent_id) {
+                let fingerprint = item.install.path.as_deref().and_then(|path| {
+                    crate::legacy_migration::revision_fingerprint(Path::new(path)).ok()
+                });
+                let local_edit = crate::local_edits::unmanaged_view(
+                    "kept",
+                    kept.base_revision.clone(),
+                    fingerprint,
+                );
+                let guarded = crate::local_edits::guarded_reason(
+                    &local_edit.state,
+                    skill,
+                    &item.install.target,
+                    None,
+                    false,
+                );
+                item.install.status = "skipped".to_string();
+                item.install.reason = Some(match item.install.reason.take() {
+                    Some(reason) => format!("{reason}；{guarded}"),
+                    None => guarded,
+                });
+                item.selectable = false;
+                item.default_selected = false;
+                item.local_edit = Some(local_edit);
+            }
+            continue;
+        };
+        let Some(local_edit) = crate::local_edits::classify_record(loc, local_state, record) else {
+            continue;
+        };
+        let guarded = crate::local_edits::guarded_reason(
+            &local_edit.state,
+            skill,
+            &item.install.target,
+            local_edit.revision.as_deref(),
+            local_edit.options.iter().any(|option| option == "restore"),
+        );
+        let original_action = item.action.clone();
+        if local_edit.state == "kept" {
+            item.action = "keep".to_string();
+            if original_action == "remove" {
+                item.install.status = "blocked".to_string();
+                item.install.reason = Some(
+                    "本机自管：本机自管的内容不会被移除；如需恢复跟踪请使用 --replace".to_string(),
+                );
+            } else {
+                item.install.status = "skipped".to_string();
+                item.install.reason = Some(guarded.clone());
+            }
+        } else {
+            item.install.status = "blocked".to_string();
+            item.install.reason = Some(guarded.clone());
+        }
+        item.selectable = false;
+        item.default_selected = false;
+        item.local_edit = Some(local_edit);
+    }
+}
+
 /// 只读生成统一分发预览；不写 Harness、资源库或安装记录。
 pub fn preview_distribution(
     loc: &LegacyLocations,
@@ -709,6 +972,63 @@ pub fn preview_distribution(
             from_revision,
         )?);
     }
+    let local_state = crate::local_edits::read_state(loc)?;
+    for target in &normalized.replaces {
+        items.extend(replace_preview_items(
+            loc,
+            skill,
+            &req.skill,
+            &harnesses,
+            &store,
+            target,
+            &normalized.choices,
+            &local_state,
+        )?);
+    }
+    apply_local_edit_guards(
+        loc,
+        &store,
+        &local_state,
+        &mut items,
+        &req.skill,
+        |record, item| {
+            record.skill == req.skill
+                && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
+        },
+    );
+    for item in &mut items {
+        if item.local_edit.is_some() || matches!(item.action.as_str(), "replace" | "keepLocal") {
+            continue;
+        }
+        let Some(revision) = item.install.revision.clone() else {
+            continue;
+        };
+        if crate::library_revisions::revision_integrity(loc, &revision)
+            != crate::library_revisions::RevisionIntegrity::Mismatch
+        {
+            continue;
+        }
+        let content = revision_content_dir(loc, &revision);
+        let fingerprint = crate::legacy_migration::revision_fingerprint(&content).ok();
+        let view = crate::local_edits::library_modified_view(loc, &revision, fingerprint);
+        let reason = crate::local_edits::guarded_reason(
+            "libraryModified",
+            &req.skill,
+            &item.install.target,
+            Some(&revision),
+            view.options.iter().any(|option| option == "restore"),
+        );
+        item.install.reason = Some(match item.install.reason.take() {
+            Some(existing) if !existing.starts_with("资源库内容被直接修改：") => {
+                format!("{reason}；{existing}")
+            }
+            Some(existing) => existing,
+            None => reason,
+        });
+        item.selectable = false;
+        item.default_selected = false;
+        item.local_edit = Some(view);
+    }
     items.extend(takeover_registration_items(loc, &req.skill, &harnesses)?);
     finish_preview(&req.skill, &normalized, items)
 }
@@ -753,6 +1073,7 @@ fn preview_deleted_distribution(
     let normalized = NormalizedRequest {
         targets: Vec::new(),
         removes,
+        replaces: Vec::new(),
         choices: BTreeMap::new(),
     };
     let mut items = Vec::new();
@@ -777,6 +1098,19 @@ fn preview_deleted_distribution(
             from_revision,
         )?);
     }
+    let local_state = crate::local_edits::read_state(loc)?;
+    apply_local_edit_guards(
+        loc,
+        &store,
+        &local_state,
+        &mut items,
+        display,
+        |record, item| {
+            record.target == item.install.target
+                && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
+                && crate::util::normalize_title(&record.skill) == normalized_name
+        },
+    );
     finish_preview(display, &normalized, items)
 }
 
@@ -1057,6 +1391,53 @@ fn execute_item(
                 Err(error) => Err(error),
             }
         }
+        "keepLocal" => {
+            let agent_id = item.install.agent_id.clone().unwrap_or_default();
+            let path = item.install.path.clone().unwrap_or_default();
+            crate::local_edits::mark_kept(
+                loc,
+                skill,
+                &item.install.target,
+                &agent_id,
+                &path,
+                item.from_revision.clone(),
+            )
+            .map(|()| "kept")
+        }
+        "replace" => {
+            let agent_id = item.install.agent_id.clone().unwrap_or_default();
+            let path = item.install.path.clone().unwrap_or_default();
+            match crate::local_edits::backup_install_content(
+                loc,
+                skill,
+                &item.install.target,
+                &agent_id,
+                &path,
+                item.from_revision.clone(),
+            ) {
+                Ok(backup) => {
+                    let revision = revision.clone().unwrap_or_default();
+                    match update_placed(loc, item, &revision) {
+                        Ok((placed, old)) => {
+                            placement = Some(placed);
+                            applied = Some(AppliedChange::Replaced {
+                                target: target_path.clone(),
+                                old,
+                            });
+                            item.backup = Some(DistributionBackup {
+                                id: backup.id,
+                                path: backup.path,
+                            });
+                            let _ =
+                                crate::local_edits::clear_kept(loc, skill, &item.install.target);
+                            Ok("replaced")
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                Err(error) => Err(error),
+            }
+        }
         "remove" => match remove_copy(item) {
             Ok(trash) => {
                 applied = Some(AppliedChange::Removed {
@@ -1087,7 +1468,7 @@ fn execute_item(
                     applied,
                 });
             }
-            if item.action == "register" {
+            if matches!(item.action.as_str(), "register" | "keepLocal") {
                 return Some(ItemExecution {
                     record: None,
                     remove_record: false,
@@ -1111,7 +1492,7 @@ fn execute_item(
                 .and_then(|placement| placement.link_target.clone());
             if matches!(
                 item.action.as_str(),
-                "install" | "update" | "pin" | "rollback"
+                "install" | "update" | "pin" | "rollback" | "replace"
             ) {
                 item.method = Some(method.clone());
             }
@@ -1150,6 +1531,8 @@ fn execute_item(
                 "unpin" => format!("取消固定失败：{error}"),
                 "remove" => format!("移除失败：{error}"),
                 "register" => format!("登记失败：{error}"),
+                "replace" => format!("替换失败：{error}"),
+                "keepLocal" => format!("保留本机内容失败：{error}"),
                 _ => format!("安装失败：{error}"),
             });
             item.result = Some("failed".to_string());

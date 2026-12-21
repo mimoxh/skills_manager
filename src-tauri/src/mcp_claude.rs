@@ -24,7 +24,10 @@ impl ClaudeMcpAdapter {
         crate::isolation::home_dir().map(|home| home.join(".claude.json"))
     }
 
-    fn parse_mcp_server(name: &str, obj: &serde_json::Map<String, JsonValue>) -> McpServerConfig {
+    pub(crate) fn parse_mcp_server(
+        name: &str,
+        obj: &serde_json::Map<String, JsonValue>,
+    ) -> McpServerConfig {
         let command = obj
             .get("command")
             .and_then(|v| v.as_str())
@@ -166,6 +169,41 @@ impl ClaudeMcpAdapter {
 
         JsonValue::Object(obj)
     }
+}
+
+/// 只供资源库扫描使用：Claude Code 的 projects.*.mcpServers 不参与旧版 MCP 管理。
+pub(crate) fn scan_project_mcp_servers(profile: &AgentProfile) -> AppResult<Vec<AgentMcpServer>> {
+    let adapter = ClaudeMcpAdapter::new();
+    let path = adapter.config_path(profile)?;
+    let root = mcp_adapter::read_json_file(&path)?;
+    let mut servers = Vec::new();
+    let Some(projects) = root.get("projects").and_then(|value| value.as_object()) else {
+        return Ok(servers);
+    };
+    for project in projects.values() {
+        let Some(mcp_servers) = project
+            .get("mcpServers")
+            .and_then(|value| value.as_object())
+        else {
+            continue;
+        };
+        for (name, value) in mcp_servers {
+            if let Some(obj) = value.as_object() {
+                let server_config = ClaudeMcpAdapter::parse_mcp_server(name, obj);
+                let mut wrapper = serde_json::Map::new();
+                wrapper.insert(name.clone(), value.clone());
+                servers.push(AgentMcpServer {
+                    agent_id: profile.id.clone(),
+                    agent_name: profile.name.clone(),
+                    config_path: path.to_string_lossy().to_string(),
+                    fingerprint: crate::hash::stable_fingerprint(&server_config)?,
+                    config: server_config,
+                    raw_config: Some(serde_json::to_string_pretty(&wrapper)?),
+                });
+            }
+        }
+    }
+    Ok(servers)
 }
 
 impl McpAdapter for ClaudeMcpAdapter {

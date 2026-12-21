@@ -197,7 +197,7 @@ export function McpView({ servers, agents, busy, noFullCoverageMcpTitles, onAdd,
         </div>
       </div>
 
-      <McpLibraryPanel />
+      <McpLibraryPanel agents={mcpAgents} />
 
       <div className="skills-panel">
         <div className="skills-header">

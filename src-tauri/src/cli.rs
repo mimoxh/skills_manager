@@ -1040,7 +1040,7 @@ pub fn print_help() {
     println!("    --json                        以 JSON 输出预览或结果");
     println!("  skills-manager library-installs [--skill <名>] 列出本机 Harness 与安装记录");
     println!("    --json                        以 JSON 输出列表");
-    println!("  skills-manager library-distribute <Skill> [--target <目标>]... [--remove <目标>]... 统一预览安装、更新与移除");
+    println!("  skills-manager library-distribute <Skill> [--target <目标>]... [--remove <目标>]... [--replace <目标>]... 统一预览安装、更新、移除与替换");
     println!("    参数与 library-install 相同；确认也使用 --preview-id");
     println!("  skills-manager harness-category-link <目标> <分类>... 添加 Harness 分类关联（支持 --json）");
     println!("  skills-manager harness-category-unlink <目标> <分类>... 移除 Harness 分类关联（支持 --json）");
@@ -1069,12 +1069,20 @@ pub fn print_help() {
     println!("  skills-manager library-sync-conflicts 列出同步冲突（支持 --json）");
     println!("  skills-manager library-sync-conflict <id> 查看单个同步冲突详情（支持 --json）");
     println!("  skills-manager library-sync-resolve <id> (--local | --remote [<设备>] | --keep | --delete | --decide <选择>) 解决同步冲突（支持 --json）");
+    println!("  skills-manager library-local-edits [--skill <名>] 列出本机修改、自管项与差异（只读，支持 --json）");
+    println!("  skills-manager library-local-keep <Skill> --target <目标> 保留本机修改并转为本机自管（支持 --json）");
+    println!("  skills-manager library-local-save <Skill> --target <目标> 把本机修改存回待验证草稿（支持 --json）");
+    println!("  skills-manager library-revision-import <修订> 把被直接修改的修订导入为草稿（支持 --json）");
+    println!("  skills-manager library-revision-restore <修订> [--preview-id <编号>] 恢复被直接修改的修订（支持 --json）");
+    println!("  skills-manager library-upstream-check [--skill <名>]... 检查上游更新并可批量确认");
+    println!("    --preview-id <编号>            确认执行预览中的勾选项，支持 --select/--deselect 与 --json");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
     println!("  skills-manager list-library-mcp 列出 MCP 资源库中的服务（支持 --json）");
     println!("  skills-manager library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]... 填写 MCP 本机密钥与路径（支持 --json）");
     println!("  skills-manager remove-library-mcp <服务> 从资源库删除 MCP 服务（不改动 Harness 配置，支持 --json）");
+    println!("  skills-manager library-mcp-distribute (--target <服务>=<目标>)... [--preview-id <编号>] 预览并确认分发 MCP 服务（支持 --json）");
 }
 
 fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {
@@ -3533,6 +3541,7 @@ struct DistributionCliArgs {
     skill: String,
     targets: Vec<String>,
     removes: Vec<String>,
+    replaces: Vec<String>,
     choices: Vec<(String, String)>,
     preview_id: Option<String>,
     select: Vec<String>,
@@ -3553,6 +3562,7 @@ fn parse_distribution_cli(
     let mut skill: Option<String> = None;
     let mut targets = Vec::new();
     let mut removes = Vec::new();
+    let mut replaces = Vec::new();
     let mut choices = Vec::new();
     let mut preview_id = None;
     let mut select = Vec::new();
@@ -3574,6 +3584,13 @@ fn parse_distribution_cli(
                     return Err(AppError::Message("缺少 --remove 的值".into()));
                 };
                 removes.push(value.clone());
+            }
+            "--replace" if !install_command => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --replace 的值".into()));
+                };
+                replaces.push(value.clone());
             }
             "--variant" => {
                 index += 1;
@@ -3629,9 +3646,16 @@ fn parse_distribution_cli(
         "library-distribute"
     };
     let Some(skill) = skill else {
-        return Err(AppError::Message(format!(
-            "用法: skills-manager {command} <Skill> --target <目标>... [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]"
-        )));
+        let usage = if install_command {
+            format!(
+                "用法: skills-manager {command} <Skill> --target <目标>... [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]"
+            )
+        } else {
+            format!(
+                "用法: skills-manager {command} <Skill> (--target <目标>... | --remove <目标>... | --replace <目标>...) [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]"
+            )
+        };
+        return Err(AppError::Message(usage));
     };
     if preview_id.is_none() && (!select.is_empty() || !deselect.is_empty()) {
         return Err(AppError::Message(
@@ -3642,6 +3666,7 @@ fn parse_distribution_cli(
         skill,
         targets,
         removes,
+        replaces,
         choices,
         preview_id,
         select,
@@ -3660,6 +3685,8 @@ fn distribution_action_text(action: &str) -> &str {
         "rollback" => "回退",
         "unpin" => "取消固定",
         "register" => "接管登记",
+        "replace" => "替换",
+        "keepLocal" => "保留本机内容",
         other => other,
     }
 }
@@ -3731,6 +3758,9 @@ fn print_distribution_preview(preview: &crate::distribution::DistributionPreview
                 );
             }
             print_distribution_diff(item);
+            if let Some(backup) = &item.backup {
+                println!("    备份：{}", backup.path);
+            }
             if let Some(method) = &item.method {
                 println!("    方式：{method}");
             }
@@ -3768,6 +3798,7 @@ fn run_distribution_cli(args: &[String], install_command: bool) -> AppResult<()>
         skill: parsed.skill,
         targets: parsed.targets,
         removes: parsed.removes,
+        replaces: parsed.replaces,
         choices: parsed.choices,
         preview_id: parsed.preview_id.clone(),
         select: parsed.select,
@@ -4062,6 +4093,184 @@ pub fn library_rollback(args: &[String]) -> AppResult<()> {
         crate::install_versions::VersionOperation::Rollback,
         "library-rollback",
     )
+}
+
+struct UpstreamCliArgs {
+    skills: Vec<String>,
+    preview_id: Option<String>,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    json: bool,
+}
+
+fn parse_upstream_cli(args: &[String]) -> AppResult<UpstreamCliArgs> {
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut skills = Vec::new();
+    let mut preview_id = None;
+    let mut select = Vec::new();
+    let mut deselect = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--skill" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --skill 的值".into()));
+                };
+                skills.push(value.clone());
+            }
+            "--preview-id" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --preview-id 的值".into()));
+                };
+                if preview_id.replace(value.clone()).is_some() {
+                    return Err(AppError::Message("--preview-id 只能指定一次".into()));
+                }
+            }
+            "--select" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --select 的值".into()));
+                };
+                select.push(value.clone());
+            }
+            "--deselect" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --deselect 的值".into()));
+                };
+                deselect.push(value.clone());
+            }
+            value => return Err(AppError::Message(format!("未知参数：{value}"))),
+        }
+        index += 1;
+    }
+    if preview_id.is_none() && (!select.is_empty() || !deselect.is_empty()) {
+        return Err(AppError::Message(
+            "--select/--deselect 只能与 --preview-id 一起使用".to_string(),
+        ));
+    }
+    Ok(UpstreamCliArgs {
+        skills,
+        preview_id,
+        select,
+        deselect,
+        json,
+    })
+}
+
+fn upstream_status_text(status: &str) -> &str {
+    match status {
+        "updateAvailable" => "可更新",
+        "upToDate" => "已最新",
+        "locallyModified" => "本机已修改",
+        "failed" => "失败",
+        other => other,
+    }
+}
+
+fn upstream_result_text(status: &str) -> &str {
+    match status {
+        "advanced" => "已推进推荐",
+        "imported" => "已入库（待验证）",
+        "skipped" => "跳过",
+        "failed" => "失败",
+        other => other,
+    }
+}
+
+fn print_upstream_preview(preview: &crate::library_upstream::UpstreamPreview) {
+    if preview.executed {
+        println!("上游更新结果：");
+    } else {
+        println!("上游更新检查（未写入）：");
+    }
+    for item in &preview.items {
+        let checkbox = if item.default_selected { "[x]" } else { "[ ]" };
+        println!(
+            "  {} {}/{} — {}",
+            checkbox,
+            item.skill,
+            item.variant,
+            upstream_status_text(&item.status)
+        );
+        if let Some(source) = &item.source {
+            let reference = source.git_ref.as_deref().unwrap_or("默认分支");
+            let commit = source
+                .commit
+                .as_deref()
+                .map(|commit| commit.chars().take(12).collect::<String>())
+                .unwrap_or_else(|| "未知".to_string());
+            println!(
+                "    来源：{} · {}（{} @ {}）",
+                source.source_url,
+                source.relative_path.as_deref().unwrap_or("."),
+                reference,
+                commit
+            );
+        }
+        if let (Some(current), Some(upstream)) = (&item.current, &item.upstream) {
+            println!(
+                "    推荐：{}（{}）→ 上游：{}（{}），提交 {}",
+                current.version,
+                current.revision,
+                upstream.version,
+                upstream.revision,
+                upstream.commit.chars().take(12).collect::<String>()
+            );
+        }
+        println!(
+            "    差异：新增 {}，删除 {}，修改 {}",
+            item.added.len(),
+            item.removed.len(),
+            item.modified.len()
+        );
+        println!("    说明：{}", item.reason);
+        if let Some(result) = &item.result {
+            println!("    结果：{}", upstream_result_text(&result.status));
+            if let Some(reason) = &result.reason {
+                println!("    结果说明：{reason}");
+            }
+        }
+    }
+    if !preview.executed {
+        println!(
+            "确认：重新运行同一命令并加 --preview-id {}；可用 --select <项> 勾选，--deselect <项> 取消勾选。",
+            preview.preview_id
+        );
+    }
+    if let Some(summary) = &preview.summary {
+        println!(
+            "汇总：推进 {}，入库待验证 {}，跳过 {}，失败 {}",
+            summary.advanced, summary.imported, summary.skipped, summary.failed
+        );
+    }
+}
+
+/// 只读检查上游更新，或按编号确认勾选的更新项。
+pub fn library_upstream_check(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-upstream-check"));
+    let parsed = parse_upstream_cli(args)?;
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let request = crate::library_upstream::UpstreamRequest {
+        skills: parsed.skills,
+        preview_id: parsed.preview_id.clone(),
+        select: parsed.select,
+        deselect: parsed.deselect,
+    };
+    let preview = if parsed.preview_id.is_some() {
+        crate::library_upstream::confirm_upstream(&locations, &request)?
+    } else {
+        crate::library_upstream::preview_upstream(&locations, &request)?
+    };
+    if parsed.json {
+        println!("{}", serde_json::to_string_pretty(&preview)?);
+    } else {
+        print_upstream_preview(&preview);
+    }
+    Ok(())
 }
 
 /// 只读列出本机 Harness 与资源库独立安装记录。

@@ -19,6 +19,10 @@ function actionText(action: string): string {
       return "保持";
     case "register":
       return "接管登记";
+    case "replace":
+      return "替换";
+    case "keepLocal":
+      return "保留本机内容";
     default:
       return action;
   }
@@ -355,6 +359,7 @@ export function DistributionPreviewPanel({
           <span className={`badge ${statusClass(item.status)}`}>{statusText(item.status)}</span>
           {item.result && <span className={`badge ${resultClass(item.result)}`}>结果：{resultText(item.result)}</span>}
           {item.method && <span className="library-muted">方式 {item.method}</span>}
+          {item.localEdit && <span className="badge badge-warning">{item.localEdit.label}</span>}
         </div>
         <div className="distribution-preview-cause">{item.cause}</div>
         {(item.fromRevision || item.revision) && (
@@ -367,6 +372,7 @@ export function DistributionPreviewPanel({
         {diffBlock(item)}
         {itemChoiceControl(item)}
         {item.reason && <div className="library-muted">{item.reason}</div>}
+        {item.backup?.path && <div className="library-muted">备份路径：<code>{item.backup.path}</code></div>}
         {(item.outsideLinks ?? []).length > 0 && (
           <div className="distribution-preview-escaping">
             {item.outsideLinks?.map((link) => (

@@ -1358,12 +1358,27 @@ export interface DistributionGroup {
   items: string[];
 }
 
+export interface LocalEditView {
+  state: string;
+  label: string;
+  revision?: string;
+  currentFingerprint?: string;
+  options: string[];
+}
+
+export interface DistributionBackup {
+  id: string;
+  path: string;
+}
+
 export interface DistributionItem extends InstallItem {
   id: string;
-  action: "install" | "update" | "remove" | "keep" | "register" | string;
+  action: "install" | "update" | "remove" | "keep" | "register" | "replace" | "keepLocal" | string;
   cause: string;
   fromRevision?: string;
   diff?: RevisionDiff;
+  localEdit?: LocalEditView;
+  backup?: DistributionBackup;
   method?: string;
   observed: string;
   selectable: boolean;
@@ -1390,6 +1405,51 @@ export interface DistributionPreview {
   items: DistributionItem[];
   conflicts: DistributionConflict[];
   summary?: DistributionSummary;
+}
+
+export interface McpDistributionGroup {
+  target: string;
+  targetName: string;
+  agentId?: string;
+  configPath?: string;
+  format?: string;
+  items: string[];
+}
+
+export interface McpDistributionItem {
+  id: string;
+  server: string;
+  target: string;
+  targetName: string;
+  agentId?: string;
+  configPath?: string;
+  format?: string;
+  action: "install" | "update" | "keep" | "remove" | string;
+  status: "ready" | "pendingFill" | "blocked" | "unchanged" | string;
+  cause: string;
+  reason?: string;
+  missingSecrets: string[];
+  missingLocalPaths: string[];
+  entry?: string;
+  observed: string;
+  selectable: boolean;
+  defaultSelected: boolean;
+  result?: "succeeded" | "skipped" | "failed" | string;
+  resultReason?: string;
+}
+
+export interface McpDistributionSummary {
+  succeeded: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface McpDistributionOutput {
+  executed: boolean;
+  previewId: string;
+  groups: McpDistributionGroup[];
+  items: McpDistributionItem[];
+  summary?: McpDistributionSummary;
 }
 
 export interface HarnessLinkedCategory {
@@ -1569,4 +1629,162 @@ export interface StateRestoreOutcome {
   kind: string;
   changed?: boolean;
   harnessImpact: HarnessImpactEntry[];
+}
+
+export interface LocalEditInstallEntry {
+  id: string;
+  skill: string;
+  target: string;
+  targetName: string;
+  agentId: string;
+  path: string;
+  method: string;
+  revision?: string;
+  state: string;
+  label: string;
+  reason: string;
+  currentFingerprint?: string;
+  diff?: RevisionDiff;
+  options: string[];
+  savedDrafts: string[];
+  keptAt?: string;
+}
+
+export interface LocalEditRestoreSource {
+  kind: string;
+  id?: string;
+  path?: string;
+}
+
+export interface LocalEditRevisionEntry {
+  revision: string;
+  skill: string;
+  variant: string;
+  version: string;
+  state: string;
+  currentFingerprint?: string;
+  diff?: RevisionDiff;
+  affectedInstalls: string[];
+  restoreSources: LocalEditRestoreSource[];
+  restorable: boolean;
+  reason: string;
+  options: string[];
+  importedDrafts: string[];
+}
+
+export interface LocalEditBackupEntry {
+  id: string;
+  kind: string;
+  skill: string;
+  target?: string;
+  agentId?: string;
+  revision?: string;
+  originalPath: string;
+  path: string;
+  fingerprint: string;
+  createdAt: string;
+}
+
+export interface LocalEditsListing {
+  installs: LocalEditInstallEntry[];
+  revisions: LocalEditRevisionEntry[];
+  backups: LocalEditBackupEntry[];
+}
+
+export interface KeepLocalEditOutcome {
+  status: string;
+  skill: string;
+  target: string;
+  agentId: string;
+  keptAt: string;
+}
+
+export interface SaveLocalEditOutcome {
+  status: string;
+  draft: DraftDetail;
+}
+
+export interface RevisionImportOutcome {
+  status: string;
+  draft: DraftDetail;
+}
+
+export interface RestoreAffectedInstall {
+  id: string;
+  target: string;
+  targetName: string;
+  path: string;
+}
+
+export interface RevisionRestorePreview {
+  revision: string;
+  skill: string;
+  variant: string;
+  version: string;
+  executed: boolean;
+  previewId: string;
+  state: string;
+  currentFingerprint?: string;
+  diff?: RevisionDiff;
+  restorable: boolean;
+  reason?: string;
+  source?: LocalEditRestoreSource;
+  restoreSources: LocalEditRestoreSource[];
+  affected: RestoreAffectedInstall[];
+  backupRoot: string;
+  status?: string;
+  backup?: LocalEditBackupEntry;
+}
+
+export interface UpstreamVersionRef {
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+}
+
+export interface UpstreamInfo {
+  commit: string;
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  inLibrary: boolean;
+  passedTargets: string[];
+}
+
+export interface UpstreamResult {
+  status: "advanced" | "imported" | "skipped" | "failed" | string;
+  reason?: string;
+  recommended?: UpstreamVersionRef;
+}
+
+export interface UpstreamSummary {
+  advanced: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface UpstreamItem {
+  id: string;
+  skill: string;
+  variant: string;
+  source?: PreviewSource | null;
+  status: "updateAvailable" | "upToDate" | "locallyModified" | "failed" | string;
+  reason: string;
+  current?: UpstreamVersionRef | null;
+  upstream?: UpstreamInfo | null;
+  added: string[];
+  removed: string[];
+  modified: PreviewModifiedDiff[];
+  selectable: boolean;
+  defaultSelected: boolean;
+  result?: UpstreamResult;
+}
+
+export interface UpstreamPreview {
+  executed: boolean;
+  previewId: string;
+  skills: string[];
+  items: UpstreamItem[];
+  summary?: UpstreamSummary;
 }

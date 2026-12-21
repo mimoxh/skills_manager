@@ -917,6 +917,7 @@ pub async fn preview_distribution(
     skill: String,
     targets: Vec<String>,
     removes: Vec<String>,
+    replaces: Option<Vec<String>>,
     choices: std::collections::BTreeMap<String, String>,
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<DistributionPreview> {
@@ -928,6 +929,7 @@ pub async fn preview_distribution(
                 skill,
                 targets,
                 removes,
+                replaces: replaces.unwrap_or_default(),
                 choices: choices.into_iter().collect(),
                 preview_id: None,
                 select: Vec::new(),
@@ -944,6 +946,7 @@ pub async fn confirm_distribution(
     skill: String,
     targets: Vec<String>,
     removes: Vec<String>,
+    replaces: Option<Vec<String>>,
     choices: std::collections::BTreeMap<String, String>,
     preview_id: String,
     select: Vec<String>,
@@ -958,11 +961,50 @@ pub async fn confirm_distribution(
                 skill,
                 targets,
                 removes,
+                replaces: replaces.unwrap_or_default(),
                 choices: choices.into_iter().collect(),
                 preview_id: Some(preview_id),
                 select,
                 deselect,
             },
+        )
+    })
+    .await
+}
+
+/// 正常模式下只读预览 MCP 分发。
+#[tauri::command]
+pub async fn preview_mcp_distribution(
+    targets: Vec<String>,
+    removes: Vec<String>,
+    service: State<'_, AppService>,
+) -> AppResult<crate::mcp_distribution::McpDistributionOutput> {
+    let service = service.inner().clone();
+    run_blocking(move || {
+        crate::mcp_distribution::preview_mcp_distribution(&service, &targets, &removes)
+    })
+    .await
+}
+
+/// 正常模式下按预览编号确认 MCP 分发。
+#[tauri::command]
+pub async fn confirm_mcp_distribution(
+    targets: Vec<String>,
+    removes: Vec<String>,
+    preview_id: String,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    service: State<'_, AppService>,
+) -> AppResult<crate::mcp_distribution::McpDistributionOutput> {
+    let service = service.inner().clone();
+    run_blocking(move || {
+        crate::mcp_distribution::confirm_mcp_distribution(
+            &service,
+            &targets,
+            &removes,
+            &preview_id,
+            &select,
+            &deselect,
         )
     })
     .await
@@ -1082,6 +1124,94 @@ pub async fn confirm_link_distribution(
     .await
 }
 
+/// 正常模式下只读列出本机修改、资源库直改与备份。
+#[tauri::command]
+pub async fn list_local_edits(
+    skill: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        let listing = crate::local_edits::list_local_edits(&locations, skill.as_deref())?;
+        Ok(serde_json::to_value(listing)?)
+    })
+    .await
+}
+
+/// 正常模式下把本机修改转为本机自管。
+#[tauri::command]
+pub async fn keep_local_edit(
+    skill: String,
+    target: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        let outcome = crate::local_edits::keep_local_edit(&locations, &skill, &target)?;
+        Ok(serde_json::to_value(outcome)?)
+    })
+    .await
+}
+
+/// 正常模式下把本机修改存回待验证草稿。
+#[tauri::command]
+pub async fn save_local_edit(
+    skill: String,
+    target: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        let outcome = crate::local_edits::save_local_edit(&locations, &skill, &target)?;
+        Ok(serde_json::to_value(outcome)?)
+    })
+    .await
+}
+
+/// 正常模式下把被直接修改的资源库修订导入为草稿。
+#[tauri::command]
+pub async fn import_modified_revision(
+    revision: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        let outcome = crate::local_edits::import_modified_revision(&locations, &revision)?;
+        Ok(serde_json::to_value(outcome)?)
+    })
+    .await
+}
+
+/// 正常模式下只读预览资源库直改恢复。
+#[tauri::command]
+pub async fn preview_revision_restore(
+    revision: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        let preview = crate::local_edits::preview_revision_restore(&locations, &revision)?;
+        Ok(serde_json::to_value(preview)?)
+    })
+    .await
+}
+
+/// 正常模式下按预览编号确认资源库直改恢复。
+#[tauri::command]
+pub async fn confirm_revision_restore(
+    revision: String,
+    preview_id: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        let outcome =
+            crate::local_edits::confirm_revision_restore(&locations, &revision, &preview_id)?;
+        Ok(serde_json::to_value(outcome)?)
+    })
+    .await
+}
+
 /// 正常模式下只读生成固定、取消固定、回退或批量更新预览。
 #[tauri::command]
 pub async fn preview_install_versions(
@@ -1137,6 +1267,51 @@ pub async fn confirm_install_versions(
                 targets,
                 version,
                 revision,
+                preview_id: Some(preview_id),
+                select,
+                deselect,
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下只读检查资源库 Skill 的上游更新。
+#[tauri::command]
+pub async fn preview_library_upstream(
+    skills: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_upstream::UpstreamPreview> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::library_upstream::preview_upstream(
+            &locations,
+            &crate::library_upstream::UpstreamRequest {
+                skills,
+                preview_id: None,
+                select: Vec::new(),
+                deselect: Vec::new(),
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下按预览编号确认所选上游更新。
+#[tauri::command]
+pub async fn confirm_library_upstream(
+    skills: Vec<String>,
+    preview_id: String,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_upstream::UpstreamPreview> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::library_upstream::confirm_upstream(
+            &locations,
+            &crate::library_upstream::UpstreamRequest {
+                skills,
                 preview_id: Some(preview_id),
                 select,
                 deselect,

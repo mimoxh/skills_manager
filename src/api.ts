@@ -76,6 +76,7 @@ import type {
   AiClassifyConfigView,
   AiClassifyReviewListing,
   AiClassifyReport,
+  McpDistributionOutput,
   VersionOperation,
   VersionPreview,
   LibraryTrashView,
@@ -84,6 +85,12 @@ import type {
   StateRestoreOutcome,
   LibraryPurgePreview,
   LibraryDevicesView,
+  KeepLocalEditOutcome,
+  LocalEditsListing,
+  RevisionImportOutcome,
+  RevisionRestorePreview,
+  SaveLocalEditOutcome,
+  UpstreamPreview,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -195,8 +202,14 @@ export const api = {
       updateSuggestions: [],
     }));
   },
-  previewDistribution(skill: string, targets: string[], removes: string[], choices: Record<string, string>) {
-    return command<DistributionPreview>("preview_distribution", { skill, targets, removes, choices }, () => {
+  previewDistribution(
+    skill: string,
+    targets: string[],
+    removes: string[],
+    choices: Record<string, string>,
+    replaces: string[] = [],
+  ) {
+    return command<DistributionPreview>("preview_distribution", { skill, targets, removes, replaces, choices }, () => {
       throw new Error("Distribution preview is available in the desktop app");
     });
   },
@@ -208,12 +221,33 @@ export const api = {
     previewId: string,
     select: string[],
     deselect: string[],
+    replaces: string[] = [],
   ) {
     return command<DistributionPreview>(
       "confirm_distribution",
-      { skill, targets, removes, choices, previewId, select, deselect },
+      { skill, targets, removes, replaces, choices, previewId, select, deselect },
       () => {
         throw new Error("Distribution confirmation is available in the desktop app");
+      },
+    );
+  },
+  previewMcpDistribution(targets: string[], removes: string[]) {
+    return command<McpDistributionOutput>("preview_mcp_distribution", { targets, removes }, () => {
+      throw new Error("MCP distribution preview is available in the desktop app");
+    });
+  },
+  confirmMcpDistribution(
+    targets: string[],
+    removes: string[],
+    previewId: string,
+    select: string[],
+    deselect: string[],
+  ) {
+    return command<McpDistributionOutput>(
+      "confirm_mcp_distribution",
+      { targets, removes, previewId, select, deselect },
+      () => {
+        throw new Error("MCP distribution confirmation is available in the desktop app");
       },
     );
   },
@@ -265,6 +299,25 @@ export const api = {
       },
       () => {
         throw new Error("Install version confirmation is available in the desktop app");
+      },
+    );
+  },
+  previewLibraryUpstream(skills: string[] = []) {
+    return command<UpstreamPreview>("preview_library_upstream", { skills }, () => {
+      throw new Error("Library upstream preview is available in the desktop app");
+    });
+  },
+  confirmLibraryUpstream(
+    skills: string[],
+    previewId: string,
+    select: string[],
+    deselect: string[],
+  ) {
+    return command<UpstreamPreview>(
+      "confirm_library_upstream",
+      { skills, previewId, select, deselect },
+      () => {
+        throw new Error("Library upstream confirmation is available in the desktop app");
       },
     );
   },
@@ -858,6 +911,38 @@ export const api = {
   retireLibraryDevice(deviceId: string) {
     return command<Record<string, unknown>>("retire_library_device", { deviceId }, () => {
       throw new Error("Retiring a device is available in the desktop app");
+    });
+  },
+  listLocalEdits(skill?: string) {
+    return command<LocalEditsListing>("list_local_edits", { skill: skill ?? null }, () => ({
+      installs: [],
+      revisions: [],
+      backups: [],
+    }));
+  },
+  keepLocalEdit(skill: string, target: string) {
+    return command<KeepLocalEditOutcome>("keep_local_edit", { skill, target }, () => {
+      throw new Error("Keeping a local edit is available in the desktop app");
+    });
+  },
+  saveLocalEdit(skill: string, target: string) {
+    return command<SaveLocalEditOutcome>("save_local_edit", { skill, target }, () => {
+      throw new Error("Saving a local edit is available in the desktop app");
+    });
+  },
+  importModifiedRevision(revision: string) {
+    return command<RevisionImportOutcome>("import_modified_revision", { revision }, () => {
+      throw new Error("Importing a modified revision is available in the desktop app");
+    });
+  },
+  previewRevisionRestore(revision: string) {
+    return command<RevisionRestorePreview>("preview_revision_restore", { revision }, () => {
+      throw new Error("Revision restore preview is available in the desktop app");
+    });
+  },
+  confirmRevisionRestore(revision: string, previewId: string) {
+    return command<RevisionRestorePreview>("confirm_revision_restore", { revision, previewId }, () => {
+      throw new Error("Revision restore confirmation is available in the desktop app");
     });
   },
 };

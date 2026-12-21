@@ -35,9 +35,13 @@ pub mod library_sync_scan;
 pub mod library_install;
 pub mod install_versions;
 pub mod library_recommend;
+pub mod local_edits;
+pub mod library_upstream;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_library;
+pub mod mcp_config_edit;
+pub mod mcp_distribution;
 pub mod mcp_claude;
 pub mod mcp_codex;
 pub mod mcp_opencode;
@@ -46,6 +50,7 @@ pub mod mcp_trae;
 pub mod cli;
 pub mod cli_ai_classify;
 pub mod cli_harness_links;
+pub mod cli_local_edits;
 pub mod mcp_server;
 pub mod models;
 pub mod remote_source;
@@ -242,8 +247,12 @@ pub fn run() {
             list_library_installs,
             preview_distribution,
             confirm_distribution,
+            preview_mcp_distribution,
+            confirm_mcp_distribution,
             preview_install_versions,
             confirm_install_versions,
+            preview_library_upstream,
+            confirm_library_upstream,
             read_library_revision_file,
             get_library_skill_history,
             set_library_recommended,
@@ -287,6 +296,12 @@ pub fn run() {
             list_library_devices,
             retire_library_device,
             resolve_library_sync_conflict,
+            list_local_edits,
+            keep_local_edit,
+            save_local_edit,
+            import_modified_revision,
+            preview_revision_restore,
+            confirm_revision_restore,
             request_migration_rollback
         ])
         .run(context)

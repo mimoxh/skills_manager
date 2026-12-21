@@ -7,11 +7,11 @@
 
 use crate::{
     error::{AppError, AppResult},
-    models::{McpServerConfig, McpTransport},
+    models::{AgentType, McpServerConfig, McpTransport},
     service::AppService,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
 };
@@ -590,7 +590,7 @@ pub fn list_stored_servers(data_dir: &Path) -> AppResult<Vec<StoredServer>> {
     Ok(out)
 }
 
-fn find_stored<'a>(stored: &'a [StoredServer], name: &str) -> Option<&'a StoredServer> {
+pub(crate) fn find_stored<'a>(stored: &'a [StoredServer], name: &str) -> Option<&'a StoredServer> {
     stored
         .iter()
         .find(|s| s.name.to_lowercase() == name.to_lowercase())
@@ -604,6 +604,8 @@ pub struct LocalFile {
     pub servers: BTreeMap<String, BTreeMap<String, String>>,
     /// 服务名 → 来源列表
     pub origins: BTreeMap<String, Vec<serde_json::Value>>,
+    /// 服务名 → 最近一次本机填写时间（RFC3339 毫秒 UTC）
+    pub filled_at: BTreeMap<String, String>,
 }
 
 pub fn read_local_file(data_dir: &Path) -> AppResult<LocalFile> {
@@ -629,6 +631,9 @@ pub fn read_local_file(data_dir: &Path) -> AppResult<LocalFile> {
             if let Some(origins) = entry["origins"].as_array() {
                 out.origins.insert(name.clone(), origins.clone());
             }
+            if let Some(filled_at) = entry["filledAt"].as_str() {
+                out.filled_at.insert(name.clone(), filled_at.to_string());
+            }
         }
     }
     Ok(out)
@@ -636,15 +641,29 @@ pub fn read_local_file(data_dir: &Path) -> AppResult<LocalFile> {
 
 pub fn write_local_file(data_dir: &Path, local: &LocalFile) -> AppResult<()> {
     let mut servers = serde_json::Map::new();
-    for (name, paths) in &local.servers {
+    let names: BTreeSet<&String> = local
+        .servers
+        .keys()
+        .chain(local.filled_at.keys())
+        .chain(local.origins.keys())
+        .collect();
+    for name in names {
         let mut lp = serde_json::Map::new();
-        for (k, v) in paths {
-            lp.insert(k.clone(), serde_json::Value::String(v.clone()));
+        if let Some(paths) = local.servers.get(name) {
+            for (k, v) in paths {
+                lp.insert(k.clone(), serde_json::Value::String(v.clone()));
+            }
         }
         let origins = local.origins.get(name).cloned().unwrap_or_default();
         let mut entry = serde_json::Map::new();
         entry.insert("localPaths".into(), serde_json::Value::Object(lp));
         entry.insert("origins".into(), serde_json::Value::Array(origins));
+        if let Some(filled_at) = local.filled_at.get(name) {
+            entry.insert(
+                "filledAt".into(),
+                serde_json::Value::String(filled_at.clone()),
+            );
+        }
         servers.insert(name.clone(), serde_json::Value::Object(entry));
     }
     let mut root = serde_json::Map::new();
@@ -759,7 +778,7 @@ fn config_identity_eq(a: &McpServerConfig, b: &McpServerConfig) -> bool {
 
 pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, Vec<String>)> {
     let agents = service.list_agents()?;
-    let (grouped, warnings) = service.mcp().scan_mcp_servers(&agents)?;
+    let (grouped, mut warnings) = service.mcp().scan_mcp_servers(&agents)?;
     // 按名称（区分大小写）收集全部副本
     let mut by_name: BTreeMap<String, Vec<crate::models::AgentMcpServer>> = BTreeMap::new();
     for group in grouped {
@@ -768,6 +787,25 @@ pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, V
                 .entry(copy.config.name.clone())
                 .or_default()
                 .push(copy);
+        }
+    }
+    for agent in agents
+        .iter()
+        .filter(|agent| agent.agent_type == AgentType::ClaudeCode)
+    {
+        match crate::mcp_claude::scan_project_mcp_servers(agent) {
+            Ok(copies) => {
+                for copy in copies {
+                    by_name
+                        .entry(copy.config.name.clone())
+                        .or_default()
+                        .push(copy);
+                }
+            }
+            Err(error) => warnings.push(format!(
+                "扫描 {} 的 Claude Code 项目 MCP 配置失败: {}",
+                agent.name, error
+            )),
         }
     }
     let stored = list_stored_servers(&service.data_dir())?;
@@ -1294,7 +1332,7 @@ fn secret_key(server_name: &str, field: &str) -> String {
     format!("mcp:{server_name}:{field}")
 }
 
-fn missing_fields(
+pub(crate) fn missing_fields(
     server: &StoredServer,
     secrets: &dyn crate::sync::secrets::SecretStore,
     local: &LocalFile,
@@ -1417,14 +1455,16 @@ pub fn fill_library_server(
                 .secrets
                 .set(&secret_key(&server.name, field), value)?;
         }
-        if !local_paths.is_empty() {
-            let mut local = read_local_file(&service.data_dir())?;
-            let entry = local.servers.entry(server.name.clone()).or_default();
-            for (field, value) in &local_paths {
-                entry.insert(field.clone(), value.clone());
-            }
-            write_local_file(&service.data_dir(), &local)?;
+        let mut local = read_local_file(&service.data_dir())?;
+        let entry = local.servers.entry(server.name.clone()).or_default();
+        for (field, value) in &local_paths {
+            entry.insert(field.clone(), value.clone());
         }
+        local.filled_at.insert(
+            server.name.clone(),
+            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        );
+        write_local_file(&service.data_dir(), &local)?;
         Ok(())
     })();
     if let Err(error) = write_result {

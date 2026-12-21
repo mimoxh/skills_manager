@@ -400,6 +400,20 @@ pub(crate) fn follow_update_block(
             outside_links: Vec::new(),
         });
     }
+    if let Ok(local_state) = crate::local_edits::read_state(loc) {
+        if let Some(local_edit) = crate::local_edits::classify_record(loc, &local_state, record) {
+            return Some(FollowUpdateBlock {
+                reason: crate::local_edits::guarded_reason(
+                    &local_edit.state,
+                    &record.skill,
+                    &record.target,
+                    local_edit.revision.as_deref(),
+                    local_edit.options.iter().any(|option| option == "restore"),
+                ),
+                outside_links: Vec::new(),
+            });
+        }
+    }
     if !record_matches_disk(record) {
         return Some(FollowUpdateBlock {
             reason: "已安装目录与安装记录不一致（可能被本机修改），暂不更新".to_string(),

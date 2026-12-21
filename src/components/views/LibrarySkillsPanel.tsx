@@ -6,6 +6,8 @@ import { LibraryDraftsPanel } from "./LibraryDraftsPanel";
 import { LibraryInstallPanel } from "./LibraryInstallPanel";
 import { HarnessCategoryLinksPanel } from "./HarnessCategoryLinksPanel";
 import { AiClassifyReviewPanel } from "./AiClassifyReviewPanel";
+import { LocalEditsPanel } from "./LocalEditsPanel";
+import { LibraryUpstreamPanel } from "./LibraryUpstreamPanel";
 import type { LibraryDraftsHandle } from "./LibraryDraftsPanel";
 import type {
   AgentProfile,
@@ -384,6 +386,8 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
   const [linksOpen, setLinksOpen] = useState(false);
   const [aiReviewOpen, setAiReviewOpen] = useState(false);
   const [aiReviewCount, setAiReviewCount] = useState(0);
+  const [localEditsOpen, setLocalEditsOpen] = useState(false);
+  const [upstreamOpen, setUpstreamOpen] = useState(false);
   const [importSource, setImportSource] = useState("");
   const [importScan, setImportScan] = useState<ImportScan | null>(null);
   const [selectedImportPaths, setSelectedImportPaths] = useState<string[]>([]);
@@ -883,6 +887,9 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
         <button className="btn btn-secondary" onClick={() => setImportOpen((open) => !open)} type="button">
           导入技能
         </button>
+        <button className="btn btn-secondary" onClick={() => setUpstreamOpen((open) => !open)} type="button">
+          上游更新
+        </button>
         <button className="btn btn-secondary" onClick={() => setTakeoverOpen((open) => !open)} type="button">
           发现已有技能
         </button>
@@ -891,6 +898,9 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
         </button>
         <button className="btn btn-secondary" onClick={() => setAiReviewOpen((open) => !open)} type="button">
           AI 待审（{aiReviewCount}）
+        </button>
+        <button className="btn btn-secondary" onClick={() => setLocalEditsOpen((open) => !open)} type="button">
+          本机修改
         </button>
         <input
           aria-label="搜索资源库 Skill"
@@ -901,6 +911,14 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
           value={searchQuery}
         />
       </div>
+      {upstreamOpen && (
+        <LibraryUpstreamPanel
+          onChanged={async () => {
+            await refreshLibraryData();
+            await onImported();
+          }}
+        />
+      )}
       {importOpen && (
         <section className="library-import" aria-label="导入技能">
           <div className="library-import-controls">
@@ -1121,6 +1139,11 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
               await Promise.resolve(onImported());
             }}
           />
+        </section>
+      )}
+      {localEditsOpen && (
+        <section className="library-import" aria-label="本机修改与目录冲突保护">
+          <LocalEditsPanel />
         </section>
       )}
       <LibraryDraftsPanel

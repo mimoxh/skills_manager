@@ -3295,3 +3295,236 @@ select.input:focus {
 .library-trash-history button {
   margin-left: 8px;
 }
+
+.local-edits-panel,
+.local-edits-card,
+.local-edits-replace-preview,
+.local-edits-restore-preview,
+.local-edits-backup {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.local-edits-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.local-edits-card,
+.local-edits-replace-preview,
+.local-edits-restore-preview,
+.local-edits-backup {
+  border: 1px solid var(--border-color, #d8dee4);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--panel-bg, transparent);
+}
+
+.local-edits-card-head,
+.local-edits-actions,
+.local-edits-row-line,
+.local-edits-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.local-edits-section-title {
+  font-weight: 600;
+}
+
+.local-edits-path {
+  color: var(--text-secondary, #57606a);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.local-edits-diff-lists,
+.local-edits-diff-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.local-edits-diff-lists {
+  margin-top: 6px;
+}
+
+.local-edits-diff-label {
+  color: var(--text-secondary, #57606a);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.local-edits-diff-lists code {
+  display: block;
+  margin-left: 14px;
+  font-size: 12px;
+}
+
+.local-edits-choice label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.local-edits-message {
+  color: var(--success-color, #1a7f37);
+  font-size: 13px;
+}
+
+.library-upstream {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 14px;
+  margin-bottom: 14px;
+}
+
+.library-upstream-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.library-upstream-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.library-upstream-result {
+  margin-top: 12px;
+}
+
+.library-upstream-items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.library-upstream-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--surface-alt);
+}
+
+.library-upstream-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.library-upstream-id {
+  color: var(--text);
+}
+
+.library-upstream-source,
+.library-upstream-version,
+.library-upstream-diff-counts,
+.library-upstream-reason,
+.library-upstream-item-result {
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.library-upstream-reason {
+  color: var(--text);
+}
+
+.library-upstream-item-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.library-upstream-totals {
+  margin-top: 10px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.library-upstream-badge-danger {
+  background: var(--danger-light);
+  border-color: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
+}
+
+/* MCP 分发（写入 Harness）面板 */
+.mcp-distribution-panel {
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mcp-distribution-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.mcp-distribution-table-wrap {
+  overflow-x: auto;
+}
+.mcp-distribution-table {
+  width: 100%;
+  font-size: 12px;
+  border-collapse: collapse;
+}
+.mcp-distribution-table th,
+.mcp-distribution-table td {
+  padding: 4px 6px;
+  text-align: left;
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.15));
+  white-space: nowrap;
+}
+.mcp-distribution-table thead th {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.mcp-distribution-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mcp-distribution-item .mcp-distribution-entry summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.mcp-distribution-entry pre {
+  font-size: 11px;
+  background: var(--bg-secondary, rgba(128, 128, 128, 0.08));
+  border-radius: 6px;
+  padding: 8px;
+  overflow-x: auto;
+  max-height: 260px;
+  overflow-y: auto;
+  white-space: pre;
+}
+.mcp-distribution-fill-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--warning);
+  flex-wrap: wrap;
+}
+.mcp-distribution-config-path {
+  font-size: 11px;
+  margin-left: 8px;
+  color: var(--text-tertiary);
+  font-weight: 400;
+}

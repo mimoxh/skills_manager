@@ -429,6 +429,8 @@ fn wrap_versioned_item(
             method: None,
             from_revision: install.revision.clone(),
             diff: None,
+            local_edit: None,
+            backup: None,
             install,
             result: None,
         });
@@ -522,6 +524,8 @@ fn unpin_item(
         method: None,
         from_revision: install.revision.clone(),
         diff: None,
+        local_edit: None,
+        backup: None,
         install,
         result: None,
     }
@@ -540,6 +544,8 @@ fn missing_skill_item(skill_name: &str, target: &str) -> DistributionItem {
         method: None,
         from_revision: None,
         diff: None,
+        local_edit: None,
+        backup: None,
         install,
         result: None,
     }

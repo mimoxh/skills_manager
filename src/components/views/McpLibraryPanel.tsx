@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../api";
-import type { LibraryMcpServer, McpImportCandidate, McpScanResult } from "../../types";
+import type { AgentProfile, LibraryMcpServer, McpImportCandidate, McpScanResult } from "../../types";
+import { McpDistributionPanel } from "./McpDistributionPanel";
 
 function errorText(error: unknown): string {
   if (typeof error === "string") return error;
@@ -16,7 +17,7 @@ function transportLabel(transport: string): string {
 }
 
 /** MCP 资源库面板：列表、手填 JSON、扫描本机配置并勾选导入（#24）。 */
-export function McpLibraryPanel() {
+export function McpLibraryPanel({ agents = [] }: { agents?: AgentProfile[] }) {
   const [servers, setServers] = useState<LibraryMcpServer[]>([]);
   const [listError, setListError] = useState<string | null>(null);
   const [manualText, setManualText] = useState("");
@@ -181,6 +182,14 @@ export function McpLibraryPanel() {
             );
           })
         )}
+
+        <div style={{ marginTop: 16 }}>
+          <McpDistributionPanel
+            servers={servers}
+            agents={agents}
+            onFillServer={(name) => setFillOpen(name)}
+          />
+        </div>
 
         <div style={{ marginTop: 16 }}>
           <div className="card-desc" style={{ marginBottom: 8 }}>手填 JSON（支持 stdio、http、sse；带 mcpServers 对象或单个带 name 的服务）</div>
