@@ -1107,6 +1107,86 @@ pub struct RollbackPlan {
     pub backup_name: String,
     #[serde(skip)]
     pub legacy_fingerprint: String,
+    #[serde(flatten)]
+    pub left_behind: LeftBehind,
+}
+
+/// 新版装到 Harness 的内容：回退不改动 Harness，也带不走这些记录，所以要在回退前列出。
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftBehind {
+    pub harness_installs: Vec<LeftBehindInstall>,
+    pub mcp_writes: Vec<serde_json::Value>,
+    /// 读不出来的记录：不能据此断言没有安装。
+    pub unreadable_records: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftBehindInstall {
+    pub skill: String,
+    pub target: String,
+    pub target_name: String,
+    pub path: String,
+    /// 链接安装指向资源库，资源库移走后就会失效。
+    pub linked: bool,
+    pub next: String,
+}
+
+impl LeftBehind {
+    fn read(loc: &LegacyLocations) -> Self {
+        let mut left = Self::default();
+        match crate::library_install::install_records(loc) {
+            Ok(records) => {
+                left.harness_installs = records
+                    .into_iter()
+                    .map(|record| LeftBehindInstall {
+                        next: format!(
+                            "library-distribute {} --remove {}",
+                            record.skill, record.target
+                        ),
+                        linked: record.method != "copy",
+                        skill: record.skill,
+                        target: record.target,
+                        target_name: record.target_name,
+                        path: record.path,
+                    })
+                    .collect();
+            }
+            Err(error) => left
+                .unreadable_records
+                .push(format!("library-installs.json：{error}")),
+        }
+        match crate::mcp_distribution::written_entries(&loc.data_dir) {
+            Ok(writes) => left.mcp_writes = writes,
+            Err(error) => left
+                .unreadable_records
+                .push(format!("library-mcp-installs.json：{error}")),
+        }
+        left
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.harness_installs.is_empty()
+            && self.mcp_writes.is_empty()
+            && self.unreadable_records.is_empty()
+    }
+
+    /// 一句话概括，给桌面回退后的提示用。
+    fn summary(&self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut text = format!(
+            "回退没有改动 Harness：{} 个新版技能安装和 {} 个 MCP 写入仍留在原处，链接安装已失效，需要自行清理。",
+            self.harness_installs.len(),
+            self.mcp_writes.len()
+        );
+        if !self.unreadable_records.is_empty() {
+            text.push_str("部分安装记录无法读取，请自行检查各 Harness。");
+        }
+        Some(text)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1122,7 +1202,33 @@ pub enum RollbackOutcome {
         /// 原链接已不在且无权限重建，只能以普通文件恢复的路径（仅 Windows）。
         #[serde(skip_serializing_if = "Vec::is_empty")]
         restored_as_files: Vec<String>,
+        #[serde(flatten)]
+        left_behind: LeftBehind,
     },
+}
+
+impl RollbackOutcome {
+    /// 桌面重启后的一次性提示。
+    pub fn notice(&self) -> String {
+        let Self::RolledBack {
+            restored_as_files,
+            left_behind,
+            ..
+        } = self;
+        let mut text =
+            "已回退到迁移前的旧版数据和旧中枢；新版资源库已移到回退存档并标记为未初始化。"
+                .to_string();
+        if !restored_as_files.is_empty() {
+            text.push_str(&format!(
+                "以下链接没有权限重建，已恢复为内容相同的普通文件：{}。",
+                restored_as_files.join("、")
+            ));
+        }
+        if let Some(summary) = left_behind.summary() {
+            text.push_str(&summary);
+        }
+        text
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1230,6 +1336,7 @@ pub fn rollback_plan(loc: &LegacyLocations) -> AppResult<RollbackPlan> {
         backup_path,
         backup_name,
         legacy_fingerprint,
+        left_behind: LeftBehind::read(loc),
     })
 }
 
@@ -1587,6 +1694,7 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
             "rolledBackAt": chrono::Utc::now().to_rfc3339(),
             "backup": plan.backup,
             "replaced": replaced.to_string_lossy(),
+            "leftBehind": plan.left_behind,
         });
         fs::write(
             rollback_root.join("rollback.json"),
@@ -1602,6 +1710,7 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
             backup: plan.backup,
             replaced: replaced.to_string_lossy().to_string(),
             restored_as_files,
+            left_behind: plan.left_behind,
         }),
         Err(error) => {
             let recovered = undo_journal(&journal);

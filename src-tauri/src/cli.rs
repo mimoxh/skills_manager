@@ -4601,6 +4601,52 @@ pub fn migration_status(args: &[String]) -> AppResult<()> {
     Ok(())
 }
 
+/// 列出回退带不走的新版安装与 MCP 写入；回退前给出卸载命令，回退后只能提示自行清理。
+fn print_left_behind(left: &crate::library::LeftBehind, before: bool) {
+    if left.is_empty() {
+        return;
+    }
+    if before {
+        println!("回退不会改动 Harness。以下是新版装到 Harness 的内容，建议先卸载再回退，回退后安装记录会随资源库移走，无法再用下列命令卸载：");
+    } else {
+        println!("回退没有改动 Harness，以下内容仍留在原处，需要自行清理：");
+    }
+    let next = |command: &str| {
+        if before {
+            format!("；卸载：{command}")
+        } else {
+            String::new()
+        }
+    };
+    for install in &left.harness_installs {
+        println!(
+            "  技能 {} → {}（{}）{}{}",
+            install.skill,
+            install.target_name,
+            install.path,
+            if install.linked {
+                "，链接安装，回退后失效"
+            } else {
+                ""
+            },
+            next(&install.next)
+        );
+    }
+    for write in &left.mcp_writes {
+        let field = |name: &str| write[name].as_str().unwrap_or("");
+        println!(
+            "  MCP {} → {}（{}）{}",
+            field("server"),
+            field("target"),
+            field("configPath"),
+            next(field("next"))
+        );
+    }
+    for record in &left.unreadable_records {
+        println!("  无法读取 {record}；可能还有未列出的安装，请自行检查各 Harness");
+    }
+}
+
 /// 回退到迁移备份时的旧版数据与旧中枢；不带 --yes 只做只读计划。
 pub fn migration_rollback(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("migration-rollback"));
@@ -4615,18 +4661,15 @@ pub fn migration_rollback(args: &[String]) -> AppResult<()> {
     let plan = crate::library::rollback_plan(&locations)?;
     if !yes {
         if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "status": "planned",
-                    "backup": plan.backup,
-                }))?
-            );
+            let mut value = serde_json::to_value(&plan)?;
+            value["status"] = serde_json::json!("planned");
+            println!("{}", serde_json::to_string_pretty(&value)?);
         } else {
             println!(
                 "回退计划：将用备份 {} 恢复旧版数据目录与旧中枢；新版资源库会被移到 data/migration/rollbacks/ 下并标记为未初始化。",
                 plan.backup
             );
+            print_left_behind(&plan.left_behind, true);
             println!("未执行回退：确认请加 --yes。");
         }
         return Ok(());
@@ -4641,6 +4684,7 @@ pub fn migration_rollback(args: &[String]) -> AppResult<()> {
             backup,
             replaced,
             restored_as_files,
+            left_behind,
         } => {
             println!(
                 "已回退到备份 {backup} 时的旧版数据与旧中枢；新版资源库已移到 {replaced}/data/library，标记为未初始化。"
@@ -4648,6 +4692,7 @@ pub fn migration_rollback(args: &[String]) -> AppResult<()> {
             for path in &restored_as_files {
                 println!("  {path}：原链接已不在且无权限重建，已恢复为内容相同的普通文件");
             }
+            print_left_behind(&left_behind, false);
         }
     }
     Ok(())

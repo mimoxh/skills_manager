@@ -40,6 +40,7 @@ import type {
   AppUpdateInstallResult,
   MigrationStartup,
   ConfirmOutcome,
+  MigrationRollbackPlan,
   MigrationStatus,
   CategoryDeleteOutcome,
   CategoryListing,
@@ -138,6 +139,11 @@ export const api = {
       needsPreview: false,
       library: null,
     }));
+  },
+  getMigrationRollbackPlan() {
+    return command<MigrationRollbackPlan>("get_migration_rollback_plan", {}, () => {
+      throw new Error("Migration rollback is available in the desktop app");
+    });
   },
   requestMigrationRollback() {
     return command<void>("request_migration_rollback", {}, () => undefined);

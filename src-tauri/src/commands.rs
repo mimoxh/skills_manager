@@ -1750,6 +1750,15 @@ pub async fn resolve_library_sync_conflict(
     .await
 }
 
+/// 只读回退计划：校验备份并列出仍留在 Harness 的新版安装与 MCP 写入。
+#[tauri::command]
+pub async fn get_migration_rollback_plan(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library::RollbackPlan> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library::rollback_plan(&locations)).await
+}
+
 /// 请求重启后执行回退；先只读验证计划，成功后只写一次性请求文件。
 #[tauri::command]
 pub async fn request_migration_rollback(

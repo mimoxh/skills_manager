@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import type { Palette, ResolvedTheme, ThemeMode } from "../../hooks/useTheme";
 import { DEFAULT_PALETTE, THEME_GROUPS, THEME_OPTIONS, type ThemeOption } from "../../lib/themes";
-import type { AgentProfile, AppUpdateInfo, AppUpdateInstallResult, MigrationStatus, SyncConfig, SyncConflict, SyncConflictChoice, SyncStatus } from "../../types";
+import type { AgentProfile, AppUpdateInfo, AppUpdateInstallResult, MigrationRollbackPlan, MigrationStatus, SyncConfig, SyncConflict, SyncConflictChoice, SyncStatus } from "../../types";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ConflictDialog } from "./ConflictDialog";
 import { LibrarySyncPanel } from "./LibrarySyncPanel";
@@ -96,7 +96,7 @@ export function SettingsView({
   const [gcConfirmOpen, setGcConfirmOpen] = useState(false);
   const [updateConfirmOpen, setUpdateConfirmOpen] = useState(false);
   const [migrationStatus, setMigrationStatus] = useState<MigrationStatus | null>(null);
-  const [rollbackConfirmOpen, setRollbackConfirmOpen] = useState(false);
+  const [rollbackPlan, setRollbackPlan] = useState<MigrationRollbackPlan | null>(null);
   const [rollbackBusy, setRollbackBusy] = useState(false);
   const [rollbackError, setRollbackError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(settingsSections[0].id);
@@ -113,6 +113,18 @@ export function SettingsView({
     api.getMigrationStatus().then(setMigrationStatus).catch(() => {});
   }, []);
 
+  async function handleRollbackOpen() {
+    setRollbackBusy(true);
+    setRollbackError(null);
+    try {
+      setRollbackPlan(await api.getMigrationRollbackPlan());
+    } catch (error) {
+      setRollbackError(String(error));
+    } finally {
+      setRollbackBusy(false);
+    }
+  }
+
   async function handleRollbackConfirm() {
     setRollbackBusy(true);
     setRollbackError(null);
@@ -121,7 +133,7 @@ export function SettingsView({
     } catch (error) {
       setRollbackError(String(error));
       setRollbackBusy(false);
-      setRollbackConfirmOpen(false);
+      setRollbackPlan(null);
     }
   }
 
@@ -479,7 +491,7 @@ export function SettingsView({
                   迁移来源备份：{migrationStatus.library.backup ?? "未知"}
                 </div>
                 {rollbackError && <div className="settings-error-message">{rollbackError}</div>}
-                <button className="btn btn-danger" type="button" disabled={rollbackBusy} onClick={() => setRollbackConfirmOpen(true)}>
+                <button className="btn btn-danger" type="button" disabled={rollbackBusy} onClick={() => void handleRollbackOpen()}>
                   回退到旧版数据
                 </button>
               </div>
@@ -635,15 +647,17 @@ export function SettingsView({
         />
       )}
 
-      {rollbackConfirmOpen && (
+      {rollbackPlan && (
         <ConfirmDialog
           title="回退到旧版数据"
-          message="将用迁移前的备份恢复旧版数据和旧中枢；新版资源库会移到回退存档并标记为未初始化。应用将重启。"
+          message="将用迁移前的备份恢复旧版数据和旧中枢；新版资源库会移到回退存档并标记为未初始化。回退不会改动 Harness。应用将重启。"
           confirmLabel="回退并重启"
           busy={rollbackBusy}
-          onClose={() => setRollbackConfirmOpen(false)}
+          onClose={() => setRollbackPlan(null)}
           onConfirm={() => void handleRollbackConfirm()}
-        />
+        >
+          <RollbackLeftBehind plan={rollbackPlan} />
+        </ConfirmDialog>
       )}
 
       {gcConfirmOpen && (
@@ -656,6 +670,31 @@ export function SettingsView({
           onConfirm={() => { setGcConfirmOpen(false); void onSyncGc(); }}
         />
       )}
+    </div>
+  );
+}
+
+/** 回退前列出仍留在 Harness 的新版安装与 MCP 写入，提醒先卸载。 */
+function RollbackLeftBehind({ plan }: { plan: MigrationRollbackPlan }) {
+  if (plan.harnessInstalls.length + plan.mcpWrites.length + plan.unreadableRecords.length === 0) return null;
+  return (
+    <div style={{ marginTop: 12, fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.6 }}>
+      <div style={{ color: "var(--text)", fontWeight: 600 }}>
+        以下内容由新版装到 Harness，建议取消后先卸载；回退后安装记录会随资源库移走，只能手动清理。
+      </div>
+      <ul style={{ margin: "6px 0 0", paddingLeft: 18, maxHeight: 220, overflow: "auto", overflowWrap: "anywhere" }}>
+        {plan.harnessInstalls.map((install) => (
+          <li key={`${install.skill}@${install.path}`}>
+            技能 {install.skill} → {install.targetName}（{install.path}）{install.linked ? "，链接安装，回退后失效" : ""}
+          </li>
+        ))}
+        {plan.mcpWrites.map((write) => (
+          <li key={`${write.server}@${write.target}`}>MCP {write.server} → {write.target}（{write.configPath}）</li>
+        ))}
+        {plan.unreadableRecords.map((record) => (
+          <li key={record}>无法读取 {record}；可能还有未列出的安装，请自行检查各 Harness</li>
+        ))}
+      </ul>
     </div>
   );
 }

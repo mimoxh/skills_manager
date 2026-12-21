@@ -172,20 +172,31 @@ pub(crate) fn server_harness_impact(
         .collect();
     installs.sort_by(|left, right| left.target.cmp(&right.target));
     installs
-        .into_iter()
-        .map(|record| {
-            let next = format!(
-                "library-mcp-distribute {next_flag} {}={}",
-                record.server, record.target
-            );
-            serde_json::json!({
-                "server": record.server,
-                "target": record.target,
-                "configPath": record.config_path,
-                "next": next,
-            })
-        })
+        .iter()
+        .map(|record| entry_impact(record, next_flag))
         .collect()
+}
+
+fn entry_impact(record: &McpInstallRecord, next_flag: &str) -> serde_json::Value {
+    serde_json::json!({
+        "server": record.server,
+        "target": record.target,
+        "configPath": record.config_path,
+        "next": format!(
+            "library-mcp-distribute {next_flag} {}={}",
+            record.server, record.target
+        ),
+    })
+}
+
+/// 本程序写入各 Harness 配置、尚未移除的全部 MCP 条目；记录读不出来时返回错误，不当作没有写入。
+pub(crate) fn written_entries(data_dir: &Path) -> AppResult<Vec<serde_json::Value>> {
+    let mut installs = read_records(data_dir)?.installs;
+    installs.sort_by(|a, b| (&a.server, &a.target).cmp(&(&b.server, &b.target)));
+    Ok(installs
+        .iter()
+        .map(|record| entry_impact(record, "--remove"))
+        .collect())
 }
 
 fn write_records(data_dir: &Path, records: &InstallRecords) -> AppResult<()> {

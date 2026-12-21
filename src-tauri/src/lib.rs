@@ -108,10 +108,7 @@ pub fn run() {
     let requested_rollback = library::run_requested_rollback(&locations);
     // 待回退的结果作为一次性提示交给随后进入的模式（成功后通常进入迁移预览模式，旧版数据为空时进入正常模式）。
     let rollback_notice = match requested_rollback {
-        Some(Ok(_)) => Some(
-            "已回退到迁移前的旧版数据和旧中枢；新版资源库已移到回退存档并标记为未初始化。"
-                .to_string(),
-        ),
+        Some(Ok(outcome)) => Some(outcome.notice()),
         Some(Err(error)) => Some(error),
         None => None,
     };
@@ -303,6 +300,7 @@ pub fn run() {
             import_modified_revision,
             preview_revision_restore,
             confirm_revision_restore,
+            get_migration_rollback_plan,
             request_migration_rollback
         ])
         .run(context)

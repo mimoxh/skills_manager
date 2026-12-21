@@ -573,6 +573,21 @@ export interface MigrationStatus {
   library?: MigrationStatusLibrary | null;
 }
 
+/** 新版装到 Harness、回退带不走的内容。 */
+export interface MigrationRollbackPlan {
+  backup: string;
+  harnessInstalls: Array<{
+    skill: string;
+    target: string;
+    targetName: string;
+    path: string;
+    linked: boolean;
+    next: string;
+  }>;
+  mcpWrites: Array<{ server: string; target: string; configPath: string; next: string }>;
+  unreadableRecords: string[];
+}
+
 export interface LibraryRevisionFile {
   path: string;
   sha256: string;
