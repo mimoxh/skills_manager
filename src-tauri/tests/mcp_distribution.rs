@@ -1365,3 +1365,135 @@ fn scan_reads_back_codex_headers_bearer_and_claude_project_servers_and_written_e
         assert_eq!(matches[0]["library"], "same", "{name} 读回后应与资源库相同：{}", matches[0]);
     }
 }
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// 在产品的隔离命令（清空环境变量 + macOS sandbox-exec 禁网、只允许写隔离根）里运行真实 Harness，
+/// 超时即结束进程；返回（退出成功，stdout，stderr）。
+fn run_real_harness(binary: &Path, args: &[&str], iso: &Path) -> (bool, String, String) {
+    let mut command =
+        skill_sync_manager_lib::variant_verification::isolated_command(binary, args, iso)
+            .expect("构造隔离命令");
+    // 本程序把 Claude Code 的用户级 MCP 写到 $HOME/.claude.json（Claude Code 的默认位置）；
+    // 设置 CLAUDE_CONFIG_DIR 会让 Claude Code 改读别处，所以这里只用隔离 HOME。
+    command
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().expect("启动真实 Harness");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let output = child.wait_with_output().unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// T4：写入 Codex 与 Claude Code 的配置能被真实 Codex、Claude Code 识别（只读列出，
+/// 不登录、不联网、不调用模型）。本机没有这两个程序时如实打印「T4 未验证」。
+#[test]
+fn real_codex_and_claude_code_list_the_written_servers() {
+    let (Some(codex), Some(claude)) = (find_on_path("codex"), find_on_path("claude")) else {
+        eprintln!("T4 未验证：本机 PATH 中没有 codex/claude");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let iso = single_instance(temp.path());
+    let home = iso.join("home");
+    fs::create_dir_all(iso.join("work")).unwrap();
+    let t4_token = token("FAKE-sm22-t4-token");
+    add_library_mcp(
+        &iso,
+        &json!({"mcpServers": {
+            "t4-stdio": {
+                "command": "/nonexistent/sm22-t4-server",
+                "args": ["--stdio"],
+                "env": {"T4_TOKEN": t4_token, "LOG_LEVEL": "info"}
+            },
+            "t4-http": {
+                "type": "http",
+                "url": "http://127.0.0.1:9/mcp",
+                "headers": {"Authorization": "Bearer ${T4_BEARER}"}
+            }
+        }}),
+    );
+    write_file(&home.join(".codex/config.toml"), CODEX_USER_TOML);
+    write_file(&home.join(".claude.json"), CLAUDE_USER_JSON);
+    add_agent(&iso, &["codex"]);
+    add_agent(&iso, &["claudeCode"]);
+    let args = [
+        "--target",
+        "t4-stdio=codex",
+        "--target",
+        "t4-http=codex",
+        "--target",
+        "t4-stdio=claudeCode",
+        "--target",
+        "t4-http=claudeCode",
+    ];
+    let planned = preview(&iso, &args);
+    let done = confirm(&iso, &args, &planned, &[]);
+    assert_eq!(done["summary"]["succeeded"], 4, "{done}");
+
+    let codex_json = |args: &[&str]| -> Value {
+        let (ok, stdout, stderr) = run_real_harness(&codex, args, &iso);
+        assert!(ok, "codex {args:?} 失败：{stderr}");
+        serde_json::from_str(stdout.trim())
+            .unwrap_or_else(|e| panic!("codex {args:?} 输出不是 JSON：{e}\n{stdout}"))
+    };
+    let listed = codex_json(&["mcp", "list", "--json"]);
+    let names: Vec<&str> = listed
+        .as_array()
+        .expect("codex mcp list --json 应为数组")
+        .iter()
+        .map(|server| server["name"].as_str().unwrap())
+        .collect();
+    for name in ["mine", "t4-stdio", "t4-http"] {
+        assert!(names.contains(&name), "Codex 应识别 {name}：{names:?}");
+    }
+    let stdio = codex_json(&["mcp", "get", "t4-stdio", "--json"]);
+    assert_eq!(stdio["transport"]["type"], "stdio", "{stdio}");
+    assert_eq!(stdio["transport"]["command"], "/nonexistent/sm22-t4-server");
+    assert_eq!(stdio["transport"]["args"], json!(["--stdio"]));
+    assert_eq!(stdio["transport"]["env"]["T4_TOKEN"], t4_token.as_str());
+    assert_eq!(stdio["transport"]["env"]["LOG_LEVEL"], "info");
+    let http = codex_json(&["mcp", "get", "t4-http", "--json"]);
+    assert_eq!(http["transport"]["type"], "streamable_http", "{http}");
+    assert_eq!(http["transport"]["url"], "http://127.0.0.1:9/mcp");
+    assert_eq!(http["transport"]["bearer_token_env_var"], "T4_BEARER");
+
+    let (ok, listed, stderr) = run_real_harness(&claude, &["mcp", "list"], &iso);
+    assert!(ok, "claude mcp list 失败：{stderr}");
+    for name in ["mine", "t4-stdio", "t4-http"] {
+        assert!(
+            listed.lines().any(|line| line.starts_with(&format!("{name}:"))),
+            "Claude Code 应列出 {name}：\n{listed}"
+        );
+    }
+    let (ok, stdio, stderr) = run_real_harness(&claude, &["mcp", "get", "t4-stdio"], &iso);
+    assert!(ok, "claude mcp get t4-stdio 失败：{stdio}{stderr}");
+    assert!(stdio.contains("Type: stdio"), "{stdio}");
+    assert!(stdio.contains("/nonexistent/sm22-t4-server"), "{stdio}");
+    let (ok, http, stderr) = run_real_harness(&claude, &["mcp", "get", "t4-http"], &iso);
+    assert!(ok, "claude mcp get t4-http 失败：{http}{stderr}");
+    assert!(http.contains("Type: http"), "{http}");
+    assert!(http.contains("URL: http://127.0.0.1:9/mcp"), "{http}");
+    assert!(http.contains("User config"), "应是用户级配置：{http}");
+}
