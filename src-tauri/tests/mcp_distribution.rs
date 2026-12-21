@@ -1125,3 +1125,58 @@ fn failed_writes_restore_config_files_and_do_not_block_other_harnesses() {
         assert!(leftovers.is_empty(), "写入失败不得留下临时文件：{leftovers:?}");
     }
 }
+
+/// 预览后配置文件被外部修改：旧预览编号确认被拒绝、零写入并给出新编号；重新预览后确认写入，
+/// 外部修改保留。
+#[test]
+fn external_change_after_preview_requires_reconfirmation() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = single_instance(temp.path());
+    add_library_mcp(
+        &iso,
+        &json!({"mcpServers": {"alpha": {"command": "npx", "args": ["-y", "alpha-mcp"]}}}),
+    );
+    let codex_config = iso.join("home/.codex/config.toml");
+    write_file(&codex_config, CODEX_USER_TOML);
+    add_agent(&iso, &["codex"]);
+    let args = ["--target", "alpha=codex"];
+    let planned = preview(&iso, &args);
+
+    let edited = format!("{CODEX_USER_TOML}\n# 预览之后用户又加了一行\napproval_policy = \"never\"\n");
+    fs::write(&codex_config, &edited).unwrap();
+    let stale = distribute(
+        &iso,
+        &[
+            "--target",
+            "alpha=codex",
+            "--preview-id",
+            planned["previewId"].as_str().unwrap(),
+        ],
+    );
+    assert!(!stale.status.success(), "旧预览编号应被拒绝");
+    let stderr = stderr_text(&stale);
+    assert!(
+        stderr.contains("预览编号已失效") && stderr.contains("需要重新确认"),
+        "{stderr}"
+    );
+    let fresh = preview(&iso, &args);
+    assert_ne!(fresh["previewId"], planned["previewId"]);
+    assert!(
+        stderr.contains(fresh["previewId"].as_str().unwrap()),
+        "拒绝时应给出新的预览编号：{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&codex_config).unwrap(), edited, "拒绝时零写入");
+    assert!(
+        !iso.join("data/library-mcp-installs.json").exists(),
+        "拒绝时不得写入记录"
+    );
+
+    let done = confirm(&iso, &args, &fresh, &[]);
+    assert_eq!(item(&done, "alpha@codex")["result"], "succeeded", "{done}");
+    let written = fs::read_to_string(&codex_config).unwrap();
+    single_insertion(&edited, &written, "重新确认后写入");
+    assert_eq!(
+        read_toml(&codex_config)["profiles"]["late"]["approval_policy"].as_str(),
+        Some("never")
+    );
+}
