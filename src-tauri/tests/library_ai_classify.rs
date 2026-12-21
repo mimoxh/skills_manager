@@ -1206,3 +1206,117 @@ fn s8_synced_locked_skill_gets_zero_requests_on_remote_instance() {
         "同步锁定 Skill 入库新修订应零请求"
     );
 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+fn full_snapshot(root: &Path, exclude: &[&str]) -> std::collections::BTreeMap<String, SnapEntry> {
+    fn walk(
+        dir: &Path,
+        root: &Path,
+        exclude: &[&str],
+        out: &mut std::collections::BTreeMap<String, SnapEntry>,
+    ) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|ex| rel == *ex || rel.starts_with(&format!("{ex}/")))
+            {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if meta.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if meta.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
+fn ai_test_snapshot(iso: &Path) -> std::collections::BTreeMap<String, SnapEntry> {
+    full_snapshot(
+        iso,
+        &[
+            "data/catalog-index.sqlite",
+            "data/catalog-index.sqlite-wal",
+            "data/catalog-index.sqlite-shm",
+        ],
+    )
+}
+
+#[test]
+fn s9_unconfigured_sends_zero_requests_and_writes_nothing() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+
+    for name in ["unconfigured-one", "unconfigured-two"] {
+        let output = add_rich_skill(&fix.iso, name, "正文");
+        let added = json_stdout(&output, "library-add unconfigured");
+        assert_eq!(added["status"], "added");
+        assert!(
+            added.get("autoClassification").is_none(),
+            "未配置时 JSON 不得新增 autoClassification：{added}"
+        );
+        let output = run(&["library-show", name, "--json"], &fix.iso);
+        let show = json_stdout(&output, "library-show unconfigured");
+        assert_eq!(show["categories"], serde_json::json!([]), "{show}");
+    }
+    assert_eq!(server.requests().len(), 0, "未配置时入库应零请求");
+    assert!(
+        !fix.iso.join("data/library-ai.json").exists(),
+        "未配置入库不得创建 data/library-ai.json"
+    );
+
+    let before = ai_test_snapshot(&fix.iso);
+    let output = run(&["library-ai-classify", "--json"], &fix.iso);
+    assert_failed(&output, "library-ai-classify 未配置");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("未配置 AI 自动分类接口"),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(server.requests().len(), 0, "未配置手动分类应零请求");
+    assert_eq!(
+        ai_test_snapshot(&fix.iso),
+        before,
+        "未配置 library-ai-classify 应零写入"
+    );
+    assert!(
+        !fix.iso.join("data/library-ai.json").exists(),
+        "未配置手动分类不得创建 data/library-ai.json"
+    );
+
+    configure_ai(&fix.iso, &server.endpoint());
+    let output = run(&["library-ai-config", "--clear", "--json"], &fix.iso);
+    let cleared = json_stdout(&output, "library-ai-config --clear");
+    assert_eq!(cleared["configured"], false);
+    let before = server.requests().len();
+    let output = add_rich_skill(&fix.iso, "after-clear", "正文");
+    let added = json_stdout(&output, "library-add after-clear");
+    assert!(added.get("autoClassification").is_none(), "{added}");
+    assert_eq!(server.requests().len(), before, "清空配置后入库应零请求");
+}
