@@ -2,6 +2,9 @@
 //!
 //! 只通过真实程序调用；全部使用临时隔离根里的合成数据。
 
+#[path = "support/local_s3.rs"]
+mod local_s3;
+
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -1222,6 +1225,69 @@ fn unrelated_changes_do_not_invalidate_a_code() {
         &first,
     ));
     assert!(reason.contains("失效"), "{reason}");
+}
+
+/// 同步进行中确认的设置与决定，不能被同步结束时写回的旧状态冲掉。
+#[test]
+fn confirmed_sync_settings_survive_a_running_sync() {
+    let iso = Iso::new();
+    let s3 = local_s3::LocalS3::start(
+        &iso.root.join("../s3"),
+        &["demo"],
+        &[("AK", "synthetic-secret")],
+        local_s3::Policy::default(),
+    );
+    let configure = |extra: &[&str]| {
+        let mut command = iso.command();
+        command
+            .args([
+                "library-sync-config",
+                "--endpoint",
+                &s3.endpoint,
+                "--bucket",
+                "demo",
+            ])
+            .args([
+                "--access-key-id-env",
+                "P28_AK",
+                "--secret-access-key-env",
+                "P28_SK",
+            ])
+            .args(["--json"])
+            .args(extra)
+            .env("P28_AK", "AK")
+            .env("P28_SK", "synthetic-secret");
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    configure(&["--confirm-code", &code(&configure(&[]))]);
+    let revision = find_revision(&iso.json(&["library-show", "pdf-tools", "--json"]));
+
+    let interval = ["library-sync-config", "--interval", "45", "--json"];
+    let exclude = ["library-sync-decide", &revision, "--exclude", "--json"];
+    let codes = [code(&iso.json(&interval)), code(&iso.json(&exclude))];
+    s3.set_delay_ms(150);
+    let sync = iso
+        .command()
+        .args(["library-sync", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    while s3.requests().is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    iso.json(&with_code(&interval, &codes[0]));
+    iso.json(&with_code(&exclude, &codes[1]));
+    let sync = sync.wait_with_output().unwrap();
+    assert!(sync.status.success(), "{}", stderr(&sync));
+
+    let state: Value =
+        serde_json::from_slice(&fs::read(iso.root.join("data/library-sync.json")).unwrap())
+            .unwrap();
+    assert_eq!(state["intervalMinutes"], 45, "确认过的设置不能丢");
+    assert_eq!(state["decisions"][&revision]["decision"], "exclude");
 }
 
 #[test]

@@ -624,6 +624,9 @@ fn configure_library_sync_values(
         store.delete(PASSWORD_KEY)?;
     }
 
+    // 等进行中的同步写完再读一次：否则会互相覆盖对方写入的内容。
+    let _lock_file = lock_library_sync(loc)?;
+    state = load_state(loc)?.unwrap_or(state);
     state.endpoint = endpoint.map(|value| value.trim_end_matches('/').to_string());
     state.bucket = bucket.map(|value| value.trim().to_string());
     state.region = if region.trim().is_empty() {
@@ -2321,6 +2324,7 @@ pub(crate) fn decide_library_sync(
             ));
         }
     }
+    let _lock_file = lock_library_sync(loc)?;
     let mut state = load_state(loc)?.unwrap_or_default();
     let decided_at = chrono::Utc::now().to_rfc3339();
     state.decisions.insert(
@@ -2362,6 +2366,7 @@ pub(crate) fn decide_mcp_not_sensitive(
     }
     let hash =
         crate::sync::sha256_hex(serde_json::to_string(&value).unwrap_or_default().as_bytes());
+    let _lock_file = lock_library_sync(loc)?;
     let mut state = load_state(loc)?.unwrap_or_default();
     let decided_at = chrono::Utc::now().to_rfc3339();
     state.mcp_decisions.insert(
