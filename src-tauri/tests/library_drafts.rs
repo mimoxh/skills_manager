@@ -2285,3 +2285,42 @@ fn draft_from_revision_verified_for_claude_code_promotes_as_dedicated_variant() 
         );
     }
 }
+
+/// 改自资源库修订的内容，来源要写明改自哪个修订，不能显示成“来源未知”。
+#[test]
+fn a_promoted_copy_names_the_revision_it_came_from() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let show = json_stdout(
+        &run(&["library-show", "pdf-tools", "--json"], &fix.iso),
+        "library-show pdf-tools",
+    );
+    let base = show["variants"][0]["versions"][0]["revisions"][0]["revision"]
+        .as_str()
+        .expect("base revision")
+        .to_string();
+    let draft = json_stdout(
+        &confirm::write(|| run(&["draft-create", "--from", &base, "--json"], &fix.iso)),
+        "draft-create",
+    );
+    let id = draft["id"].as_str().expect("draft id").to_string();
+    fs::write(
+        Path::new(draft["path"].as_str().expect("draft path")).join("SKILL.md"),
+        "---\nname: pdf-tools\ndescription: PDF\nversion: \"9.0.0\"\n---\n\n改过。\n",
+    )
+    .unwrap();
+    let verify = [
+        "draft-verify", &id, "--target", "cursor", "--manual", "passed", "--json",
+    ];
+    json_stdout(&run(&verify, &fix.iso), "draft-verify");
+    json_stdout(
+        &confirm::write(|| run(&["draft-promote", &id, "--json"], &fix.iso)),
+        "draft-promote",
+    );
+
+    let text = String::from_utf8(run(&["library-show", "pdf-tools"], &fix.iso).stdout).unwrap();
+
+    let short = &base.trim_start_matches("sha256:")[..12];
+    assert!(text.contains(&format!("改自修订 {short}")), "{text}");
+    assert!(!text.contains("来源未知"), "{text}");
+}

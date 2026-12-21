@@ -1381,6 +1381,10 @@ fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {
         let entry = archive.entry.as_deref().unwrap_or(".");
         parts.push(format!("ZIP {} · {entry}", archive.path));
     }
+    for base in origins.iter().filter_map(|origin| origin.derived_from.as_deref()) {
+        let short: String = base.trim_start_matches("sha256:").chars().take(12).collect();
+        parts.push(format!("改自修订 {short}"));
+    }
     if parts.is_empty() {
         "来源未知".to_string()
     } else {

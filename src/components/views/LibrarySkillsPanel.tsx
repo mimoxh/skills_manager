@@ -89,7 +89,8 @@ function originLabel(origin: LibraryOrigin): string {
     }
   }
   const zip = origin.archive ? `ZIP ${origin.archive.path} · ${origin.archive.entry ?? "."}` : null;
-  const parts = [legacy, origin.folder ? `文件夹 ${origin.folder}` : null, git, zip].filter(Boolean);
+  const derived = origin.derivedFrom ? `改自修订 ${origin.derivedFrom.replace(/^sha256:/, "").slice(0, 12)}` : null;
+  const parts = [legacy, origin.folder ? `文件夹 ${origin.folder}` : null, git, zip, derived].filter(Boolean);
   return parts.length ? parts.join("、") : "来源未知";
 }
 
