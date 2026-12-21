@@ -951,6 +951,120 @@ pub async fn confirm_distribution(
     .await
 }
 
+/// 正常模式下列出 Harness 分类持续关联。
+#[tauri::command]
+pub async fn list_harness_category_links(
+    target: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::harness_category_links::list_links(&locations, target.as_deref())
+    })
+    .await
+}
+
+/// 正常模式下添加 Harness 分类持续关联；只写 harness-tags.json，不动 Harness。
+#[tauri::command]
+pub async fn link_harness_categories(
+    target: String,
+    categories: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::harness_category_links::link_categories(&locations, &target, &categories)
+    })
+    .await
+}
+
+/// 正常模式下移除 Harness 分类持续关联；只写 harness-tags.json，不动 Harness。
+#[tauri::command]
+pub async fn unlink_harness_categories(
+    target: String,
+    categories: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::harness_category_links::unlink_categories(&locations, &target, &categories)
+    })
+    .await
+}
+
+/// 正常模式下手动保留安装；只写 harness-tags.json，不动 Harness。
+#[tauri::command]
+pub async fn keep_library_install(
+    skill: String,
+    target: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::harness_category_links::keep_install(&locations, &skill, &target)
+    })
+    .await
+}
+
+/// 正常模式下取消手动保留；只写 harness-tags.json，不动 Harness。
+#[tauri::command]
+pub async fn unkeep_library_install(
+    skill: String,
+    target: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::harness_category_links::unkeep_install(&locations, &skill, &target)
+    })
+    .await
+}
+
+/// 正常模式下只读生成关联分类分发预览。
+#[tauri::command]
+pub async fn preview_link_distribution(
+    targets: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::harness_category_links::preview_link_distribution(
+            &locations,
+            &crate::harness_category_links::LinkDistributionRequest {
+                targets,
+                preview_id: None,
+                select: Vec::new(),
+                deselect: Vec::new(),
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下按预览编号确认关联分类分发。
+#[tauri::command]
+pub async fn confirm_link_distribution(
+    targets: Vec<String>,
+    preview_id: String,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::harness_category_links::confirm_link_distribution(
+            &locations,
+            &crate::harness_category_links::LinkDistributionRequest {
+                targets,
+                preview_id: Some(preview_id),
+                select,
+                deselect,
+            },
+        )
+    })
+    .await
+}
+
 /// 正常模式下读取资源库修订中的文本文件预览。
 #[tauri::command]
 pub async fn read_library_revision_file(

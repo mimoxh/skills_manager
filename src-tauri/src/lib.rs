@@ -12,6 +12,7 @@ pub mod distribution;
 pub mod error;
 pub mod hash;
 pub mod harness;
+pub mod harness_category_links;
 pub mod harness_takeover;
 pub mod isolation;
 pub mod legacy_migration;
@@ -34,6 +35,7 @@ pub mod mcp_opencode;
 pub mod mcp_service;
 pub mod mcp_trae;
 pub mod cli;
+pub mod cli_harness_links;
 pub mod mcp_server;
 pub mod models;
 pub mod remote_source;
@@ -248,6 +250,13 @@ pub fn run() {
             test_library_sync_connection,
             run_library_sync,
             decide_library_sync_revision,
+            list_harness_category_links,
+            link_harness_categories,
+            unlink_harness_categories,
+            keep_library_install,
+            unkeep_library_install,
+            preview_link_distribution,
+            confirm_link_distribution,
             request_migration_rollback
         ])
         .run(context)

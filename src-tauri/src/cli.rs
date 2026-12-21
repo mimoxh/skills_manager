@@ -935,6 +935,14 @@ pub fn print_help() {
     println!("    --json                        以 JSON 输出列表");
     println!("  skills-manager library-distribute <Skill> [--target <目标>]... [--remove <目标>]... 统一预览安装、更新与移除");
     println!("    参数与 library-install 相同；确认也使用 --preview-id");
+    println!("  skills-manager harness-category-link <目标> <分类>... 添加 Harness 分类关联（支持 --json）");
+    println!("  skills-manager harness-category-unlink <目标> <分类>... 移除 Harness 分类关联（支持 --json）");
+    println!("  skills-manager harness-category-links [--target <目标>] 列出 Harness 分类关联（支持 --json）");
+    println!("  skills-manager library-link-distribute [--target <目标>]... 预览关联分类建议的 Skill 分发");
+    println!("    --preview-id <编号>            确认执行预览中的勾选项");
+    println!("    --select/--deselect <项>       调整勾选项（可重复）");
+    println!("  skills-manager library-install-keep <Skill> --target <目标> 手动保留安装，不受关联变化影响（支持 --json）");
+    println!("  skills-manager library-install-unkeep <Skill> --target <目标> 取消手动保留（支持 --json）");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
