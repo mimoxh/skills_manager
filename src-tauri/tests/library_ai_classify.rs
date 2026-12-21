@@ -567,3 +567,73 @@ fn s2_library_ai_config_is_excluded_from_legacy_backup() {
         "manifest excluded 应列出 library-ai.json"
     );
 }
+
+#[test]
+fn s3_low_confidence_retries_once_with_sanitized_body() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    server.push(local_openai::classify_reply(&[], &[], 0.3));
+    server.push(local_openai::classify_reply(&["文档"], &[], 0.9));
+    configure_ai(&fix.iso, &server.endpoint());
+
+    let github_token = format!("ghp_{}", "a1b2c3d4e5f6a7b8c9d0e1f6a7b8c9d0e1f6a7b8c9d0");
+    let bearer_token = "Bearer abcdef1234567890ABCDEF1234567890";
+    let body = format!(
+        "联系 alice@example.com。\nUnix /Users/alice/secret-notes/plan.md\nWindows C:\\Users\\bob\\keys\\id.txt\nHome ~/private/x.txt\n钥匙 sk-FAKE-sm18-body-secret-000000\napi_key=FAKEVALUE12345678\ngithub {github_token}\n授权 {bearer_token}\n```bash\necho EMBEDDED-SCRIPT-MARKER\n```\n结尾。"
+    );
+    let output = add_rich_skill(&fix.iso, "sensitive-skill", &body);
+    let added = json_stdout(&output, "library-add sensitive-skill");
+    assert_eq!(added["status"], "added");
+    assert_eq!(
+        added["autoClassification"]["results"][0]["outcome"],
+        "classified"
+    );
+    assert_eq!(added["autoClassification"]["results"][0]["requests"], 2);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "低把握时应再发一次脱敏正文请求");
+    let first_payload = user_payload(&requests[0]);
+    assert!(
+        first_payload["skill"].get("body").is_none(),
+        "第一次请求不得带 body：{first_payload}"
+    );
+    let second_payload = user_payload(&requests[1]);
+    let sanitized = second_payload["skill"]["body"]
+        .as_str()
+        .expect("第二次请求应带 body");
+    for placeholder in ["[邮箱]", "[路径]", "[密钥]", "[代码块已省略]"] {
+        assert!(
+            sanitized.contains(placeholder),
+            "脱敏正文应含 {placeholder}：{sanitized}"
+        );
+    }
+    for original in [
+        "alice@example.com",
+        "/Users/alice/secret-notes/plan.md",
+        "C:\\Users\\bob\\keys\\id.txt",
+        "~/private/x.txt",
+        "sk-FAKE-sm18-body-secret-000000",
+        "FAKEVALUE12345678",
+        &github_token,
+        bearer_token,
+        "abcdef1234567890ABCDEF1234567890",
+        "EMBEDDED-SCRIPT-MARKER",
+        "SCRIPT-MARKER-SM18",
+        "ASSET-MARKER-SM18",
+        "REFERENCE-MARKER-SM18",
+    ] {
+        assert!(
+            !requests[1].body.contains(original),
+            "第二次请求原文不得包含 {original}：{}",
+            requests[1].body
+        );
+    }
+
+    let output = run(&["library-show", "sensitive-skill", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show sensitive-skill");
+    assert_eq!(
+        show["categories"],
+        serde_json::json!([{"name":"文档","locked":false}])
+    );
+    assert_eq!(show["categoriesLocked"], false);
+}
