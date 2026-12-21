@@ -73,7 +73,7 @@ impl CodexMcpAdapter {
             })
             .unwrap_or_default();
 
-        let headers = table
+        let mut headers: std::collections::HashMap<String, String> = table
             .get("headers")
             .and_then(|v| v.as_table())
             .map(|t| {
@@ -82,6 +82,24 @@ impl CodexMcpAdapter {
                     .collect()
             })
             .unwrap_or_default();
+        if let Some(http_headers) = table.get("http_headers").and_then(|v| v.as_table()) {
+            for (key, value) in http_headers {
+                if let Some(value) = value.as_str() {
+                    headers.insert(key.clone(), value.to_string());
+                }
+            }
+        }
+        if let Some(variable) = table.get("bearer_token_env_var").and_then(|v| v.as_str()) {
+            let has_explicit_authorization = headers
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case("authorization"));
+            if !has_explicit_authorization {
+                headers.insert(
+                    "Authorization".to_string(),
+                    format!("Bearer ${{{variable}}}"),
+                );
+            }
+        }
 
         let disabled = table
             .get("disabled")
@@ -376,5 +394,55 @@ disabled = true
         let server = CodexMcpAdapter::parse_mcp_server("old", table.get("old").unwrap().as_table().unwrap());
 
         assert!(server.disabled);
+    }
+
+    #[test]
+    fn parses_http_headers_and_bearer_token_env_var() {
+        let toml_str = r#"
+[mcp_servers.remote]
+url = "https://example.com/mcp"
+bearer_token_env_var = "BEARER_TOKEN"
+
+[mcp_servers.remote.http_headers]
+X-Api-Key = "secret"
+"#;
+        let value: toml::Value = toml::from_str(toml_str).unwrap();
+        let table = value.get("mcp_servers").and_then(|v| v.as_table()).unwrap();
+        let server = CodexMcpAdapter::parse_mcp_server(
+            "remote",
+            table.get("remote").unwrap().as_table().unwrap(),
+        );
+
+        assert_eq!(
+            server.headers.get("X-Api-Key").map(|s| s.as_str()),
+            Some("secret")
+        );
+        assert_eq!(
+            server.headers.get("Authorization").map(|s| s.as_str()),
+            Some("Bearer ${BEARER_TOKEN}")
+        );
+    }
+
+    #[test]
+    fn explicit_authorization_wins_over_bearer_token_env_var() {
+        let toml_str = r#"
+[mcp_servers.remote]
+url = "https://example.com/mcp"
+bearer_token_env_var = "BEARER_TOKEN"
+
+[mcp_servers.remote.http_headers]
+Authorization = "Bearer explicit"
+"#;
+        let value: toml::Value = toml::from_str(toml_str).unwrap();
+        let table = value.get("mcp_servers").and_then(|v| v.as_table()).unwrap();
+        let server = CodexMcpAdapter::parse_mcp_server(
+            "remote",
+            table.get("remote").unwrap().as_table().unwrap(),
+        );
+
+        assert_eq!(
+            server.headers.get("Authorization").map(|s| s.as_str()),
+            Some("Bearer explicit")
+        );
     }
 }

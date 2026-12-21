@@ -70,10 +70,15 @@ pub fn read_codex_entry(text: &str, name: &str) -> Result<Option<NormalizedMcpEn
         .get("bearer_token_env_var")
         .and_then(toml::Value::as_str)
     {
-        headers.insert(
-            "Authorization".to_string(),
-            format!("Bearer ${{{variable}}}"),
-        );
+        let has_explicit_authorization = headers
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case("authorization"));
+        if !has_explicit_authorization {
+            headers.insert(
+                "Authorization".to_string(),
+                format!("Bearer ${{{variable}}}"),
+            );
+        }
     }
     let transport = if url.is_some() { "http" } else { "stdio" };
     Ok(Some(NormalizedMcpEntry {
