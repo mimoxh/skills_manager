@@ -99,9 +99,8 @@ fn mcp_results(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
             json!({"jsonrpc":"2.0","id":index + 1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
         );
         let mut result = response["result"].clone();
-        // MCP 启动命令的变更只能由本人在桌面批准；其余工具保持原始结果。
-        // 没给目标时仍是原有的「先问目标」，不登记申请。
-        if name.ends_with("_mcp_server") && arguments["agent_ids"].is_array() {
+        // MCP 启动命令的变更只能由本人在桌面批准；其余工具（包括不能执行的预览）保持原始结果。
+        if result_text(&result).contains("\"pendingApproval\"") {
             result = confirm::approve_mcp(root, &result);
         }
         assert_ne!(
@@ -126,6 +125,25 @@ fn mcp_results(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
         std::thread::sleep(Duration::from_millis(50));
     }
     results
+}
+
+/// 先把一个服务加入资源库，再写入指定目标：新版唯一的 MCP 写入路径。
+fn library_demo() -> (&'static str, Value) {
+    (
+        "add_library_mcp_servers",
+        json!({"config": {"mcpServers": {"demo": {"command": "echo"}}}}),
+    )
+}
+
+/// 不能写入的目标：只给预览并说明原因，不登记申请。
+fn blocked_reason(result: &Value) -> String {
+    let preview = result_json(result);
+    assert_eq!(preview["status"], "previewOnly", "{preview}");
+    assert!(preview["approval"].is_null(), "{preview}");
+    let item = &preview["items"][0];
+    assert_eq!(item["status"], "blocked", "{item}");
+    assert_eq!(item["selectable"], false, "{item}");
+    item["reason"].as_str().unwrap_or_default().to_string()
 }
 
 fn result_text(result: &Value) -> &str {
@@ -192,9 +210,10 @@ fn custom_harness_with_only_name_and_dir_is_a_distribution_target_but_not_an_mcp
         &[
             ("list_agents", json!({})),
             ("inspect_source", json!({"source": source_text})),
+            library_demo(),
             (
-                "install_mcp_server",
-                json!({"name":"demo","command":"echo"}),
+                "distribute_library_mcp",
+                json!({"targets": [format!("demo=custom:{id}")]}),
             ),
         ],
     );
@@ -219,17 +238,10 @@ fn custom_harness_with_only_name_and_dir_is_a_distribution_target_but_not_an_mcp
         "inspect_source 应把自定义 Harness 列为分发目标：{inspection:#?}"
     );
 
-    let available_mcp = results[2]["metadata"]["availableMcpAgents"]
-        .as_array()
-        .unwrap_or_else(|| {
-            panic!(
-                "install_mcp_server 缺少 availableMcpAgents：{:#?}",
-                results[2]
-            )
-        });
+    let reason = blocked_reason(&results[3]);
     assert!(
-        !available_mcp.iter().any(|agent| agent["id"] == id),
-        "未填写 MCP 设置的自定义 Harness 不应成为 MCP 写入目标：{available_mcp:#?}"
+        reason.contains("未填写 MCP 配置"),
+        "未填写 MCP 设置的自定义 Harness 不应成为 MCP 写入目标：{reason}"
     );
 
     let (ok, stdout, stderr) =
@@ -287,36 +299,36 @@ fn custom_harness_with_mcp_path_and_format_becomes_an_mcp_write_target() {
     let results = mcp_results(
         &sb.root,
         &[
+            library_demo(),
             (
-                "install_mcp_server",
-                json!({"name":"demo","command":"echo"}),
+                "preview_mcp_distribution",
+                json!({"targets": [format!("demo=custom:{generic_id}"), format!("demo=custom:{codex_id}")]}),
             ),
             (
-                "install_mcp_server",
-                json!({"name":"demo","command":"echo","agent_ids":[generic_id]}),
+                "distribute_library_mcp",
+                json!({"targets": [format!("demo=custom:{generic_id}")]}),
             ),
             (
-                "install_mcp_server",
-                json!({"name":"demo","command":"echo","agent_ids":[codex_id]}),
+                "distribute_library_mcp",
+                json!({"targets": [format!("demo=custom:{codex_id}")]}),
             ),
         ],
     );
-    let available = results[0]["metadata"]["availableMcpAgents"]
-        .as_array()
-        .unwrap();
+    let available = result_json(&results[1]);
     for id in [&generic_id, &codex_id] {
         assert!(
-            available
-                .iter()
-                .any(|agent| &agent["id"].as_str().unwrap_or_default() == id),
-            "availableMcpAgents 缺少 {id}：{available:#?}"
+            available["items"].as_array().unwrap().iter().any(|item| {
+                item["target"] == format!("custom:{id}").as_str() && item["selectable"] == true
+            }),
+            "MCP 写入目标缺少 {id}：{available:#?}"
         );
     }
-    for result in &results[1..] {
-        assert!(
-            result_text(result).contains("\"action\": \"added\""),
-            "MCP 写入应成功：{}",
-            result_text(result)
+    for result in &results[2..] {
+        let done = result_json(result);
+        assert_eq!(done["items"][0]["action"], "install", "{done}");
+        assert_eq!(
+            done["items"][0]["result"], "succeeded",
+            "MCP 写入应成功：{done}"
         );
     }
 
@@ -811,14 +823,6 @@ fn custom_harness_mcp_settings_must_be_complete_and_supported() {
     );
 }
 
-fn operation_results(text: &str) -> Vec<Value> {
-    let start = text
-        .find('[')
-        .unwrap_or_else(|| panic!("MCP 结果文本缺少 JSON 数组：\n{text}"));
-    serde_json::from_str(&text[start..])
-        .unwrap_or_else(|e| panic!("MCP 结果 JSON 无法解析：{e}\n{text}"))
-}
-
 fn assert_file_unchanged(path: &Path, bytes: &[u8], modified: std::time::SystemTime) {
     assert_eq!(
         fs::read(path).unwrap(),
@@ -873,51 +877,37 @@ fn mcp_write_is_refused_when_file_content_does_not_match_custom_format() {
     let results = mcp_results(
         &sb.root,
         &[
+            library_demo(),
             (
-                "install_mcp_server",
-                json!({"name":"demo","command":"echo","agent_ids":[shaped_id]}),
+                "distribute_library_mcp",
+                json!({"targets": [format!("demo=custom:{shaped_id}")]}),
             ),
             (
-                "remove_mcp_server",
-                json!({"name":"demo","agent_ids":[shaped_id]}),
+                "distribute_library_mcp",
+                json!({"removes": [format!("demo=custom:{shaped_id}")]}),
             ),
             (
-                "install_mcp_server",
-                json!({"name":"demo","command":"echo","agent_ids":[toml_id]}),
+                "distribute_library_mcp",
+                json!({"targets": [format!("demo=custom:{toml_id}")]}),
             ),
         ],
     );
 
-    let install_ops = operation_results(result_text(&results[0]));
-    assert_eq!(
-        install_ops[0]["action"], "error",
-        "格式不符时应记 error：{install_ops:#?}"
-    );
-    let install_message = install_ops[0]["message"].as_str().unwrap_or_default();
+    let install_message = blocked_reason(&results[1]);
     assert!(
         install_message.contains("格式") && install_message.contains("未写入"),
         "错误应说明格式不符且未写入：{install_message}"
     );
     assert_file_unchanged(&shaped_config, &shaped_bytes, shaped_modified);
 
-    let remove_ops = operation_results(result_text(&results[1]));
-    assert_eq!(
-        remove_ops[0]["action"], "error",
-        "删除也应先做格式检查：{remove_ops:#?}"
-    );
-    let remove_message = remove_ops[0]["message"].as_str().unwrap_or_default();
+    let remove_message = blocked_reason(&results[2]);
     assert!(
         remove_message.contains("格式") && remove_message.contains("未写入"),
         "删除错误应说明格式不符且未写入：{remove_message}"
     );
     assert_file_unchanged(&shaped_config, &shaped_bytes, shaped_modified);
 
-    let toml_ops = operation_results(result_text(&results[2]));
-    assert_eq!(
-        toml_ops[0]["action"], "error",
-        "JSON 文件中的 TOML 文本应被拒绝：{toml_ops:#?}"
-    );
-    let toml_message = toml_ops[0]["message"].as_str().unwrap_or_default();
+    let toml_message = blocked_reason(&results[3]);
     assert!(
         toml_message.contains("不是有效的 JSON") && toml_message.contains("未写入"),
         "错误应说明 JSON 语法不符且未写入：{toml_message}"

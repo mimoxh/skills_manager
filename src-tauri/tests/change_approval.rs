@@ -1014,14 +1014,13 @@ fn mcp_launch_commands_need_desktop_approval_from_every_entry() {
     assert_eq!(iso.json(&["list-library-mcp", "--json"])[0]["name"], "demo");
 
     let mut mcp = McpSession::start(&iso);
-    let codex = iso.agent("codex");
     let before = iso.snapshot();
     for (tool, arguments) in [
         ("distribute_library_mcp", json!({"targets": ["demo=codex"]})),
         ("remove_library_mcp_server", json!({"name": "demo"})),
         (
-            "install_mcp_server",
-            json!({"name": "x", "command": "node", "args": ["a.js"], "agent_ids": [codex]}),
+            "add_library_mcp_servers",
+            json!({"config": {"mcpServers": {"x": {"command": "node", "args": ["a.js"]}}}}),
         ),
     ] {
         let pending = mcp.ok(tool, arguments);
@@ -1045,8 +1044,8 @@ fn mcp_launch_commands_need_desktop_approval_from_every_entry() {
     assert!(written.contains("demo-server"));
     // 已写入后移除同样要批准。
     let pending = mcp.ok(
-        "remove_mcp_server",
-        json!({"name": "demo", "agent_ids": [codex]}),
+        "distribute_library_mcp",
+        json!({"removes": ["demo=codex"], "select": ["demo@codex"]}),
     );
     assert_eq!(pending["status"], "pendingApproval");
     assert_eq!(
@@ -1541,4 +1540,172 @@ fn find_revision(skill: &Value) -> String {
     let text = skill.to_string();
     let start = text.find("sha256:").expect("修订");
     text[start..start + 71].to_string()
+}
+
+/// 旧版 MCP 写入已停用（负责人决定）：任何参数都拒绝并指向资源库分发，什么都不登记、不改动。
+#[test]
+fn retired_mcp_writers_only_point_to_library_distribution() {
+    let iso = Iso::new();
+    let codex = iso.root.join("home/.codex/config.toml");
+    let original = "# 本人注释\nmodel = \"synthetic\"\n\n[mcp_servers.demo]\ncommand = \"node\"\nargs = [\"old.js\"]\n";
+    fs::write(&codex, original).unwrap();
+    let mut mcp = McpSession::start(&iso);
+    let tools = mcp.request("tools/list", json!({}));
+    let listed: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(listed.contains(&"distribute_library_mcp"), "{listed:?}");
+    let before = iso.snapshot();
+    let install = json!({"name": "demo", "command": "node", "args": ["new.js"]});
+    for tool in ["install_mcp_server", "remove_mcp_server"] {
+        assert!(!listed.contains(&tool), "停用的 {tool} 不再列出");
+        let mut variants = vec![install.clone(), json!({})];
+        for agents in [json!([iso.agent("codex")]), json!([]), json!("codex")] {
+            let mut arguments = install.clone();
+            arguments["agent_ids"] = agents;
+            variants.push(arguments.clone());
+            arguments["confirm_code"] = json!("AAAA-BBBB-CCCC");
+            variants.push(arguments);
+        }
+        for arguments in variants {
+            let reason = mcp.refused(tool, arguments.clone());
+            assert!(
+                reason.contains("distribute_library_mcp")
+                    && reason.contains("library-mcp-distribute")
+                    && reason.contains("未做任何改动"),
+                "{tool} {arguments}：{reason}"
+            );
+        }
+    }
+    assert_eq!(iso.snapshot(), before, "拒绝时不得改动任何文件");
+    assert_eq!(fs::read_to_string(&codex).unwrap(), original);
+    let requests = iso.json(&["change-requests", "--json"]);
+    assert_eq!(requests["requests"], json!([]), "不得登记申请");
+}
+
+/// 升级前由旧版本登记、还没处理的申请：批准时同样拒绝，配置不变，申请作废后不能再批准。
+#[test]
+fn requests_left_by_the_retired_mcp_writers_can_no_longer_run() {
+    use chacha20poly1305::{aead::Aead, ChaCha20Poly1305, KeyInit};
+    let iso = Iso::new();
+    let codex = iso.root.join("home/.codex/config.toml");
+    let original = "[mcp_servers.demo]\ncommand = \"node\"\nargs = [\"old.js\"]\n";
+    fs::write(&codex, original).unwrap();
+    let requests = iso.root.join("data/change-gate/requests");
+    fs::create_dir_all(&requests).unwrap();
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let key = [7u8; 32];
+    let store = iso.root.join("secrets/secrets.json");
+    let mut secrets: Value = fs::read_to_string(&store)
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .unwrap_or_else(|_| json!({}));
+    let old = [
+        (
+            "aaaaaaaaaaa1",
+            "install-mcp-server",
+            json!({"options": {
+                "config": {"name": "demo", "transport": "stdio", "command": "node", "args": ["new.js"], "env": {}, "headers": {}, "disabled": false},
+                "targetAgentIds": [iso.agent("codex")], "conflictPolicy": "backupOverwrite",
+            }}),
+        ),
+        (
+            "aaaaaaaaaaa2",
+            "remove-mcp-server",
+            json!({"name": "demo", "targets": [iso.agent("codex")]}),
+        ),
+    ];
+    for (id, operation, params) in &old {
+        let sealed = ChaCha20Poly1305::new_from_slice(&key)
+            .unwrap()
+            .encrypt(&Default::default(), params.to_string().as_bytes())
+            .unwrap();
+        secrets[format!("change-gate:{id}")] = json!(hex(&key));
+        let request = json!({
+            "id": id, "operation": operation, "title": "旧版申请", "reasons": ["启动命令会变化"],
+            "entry": "mcp:old", "createdAt": chrono::Utc::now(), "status": "pending",
+            "preview": {"server": "demo"}, "sealedRequest": hex(&sealed), "binding": "00",
+        });
+        fs::write(requests.join(format!("{id}.json")), request.to_string()).unwrap();
+    }
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    fs::write(&store, secrets.to_string()).unwrap();
+    let before = iso.snapshot();
+    for (id, _, _) in &old {
+        let result = iso.desktop("approve", id);
+        let reason = result["error"].as_str().unwrap_or_default();
+        assert!(reason.contains("library-mcp-distribute"), "{result}");
+        let closed = iso.json(&["change-request", id, "--json"]);
+        assert_eq!(closed["status"], "invalid", "{closed}");
+        let again = iso.desktop("approve", id);
+        assert!(again["error"].as_str().unwrap().contains("已经处理过"), "{again}");
+    }
+    assert_eq!(iso.snapshot(), before);
+    assert_eq!(fs::read_to_string(&codex).unwrap(), original);
+    let secrets = fs::read_to_string(&store).unwrap_or_default();
+    assert!(!secrets.contains("change-gate:"), "作废后密钥也要清掉");
+}
+
+/// 原先由旧移除工具保证的行为，在新入口上同样成立：不指明就不删、默认不勾选、只删指定的一处。
+#[test]
+fn mcp_removals_touch_only_the_named_harness() {
+    let iso = Iso::new();
+    let config = json!({"mcpServers": {"demo": {"command": "npx", "args": ["-y", "demo-server"]}}});
+    iso.settled(&["add-library-mcp", "--config", &config.to_string(), "--json"]);
+    let mut mcp = McpSession::start(&iso);
+    let approve = |mcp: &mut McpSession, arguments: Value| {
+        let before = iso.snapshot();
+        let pending = mcp.ok("distribute_library_mcp", arguments.clone());
+        assert_eq!(pending["status"], "pendingApproval", "{pending}");
+        let id = pending["approval"]["id"].as_str().unwrap();
+        let mut forged = arguments;
+        forged["confirm_code"] = json!(id);
+        mcp.refused("distribute_library_mcp", forged);
+        assert_eq!(iso.snapshot(), before, "批准前不得改动");
+        iso.desktop("approve", id)
+    };
+    approve(&mut mcp, json!({"targets": ["demo=codex", "demo=trae"]}));
+    let codex = iso.root.join("home/.codex/config.toml");
+    let trae = trae_config(&iso);
+    let has = |path: &Path| fs::read_to_string(path).unwrap().contains("demo-server");
+    assert!(has(&codex) && has(&trae));
+
+    let before = iso.snapshot();
+    let nothing = mcp.call("distribute_library_mcp", json!({}));
+    assert!(!nothing.to_string().contains("pendingApproval"), "{nothing}");
+    let listed = mcp.ok(
+        "distribute_library_mcp",
+        json!({"removes": ["demo=codex", "demo=trae"]}),
+    );
+    assert_eq!(listed["status"], "previewOnly", "{listed}");
+    for item in listed["items"].as_array().unwrap() {
+        assert_eq!(item["defaultSelected"], false, "{item}");
+    }
+    let absent = mcp.ok(
+        "distribute_library_mcp",
+        json!({"removes": ["absent=codex"], "select": []}),
+    );
+    assert_eq!(absent["items"][0]["status"], "blocked", "{absent}");
+    assert_eq!(iso.snapshot(), before);
+
+    let done = approve(
+        &mut mcp,
+        json!({"removes": ["demo=codex", "demo=trae"], "select": ["demo@codex"]}),
+    );
+    assert_eq!(done["status"], "approved", "{done}");
+    assert!(!has(&codex), "指定的一处要移除");
+    assert!(has(&trae), "没指定的一处要保留");
+}
+
+fn trae_config(iso: &Iso) -> PathBuf {
+    walkdir::WalkDir::new(iso.root.join("home"))
+        .into_iter()
+        .filter_map(Result::ok)
+        .map(|entry| entry.into_path())
+        .find(|path| {
+            path.ends_with("mcp.json") && path.to_string_lossy().to_lowercase().contains("trae")
+        })
+        .expect("Trae 的 MCP 配置应已写入")
 }

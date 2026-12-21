@@ -1256,136 +1256,6 @@ impl ChangeOp for SkillUninstall {
     }
 }
 
-/// 所选 Harness 里这个服务当前的配置：申请之后被改过就要重新申请。
-/// 返回可展示的目标列表、名称文字与现有配置的指纹（配置可能含密钥，不展示）。
-fn mcp_targets(
-    service: &crate::service::AppService,
-    ids: &[String],
-    server: &str,
-) -> AppResult<(Vec<Value>, String, String)> {
-    let agents = service.list_agents()?;
-    let (servers, _) = service.mcp().scan_mcp_servers(&agents)?;
-    let entries: Vec<_> = servers
-        .iter()
-        .filter(|entry| entry.name == server && entry.agent_ids.iter().any(|id| ids.contains(id)))
-        .collect();
-    let mut targets = Vec::new();
-    let mut names = Vec::new();
-    for id in ids {
-        let agent = agents.iter().find(|agent| &agent.id == id);
-        let name = agent.map_or(id.as_str(), |agent| agent.name.as_str());
-        names.push(name.to_string());
-        targets.push(json!({
-            "target": id,
-            "targetName": name,
-            "known": agent.is_some(),
-            "configured": entries.iter().any(|entry| entry.agent_ids.contains(id)),
-        }));
-    }
-    let current = crate::hash::stable_fingerprint(&serde_json::to_value(&entries)?)?;
-    Ok((targets, names.join("、"), current))
-}
-
-#[derive(Serialize, Deserialize)]
-pub(crate) struct McpInstall {
-    pub(crate) options: crate::models::RemoteMcpInstallOptions,
-}
-
-impl ChangeOp for McpInstall {
-    const NAME: &'static str = "install-mcp-server";
-    type Out = Vec<crate::models::McpOperationResult>;
-
-    fn title(&self) -> String {
-        format!(
-            "把 MCP 服务「{}」写入所选 Harness",
-            self.options.config.name
-        )
-    }
-
-    fn apply(&self, ctx: &Ctx, _token: &str) -> AppResult<Self::Out> {
-        ctx.with_service(|service| service.install_remote_mcp(self.options.clone()))
-    }
-
-    fn plan(&self, ctx: &Ctx) -> AppResult<Plan<Self::Out>> {
-        let config = &self.options.config;
-        if self.options.target_agent_ids.is_empty() {
-            return Err(AppError::Message("请至少选择一个目标 Agent。".into()));
-        }
-        ctx.with_service(|service| {
-            let (targets, names, current) =
-                mcp_targets(service, &self.options.target_agent_ids, &config.name)?;
-            // 参数和环境变量的值可能是密钥：预览展示占位后的内容，环境变量只列名称。
-            let safe = crate::mcp_library::prepare_server(
-                &config.name,
-                "stdio",
-                config.command.as_deref(),
-                &config.args,
-                &config.env,
-                config.url.as_deref(),
-                &config.headers,
-            );
-            safe.refuse_masked()?;
-            let mut preview = json!({
-                "server": config.name,
-                "command": safe.command,
-                "args": safe.args,
-                "env": config.env.keys().collect::<BTreeSet<_>>(),
-                "localPaths": safe.local_values,
-                "targets": targets,
-            });
-            crate::mcp_library::show_local_values(&mut preview, &json!(safe.local_values));
-            let binding = json!([preview, current]);
-            Ok(Plan::from_preview(preview, String::new(), binding)
-                .nested()
-                .needs_approval(vec![format!(
-                    "{names} 中 MCP 服务「{}」的启动命令、参数或连接信息会变化",
-                    config.name
-                )]))
-        })
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub(crate) struct McpUninstall {
-    pub(crate) name: String,
-    pub(crate) targets: Vec<String>,
-}
-
-impl ChangeOp for McpUninstall {
-    const NAME: &'static str = "remove-mcp-server";
-    type Out = Vec<crate::models::McpOperationResult>;
-
-    fn title(&self) -> String {
-        format!("从所选 Harness 移除 MCP 服务「{}」", self.name)
-    }
-
-    fn apply(&self, ctx: &Ctx, _token: &str) -> AppResult<Self::Out> {
-        ctx.with_service(|service| {
-            let agents = service.list_agents()?;
-            service
-                .mcp()
-                .remove_mcp_server_from_agents(&agents, &self.name, &self.targets)
-        })
-    }
-
-    fn plan(&self, ctx: &Ctx) -> AppResult<Plan<Self::Out>> {
-        if self.targets.is_empty() {
-            return Ok(nothing_to_do(Vec::new()));
-        }
-        ctx.with_service(|service| {
-            let (targets, names, current) = mcp_targets(service, &self.targets, &self.name)?;
-            let preview = json!({"server": self.name, "targets": targets});
-            let binding = json!([preview, current]);
-            Ok(Plan::from_preview(preview, String::new(), binding)
-                .nested()
-                .needs_approval(vec![format!(
-                    "{names} 中 MCP 服务「{}」会被移除，不再启动",
-                    self.name
-                )]))
-        })
-    }
-}
-
 // ── 桌面批准时按名字还原 ──────────────────────────────────────────────
 
 macro_rules! registry {
@@ -1394,6 +1264,12 @@ macro_rules! registry {
         pub(crate) fn replay(operation: &str, params: Value) -> AppResult<Job> {
             match operation {
                 $(<$op as ChangeOp>::NAME => job::<$op>(params),)*
+                // 升级前由旧版 MCP 写入工具登记的申请：批准时拒绝并作废，不再执行。
+                "install-mcp-server" | "remove-mcp-server" => Ok(Box::new(|_, _| {
+                    crate::change_gate::Replayed::Refused(AppError::Message(
+                        crate::service::LEGACY_MCP_WRITE_RETIRED_MESSAGE.to_string(),
+                    ))
+                })),
                 other => Err(AppError::Message(format!(
                     "不认识的操作 {other}，请升级后再批准"
                 ))),
@@ -1455,8 +1331,6 @@ registry!(
     MigrationRollback,
     SkillInstall,
     SkillUninstall,
-    McpInstall,
-    McpUninstall,
 );
 
 #[cfg(test)]

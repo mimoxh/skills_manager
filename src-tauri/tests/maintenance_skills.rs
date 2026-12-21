@@ -1451,24 +1451,37 @@ fn requests_show_the_launch_command_and_expire_when_it_changes() {
     );
     assert_eq!(shown(&request), (new, Value::Null));
 
-    // 直接安装的旧工具同样写明本机程序；用途不明的参数只有本人看得到原值。
-    let agents = mcp.ok("list_agents", json!({}));
-    let trae = find(&agents, "type", "trae")["id"].clone();
-    let request = only_requested(
-        &iso,
-        &mut mcp,
-        "install_mcp_server",
-        json!({"name": "direct", "command": "C:/tools/direct.exe", "args": ["C:/data/x", "--api-key", SECRET], "agent_ids": [trae]}),
+    // 直接给出配置的服务同样写明本机程序；用途不明的参数只有本人看得到原值。加入与写入两步都一样。
+    let config = json!({"mcpServers": {"direct": {"command": "C:/tools/direct.exe", "args": ["C:/data/x", "--api-key", SECRET]}}});
+    for (tool, arguments) in [
+        ("add_library_mcp_servers", json!({"config": config})),
+        ("distribute_library_mcp", json!({"targets": ["direct=trae"]})),
+    ] {
+        let request = only_requested(&iso, &mut mcp, tool, arguments);
+        let text = request["content"][0]["text"].as_str().unwrap();
+        let pending: Value = serde_json::from_str(text).unwrap();
+        let after = |view: &Value| match tool {
+            "distribute_library_mcp" => view["items"][0]["launch"]["after"].clone(),
+            _ => view["mcpServers"][0]["after"].clone(),
+        };
+        let shown = after(if pending["preview"].is_null() { &pending } else { &pending["preview"] });
+        assert_eq!(shown["command"], "C:/tools/direct.exe", "{tool}：{pending}");
+        assert_eq!(shown["args"][0], "<local:args[0]>", "{tool}：{pending}");
+        assert!(!text.contains("C:/data/x"), "{tool}：{text}");
+        let id = pending["approval"]["id"].as_str().unwrap();
+        let own = desktop_requests(&iso).to_string();
+        assert!(own.contains("C:/data/x"), "本人看不到真实参数：{own}");
+        assert!(!own.contains(SECRET), "密钥对本人也只给占位：{own}");
+        let cli = iso.json(&["change-request", id, "--json"]);
+        assert_eq!(after(&cli["preview"])["args"][0], "<local:args[0]>", "{cli}");
+        approve(&iso, &request);
+    }
+    let written: Value = serde_json::from_str(&trae_mcp_config(&iso)).unwrap();
+    assert_eq!(
+        written["mcpServers"]["direct"]["args"],
+        json!(["C:/data/x", "--api-key", SECRET]),
+        "批准后写入的真实参数一字不差"
     );
-    let text = request["content"][0]["text"].as_str().unwrap();
-    let pending: Value = serde_json::from_str(text).unwrap();
-    assert_eq!(pending["preview"]["command"], "C:/tools/direct.exe");
-    assert_eq!(pending["preview"]["args"][0], "<local:args[0]>");
-    let id = pending["approval"]["id"].as_str().unwrap();
-    let own = desktop_requests(&iso).to_string();
-    assert!(own.contains("C:/data/x"), "本人看不到真实参数：{own}");
-    let cli = iso.json(&["change-request", id, "--json"]);
-    assert_eq!(cli["preview"]["args"][0], "<local:args[0]>");
 }
 
 /// 同名不同配置不覆盖；直接改写已入库的定义会被拒绝，只能换新名称。
@@ -2279,16 +2292,22 @@ fn every_external_mcp_preview_hides_unclear_arguments_but_launches_the_real_ones
         "list_library_trash",
     );
 
-    // 直接安装的旧工具也一样。
-    let agents = mcp.ok("list_agents", json!({}));
-    let trae = find(&agents, "type", "trae")["id"].clone();
+    // 直接给出配置再写入也一样。
     let request = only_requested(
         &iso,
         &mut mcp,
-        "install_mcp_server",
-        json!({"name": "direct", "command": "npx", "args": unclear_args(), "agent_ids": [trae]}),
+        "add_library_mcp_servers",
+        json!({"config": {"mcpServers": {"direct": {"command": "npx", "args": unclear_args()}}}}),
     );
-    show("直接安装申请", &request);
+    show("直接加入申请", &request);
+    approve(&iso, &request);
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "distribute_library_mcp",
+        json!({"targets": ["direct=trae"]}),
+    );
+    show("直接写入申请", &request);
     approve(&iso, &request);
     let written: Value = serde_json::from_str(&trae_mcp_config(&iso)).unwrap();
     assert_eq!(
@@ -2517,8 +2536,6 @@ fn masked_values_cannot_be_written_back() {
         json!({"select": ["notes"]}),
     );
     approve(&iso, &request);
-    let agents = mcp.ok("list_agents", json!({}));
-    let trae = find(&agents, "type", "trae")["id"].clone();
     let before = iso.snapshot();
     for masked in [
         "<hidden:args[2]>",
@@ -2531,12 +2548,12 @@ fn masked_values_cannot_be_written_back() {
         for (tool, arguments) in [
             ("add_library_mcp_servers", json!({"config": config.clone()})),
             (
-                "install_mcp_server",
-                json!({"name": "copy", "command": "npx", "args": ["-y", "pkg", masked], "agent_ids": [trae.clone()]}),
+                "add_library_mcp_servers",
+                json!({"config": {"mcpServers": {"copy": {"command": "npx", "env": {"API_KEY": masked}}}}}),
             ),
             (
-                "install_mcp_server",
-                json!({"name": "copy", "command": "npx", "env": {"API_KEY": masked}, "agent_ids": [trae.clone()]}),
+                "add_library_mcp_servers",
+                json!({"config": {"mcpServers": {"copy": {"command": masked}}}}),
             ),
             (
                 "fill_library_mcp_server",

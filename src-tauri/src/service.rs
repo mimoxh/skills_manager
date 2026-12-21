@@ -47,6 +47,9 @@ use std::{
 
 pub const LEGACY_SYNC_RETIRED_MESSAGE: &str = "新版资源库已初始化，旧版同步已停用：不再读写旧版同步目录（桶根的 blobs/、devices/、_format.json），旧版 Agent 标签也不再跨设备同步。请改用新版同步：skills-manager library-sync-config / library-sync（桌面：设置 → 新版同步（S3））。";
 
+/// 旧版直接改 Harness 配置的 MCP 写入（负责人决定迁移后停用）：各入口与旧申请共用同一句提示。
+pub const LEGACY_MCP_WRITE_RETIRED_MESSAGE: &str = "旧版 MCP 写入已停用，未做任何改动。请先把服务加入资源库（工具 import_library_mcp_servers 或 add_library_mcp_servers），再用 distribute_library_mcp 预览并写入或移除（命令行 library-mcp-distribute；桌面：MCP 页）。";
+
 /// 按配置构造同步传输：本地目录或 S3。
 pub(crate) fn build_transport_from(
     config: &SyncConfig,
@@ -178,7 +181,7 @@ impl AppService {
         let catalog_index = Arc::new(CatalogIndex::new(&store.data_dir()));
         let service = Self {
             store: Arc::clone(&store),
-            mcp_service: Arc::new(McpService::new(&store)),
+            mcp_service: Arc::new(McpService::new()),
             catalog_index,
             catalog_refresh_cancel: Arc::new(Mutex::new(HashSet::new())),
             installed_cache: Arc::new(Mutex::new(None)),
@@ -2622,23 +2625,6 @@ impl AppService {
         })
     }
 
-    /// 从远程检测到的配置或手动配置安装 MCP Server
-    pub fn install_remote_mcp(
-        &self,
-        options: crate::models::RemoteMcpInstallOptions,
-    ) -> AppResult<Vec<crate::models::McpOperationResult>> {
-        if options.target_agent_ids.is_empty() {
-            return Err(AppError::Message("请至少选择一个目标 Agent。".into()));
-        }
-        let agents = self.list_agents()?;
-        self.mcp().add_mcp_server(
-            &agents,
-            &options.target_agent_ids,
-            &options.config,
-            options.conflict_policy,
-        )
-    }
-
     /// 手填 JSON 添加 MCP 服务到资源库；全部合法才写入（#24）。
     pub fn add_library_mcp_servers(
         &self,
@@ -2688,33 +2674,6 @@ impl AppService {
     ) -> AppResult<crate::mcp_library::ImportOutcome> {
         crate::mcp_library::require_library(self)?;
         crate::mcp_library::import_candidates(self, selections)
-    }
-
-    /// 将 Skills Manager 自身注册为目标 Agent 的 MCP Server
-    pub fn register_self_as_mcp(
-        &self,
-        target_agent_ids: &[String],
-    ) -> AppResult<Vec<crate::models::McpOperationResult>> {
-        let exe_path = std::env::current_exe()
-            .map_err(|e| AppError::Message(format!("无法获取当前程序路径: {}", e)))?;
-        let config = crate::models::McpServerConfig {
-            name: "skills-manager".to_string(),
-            transport: crate::models::McpTransport::Stdio,
-            command: Some(exe_path.to_string_lossy().to_string()),
-            args: vec!["mcp".to_string()],
-            env: HashMap::new(),
-            url: None,
-            headers: HashMap::new(),
-            disabled: false,
-            timeout_sec: None,
-        };
-        let agents = self.list_agents()?;
-        self.mcp().add_mcp_server(
-            &agents,
-            target_agent_ids,
-            &config,
-            crate::models::ConflictPolicy::BackupOverwrite,
-        )
     }
 }
 

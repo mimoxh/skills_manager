@@ -407,9 +407,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_mcp_servers`: 查看所有 Agent 已配置的 MCP 服务器；密钥换成 `<secret:字段名>` 占位，不附配置原文。
 - `scan_mcp_import`: 只读扫描各 Harness 中可导入资源库的 MCP 服务，同样不含密钥；结果与 CLI `scan-mcp --json` 一致。
 - `list_library_mcp_servers`: 列出 MCP 资源库中的服务（与 `list-library-mcp --json` 相同）。
-- `install_mcp_server`: 申请把 MCP 服务器写入目标 Agent，须本人在桌面批准。
-- `remove_mcp_server`: 申请从指定 Agent 移除 MCP 服务器，须本人在桌面批准。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
-- `sync_skills`: 触发多设备云同步。
+- 旧的 `install_mcp_server`、`remove_mcp_server` 已停用，不再列出：调用会被拒绝，升级前留下的申请也不能再批准。改用 `distribute_library_mcp`（CLI `library-mcp-distribute`）写入或移除资源库里的服务。
+- `sync_skills`: 旧版同步已停用，调用只会提示改用新版同步（`library-sync`）。
 - `list_library_skills`: 查询新版资源库中的 Skill、变体、版本、修订、来源与完整性；结果与 CLI `library-list --json` 一致。可选参数 `category`（只列出该分类）与 `uncategorized`（只列出待分类，两者互斥）。
 - `list_library_categories`: 列出新版资源库的分类与各分类的 Skill 计数、锁定计数；结果与 CLI `library-categories --json` 一致。
 - `get_library_skill`: 按参数 `name` 查询一个资源库 Skill 的详情与文件清单；结果与 CLI `library-show <名称> --json` 一致。

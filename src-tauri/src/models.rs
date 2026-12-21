@@ -649,14 +649,6 @@ pub struct RemoteInstallResult {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteMcpInstallOptions {
-    pub config: McpServerConfig,
-    pub target_agent_ids: Vec<String>,
-    pub conflict_policy: ConflictPolicy,
-}
-
 // ── Skill 来源更新 / 程序自更新 ─────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

@@ -1,15 +1,12 @@
 use crate::{
     external_view,
     error::{AppError, AppResult},
-    models::{ConflictPolicy, McpServerConfig, McpTransport, RemoteInstallOptions, RemoteMcpInstallOptions},
-    service::{AppService, LEGACY_SYNC_RETIRED_MESSAGE},
+    models::{ConflictPolicy, RemoteInstallOptions},
+    service::{AppService, LEGACY_MCP_WRITE_RETIRED_MESSAGE, LEGACY_SYNC_RETIRED_MESSAGE},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    collections::HashMap,
-    io::{self, BufRead, Write},
-};
+use std::io::{self, BufRead, Write};
 
 mod write_tools;
 
@@ -94,10 +91,6 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result
     String::from_utf8(buf)
         .map(Some)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-fn agent_supports_mcp(agent: &crate::models::AgentProfile) -> bool {
-    crate::harness::supports_mcp(agent)
 }
 
 fn serve(mut handle: impl FnMut(JsonRpcRequest) -> Option<JsonRpcResponse>) -> AppResult<()> {
@@ -369,64 +362,6 @@ fn get_tool_definitions() -> Vec<Value> {
             "name": "scan_mcp_import",
             "description": "扫描各 Harness 已配置的 MCP 服务，列出可导入资源库的候选（只读；密钥、本机路径和未确认安全的参数只给占位），候选与 CLI scan-mcp --json 相同；导入用 import_library_mcp_servers",
             "inputSchema": { "type": "object", "properties": {} }
-        }),
-        json!({
-            "name": "install_mcp_server",
-            "description": "配置或安装 MCP 服务到支持 MCP 的 Agent。如果未指定 agent_ids，将返回可用 MCP Agent 列表并提示向用户确认。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "MCP 服务名称"
-                    },
-                    "source": {
-                        "type": "string",
-                        "description": "GitHub 仓库地址（可选，提供则自动探测并填充启动命令）"
-                    },
-                    "command": {
-                        "type": "string",
-                        "description": "启动命令（如 node, npx, uv, python 等）"
-                    },
-                    "args": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "启动参数数组"
-                    },
-                    "env": {
-                        "type": "object",
-                        "description": "环境变量键值对"
-                    },
-                    "agent_ids": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "要配置到的目标 Agent ID 数组"
-                    },
-                    "conflict_policy": {
-                        "type": "string",
-                        "enum": ["backupOverwrite", "skip", "rename"]
-                    }
-                }
-            }
-        }),
-        json!({
-            "name": "remove_mcp_server",
-            "description": "从指定 Agent 中移除 MCP 服务器。省略 agent_ids 时先请求确认，不移除",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "MCP 服务名称"
-                    },
-                    "agent_ids": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "目标 Agent ID 数组，[] 不移除；省略时列出配置了该服务的 Agent，向用户确认后再传入目标 ID"
-                    }
-                },
-                "required": ["name"]
-            }
         }),
         json!({
             "name": "sync_skills",
@@ -1060,144 +995,9 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             );
             Ok(tool_success(text))
         }
-        "install_mcp_server" => {
-            let target_agent_ids = parse_targets(args, "agent_ids")?.unwrap_or_default();
-            let mut name = args.get("name").and_then(|v| v.as_str()).map(ToString::to_string);
-            let mut command = args.get("command").and_then(|v| v.as_str()).map(ToString::to_string);
-            let mut cmd_args: Vec<String> = args
-                .get("args")
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
-                .unwrap_or_default();
-            let env: HashMap<String, String> = args
-                .get("env")
-                .and_then(|v| v.as_object())
-                .map(|obj| {
-                    obj.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            // 如果提供了 source URL 且参数未齐全，尝试探测填充
-            if let Some(source) = args.get("source").and_then(|v| v.as_str()) {
-                if let Ok(inspection) = service.inspect_remote_source(source) {
-                    if let Some(mcp) = inspection.mcp_servers.first() {
-                        if name.is_none() {
-                            name = Some(mcp.name.clone());
-                        }
-                        if command.is_none() {
-                            command = mcp.command.clone();
-                        }
-                        if cmd_args.is_empty() {
-                            cmd_args = mcp.args.clone();
-                        }
-                    }
-                }
-            }
-
-            // 若未指定目标 Agent，返回可用 MCP Agent 列表并提示向用户确认
-            if target_agent_ids.is_empty() {
-                let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-                let mcp_agents: Vec<_> = agents
-                    .into_iter()
-                    .filter(agent_supports_mcp)
-                    .collect();
-
-                let mut options_text = String::new();
-                for (idx, a) in mcp_agents.iter().enumerate() {
-                    options_text.push_str(&format!("{}. {} (ID: \"{}\")\n", idx + 1, a.name, a.id));
-                }
-
-                let prompt_text = format!(
-                    "【需要向用户确认 MCP 目标 Agent】\n\
-                    待配置服务: {}\n\
-                    支持 MCP 的本机 Agent 列表：\n{}\n\
-                    请向用户询问：“请问要将该 MCP 服务配置到哪个/哪些 Agent？”\n\
-                    获得用户确认后，带上 `agent_ids` 参数再次调用 `install_mcp_server`。",
-                    name.as_deref().unwrap_or("未命名服务"),
-                    options_text
-                );
-
-                return Ok(tool_confirmation(prompt_text, json!({
-                    "status": "needs_confirmation",
-                    "mcpName": name,
-                    "availableMcpAgents": mcp_agents.into_iter().map(|a| json!({ "id": a.id, "name": a.name })).collect::<Vec<_>>()
-                })));
-            }
-
-            let server_name = name.ok_or_else(|| invalid_params("缺失 MCP 服务名称 'name'"))?;
-            let config = McpServerConfig {
-                name: server_name,
-                transport: McpTransport::Stdio,
-                command,
-                args: cmd_args,
-                env,
-                url: None,
-                headers: HashMap::new(),
-                disabled: false,
-                timeout_sec: None,
-            };
-
-            let conflict_policy = parse_conflict_policy(args.get("conflict_policy"));
-            let op = crate::maintenance::McpInstall {
-                options: RemoteMcpInstallOptions {
-                    config,
-                    target_agent_ids,
-                    conflict_policy,
-                },
-            };
-            write_tools::change_text(service, args, &op, |results| {
-                format!(
-                    "MCP 服务配置完成！结果:\n{}",
-                    serde_json::to_string_pretty(&results).unwrap_or_default()
-                )
-            })
-        }
-        "remove_mcp_server" => {
-            let name = args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| invalid_params("缺失必填参数 'name'"))?;
-
-            let target_agent_ids = parse_targets(args, "agent_ids")?;
-            let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-            if let Some(ids) = target_agent_ids {
-                let op = crate::maintenance::McpUninstall {
-                    name: name.to_string(),
-                    targets: ids,
-                };
-                write_tools::change_text(service, args, &op, |results| {
-                    format!(
-                        "已移除 MCP 服务 '{}'。结果:\n{}",
-                        name,
-                        serde_json::to_string_pretty(&results).unwrap_or_default()
-                    )
-                })
-            } else {
-                let (servers, _) = service.mcp().scan_mcp_servers(&agents).map_err(to_jsonrpc_err)?;
-                let matching = servers.into_iter().find(|s| s.name == name);
-                if let Some(server) = matching {
-                    let mut locations = Vec::new();
-                    let configured = server.agent_ids.iter().map(|id| {
-                        let agent_name = agents.iter().find(|a| &a.id == id)
-                            .map(|a| &a.name).unwrap_or(id);
-                        locations.push(format!("- {agent_name} [{id}]"));
-                        json!({"id": id, "name": agent_name})
-                    }).collect::<Vec<_>>();
-                    let prompt = format!(
-                        "以下 Agent 配置了 MCP 服务 '{name}'：\n{}\n请向用户确认移除位置后，带上 agent_ids 再调用 remove_mcp_server。",
-                        locations.join("\n")
-                    );
-                    Ok(tool_confirmation(prompt, json!({
-                        "status": "needs_confirmation",
-                        "mcpName": name,
-                        "configuredAgents": configured
-                    })))
-                } else {
-                    Ok(tool_success(format!("未找到名为 '{}' 的 MCP 服务", name)))
-                }
-            }
+        // 旧版写入工具：不再列出，按旧说明调用的外部 Agent 会得到改用哪个工具的提示。
+        "install_mcp_server" | "remove_mcp_server" => {
+            Ok(tool_error(LEGACY_MCP_WRITE_RETIRED_MESSAGE.to_string()))
         }
         "sync_skills" => {
             if service.ensure_legacy_sync_active().is_err() {
@@ -1732,7 +1532,6 @@ mod tests {
         let service = AppService::in_memory().unwrap();
         for (tool, args, message) in [
             ("uninstall_skill", json!({"skill_id": "sm-absent"}), "未找到技能 'sm-absent'，可能已被卸载"),
-            ("remove_mcp_server", json!({"name": "sm-absent"}), "未找到名为 'sm-absent' 的 MCP 服务"),
         ] {
             let result = deletion(&service, tool, args);
             assert_eq!(result["isError"], false);
@@ -1786,8 +1585,8 @@ mod tests {
         for (tool, field, mut args) in [
             ("install_skill", "target_agent_ids", json!({"source": temp.path()})),
             ("uninstall_skill", "agent_ids", json!({"skill_id": "missing-test-skill"})),
-            ("install_mcp_server", "agent_ids", json!({"name": "test", "command": "test"})),
-            ("remove_mcp_server", "agent_ids", json!({"name": "missing-test-server"})),
+            ("distribute_library_mcp", "targets", json!({})),
+            ("distribute_library_mcp", "removes", json!({})),
         ] {
             for invalid in [json!(null), json!("a"), json!(["a", 1])] {
                 args[field] = invalid.clone();

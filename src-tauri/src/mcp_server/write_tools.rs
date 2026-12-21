@@ -92,8 +92,22 @@ fn direct<T: Serialize>(
 }
 
 fn parse<T: DeserializeOwned>(args: &Value) -> Result<T, JsonRpcError> {
-    serde_json::from_value(args.clone())
-        .map_err(|error| invalid_params(&format!("参数不正确：{error}")))
+    serde_json::from_value(args.clone()).map_err(|error| {
+        let error = error.to_string();
+        // 解析错误本身不带字段名：去掉哪个字段后错误不同，就是哪个字段填错了。
+        let field = args.as_object().and_then(|map| {
+            map.keys().find(|key| {
+                let mut rest = map.clone();
+                rest.remove(*key);
+                serde_json::from_value::<T>(Value::Object(rest))
+                    .map_or_else(|other| other.to_string() != error, |_| true)
+            })
+        });
+        invalid_params(&match field {
+            Some(field) => format!("参数 '{field}' 不正确：{error}"),
+            None => format!("参数不正确：{error}"),
+        })
+    })
 }
 
 #[derive(Deserialize)]
@@ -542,8 +556,6 @@ pub(super) fn mark_existing(tool: &mut Value) {
         Some(
             "install_skill"
                 | "uninstall_skill"
-                | "install_mcp_server"
-                | "remove_mcp_server"
                 | "verify_library_revision"
         )
     ) {

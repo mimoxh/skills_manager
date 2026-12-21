@@ -38,17 +38,13 @@ fn uninstall_confirmed(service: &AppService, temp: &Path, mut arguments: Value) 
     call(service, "uninstall_skill", arguments)
 }
 
-/// 涉及 MCP 启动命令：只登记申请，带任何确认码重来都不执行，由本人在桌面批准。
-fn removal_approved(service: &AppService, temp: &Path, mut arguments: Value) -> Value {
-    let first = pending(&call(service, "remove_mcp_server", arguments.clone()));
-    assert_eq!(first["status"], "pendingApproval", "{first}");
-    arguments["confirm_code"] = first["approval"]["id"].clone();
-    let refused = call(service, "remove_mcp_server", arguments);
-    assert_eq!(refused["isError"], true, "{refused}");
-    assert!(AGENTS.iter().all(|id| server_kept(temp, id)), "批准前不得删除");
-    let loc = service.locations().unwrap();
-    let id = first["approval"]["id"].as_str().unwrap();
-    crate::change_gate::approve(&crate::change_gate::Ctx::new(&loc, Some(service)), id).unwrap()
+/// 旧版 MCP 移除工具已停用（负责人决定，协调者批准改这里的断言）：一律拒绝并指向资源库分发。
+/// 「先问目标、只删指定目标、空目标不删」转由 tests/mcp_distribution.rs 对新入口验收。
+fn assert_retired(res: &Value) {
+    assert_eq!(res["isError"], true, "{res}");
+    let text = res["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("library-mcp-distribute"), "{res}");
+    assert!(res["metadata"].is_null(), "{res}");
 }
 
 fn set(ids: &[&str]) -> BTreeSet<String> {
@@ -145,32 +141,31 @@ fn uninstall_skill_empty_targets_remove_nothing() {
 }
 
 #[test]
-fn remove_mcp_server_without_targets_asks_first_and_keeps_every_config() {
+fn remove_mcp_server_without_targets_is_retired_and_keeps_every_config() {
     let (service, temp) = with_server();
     let res = call(&service, "remove_mcp_server", json!({ "name": SERVER }));
-    assert_eq!(res["isError"], false);
-    assert_eq!(res["metadata"]["status"], "needs_confirmation", "{res}");
-    assert_eq!(ids_of(&res["metadata"]["configuredAgents"]), set(&AGENTS));
+    assert_retired(&res);
     for id in AGENTS {
         assert!(server_kept(temp.path(), id), "{id} lost {SERVER}");
     }
 }
 
 #[test]
-fn remove_mcp_server_explicit_targets_remove_only_those() {
+fn remove_mcp_server_explicit_targets_is_retired_and_keeps_every_config() {
     let (service, temp) = with_server();
-    let res = removal_approved(&service, temp.path(), json!({ "name": SERVER, "agent_ids": [AGENTS[0]] }));
-    assert_ne!(res["metadata"]["status"], "needs_confirmation");
-    assert!(!server_kept(temp.path(), AGENTS[0]));
-    assert!(server_kept(temp.path(), AGENTS[1]));
+    let res = call(&service, "remove_mcp_server", json!({ "name": SERVER, "agent_ids": [AGENTS[0]] }));
+    assert_retired(&res);
+    for id in AGENTS {
+        assert!(server_kept(temp.path(), id), "{id} lost {SERVER}");
+    }
 }
 
 #[test]
-fn remove_mcp_server_empty_targets_remove_nothing() {
+fn remove_mcp_server_empty_targets_is_retired_and_keeps_every_config() {
     let (service, temp) = with_server();
     let res = call(&service, "remove_mcp_server", json!({ "name": SERVER, "agent_ids": [] }));
-    assert_ne!(res["metadata"]["status"], "needs_confirmation");
+    assert_retired(&res);
     for id in AGENTS {
-        assert!(server_kept(temp.path(), id));
+        assert!(server_kept(temp.path(), id), "{id} lost {SERVER}");
     }
 }

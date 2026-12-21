@@ -407,9 +407,8 @@ Add to your agent's MCP configuration file:
 - `list_mcp_servers`: list configured MCP servers across agents. Secrets are replaced with `<secret:field>` placeholders and the raw configuration is left out.
 - `scan_mcp_import`: read-only scan of the harnesses for MCP servers that can be imported into the library, also without secrets; the result matches CLI `scan-mcp --json`.
 - `list_library_mcp_servers`: list servers in the MCP library (same as `list-library-mcp --json`).
-- `install_mcp_server`: request writing an MCP server to target agents; you approve it in the desktop app.
-- `remove_mcp_server`: request removing an MCP server from specified agents; you approve it in the desktop app. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
-- `sync_skills`: trigger multi-device skills sync.
+- The old `install_mcp_server` and `remove_mcp_server` are retired and no longer listed: calls are refused, and requests left over from before the upgrade can't be approved any more. Use `distribute_library_mcp` (CLI `library-mcp-distribute`) to write or remove library services.
+- `sync_skills`: the old sync is retired; calling it only points to the new sync (`library-sync`).
 - `list_library_skills`: list Skills, variants, versions, revisions, origins, and integrity in the new library; the result matches CLI `library-list --json`. Optional parameters `category` (only that category) and `uncategorized` (only uncategorized; the two are mutually exclusive).
 - `list_library_categories`: list the categories of the new library with per-category Skill and locked counts; the result matches CLI `library-categories --json`.
 - `get_library_skill`: show one library Skill's detail and file list using the required `name` parameter; the result matches CLI `library-show <name> --json`.
