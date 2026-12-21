@@ -4046,6 +4046,7 @@ mod tests {
         inner: LocalDirTransport,
         race: &'a FirstInitRace,
         is_a: bool,
+        conditional: bool,
         first_read: std::sync::atomic::AtomicBool,
     }
 
@@ -4061,6 +4062,18 @@ mod tests {
         fn put(&self, key: &str, bytes: &[u8]) -> AppResult<()> {
             self.before_salt_write(key);
             self.inner.put(key, bytes)
+        }
+
+        fn put_if_absent(
+            &self,
+            key: &str,
+            bytes: &[u8],
+        ) -> AppResult<crate::sync::transport::PutIfAbsent> {
+            if !self.conditional {
+                return Ok(crate::sync::transport::PutIfAbsent::Unsupported);
+            }
+            self.before_salt_write(key);
+            self.inner.put_if_absent(key, bytes)
         }
 
         fn get(&self, key: &str) -> AppResult<Option<Vec<u8>>> {
@@ -4091,6 +4104,7 @@ mod tests {
 
     /// 两台设备按受控顺序首次同步，之后各再同步一次；双方和新加入的第三台都要读到全部技能。
     fn assert_first_init_converges(
+        conditional: bool,
         wait_for_a: fn(&RaceProgress) -> bool,
         patience: std::time::Duration,
     ) {
@@ -4134,6 +4148,7 @@ mod tests {
                     inner: LocalDirTransport::new(bucket.path()).unwrap(),
                     race: &race,
                     is_a: index == 0,
+                    conditional,
                     first_read: true.into(),
                 };
                 let (race, config) = (&race, &config);
@@ -4173,13 +4188,18 @@ mod tests {
 
     #[test]
     fn simultaneous_first_encrypted_sync_converges_on_one_salt() {
-        assert_first_init_converges(|seen| seen.a_done, std::time::Duration::from_secs(20));
+        assert_first_init_converges(true, |seen| seen.a_done, std::time::Duration::from_secs(20));
     }
 
     /// 后端不支持条件写入：A 回读之后（最多等 1 秒）B 仍会真的盖掉 A 的盐。
     #[test]
     fn simultaneous_first_encrypted_sync_converges_without_conditional_writes() {
-        assert_first_init_converges(|seen| seen.a_reads >= 2, std::time::Duration::from_secs(1));
+        // A 的第三次读取是定论前的回读；第二次只是写入前的再确认。
+        assert_first_init_converges(
+            false,
+            |seen| seen.a_reads >= 3,
+            std::time::Duration::from_secs(1),
+        );
     }
 
     #[test]

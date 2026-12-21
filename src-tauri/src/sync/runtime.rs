@@ -10,7 +10,7 @@
 use super::crypto::{Crypto, SALT_LEN};
 use super::engine::{decide, MergeDecision, VersionState};
 use super::pack::{pack_skill_dir, sha256_hex, unpack_zip_to_dir};
-use super::transport::SyncTransport;
+use super::transport::{create_shared_object, SyncTransport};
 use crate::error::{AppError, AppResult};
 use crate::hash::remove_dir_or_symlink;
 use crate::models::{
@@ -768,27 +768,27 @@ fn portable_agent_key(agent: &AgentProfile) -> String {
 
 /// 读取或创建共享 KDF 盐（明文存 bucket `_format.json`）。
 ///
-/// 并发创建的处理：写入后重新读取一次，双方最终收敛到持久化的同一盐，
-/// 避免两台设备首次同时启用时各生成一个盐导致无法互相解密。
+/// 两台设备首次同时启用时只有一份盐生效，双方都以最终持久化的那份为准，
+/// 否则各用各的盐会互相解不开。已有的盐从不改写。
 pub fn ensure_kdf_salt(transport: &dyn SyncTransport) -> AppResult<[u8; SALT_LEN]> {
     if let Some(salt) = read_kdf_salt(transport)? {
         return Ok(salt);
     }
     let salt = Crypto::generate_salt();
     let value = serde_json::json!({ "schemaVersion": SCHEMA_VERSION, "kdfSalt": hex_encode(&salt) });
-    transport.put(FORMAT_KEY, &serde_json::to_vec(&value)?)?;
-    // 重新读取：若与其它设备并发写入，取最终持久化值。
-    if let Some(existing) = read_kdf_salt(transport)? {
-        return Ok(existing);
-    }
-    Ok(salt)
+    let persisted = create_shared_object(transport, FORMAT_KEY, &serde_json::to_vec(&value)?)?;
+    parse_kdf_salt(&persisted)
 }
 
 fn read_kdf_salt(transport: &dyn SyncTransport) -> AppResult<Option<[u8; SALT_LEN]>> {
-    let Some(bytes) = transport.get(FORMAT_KEY)? else {
-        return Ok(None);
-    };
-    let value = serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|err| {
+    transport
+        .get(FORMAT_KEY)?
+        .map(|bytes| parse_kdf_salt(&bytes))
+        .transpose()
+}
+
+fn parse_kdf_salt(bytes: &[u8]) -> AppResult<[u8; SALT_LEN]> {
+    let value = serde_json::from_slice::<serde_json::Value>(bytes).map_err(|err| {
         AppError::Message(format!("远端 _format.json 损坏，拒绝覆盖加密盐: {err}"))
     })?;
     let Some(salt) = value
@@ -807,7 +807,7 @@ fn read_kdf_salt(transport: &dyn SyncTransport) -> AppResult<Option<[u8; SALT_LE
     }
     let mut out = [0u8; SALT_LEN];
     out.copy_from_slice(&salt);
-    Ok(Some(out))
+    Ok(out)
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

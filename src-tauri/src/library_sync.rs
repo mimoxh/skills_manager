@@ -11,7 +11,7 @@ use crate::{
     },
     library_revisions::{revision_integrity, RevisionIntegrity},
     library_sync_meta::{MetaItem, MetadataConflict, MetadataReportItem},
-    sync::{Crypto, S3Transport, SyncTransport},
+    sync::{create_shared_object, Crypto, S3Transport, SyncTransport},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -1839,6 +1839,27 @@ pub(crate) struct RemoteAccess {
     pub(crate) has_format: bool,
 }
 
+/// 按本机配置准备一份新的 format.json 内容。
+fn new_remote_format(state: &LibrarySyncState, resolved: &ResolvedConfig) -> AppResult<Vec<u8>> {
+    if !state.encrypt {
+        return Ok(br#"{"formatVersion":1,"encryption":null}"#.to_vec());
+    }
+    let password = resolved.password.as_deref().expect("加密口令已校验");
+    let salt = Crypto::generate_salt();
+    let crypto = Crypto::from_password(password, &salt)?;
+    let check = crypto.encrypt_random_nonce(FORMAT_CHECK, "format-check")?;
+    let format = serde_json::json!({
+        "formatVersion": 1,
+        "encryption": {
+            "cipher": "chacha20poly1305",
+            "kdf": "argon2id",
+            "salt": hex_encode(&salt),
+            "check": hex_encode(&check),
+        }
+    });
+    Ok(serde_json::to_vec(&format)?)
+}
+
 /// 读取远端 format.json 并按配置建立 Crypto；同步可初始化 format.json，清理只读时不初始化。
 pub(crate) fn open_remote_access(
     state: &LibrarySyncState,
@@ -1852,43 +1873,24 @@ pub(crate) fn open_remote_access(
         &resolved.access_key_id,
         &resolved.secret_access_key,
     )?;
-    let remote_format = transport.get(FORMAT_KEY)?;
-    let (encrypted, crypto, has_format) = match remote_format {
-        None => {
-            if !create_format {
-                return Ok(RemoteAccess {
-                    transport,
-                    encrypted: false,
-                    crypto: None,
-                    has_format: false,
-                });
-            }
-            if !transport.list(PREFIX)?.is_empty() {
-                return Err(AppError::Message(
-                    "远端新版目录缺少 format.json，拒绝写入".to_string(),
-                ));
-            }
-            if state.encrypt {
-                let password = resolved.password.as_deref().expect("加密口令已校验");
-                let salt = Crypto::generate_salt();
-                let crypto = Crypto::from_password(password, &salt)?;
-                let check = crypto.encrypt_random_nonce(FORMAT_CHECK, "format-check")?;
-                let format = serde_json::json!({
-                    "formatVersion": 1,
-                    "encryption": {
-                        "cipher": "chacha20poly1305",
-                        "kdf": "argon2id",
-                        "salt": hex_encode(&salt),
-                        "check": hex_encode(&check),
-                    }
-                });
-                transport.put(FORMAT_KEY, serde_json::to_string(&format)?.as_bytes())?;
-                (true, Some(crypto), true)
-            } else {
-                transport.put(FORMAT_KEY, br#"{"formatVersion":1,"encryption":null}"#)?;
-                (false, None, true)
-            }
+    let mut remote_format = transport.get(FORMAT_KEY)?;
+    if remote_format.is_none() && create_format {
+        remote_format = if transport.list(PREFIX)?.is_empty() {
+            let format = new_remote_format(state, resolved)?;
+            // 其他设备可能同时在初始化：一律以最终生效的内容为准，走下面的常规校验。
+            Some(create_shared_object(&transport, FORMAT_KEY, &format)?)
+        } else {
+            // 目录在刚才读取之后才有内容：可能是另一台设备刚完成初始化，再读一次。
+            transport.get(FORMAT_KEY)?
+        };
+        if remote_format.is_none() {
+            return Err(AppError::Message(
+                "远端新版目录缺少 format.json，拒绝写入".to_string(),
+            ));
         }
+    }
+    let (encrypted, crypto, has_format) = match remote_format {
+        None => (false, None, false),
         Some(bytes) => {
             let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
                 AppError::Message(format!("远端新版 format.json 无法解析：{error}"))

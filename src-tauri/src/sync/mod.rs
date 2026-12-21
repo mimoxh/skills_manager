@@ -24,6 +24,7 @@ pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretStore, ENCRYPT_PASSWORD, SECRET_ACCESS_KEY,
 };
 pub use transport::{
-    is_local_endpoint, local_root_from_endpoint, LocalDirTransport, S3Transport, SyncTransport,
+    create_shared_object, is_local_endpoint, local_root_from_endpoint, LocalDirTransport,
+    S3Transport, SyncTransport,
 };
 pub use watcher::{spawn_hub_watcher, HubWatcher};

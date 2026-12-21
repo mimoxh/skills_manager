@@ -2,7 +2,7 @@
 //!
 //! 用于集成测试（模拟一个共享 bucket），生产环境可作为"文件夹同步"复用。
 
-use super::SyncTransport;
+use super::{PutIfAbsent, SyncTransport};
 use crate::error::{AppError, AppResult};
 use crate::util::safe_relative_path;
 use std::fs;
@@ -35,15 +35,12 @@ impl LocalDirTransport {
         let relative = safe_relative_path(key)?;
         Ok(self.root.join(relative))
     }
-}
 
-impl SyncTransport for LocalDirTransport {
-    fn put(&self, key: &str, bytes: &[u8]) -> AppResult<()> {
-        let path = self.resolve(key)?;
+    /// 把内容写进目标旁边的唯一临时文件，供随后一步到位地换成正式对象。
+    fn write_temporary(path: &Path, bytes: &[u8]) -> AppResult<PathBuf> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        // 先写带唯一后缀的临时文件再原子替换，避免并发写入争用同一临时文件或读到半写对象。
         let tmp_name = format!(
             ".{}.{}.tmp-upload",
             path.file_name().and_then(|n| n.to_str()).unwrap_or("obj"),
@@ -51,11 +48,33 @@ impl SyncTransport for LocalDirTransport {
         );
         let tmp = path.with_file_name(tmp_name);
         fs::write(&tmp, bytes)?;
+        Ok(tmp)
+    }
+}
+
+impl SyncTransport for LocalDirTransport {
+    fn put(&self, key: &str, bytes: &[u8]) -> AppResult<()> {
+        let path = self.resolve(key)?;
+        // 先写带唯一后缀的临时文件再原子替换，避免并发写入争用同一临时文件或读到半写对象。
+        let tmp = Self::write_temporary(&path, bytes)?;
         if let Err(err) = fs::rename(&tmp, &path) {
             let _ = fs::remove_file(&tmp);
             return Err(AppError::Io(err));
         }
         Ok(())
+    }
+
+    fn put_if_absent(&self, key: &str, bytes: &[u8]) -> AppResult<PutIfAbsent> {
+        let path = self.resolve(key)?;
+        let tmp = Self::write_temporary(&path, bytes)?;
+        // 硬链接不会覆盖已有文件，且一出现就是完整内容；个别文件系统不支持，交给调用方兜底。
+        let linked = fs::hard_link(&tmp, &path);
+        let _ = fs::remove_file(&tmp);
+        Ok(match linked {
+            Ok(()) => PutIfAbsent::Created,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => PutIfAbsent::Exists,
+            Err(_) => PutIfAbsent::Unsupported,
+        })
     }
 
     fn get(&self, key: &str) -> AppResult<Option<Vec<u8>>> {
@@ -123,6 +142,23 @@ mod tests {
             transport.get("blobs/abc.bin").unwrap().unwrap(),
             b"payload"
         );
+    }
+
+    #[test]
+    fn put_if_absent_creates_once_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = LocalDirTransport::new(dir.path()).unwrap();
+        assert_eq!(
+            transport.put_if_absent("a/format.json", b"first").unwrap(),
+            PutIfAbsent::Created
+        );
+        assert_eq!(
+            transport.put_if_absent("a/format.json", b"second").unwrap(),
+            PutIfAbsent::Exists
+        );
+        assert_eq!(transport.get("a/format.json").unwrap().unwrap(), b"first");
+        // 不留临时文件
+        assert_eq!(fs::read_dir(dir.path().join("a")).unwrap().count(), 1);
     }
 
     #[test]

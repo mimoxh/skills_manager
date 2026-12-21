@@ -2,10 +2,11 @@
 //!
 //! 采用 **path-style + 手写 SigV4**：不依赖条件请求（ETag/If-None-Match）与 checksum，
 //! 只用 ureq 发出的最简请求，header 完全可控（见 Phase 0 结论）。
+//! `put_if_absent` 会尝试 If-None-Match，但先验证后端确实遵守；不遵守就如实报告不支持。
 //!
 //! 只实现 `put/get/list/delete` 四个原语。`list` 用 ListObjectsV2 并处理分页。
 
-use super::SyncTransport;
+use super::{PutIfAbsent, SyncTransport};
 use crate::error::{AppError, AppResult};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
@@ -160,6 +161,22 @@ impl S3Transport {
         }
     }
 
+    /// 带 `If-None-Match: *` 的写入：是否写成，或被后端以何种状态码拒绝。
+    fn conditional_put(&self, key: &str, bytes: &[u8]) -> AppResult<Result<(), u16>> {
+        let request = self
+            .signed("PUT", key, &[], bytes)
+            .set("If-None-Match", "*");
+        match request.send_bytes(bytes) {
+            Ok(_) => Ok(Ok(())),
+            Err(ureq::Error::Status(code @ (400 | 405 | 409 | 412 | 501), _)) => Ok(Err(code)),
+            Err(ureq::Error::Status(code, resp)) => {
+                let detail = String::from_utf8_lossy(&read_body_lossy(resp)).to_string();
+                Err(AppError::Message(format!("S3 返回 {code}: {detail}")))
+            }
+            Err(error) => Err(AppError::Message(format!("S3 请求失败: {error}"))),
+        }
+    }
+
     /// 连通性自检：对 bucket 执行一次列表。
     pub fn test_connection(&self) -> AppResult<()> {
         self.list("").map(|_| ())
@@ -170,6 +187,19 @@ impl SyncTransport for S3Transport {
     fn put(&self, key: &str, bytes: &[u8]) -> AppResult<()> {
         let request = self.signed("PUT", key, &[], bytes);
         self.execute(request, bytes).map(|_| ())
+    }
+
+    fn put_if_absent(&self, key: &str, bytes: &[u8]) -> AppResult<PutIfAbsent> {
+        match self.conditional_put(key, bytes)? {
+            Err(409 | 412) => return Ok(PutIfAbsent::Exists),
+            Err(_) => return Ok(PutIfAbsent::Unsupported),
+            Ok(()) => {}
+        }
+        // 有的网关会忽略该条件并照样返回成功：对同一内容再写一次，被拒绝才说明条件有效。
+        Ok(match self.conditional_put(key, bytes)? {
+            Err(409 | 412) => PutIfAbsent::Created,
+            _ => PutIfAbsent::Unsupported,
+        })
     }
 
     fn get(&self, key: &str) -> AppResult<Option<Vec<u8>>> {
