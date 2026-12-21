@@ -12,9 +12,9 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Output, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -545,6 +545,31 @@ fn replacing_a_directory_with_executables_needs_desktop_approval() {
     assert_eq!(submitted["status"], "pendingApproval", "{submitted}");
     assert!(submitted.get("confirmation").is_none(), "不得发确认码");
     assert_same(&before, &iso.snapshot(), "未批准前不得写入");
+}
+
+/// 预览之后目标目录变了：原来的确认码与预览编号都不能再用。
+#[test]
+fn a_target_changed_after_the_preview_is_left_alone() {
+    let iso = Iso::new();
+    iso.install(&[(VARIANT, "cursor")]);
+    installed_by_other_version(&iso, VARIANT, "cursor", "0.9.0");
+    let args = ["maintenance-skills-distribute", "--json"];
+    let first = iso.run(&args);
+    let preview: Value = serde_json::from_slice(&first.stdout).unwrap();
+    let id = preview["previewId"].as_str().unwrap();
+    let code = confirm::code_of(&first);
+    // 另一版旧内容：仍可升级，但已不是预览过的那一份。
+    installed_by_other_version(&iso, VARIANT, "cursor", "0.8.0");
+    let before = iso.snapshot();
+    iso.refused(&confirm::with_code(&args, &code));
+    let error = iso.refused(&[
+        "maintenance-skills-distribute",
+        "--preview-id",
+        id,
+        "--json",
+    ]);
+    assert!(error.contains("预览"), "{error}");
+    assert_same(&before, &iso.snapshot(), "过期预览不得写入");
 }
 
 /// 写安装记录失败：那一项恢复原样，不留临时目录。
