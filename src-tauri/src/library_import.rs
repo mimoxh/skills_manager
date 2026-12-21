@@ -529,9 +529,29 @@ fn git_failure(stderr: &[u8], stdout: &[u8]) -> AppError {
     AppError::Message(format!("Git 拉取失败：{detail}；资源库未改动"))
 }
 
-fn prepare_git(input: &str) -> AppResult<PreparedSource> {
-    let parsed = parse_git_input(input)?;
-    if let Some(local) = file_url_path(&parsed.clone_url) {
+pub(crate) struct ClonedRepository {
+    pub(crate) clone_dir: PathBuf,
+    pub(crate) commit: String,
+    _temp: ImportTempDir,
+}
+
+fn stable_git_failure(stderr: &[u8], stdout: &[u8], clone_dir: &Path) -> AppError {
+    let error = git_failure(stderr, stdout);
+    let clone_path = clone_dir.to_string_lossy().to_string();
+    match error {
+        AppError::Message(message) => {
+            AppError::Message(message.replace(&clone_path, "<临时目录>"))
+        }
+        other => other,
+    }
+}
+
+/// 克隆 Git 仓库到临时目录并解析 HEAD；临时目录随返回值 Drop 清理。
+pub(crate) fn clone_repository(
+    clone_url: &str,
+    git_ref: Option<&str>,
+) -> AppResult<ClonedRepository> {
+    if let Some(local) = file_url_path(clone_url) {
         if crate::isolation::is_active() {
             let Some(existing) = nearest_existing_ancestor(&local) else {
                 return Err(AppError::Message(format!(
@@ -543,25 +563,30 @@ fn prepare_git(input: &str) -> AppResult<PreparedSource> {
         }
     }
 
-    let repo_name = git_repo_name(&parsed.clone_url);
+    let repo_name = git_repo_name(clone_url);
     let (temp, clone_dir) = create_temp_dir(&repo_name)?;
     let mut command = crate::util::command_no_window("git");
     command
         .arg("clone")
+        .arg("--quiet")
         .arg("--depth")
         .arg("1")
         .arg("--no-tags");
-    if let Some(reference) = &parsed.git_ref {
+    if let Some(reference) = git_ref {
         command.arg("--branch").arg(reference);
     }
     command
         .arg("--")
-        .arg(&parsed.clone_url)
+        .arg(clone_url)
         .arg(&clone_dir)
         .env("GIT_TERMINAL_PROMPT", "0");
     let output = command.output()?;
     if !output.status.success() {
-        return Err(git_failure(&output.stderr, &output.stdout));
+        return Err(stable_git_failure(
+            &output.stderr,
+            &output.stdout,
+            &clone_dir,
+        ));
     }
 
     let mut revparse = crate::util::command_no_window("git");
@@ -573,15 +598,28 @@ fn prepare_git(input: &str) -> AppResult<PreparedSource> {
         .env("GIT_TERMINAL_PROMPT", "0");
     let output = revparse.output()?;
     if !output.status.success() {
-        return Err(git_failure(&output.stderr, &output.stdout));
+        return Err(stable_git_failure(
+            &output.stderr,
+            &output.stdout,
+            &clone_dir,
+        ));
     }
     let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok(ClonedRepository {
+        clone_dir,
+        commit,
+        _temp: temp,
+    })
+}
 
+fn prepare_git(input: &str) -> AppResult<PreparedSource> {
+    let parsed = parse_git_input(input)?;
+    let cloned = clone_repository(&parsed.clone_url, parsed.git_ref.as_deref())?;
     let scan_root = parsed
         .subpath
         .as_ref()
-        .map(|subpath| clone_dir.join(subpath))
-        .unwrap_or_else(|| clone_dir.clone());
+        .map(|subpath| cloned.clone_dir.join(subpath))
+        .unwrap_or_else(|| cloned.clone_dir.clone());
     if let Some(subpath) = &parsed.subpath {
         if !scan_root.is_dir() {
             return Err(AppError::Message(format!(
@@ -597,11 +635,11 @@ fn prepare_git(input: &str) -> AppResult<PreparedSource> {
             location: parsed.clone_url,
             git_ref: parsed.git_ref,
             subpath: parsed.subpath.clone(),
-            commit: Some(commit),
+            commit: Some(cloned.commit),
         },
         scan_root,
         scan_prefix: parsed.subpath,
-        _temp: Some(temp),
+        _temp: Some(cloned._temp),
     })
 }
 

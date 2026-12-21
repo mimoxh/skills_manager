@@ -26,6 +26,7 @@ pub mod library_sync_scan;
 pub mod library_install;
 pub mod install_versions;
 pub mod library_recommend;
+pub mod library_upstream;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_library;
