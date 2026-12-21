@@ -446,17 +446,22 @@ fn request_classification(
     config: &ActiveConfig,
     skill_name: &str,
     description: &str,
+    body_text: Option<&str>,
     existing: &[String],
 ) -> AppResult<(ModelReply, u32)> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
         .build();
+    let mut skill = json!({
+        "name": skill_name,
+        "description": sanitize_text(description, false),
+    });
+    if let Some(body_text) = body_text {
+        skill["body"] = json!(sanitize_text(body_text, true));
+    }
     let user = json!({
-        "skill": {
-            "name": skill_name,
-            "description": sanitize_text(description, false),
-        },
+        "skill": skill,
         "existingCategories": existing,
     });
     let body = json!({
@@ -534,9 +539,29 @@ fn classify_with_revision(
     let description = crate::skill_scan::read_markdown_frontmatter(&markdown)
         .and_then(|(_, _, description)| description)
         .unwrap_or_default();
+    let markdown_body = crate::skill_scan::extract_markdown_body(&markdown).unwrap_or_default();
     let existing = crate::library_categories::effective_categories(&index);
-    let (reply, requests) = request_classification(config, &skill.name, &description, &existing)?;
-    let (categories, proposed) = resolve_model_categories(&reply, &existing);
+    let mut requests = 0;
+    let mut reply: Option<ModelReply> = None;
+    let mut categories = Vec::new();
+    let mut proposed = Vec::new();
+
+    for body_text in [None, Some(markdown_body.as_str())] {
+        let (current, count) =
+            request_classification(config, &skill.name, &description, body_text, &existing)?;
+        requests += count;
+        let (current_categories, current_proposed) = resolve_model_categories(&current, &existing);
+        let sufficient = current.confidence >= CONFIDENCE_THRESHOLD
+            && (!current_categories.is_empty() || !current_proposed.is_empty());
+        categories = current_categories;
+        proposed = current_proposed;
+        reply = Some(current);
+        if sufficient {
+            break;
+        }
+    }
+
+    let reply = reply.expect("至少应有一次分类请求");
     if reply.confidence >= CONFIDENCE_THRESHOLD && !categories.is_empty() && proposed.is_empty() {
         let outcome = crate::library_categories::apply_category_suggestions(
             loc,
