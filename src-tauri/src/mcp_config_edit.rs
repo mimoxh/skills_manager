@@ -786,6 +786,9 @@ fn read_json_entry_format(
     text: &str,
     name: &str,
 ) -> Result<Option<NormalizedMcpEntry>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
     let parsed = parse_json_or_jsonc(text)?;
     let section_key = json_section_key(format)?;
     let Some(entry) = parsed

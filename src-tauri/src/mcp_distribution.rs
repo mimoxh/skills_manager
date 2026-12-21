@@ -679,14 +679,137 @@ fn build_install_item(
     Ok(item)
 }
 
-fn build_remove_item(pair: &PairRequest) -> McpDistributionItem {
-    blocked_item(
-        pair,
-        target_fallback_name(&pair.target),
-        "remove",
-        format!("移除：请求从 {} 移除 {}", pair.target, pair.server),
-        "暂不支持移除".to_string(),
-    )
+fn block_remove_item(item: &mut McpDistributionItem, reason: String) {
+    item.status = "blocked".to_string();
+    item.reason = Some(reason);
+    item.selectable = false;
+    item.default_selected = false;
+}
+
+fn build_remove_item(
+    pair: &PairRequest,
+    agents: &[AgentProfile],
+    records: &[McpInstallRecord],
+) -> AppResult<McpDistributionItem> {
+    let fallback_name = target_fallback_name(&pair.target);
+    let Some(agent) = agents
+        .iter()
+        .find(|agent| target_for_agent(agent).as_deref() == Some(pair.target.as_str()))
+    else {
+        return Ok(blocked_item(
+            pair,
+            fallback_name.clone(),
+            "remove",
+            format!("移除：请求从 {fallback_name} 移除 {}", pair.server),
+            format!("本机没有配置 Harness {fallback_name}"),
+        ));
+    };
+    let target_name = agent_display_name(agent);
+    let format = match format_for_agent(agent) {
+        Ok(Some(format)) => format,
+        Ok(None) => {
+            return Ok(blocked_item(
+                pair,
+                target_name.clone(),
+                "remove",
+                format!("移除：请求从 {target_name} 移除 {}", pair.server),
+                format!("暂不支持写入 {target_name} 的 MCP 配置"),
+            ))
+        }
+        Err(reason) => {
+            return Ok(blocked_item(
+                pair,
+                target_name.clone(),
+                "remove",
+                format!("移除：请求从 {target_name} 移除 {}", pair.server),
+                reason,
+            ))
+        }
+    };
+    let Some(config_path) = crate::mcp_service::mcp_config_path_for(agent) else {
+        return Ok(blocked_item(
+            pair,
+            target_name.clone(),
+            "remove",
+            format!("移除：请求从 {target_name} 移除 {}", pair.server),
+            format!("无法确定 {target_name} 的 MCP 配置路径"),
+        ));
+    };
+    let config_path_text = config_path.to_string_lossy().to_string();
+    let record = records.iter().find(|record| {
+        record.server.to_lowercase() == pair.server.to_lowercase()
+            && record.agent_id == agent.id
+            && record.config_path == config_path_text
+    });
+    let server_name = record
+        .map(|record| record.server.clone())
+        .unwrap_or_else(|| pair.server.clone());
+    let mut item = McpDistributionItem {
+        id: format!("{}@{}", pair.server, pair.target),
+        server: server_name.clone(),
+        target: pair.target.clone(),
+        target_name: target_name.clone(),
+        agent_id: Some(agent.id.clone()),
+        config_path: Some(config_path_text.clone()),
+        format: Some(format.clone()),
+        action: "remove".to_string(),
+        status: "ready".to_string(),
+        cause: format!("移除：请求从 {target_name} 移除 {server_name}"),
+        reason: None,
+        missing_secrets: Vec::new(),
+        missing_local_paths: Vec::new(),
+        entry: None,
+        observed: observed_file(&config_path),
+        selectable: true,
+        default_selected: false,
+        result: None,
+        result_reason: None,
+    };
+    if !contained_in_isolation(&config_path) {
+        block_remove_item(
+            &mut item,
+            "配置文件路径不在隔离根目录内，未移除".to_string(),
+        );
+        return Ok(item);
+    }
+    if agent.agent_type == AgentType::Custom {
+        if let Err(error) = crate::custom_harness::check_mcp_file_matches_format(agent) {
+            block_remove_item(&mut item, error.to_string());
+            return Ok(item);
+        }
+    }
+    let text = match fs::read_to_string(&config_path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            block_remove_item(&mut item, format!("配置文件不可读，未移除：{error}"));
+            return Ok(item);
+        }
+    };
+    let existing = match mcp_config_edit::read_entry(&format, &text, &server_name) {
+        Ok(existing) => existing,
+        Err(error) => {
+            block_remove_item(&mut item, format!("配置文件无法解析，未改动：{error}"));
+            return Ok(item);
+        }
+    };
+    let Some(record) = record else {
+        block_remove_item(&mut item, "本程序没有写入过该条目，不移除".to_string());
+        return Ok(item);
+    };
+    match existing {
+        None => {
+            item.cause = "条目已不在配置文件中，只清除写入记录".to_string();
+        }
+        Some(existing_entry) => {
+            let entry_fingerprint =
+                masked_entry_fingerprint(&existing_entry, &record.secret_fields, &format)?;
+            if entry_fingerprint != record.entry_fingerprint {
+                block_remove_item(&mut item, "条目在本程序写入后被修改，不移除".to_string());
+            }
+        }
+    }
+    Ok(item)
 }
 
 fn finish_preview(
@@ -783,7 +906,7 @@ fn generate_preview(
         )?);
     }
     for pair in &removes {
-        items.push(build_remove_item(pair));
+        items.push(build_remove_item(pair, &agents, &records.installs)?);
     }
     finish_preview(&targets, &removes, items)
 }
@@ -872,6 +995,17 @@ fn record_for_item(
     })
 }
 
+fn restore_original_file(path: &Path, original_bytes: &Option<Vec<u8>>) -> Result<(), String> {
+    match original_bytes {
+        Some(bytes) => atomic_write_bytes(path, bytes).map_err(|error| error.to_string()),
+        None => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        },
+    }
+}
+
 fn execute_preview(
     service: &AppService,
     mut output: McpDistributionOutput,
@@ -892,7 +1026,9 @@ fn execute_preview(
             });
             continue;
         }
-        if !matches!(item.action.as_str(), "install" | "update") || item.status != "ready" {
+        if !matches!(item.action.as_str(), "install" | "update" | "remove")
+            || item.status != "ready"
+        {
             item.result = Some("skipped".to_string());
             item.result_reason = Some(
                 item.reason
@@ -926,11 +1062,11 @@ fn execute_preview(
             continue;
         }
         let original_bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let original_text = match String::from_utf8(original_bytes.clone()) {
+        let original_text = match String::from_utf8(original_bytes.clone().unwrap_or_default()) {
             Ok(text) => text,
             Err(_) => {
                 for index in indices {
@@ -942,68 +1078,125 @@ fn execute_preview(
             }
         };
         let mut text = original_text.clone();
-        let mut new_records = Vec::new();
-        let mut edited = Vec::new();
+        let mut record_changes: Vec<(usize, Option<McpInstallRecord>)> = Vec::new();
+        let mut completed = Vec::new();
+        let mut config_changed = false;
         for index in indices {
             let item = output.items[index].clone();
-            let Some(server) = mcp_library::find_stored(&stored, &item.server).cloned() else {
-                output.items[index].result = Some("failed".to_string());
-                output.items[index].result_reason =
-                    Some(format!("资源库中没有名为「{}」的 MCP 服务", item.server));
-                continue;
-            };
-            let outcome = (|| -> AppResult<String> {
-                let resolved = mcp_library::resolve_server_for_write(service, &server.name)?;
-                let format = item.format.clone().unwrap_or_default();
-                mcp_config_edit::upsert_entry(&format, &text, &server.name, &resolved)
-                    .map_err(AppError::Message)
-            })();
-            match outcome {
-                Ok(next_text) => match record_for_item(&item, &server, &local, &next_text) {
-                    Ok(record) => {
-                        text = next_text;
-                        new_records.push(record);
-                        edited.push(index);
-                    }
+            let format = item.format.clone().unwrap_or_default();
+            if matches!(item.action.as_str(), "install" | "update") {
+                let Some(server) = mcp_library::find_stored(&stored, &item.server).cloned() else {
+                    output.items[index].result = Some("failed".to_string());
+                    output.items[index].result_reason =
+                        Some(format!("资源库中没有名为「{}」的 MCP 服务", item.server));
+                    continue;
+                };
+                let outcome = (|| -> AppResult<String> {
+                    let resolved = mcp_library::resolve_server_for_write(service, &server.name)?;
+                    mcp_config_edit::upsert_entry(&format, &text, &server.name, &resolved)
+                        .map_err(AppError::Message)
+                })();
+                match outcome {
+                    Ok(next_text) => match record_for_item(&item, &server, &local, &next_text) {
+                        Ok(record) => {
+                            text = next_text;
+                            record_changes.push((index, Some(record)));
+                            completed.push(index);
+                            config_changed = true;
+                        }
+                        Err(error) => {
+                            output.items[index].result = Some("failed".to_string());
+                            output.items[index].result_reason = Some(error.to_string());
+                        }
+                    },
                     Err(error) => {
                         output.items[index].result = Some("failed".to_string());
                         output.items[index].result_reason = Some(error.to_string());
                     }
-                },
-                Err(error) => {
-                    output.items[index].result = Some("failed".to_string());
-                    output.items[index].result_reason = Some(error.to_string());
+                }
+            } else {
+                let outcome = (|| -> Result<Option<String>, String> {
+                    if mcp_config_edit::read_entry(&format, &text, &item.server)?.is_none() {
+                        Ok(None)
+                    } else {
+                        mcp_config_edit::remove_entry(&format, &text, &item.server).map(Some)
+                    }
+                })();
+                match outcome {
+                    Ok(Some(next_text)) => {
+                        text = next_text;
+                        record_changes.push((index, None));
+                        completed.push(index);
+                        config_changed = true;
+                    }
+                    Ok(None) => {
+                        record_changes.push((index, None));
+                        completed.push(index);
+                    }
+                    Err(error) => {
+                        output.items[index].result = Some("failed".to_string());
+                        output.items[index].result_reason = Some(error);
+                    }
                 }
             }
         }
-        if edited.is_empty() {
+        if completed.is_empty() {
             continue;
         }
-        if let Err(error) = crate::library::fail_point("mcp-distribution:write")
-            .and_then(|()| atomic_write_bytes(&path, text.as_bytes()))
-        {
-            for index in edited {
+        if config_changed {
+            if let Err(error) = crate::library::fail_point("mcp-distribution:write")
+                .and_then(|()| atomic_write_bytes(&path, text.as_bytes()))
+            {
+                for index in completed {
+                    output.items[index].result = Some("failed".to_string());
+                    output.items[index].result_reason = Some(error.to_string());
+                }
+                continue;
+            }
+        }
+        let mut group_records = records.clone();
+        for (index, change) in &record_changes {
+            match change {
+                Some(record) => {
+                    group_records.installs.retain(|existing| {
+                        !(existing.server.to_lowercase() == record.server.to_lowercase()
+                            && existing.agent_id == record.agent_id
+                            && existing.config_path == record.config_path)
+                    });
+                    group_records.installs.push(record.clone());
+                }
+                None => {
+                    let item = &output.items[*index];
+                    let agent_id = item.agent_id.clone().unwrap_or_default();
+                    let config_path = item.config_path.clone().unwrap_or_default();
+                    group_records.installs.retain(|existing| {
+                        !(existing.server.to_lowercase() == item.server.to_lowercase()
+                            && existing.agent_id == agent_id
+                            && existing.config_path == config_path)
+                    });
+                }
+            }
+        }
+        if let Err(error) = write_records(&service.data_dir(), &group_records) {
+            let restore_error = if config_changed {
+                restore_original_file(&path, &original_bytes).err()
+            } else {
+                None
+            };
+            let reason = match restore_error {
+                Some(restore_error) => {
+                    format!("写入记录失败，且配置文件恢复失败：{error}；{restore_error}")
+                }
+                None => format!("写入失败，配置文件已恢复原样：{error}"),
+            };
+            for index in completed {
                 output.items[index].result = Some("failed".to_string());
-                output.items[index].result_reason = Some(error.to_string());
+                output.items[index].result_reason = Some(reason.clone());
             }
             continue;
         }
-        for record in new_records {
-            records.installs.retain(|existing| {
-                !(existing.server.to_lowercase() == record.server.to_lowercase()
-                    && existing.agent_id == record.agent_id
-                    && existing.config_path == record.config_path)
-            });
-            records.installs.push(record);
-        }
-        if let Err(error) = write_records(&service.data_dir(), &records) {
-            for index in edited {
-                output.items[index].result = Some("failed".to_string());
-                output.items[index].result_reason = Some(format!("写入记录失败：{error}"));
-            }
-            continue;
-        }
-        for index in edited {
+        records = group_records;
+        for index in completed {
             output.items[index].result = Some("succeeded".to_string());
             output.items[index].result_reason = None;
         }
