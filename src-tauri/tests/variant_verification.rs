@@ -193,6 +193,72 @@ fn migrate(iso: &Path) {
     assert_eq!(confirm["status"], "migrated");
 }
 
+/// 按 npm 在 Windows 上的布局放一个假 Codex：无扩展名的 sh 脚本旁边是 codex.cmd，
+/// 输出里除了本次隔离目录，还有一个用户目录下的技能根。返回要放进 PATH 的目录。
+#[cfg(windows)]
+fn fake_npm_codex(iso: &Path) -> String {
+    let bin = iso.join("npm-bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("codex"), "#!/bin/sh\nexec node codex.js\n").unwrap();
+    let user_root = iso.join("person/.agents/skills");
+    write_skill(
+        &user_root.join("private-notes"),
+        "---\nname: private-notes\ndescription: Private.\n---\n\nP\n",
+        &[],
+    );
+    fs::write(
+        bin.join("codex.cmd"),
+        "@echo off\r\nif \"%~1\"==\"--version\" (echo codex-cli 0.0.0-fake& exit /b 0)\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"%~dp0out.ps1\"\r\n",
+    )
+    .unwrap();
+    fs::write(
+        bin.join("out.ps1"),
+        format!(
+            "$t = \"<skills_instructions>`n- ``r0`` = ``$env:CODEX_HOME\\skills```n- ``r1`` = ``{}```n\"\r\nforeach ($d in Get-ChildItem \"$env:CODEX_HOME\\skills\" -Directory) {{ $t += \"- $($d.Name): Demo (file: r0/$($d.Name)/SKILL.md)`n\" }}\r\n$t += \"- private-notes: Private (file: r1/private-notes/SKILL.md)`n\"\r\nConvertTo-Json -Depth 5 @(@{{ content = @(@{{ text = $t }}) }})\r\n",
+            user_root.display()
+        ),
+    )
+    .unwrap();
+    bin.to_string_lossy().to_string()
+}
+
+/// npm 装的 Codex 在同一目录里既有 sh 脚本又有 codex.cmd，Windows 上只有后者能运行。
+/// Codex 在 Windows 上不认改写的用户目录，会把本人其他技能一并列出；这些名称
+/// 不属于本次验证，不能写进验证结果（验证结果会同步到其他设备）。
+#[cfg(windows)]
+#[test]
+fn codex_verification_runs_the_windows_launcher_and_records_only_the_isolated_skill() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let path = fake_npm_codex(&fix.iso);
+    let dir = fix.iso.join("inbox/lonely-skill");
+    write_skill(
+        &dir,
+        "---\nname: lonely-skill\ndescription: Lonely.\n---\n\nL\n",
+        &[],
+    );
+    let revision = add_skill(&fix.iso, &dir, None)["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string();
+
+    let out = verify_revision_with_env(&fix.iso, &revision, "codex", &[("PATH", path.as_str())]);
+
+    assert_eq!(out["load"]["harnessVersion"], "codex-cli 0.0.0-fake", "{out}");
+    assert_eq!(out["load"]["status"], "recognized", "{out}");
+    assert_eq!(out["status"], "passed", "{out}");
+    assert_eq!(out["load"]["skills"], json!(["lonely-skill"]));
+    let mut stored = Vec::new();
+    for (path, _) in full_snapshot(&fix.iso.join("data"), &[]) {
+        if let Ok(text) = fs::read_to_string(fix.iso.join("data").join(&path)) {
+            if text.contains("private-notes") {
+                stored.push(path);
+            }
+        }
+    }
+    assert!(stored.is_empty(), "本人其他技能的名称不应留在数据目录：{stored:?}");
+}
+
 /// 只检查 PATH 项中是否存在这个文件，绝不执行它。
 fn on_path(name: &str) -> bool {
     env::var_os("PATH")

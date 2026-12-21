@@ -799,18 +799,16 @@ fn copy_skill_tree(source: &Path, destination: &Path) -> AppResult<()> {
 fn find_on_path(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&paths) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        if let Some(pathext) = std::env::var_os("PATHEXT") {
-            for extension in pathext.to_string_lossy().split(';') {
-                let candidate = dir.join(format!("{name}{extension}"));
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
+        // Windows 只能启动这几种文件；npm 会在旁边放一个同名、无扩展名的 sh 脚本，不能选它。
+        let candidates = if cfg!(windows) {
+            [".com", ".exe", ".bat", ".cmd"]
+                .map(|extension| dir.join(format!("{name}{extension}")))
+                .to_vec()
+        } else {
+            vec![dir.join(name)]
+        };
+        if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
+            return Some(found);
         }
     }
     None
@@ -1010,10 +1008,11 @@ fn parse_codex_output(
             roots.insert(root.to_string(), path.to_string());
             continue;
         }
-        let Some((name, file_part)) = line
-            .strip_prefix("- ")
-            .and_then(|rest| rest.split_once(": (file: "))
-        else {
+        // 说明可能被 Codex 省略：“- 名称: 说明 (file: …)”或“- 名称: (file: …)”。
+        let Some((name, file_part)) = line.strip_prefix("- ").and_then(|rest| {
+            let (head, file_part) = rest.rsplit_once(" (file: ")?;
+            Some((head.split_once(':')?.0, file_part))
+        }) else {
             continue;
         };
         let file = file_part.strip_suffix(')')?;
@@ -1035,12 +1034,17 @@ fn parse_codex_output(
         if root_path.ends_with("/skills/.system") {
             continue;
         }
-        names.insert(name);
+        // Codex 在 Windows 上不认改写的用户目录，会一并列出本人的其他技能；
+        // 结果会留存并同步，只记本次隔离目录里的。
         let same_root = fs::canonicalize(root_path)
             .ok()
             .zip(expected_root.clone())
             .is_some_and(|(actual, expected)| actual == expected);
-        if same_root && relative == expected_rel {
+        if !same_root {
+            continue;
+        }
+        names.insert(name);
+        if relative == expected_rel {
             recognized = true;
         }
     }
