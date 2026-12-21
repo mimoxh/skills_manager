@@ -804,3 +804,164 @@ fn s5_low_confidence_goes_to_review_and_approve_applies_locked() {
     );
     assert_eq!(show["categoriesLocked"], true);
 }
+
+fn error_reply(status: u16, message: &str) -> local_openai::Scripted {
+    local_openai::Scripted {
+        status,
+        body: format!("{{\"error\":{{\"message\":\"{message}\"}}}}"),
+    }
+}
+
+fn push_repeated(server: &LocalOpenAi, scripted: local_openai::Scripted, count: usize) {
+    for _ in 0..count {
+        server.push(scripted.clone());
+    }
+}
+
+#[test]
+fn s6_retryable_503_uses_backoff_and_then_classifies() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    push_repeated(&server, error_reply(503, "busy"), 2);
+    server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
+    configure_ai(&fix.iso, &server.endpoint());
+
+    let output = add_rich_skill(&fix.iso, "retry-success", "正文");
+    let added = json_stdout(&output, "library-add retry-success");
+    assert_eq!(
+        added["autoClassification"]["results"][0]["outcome"],
+        "classified"
+    );
+    assert_eq!(added["autoClassification"]["results"][0]["requests"], 3);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    let first_gap = requests[1].at.duration_since(requests[0].at);
+    let second_gap = requests[2].at.duration_since(requests[1].at);
+    assert!(
+        first_gap.as_millis() >= 450,
+        "第一次退避应至少约 500ms，实际 {first_gap:?}"
+    );
+    assert!(
+        second_gap.as_millis() >= 900,
+        "第二次退避应至少约 1000ms，实际 {second_gap:?}"
+    );
+}
+
+#[test]
+fn s6_persistent_500_becomes_failed_review_without_failing_ingest_then_manual_reclassifies() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    configure_ai(&fix.iso, &server.endpoint());
+    push_repeated(&server, error_reply(500, "broken"), 3);
+
+    let output = add_rich_skill(&fix.iso, "flaky-500", "正文");
+    let added = json_stdout(&output, "library-add 500 不应失败");
+    assert_eq!(added["status"], "added");
+    let revision = added["revision"].as_str().unwrap().to_string();
+    assert_eq!(
+        added["autoClassification"]["results"][0]["outcome"],
+        "review"
+    );
+    assert_eq!(
+        added["autoClassification"]["results"][0]["reviewKind"],
+        "failed"
+    );
+    assert_eq!(added["autoClassification"]["results"][0]["requests"], 3);
+    assert_eq!(server.requests().len(), 3);
+
+    let output = run(&["library-show", "flaky-500", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show flaky-500");
+    assert_eq!(show["name"], "flaky-500", "修订应已入库：{show}");
+    assert!(!revision.is_empty());
+
+    let review = review_json(&fix.iso);
+    assert_eq!(review["items"].as_array().unwrap().len(), 1);
+    let item = &review["items"][0];
+    assert_eq!(item["kind"], "failed");
+    assert_eq!(item["stage"], "name");
+    assert_eq!(item["attempts"], 3);
+    let reason = item["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("接口调用失败（已尝试 3 次）：HTTP 500"),
+        "{reason}"
+    );
+    assert!(reason.contains("broken"), "{reason}");
+    assert!(!reason.contains(API_KEY), "reason 不得含密钥：{reason}");
+    let state_text = fs::read_to_string(fix.iso.join("data/library-ai.json")).unwrap();
+    assert!(!state_text.contains(API_KEY), "library-ai.json 不得含密钥");
+
+    let before = fs::read(fix.iso.join("data/library-ai.json")).unwrap();
+    let output = run(&["library-ai-approve", "flaky-500", "--json"], &fix.iso);
+    assert_failed(&output, "approve failed 待审项");
+    let after = fs::read(fix.iso.join("data/library-ai.json")).unwrap();
+    assert_eq!(before, after, "approve failed 应零写入");
+
+    server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
+    let output = run(&["library-ai-classify", "flaky-500", "--json"], &fix.iso);
+    let manual = json_stdout(&output, "library-ai-classify flaky-500");
+    assert_eq!(manual["results"][0]["outcome"], "classified");
+    assert_eq!(
+        manual["results"][0]["categories"],
+        serde_json::json!(["开发"])
+    );
+    assert_eq!(manual["results"][0]["requests"], 1);
+    assert_eq!(server.requests().len(), 4);
+    assert_eq!(review_json(&fix.iso)["items"], serde_json::json!([]));
+
+    let output = run(&["library-show", "flaky-500", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show flaky-500");
+    assert_eq!(
+        show["categories"],
+        serde_json::json!([{"name":"开发","locked":false}])
+    );
+}
+
+#[test]
+fn s6_nonretryable_401_and_invalid_model_json_make_one_request_only() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    configure_ai(&fix.iso, &server.endpoint());
+    server.push(error_reply(401, "bad key"));
+
+    let output = add_rich_skill(&fix.iso, "unauthorized-skill", "正文");
+    let added = json_stdout(&output, "library-add unauthorized-skill");
+    assert_eq!(
+        added["autoClassification"]["results"][0]["reviewKind"],
+        "failed"
+    );
+    assert_eq!(added["autoClassification"]["results"][0]["requests"], 1);
+    assert_eq!(server.requests().len(), 1, "401 不得重试");
+    let review = review_json(&fix.iso);
+    let item = &review["items"][0];
+    assert_eq!(item["kind"], "failed");
+    assert_eq!(item["attempts"], 1);
+    assert!(
+        item["reason"].as_str().unwrap().contains("HTTP 401"),
+        "{item}"
+    );
+
+    server.push(local_openai::chat_completion("这不是 JSON"));
+    let output = add_rich_skill(&fix.iso, "invalid-reply", "正文");
+    let added = json_stdout(&output, "library-add invalid-reply");
+    assert_eq!(
+        added["autoClassification"]["results"][0]["reviewKind"],
+        "failed"
+    );
+    assert_eq!(added["autoClassification"]["results"][0]["requests"], 1);
+    assert_eq!(server.requests().len(), 2, "2xx 格式无效不得重试");
+    let review = review_json(&fix.iso);
+    let item = review["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["skill"] == "invalid-reply")
+        .expect("invalid-reply 待审");
+    assert!(
+        item["reason"]
+            .as_str()
+            .unwrap()
+            .contains("模型回复格式无效"),
+        "{item}"
+    );
+}
