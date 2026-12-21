@@ -242,7 +242,7 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
     assert_eq!(recommended["revision"], json!(fmt_v1_revision));
     assert_eq!(recommended["mode"], "auto");
 
-    let before = full_snapshot(&fix.iso, &["data/library/library.json"]);
+    let before = full_snapshot(&fix.iso, &["data/library/library.json", "data/library/history.json"]);
     let t0 = chrono::Utc::now();
 
     let output = run(
@@ -277,7 +277,7 @@ fn backfilled_older_version_keeps_first_recommendation_and_manual_reselect_leave
         "setAt {set_at} 应在 {t0} 与 {t1} 之间"
     );
 
-    let after = full_snapshot(&fix.iso, &["data/library/library.json"]);
+    let after = full_snapshot(&fix.iso, &["data/library/library.json", "data/library/history.json"]);
     assert_eq!(
         after, before,
         "改选推荐只应改动 library.json，Harness、state.json、中枢均不得变化"
