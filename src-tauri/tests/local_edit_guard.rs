@@ -517,3 +517,193 @@ fn local_edits_lists_paused_item_with_diff_and_options() {
         "library-local-edits 必须只读，不得写入隔离根"
     );
 }
+
+fn changed_snapshot_keys(
+    before: &BTreeMap<String, SnapEntry>,
+    after: &BTreeMap<String, SnapEntry>,
+) -> Vec<String> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|key| before.get(*key) != after.get(*key))
+        .cloned()
+        .collect()
+}
+
+fn assert_zero_writes(
+    output: &Output,
+    label: &str,
+    iso: &Path,
+    before: &BTreeMap<String, SnapEntry>,
+) {
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{label} 应退出 1：stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        full_snapshot(iso, &CACHE_EXCLUDES),
+        *before,
+        "{label} 失败时必须零写入"
+    );
+}
+
+#[test]
+fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
+    let (fix, r1) = prepare_copy_installs();
+    hand_edit_trae(&fix.iso);
+    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let trae_after_edit = full_snapshot(&trae_dir, &[]);
+    let installs_json_before = fs::read(fix.iso.join("data/library-installs.json")).unwrap();
+    let before_keep = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+
+    let keep = run(
+        &[
+            "library-local-keep",
+            "pdf-tools",
+            "--target",
+            "trae",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let kept = json_stdout(&keep, "library-local-keep");
+    assert_eq!(kept["status"], "kept");
+    let after_keep = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let changed = changed_snapshot_keys(&before_keep, &after_keep);
+    assert!(
+        !changed.is_empty()
+            && changed
+                .iter()
+                .all(|key| key == "data/local-edits" || key.starts_with("data/local-edits/")),
+        "keep 只应写 data/local-edits：{changed:?}"
+    );
+    assert_eq!(
+        full_snapshot(&trae_dir, &[]),
+        trae_after_edit,
+        "keep 不得改动 Harness 目录"
+    );
+    assert_eq!(
+        fs::read(fix.iso.join("data/library-installs.json")).unwrap(),
+        installs_json_before,
+        "keep 不得改动安装记录"
+    );
+
+    let r2 = make_r2(&fix.iso, &r1);
+    recommend_revision(&fix.iso, &r2);
+    for target in ["trae", "cursor"] {
+        verify_revision(&fix.iso, &r2, target);
+    }
+    let preview_output = run_owned(&distribute_args(), &fix.iso);
+    let preview = json_stdout(&preview_output, "kept distribution preview");
+    let trae = item(&preview, "pdf-tools@trae");
+    assert_eq!(trae["action"], "keep");
+    assert_eq!(trae["status"], "skipped");
+    assert_eq!(trae["selectable"], false);
+    assert_eq!(trae["localEdit"]["state"], "kept");
+    assert_eq!(trae["localEdit"]["label"], "本机自管");
+    assert!(
+        trae["reason"]
+            .as_str()
+            .expect("trae reason")
+            .contains("本机自管"),
+        "trae reason 应说明本机自管：{trae}"
+    );
+    let cursor = item(&preview, "pdf-tools@cursor");
+    assert_eq!(cursor["action"], "update");
+    assert_eq!(cursor["status"], "ready");
+
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let before_invalid = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let invalid = run_owned(
+        &confirm_args(
+            distribute_args(),
+            preview_id,
+            &["--select", "pdf-tools@trae"],
+        ),
+        &fix.iso,
+    );
+    assert_zero_writes(&invalid, "选择本机自管项", &fix.iso, &before_invalid);
+
+    let confirm_output = run_owned(&confirm_args(distribute_args(), preview_id, &[]), &fix.iso);
+    let confirmed = json_stdout(&confirm_output, "kept distribution confirm");
+    assert_eq!(item(&confirmed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(
+        full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]),
+        revision_content_snapshot(&fix.iso, &r2),
+        "cursor 应正常更新"
+    );
+    assert_eq!(
+        full_snapshot(&trae_dir, &[]),
+        trae_after_edit,
+        "本机自管的 trae 不得被覆盖"
+    );
+
+    let remove_preview = run(
+        &[
+            "library-distribute",
+            "pdf-tools",
+            "--remove",
+            "trae",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let remove_preview = json_stdout(&remove_preview, "kept remove preview");
+    let remove_item = item(&remove_preview, "pdf-tools@trae");
+    assert_eq!(remove_item["status"], "blocked");
+    assert_eq!(remove_item["selectable"], false);
+    assert!(
+        remove_item["reason"]
+            .as_str()
+            .expect("remove reason")
+            .contains("本机自管的内容不会被移除"),
+        "remove reason：{remove_item}"
+    );
+
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "library-local-edits after keep");
+    let installs = listing["installs"].as_array().expect("installs");
+    assert_eq!(installs.len(), 1, "只有 trae 应列为本机自管：{listing}");
+    assert_eq!(installs[0]["id"], "pdf-tools@trae");
+    assert_eq!(installs[0]["state"], "kept");
+    assert_eq!(installs[0]["label"], "本机自管");
+    assert_eq!(installs[0]["options"], json!(["save", "replace"]));
+
+    for args in [
+        vec![
+            "library-local-keep",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--json",
+        ],
+        vec![
+            "library-local-keep",
+            "unknown",
+            "--target",
+            "trae",
+            "--json",
+        ],
+        vec![
+            "library-local-keep",
+            "pdf-tools",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+    ] {
+        let before_failure = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+        let output = run(&args, &fix.iso);
+        assert_zero_writes(&output, "非法 keep", &fix.iso, &before_failure);
+        if args[3] == "cursor" {
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("没有本机修改"),
+                "未修改安装的 keep 应说明没有本机修改：{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
