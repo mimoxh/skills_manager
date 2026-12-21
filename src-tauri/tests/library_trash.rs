@@ -7,7 +7,7 @@ mod local_s3;
 use local_s3::{LocalS3, Policy};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -1983,4 +1983,693 @@ fn local_link_install_protects_its_revision_from_purge() {
         "purged 应含该项：{confirmed}"
     );
     assert!(!revision_dir_exists(&iso, &r1), "r1 目录应删除");
+}
+
+/// S7：设备退役后不再保护旧修订。
+#[test]
+fn retired_device_no_longer_protects_old_revisions() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &[BUCKET],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_sync(iso, &s3.endpoint);
+    }
+    write_harness_state(&iso_b, &["cursor"]);
+
+    let r1 = add_pdf_at(&iso_a, "1.0.0", "s7-v1 正文", false);
+    let r2 = add_pdf_at(&iso_a, "1.1.0", "s7-v2 正文", true);
+    let output = run(
+        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "recommend r2");
+    sync_ok(&iso_a, "A 初始同步");
+    sync_ok(&iso_b, "B 初始同步");
+    verify_revision(&iso_b, &r1, "cursor");
+    verify_revision(&iso_b, &r2, "cursor");
+    let installed = confirmed(
+        vec![
+            "library-install".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "cursor".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_b,
+        "library-install",
+    );
+    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    let pinned = confirmed(
+        vec![
+            "library-pin".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "cursor".to_string(),
+            "--version".to_string(),
+            "1.0.0".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_b,
+        "library-pin",
+    );
+    assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
+    sync_ok(&iso_b, "B 发布使用记录");
+
+    let output = run(
+        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "删除 1.0.0");
+    sync_ok(&iso_a, "A 删除后同步");
+    sync_ok(&iso_b, "B 应用墓碑并不再引用 r1");
+    sync_ok(&iso_a, "A 再同步");
+
+    let output = run(&["library-sync-status", "--json"], &iso_b);
+    let device_b = json_stdout(&output, "B sync-status")["deviceId"]
+        .as_str()
+        .expect("B deviceId")
+        .to_string();
+    let output = run(&["library-sync-status", "--json"], &iso_a);
+    let device_a = json_stdout(&output, "A sync-status")["deviceId"]
+        .as_str()
+        .expect("A deviceId")
+        .to_string();
+
+    // 退役前：r1 受 B 保护。
+    let future = at_days(31);
+    let output = run_with_env(
+        &["library-purge", "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let preview = json_stdout(&output, "退役前预览");
+    let planned = purge_item(&preview, "version:pdf-tools/general/1.0.0");
+    let reasons = serde_json::to_string(&planned["protectedRevisions"]).unwrap();
+    assert!(
+        reasons.contains("设备") && reasons.contains(&device_b[..8]),
+        "r1 应受 B 保护：{planned}"
+    );
+
+    // 拒绝：未知 id 与本机 id。
+    let sync_state_path = iso_a.join("data/library-sync.json");
+    let state_before = fs::read_to_string(&sync_state_path).unwrap();
+    let output = run(
+        &["library-device-retire", "00000000-0000-0000-0000-000000000000", "--json"],
+        &iso_a,
+    );
+    assert!(!output.status.success(), "未知 id 应失败");
+    assert_eq!(
+        fs::read_to_string(&sync_state_path).unwrap(),
+        state_before,
+        "拒绝后 library-sync.json 不应变化"
+    );
+    let output = run(
+        &["library-device-retire", &device_a, "--json"],
+        &iso_a,
+    );
+    assert!(!output.status.success(), "本机 id 应失败");
+    assert_eq!(
+        fs::read_to_string(&sync_state_path).unwrap(),
+        state_before,
+        "拒绝后 library-sync.json 不应变化"
+    );
+
+    // 用前 8 位退役 B。
+    let output = run(
+        &["library-device-retire", &device_b[..8], "--json"],
+        &iso_a,
+    );
+    let retired = json_stdout(&output, "退役 B");
+    assert_eq!(retired["deviceId"], json!(device_b));
+    assert!(retired["retiredAt"].as_str().is_some(), "应有 retiredAt：{retired}");
+
+    let output = run(&["library-devices", "--json"], &iso_a);
+    let devices = json_stdout(&output, "library-devices");
+    let b_entry = devices["devices"]
+        .as_array()
+        .expect("devices")
+        .iter()
+        .find(|entry| entry["deviceId"] == device_b)
+        .expect("B 项");
+    assert_eq!(b_entry["retired"], json!(true), "B 应显示退役：{b_entry}");
+
+    // +31 天：不再保护，清理成功。
+    let output = run_with_env(
+        &["library-purge", "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let preview = json_stdout(&output, "退役后预览");
+    let planned = purge_item(&preview, "version:pdf-tools/general/1.0.0");
+    assert_eq!(planned["action"], "purge", "退役后应可清理：{planned}");
+    assert_eq!(
+        planned["protectedRevisions"],
+        json!([]),
+        "退役后无保护：{planned}"
+    );
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let output = run_with_env(
+        &["library-purge", "--preview-id", &preview_id, "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let confirmed = json_stdout(&output, "清理确认");
+    let purged: Vec<&str> = confirmed["purged"]
+        .as_array()
+        .expect("purged")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        purged.contains(&"version:pdf-tools/general/1.0.0"),
+        "purged 应含该项：{confirmed}"
+    );
+    assert!(!revision_dir_exists(&iso_a, &r1), "A 本机 r1 目录应删除");
+    assert!(!bucket_object_exists(&s3, &r1), "桶内 r1 对象应删除");
+
+    // A 同步后其使用记录携带退役列表。
+    sync_ok(&iso_a, "A 退役后同步");
+    let usage_text = fs::read_to_string(
+        s3.bucket_dir(BUCKET)
+            .join("skills-manager-v2/usage")
+            .join(format!("{device_a}.json")),
+    )
+    .unwrap();
+    let usage: Value = serde_json::from_str(&usage_text).unwrap();
+    assert!(
+        usage["retiredDevices"]
+            .as_array()
+            .expect("retiredDevices")
+            .iter()
+            .any(|entry| entry["deviceId"] == device_b),
+        "A 的使用记录应含 B 退役：{usage}"
+    );
+}
+
+/// S8：使用记录不可读时清理被完全阻止，不落任何写入。
+#[test]
+fn unreadable_usage_records_block_purge_with_zero_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &[BUCKET],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_sync(iso, &s3.endpoint);
+    }
+    write_harness_state(&iso_a, &["cursor"]);
+
+    let r1 = add_pdf_at(&iso_a, "1.0.0", "s8-v1 正文", false);
+    let _r2 = add_pdf_at(&iso_a, "1.1.0", "s8-v2 正文", true);
+    let output = run(
+        &["library-recommend", "pdf-tools", "--revision", &_r2[..20], "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "recommend r2");
+    // 让 A 的安装记录文件存在：验收并安装跟随修订。
+    write_harness_state(&iso_b, &["cursor"]);
+    verify_revision(&iso_a, &r1, "cursor");
+    verify_revision(&iso_a, &_r2, "cursor");
+    let installed = confirmed(
+        vec![
+            "library-install".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "cursor".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_a,
+        "library-install",
+    );
+    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    // 卸载，使 r1 在删除后无人保护。
+    let preview = distribute_preview(
+        &iso_a,
+        &["library-distribute", "pdf-tools", "--remove", "cursor", "--json"],
+        "卸载预览",
+    );
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let output = run_owned(
+        &vec![
+            "library-distribute".to_string(),
+            "pdf-tools".to_string(),
+            "--remove".to_string(),
+            "cursor".to_string(),
+            "--preview-id".to_string(),
+            preview_id,
+            "--select".to_string(),
+            "pdf-tools@cursor".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_a,
+    );
+    let removed = json_stdout(&output, "卸载确认");
+    assert_eq!(item(&removed, "pdf-tools@cursor")["result"], "succeeded");
+
+    let output = run(
+        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "删除 1.0.0");
+    sync_ok(&iso_a, "A 删除后同步");
+    sync_ok(&iso_b, "B 同步");
+    sync_ok(&iso_a, "A 再同步");
+
+    let output = run(&["library-sync-status", "--json"], &iso_b);
+    let device_b = json_stdout(&output, "B sync-status")["deviceId"]
+        .as_str()
+        .expect("B deviceId")
+        .to_string();
+    let usage_b_path = s3
+        .bucket_dir(BUCKET)
+        .join("skills-manager-v2/usage")
+        .join(format!("{device_b}.json"));
+    assert!(usage_b_path.exists(), "B 使用记录应已上传");
+    let future = at_days(31);
+
+    // 破坏 B 的使用记录：确认被拒绝且零写入。
+    fs::write(&usage_b_path, "not json").unwrap();
+    let output = run_with_env(
+        &["library-purge", "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let preview = json_stdout(&output, "远端不可读预览");
+    assert_eq!(
+        preview["usage"]["readable"],
+        json!(false),
+        "远端损坏应不可读：{preview}"
+    );
+    let data_before = full_snapshot(&iso_a.join("data"), &[]);
+    let bucket_before = full_snapshot(&s3.bucket_dir(BUCKET), &[]);
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let output = run_with_env(
+        &["library-purge", "--preview-id", &preview_id, "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    assert!(!output.status.success(), "远端不可读时确认应失败");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("使用记录不可读，未清理任何内容"),
+        "stderr 应含拒绝原因：{stderr}"
+    );
+    assert_eq!(
+        full_snapshot(&iso_a.join("data"), &[]),
+        data_before,
+        "data 目录不应变化"
+    );
+    assert_eq!(
+        full_snapshot(&s3.bucket_dir(BUCKET), &[]),
+        bucket_before,
+        "桶目录不应变化"
+    );
+
+    // B 再同步恢复使用记录；破坏 A 本机安装记录。
+    sync_ok(&iso_b, "B 恢复使用记录");
+    let installs_path = iso_a.join("data/library-installs.json");
+    assert!(installs_path.exists(), "A 安装记录文件应存在");
+    let installs_backup = fs::read_to_string(&installs_path).unwrap();
+    fs::write(&installs_path, "not json").unwrap();
+    let output = run_with_env(
+        &["library-purge", "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let preview = json_stdout(&output, "本机不可读预览");
+    assert_eq!(
+        preview["usage"]["readable"],
+        json!(false),
+        "本机损坏应不可读：{preview}"
+    );
+    let data_before = full_snapshot(&iso_a.join("data"), &[]);
+    let bucket_before = full_snapshot(&s3.bucket_dir(BUCKET), &[]);
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let output = run_with_env(
+        &["library-purge", "--preview-id", &preview_id, "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    assert!(!output.status.success(), "本机不可读时确认应失败");
+    assert_eq!(
+        full_snapshot(&iso_a.join("data"), &[]),
+        data_before,
+        "data 目录不应变化"
+    );
+    assert_eq!(
+        full_snapshot(&s3.bucket_dir(BUCKET), &[]),
+        bucket_before,
+        "桶目录不应变化"
+    );
+
+    // 恢复后正向对照：可清理。
+    fs::write(&installs_path, installs_backup).unwrap();
+    let output = run_with_env(
+        &["library-purge", "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let preview = json_stdout(&output, "恢复后预览");
+    assert_eq!(preview["usage"]["readable"], json!(true), "恢复后应可读：{preview}");
+    let planned = purge_item(&preview, "version:pdf-tools/general/1.0.0");
+    assert_eq!(planned["action"], "purge", "恢复后应可清理：{planned}");
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let output = run_with_env(
+        &["library-purge", "--preview-id", &preview_id, "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let confirmed = json_stdout(&output, "正向清理确认");
+    let purged: Vec<&str> = confirmed["purged"]
+        .as_array()
+        .expect("purged")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        purged.contains(&"version:pdf-tools/general/1.0.0"),
+        "purged 应含该项：{confirmed}"
+    );
+}
+
+/// S9：历史与回收站恢复只经分发预览/确认后才影响 Harness。
+#[test]
+fn restores_change_harness_only_after_distribution_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &[BUCKET],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_sync(iso, &s3.endpoint);
+    }
+    write_harness_state(&iso_b, &["cursor"]);
+
+    let r1 = add_pdf_at(&iso_a, "1.0.0", "s9-v1 正文", false);
+    let r2 = add_pdf_at(&iso_a, "1.1.0", "s9-v2 正文", true);
+    let output = run(
+        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "recommend r2");
+    sync_ok(&iso_a, "A 初始同步");
+    sync_ok(&iso_b, "B 初始同步");
+    verify_revision(&iso_b, &r1, "cursor");
+    verify_revision(&iso_b, &r2, "cursor");
+    let installed = confirmed(
+        vec![
+            "library-install".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "cursor".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_b,
+        "library-install",
+    );
+    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    sync_ok(&iso_b, "B 安装后同步");
+    let home_baseline = full_snapshot(&iso_b.join("home"), &[]);
+
+    // —— 历史恢复（对端发起）：A 恢复推荐 r1 的状态。
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let history = json_stdout(&output, "A state-history");
+    let entries = history["entries"].as_array().expect("entries");
+    let r1_entry = entries
+        .iter()
+        .find(|entry| entry_revision(entry) == r1)
+        .unwrap_or_else(|| panic!("应有推荐 r1 的历史状态：{history}"));
+    let r1_entry_id = r1_entry["id"].as_str().expect("entry id").to_string();
+    let output = run(&["library-state-restore", &r1_entry_id, "--json"], &iso_a);
+    let restored = json_stdout(&output, "A 恢复 r1 状态");
+    assert_eq!(
+        restored["harnessImpact"],
+        json!([]),
+        "A 无本机安装，harnessImpact 应为空：{restored}"
+    );
+    sync_ok(&iso_a, "A 恢复后同步");
+    sync_ok(&iso_b, "B 拉取降级推荐");
+    assert_eq!(
+        full_snapshot(&iso_b.join("home"), &[]),
+        home_baseline,
+        "同步本身不得改动 B 的 Harness"
+    );
+
+    let output = run(&["library-installs", "--json"], &iso_b);
+    let listing = json_stdout(&output, "B library-installs");
+    let suggestions = listing["updateSuggestions"].as_array().expect("updateSuggestions");
+    let suggestion = suggestions
+        .iter()
+        .find(|entry| entry["skill"] == "pdf-tools" && entry["target"] == "cursor")
+        .unwrap_or_else(|| panic!("应有 pdf-tools@cursor 更新建议：{listing}"));
+    assert_eq!(
+        suggestion["revision"], json!(r1),
+        "建议目标应为 r1：{suggestion}"
+    );
+
+    let output = run(&["library-update", "--json"], &iso_b);
+    let update = json_stdout(&output, "B library-update 预览");
+    let preview_id = update["previewId"].as_str().expect("previewId").to_string();
+    assert_eq!(
+        full_snapshot(&iso_b.join("home"), &[]),
+        home_baseline,
+        "预览不得改动 Harness"
+    );
+    let output = run(
+        &["library-update", "--preview-id", &preview_id, "--json"],
+        &iso_b,
+    );
+    json_stdout(&output, "B library-update 确认");
+    let output = run(&["library-installs", "--json"], &iso_b);
+    let listing = json_stdout(&output, "B 更新后 library-installs");
+    let record = listing["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor")
+        .expect("cursor 安装记录");
+    assert_eq!(record["revision"], json!(r1), "确认后应到 r1：{record}");
+
+    // —— 历史恢复（本机）：B 恢复推荐 r2 的状态。
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_b);
+    let history = json_stdout(&output, "B state-history");
+    let entries = history["entries"].as_array().expect("entries");
+    let r2_entry = entries
+        .iter()
+        .find(|entry| entry_revision(entry) == r2)
+        .unwrap_or_else(|| panic!("应有推荐 r2 的历史状态：{history}"));
+    let r2_entry_id = r2_entry["id"].as_str().expect("entry id").to_string();
+    let output = run(&["library-state-restore", &r2_entry_id, "--json"], &iso_b);
+    let restored = json_stdout(&output, "B 恢复 r2 状态");
+    let impacts = restored["harnessImpact"].as_array().expect("harnessImpact");
+    let impact = impacts
+        .iter()
+        .find(|entry| entry["skill"] == "pdf-tools" && entry["target"] == "cursor")
+        .unwrap_or_else(|| panic!("harnessImpact 应含 pdf-tools@cursor：{restored}"));
+    assert_eq!(impact["fromRevision"], json!(r1), "{impact}");
+    assert_eq!(impact["toRevision"], json!(r2), "{impact}");
+    assert!(
+        impact["next"]
+            .as_str()
+            .expect("next")
+            .contains("library-update"),
+        "next 应含 library-update：{impact}"
+    );
+    let output = run(&["library-installs", "--json"], &iso_b);
+    let listing = json_stdout(&output, "B 恢复后 library-installs");
+    let record = listing["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor")
+        .expect("cursor 安装记录");
+    assert_eq!(record["revision"], json!(r1), "恢复本身不得改 Harness：{record}");
+    let output = run(&["library-update", "--json"], &iso_b);
+    let update = json_stdout(&output, "B library-update 预览 2");
+    let preview_id = update["previewId"].as_str().expect("previewId").to_string();
+    let output = run(
+        &["library-update", "--preview-id", &preview_id, "--json"],
+        &iso_b,
+    );
+    json_stdout(&output, "B library-update 确认 2");
+    let output = run(&["library-installs", "--json"], &iso_b);
+    let listing = json_stdout(&output, "B 更新后 library-installs 2");
+    let record = listing["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor")
+        .expect("cursor 安装记录");
+    assert_eq!(record["revision"], json!(r2), "确认后应回 r2：{record}");
+    sync_ok(&iso_b, "B 发布本机 r2 恢复");
+    sync_ok(&iso_a, "A 拉取 B 的推荐");
+
+    // —— 回收站恢复：删除整个 Skill 再恢复，Harness 只在分发预览确认后才受影响。
+    let output = run(&["library-delete", "pdf-tools", "--json"], &iso_a);
+    json_stdout(&output, "A 删除整个 pdf-tools");
+    sync_ok(&iso_a, "A 删除后同步");
+    sync_ok(&iso_b, "B 应用删除");
+    let home_after_delete = full_snapshot(&iso_b.join("home"), &[]);
+    let output = run(&["library-distribute", "pdf-tools", "--json"], &iso_b);
+    let distribute = json_stdout(&output, "B 删除后 distribute 预览");
+    let uninstall = item(&distribute, "pdf-tools@cursor");
+    assert_eq!(
+        uninstall["action"], "remove",
+        "删除后应有卸载建议项：{distribute}"
+    );
+    assert_eq!(
+        full_snapshot(&iso_b.join("home"), &[]),
+        home_after_delete,
+        "预览不得改动 Harness"
+    );
+
+    let output = run(&["library-trash-restore", "skill:pdf-tools", "--json"], &iso_a);
+    json_stdout(&output, "A 恢复 pdf-tools");
+    sync_ok(&iso_a, "A 恢复后同步");
+    sync_ok(&iso_b, "B 应用恢复");
+    assert_eq!(
+        full_snapshot(&iso_b.join("home"), &[]),
+        home_after_delete,
+        "回收站恢复同步不得改动 Harness"
+    );
+    let output = run(
+        &["library-distribute", "pdf-tools", "--target", "cursor", "--json"],
+        &iso_b,
+    );
+    let distribute = json_stdout(&output, "B 恢复后 distribute 预览");
+    assert!(
+        !distribute["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|entry| entry["action"] == "remove"),
+        "恢复后不应再有卸载建议：{distribute}"
+    );
+}
+
+/// S5b：#30 的新状态全部落在 data/library 或 library-sync.json 内，不产生新的顶层条目。
+#[test]
+fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &[BUCKET],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_sync(iso, &s3.endpoint);
+    }
+    write_harness_state(&iso_b, &["cursor"]);
+
+    let _r1 = add_pdf_at(&iso_a, "1.0.0", "s5b-v1 正文", false);
+    let r2 = add_pdf_at(&iso_a, "1.1.0", "s5b-v2 正文", true);
+    let output = run(
+        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "recommend r2");
+    sync_ok(&iso_a, "A 初始同步");
+    sync_ok(&iso_b, "B 初始同步");
+    sync_ok(&iso_a, "A 拉取 B 的使用记录");
+
+    fn top_level(data: &Path) -> BTreeSet<String> {
+        fs::read_dir(data)
+            .expect("data 目录")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().to_string())
+            .collect()
+    }
+    let top_a_before = top_level(&iso_a.join("data"));
+    let top_b_before = top_level(&iso_b.join("data"));
+
+    // 在 A 上跑遍 #30 的命令。
+    for args in [
+        vec!["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        vec!["library-trash", "--json"],
+        vec!["library-trash-restore", "version:pdf-tools/general/1.0.0", "--json"],
+        vec!["library-state-history", "--skill", "pdf-tools", "--json"],
+    ] {
+        let output = run(&args, &iso_a);
+        assert!(output.status.success(), "{args:?} 应成功");
+    }
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let history = json_stdout(&output, "state-history");
+    if let Some(entry) = history["entries"].as_array().and_then(|list| list.first()) {
+        let entry_id = entry["id"].as_str().expect("entry id");
+        let output = run(&["library-state-restore", entry_id, "--json"], &iso_a);
+        assert!(output.status.success(), "state-restore 应成功");
+    }
+    let output = run(&["library-delete", "pdf-tools", "--json"], &iso_a);
+    json_stdout(&output, "删除整个 pdf-tools");
+    let output = run(&["library-trash-restore", "skill:pdf-tools", "--json"], &iso_a);
+    json_stdout(&output, "restore skill");
+    let output = run(
+        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "再次删除 1.0.0");
+    let future = at_days(31);
+    let output = run_with_env(
+        &["library-purge", "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let preview = json_stdout(&output, "purge 预览");
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let output = run_with_env(
+        &["library-purge", "--preview-id", &preview_id, "--json"],
+        &iso_a,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let _ = output;
+    let output = run(&["library-devices", "--json"], &iso_a);
+    json_stdout(&output, "library-devices");
+    let output = run(&["library-sync-status", "--json"], &iso_b);
+    let device_b = json_stdout(&output, "B sync-status")["deviceId"]
+        .as_str()
+        .expect("B deviceId")
+        .to_string();
+    let output = run(&["library-device-retire", &device_b[..8], "--json"], &iso_a);
+    json_stdout(&output, "device-retire");
+    sync_ok(&iso_a, "A 收尾同步");
+    sync_ok(&iso_b, "B 收尾同步");
+
+    assert_eq!(
+        top_level(&iso_a.join("data")),
+        top_a_before,
+        "A 的 data 顶层条目不应增加"
+    );
+    assert_eq!(
+        top_level(&iso_b.join("data")),
+        top_b_before,
+        "B 的 data 顶层条目不应增加"
+    );
+    assert!(
+        iso_a.join("data/library/trash.json").exists(),
+        "trash.json 应在 data/library 内"
+    );
+    assert!(
+        iso_a.join("data/library/history.json").exists(),
+        "history.json 应在 data/library 内"
+    );
 }
