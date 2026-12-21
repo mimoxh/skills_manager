@@ -2584,7 +2584,9 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     let installed = install_copy_confirmed(&fix.iso, &["opencode", "trae", "cursor"]);
     assert_eq!(installed["executed"], true);
 
-    let modified_opencode = fix.iso.join("home/.config/opencode/skills/pdf-tools/SKILL.md");
+    let modified_opencode = fix
+        .iso
+        .join("home/.config/opencode/skills/pdf-tools/SKILL.md");
     let mut opencode_text = fs::read_to_string(&modified_opencode).unwrap();
     opencode_text.push_str("X 本机修改\n");
     fs::write(&modified_opencode, opencode_text).unwrap();
@@ -2636,7 +2638,7 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     );
 
     let cursor = item(&preview, "pdf-tools@cursor");
-    assert_eq!(cursor["action"], "remove", "{cursor}");
+    assert_eq!(cursor["action"], "keep", "{cursor}");
     assert_eq!(cursor["status"], "blocked", "{cursor}");
     assert_eq!(cursor["selectable"], false, "{cursor}");
     assert_eq!(cursor["defaultSelected"], false, "{cursor}");
@@ -2664,7 +2666,11 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let before_reject = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
     let rejected = run_owned(
-        &confirm_args(args.clone(), preview_id, &["--select", "pdf-tools@opencode"]),
+        &confirm_args(
+            args.clone(),
+            preview_id,
+            &["--select", "pdf-tools@opencode"],
+        ),
         &fix.iso,
     );
     assert!(
@@ -2684,14 +2690,13 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     );
 
     let second_preview_output = run_owned(&args, &fix.iso);
-    let second_preview = json_stdout(&second_preview_output, "second deleted distribution preview");
+    let second_preview = json_stdout(
+        &second_preview_output,
+        "second deleted distribution preview",
+    );
     let second_preview_id = second_preview["previewId"].as_str().expect("previewId");
     let confirmed_output = run_owned(
-        &confirm_args(
-            args,
-            second_preview_id,
-            &["--select", "pdf-tools@trae"],
-        ),
+        &confirm_args(args, second_preview_id, &["--select", "pdf-tools@trae"]),
         &fix.iso,
     );
     let confirmed = json_stdout(&confirmed_output, "deleted distribution confirm");

@@ -831,6 +831,85 @@ pub(crate) fn target_item(
     wrap_item(loc, &skill.name, install, action, cause, from_revision)
 }
 
+fn apply_local_edit_guards(
+    loc: &LegacyLocations,
+    store: &crate::library_install::InstallStore,
+    local_state: &crate::local_edits::LocalEditsState,
+    items: &mut [DistributionItem],
+    skill: &str,
+    record_matches: impl Fn(&InstallRecord, &DistributionItem) -> bool,
+) {
+    for item in items {
+        if matches!(item.action.as_str(), "replace" | "keepLocal") {
+            continue;
+        }
+        let Some(agent_id) = item.install.agent_id.as_deref() else {
+            continue;
+        };
+        let Some(record) = store
+            .installs
+            .iter()
+            .find(|record| record_matches(record, item))
+        else {
+            if let Some(kept) = crate::local_edits::kept_entry(local_state, skill, agent_id) {
+                let fingerprint = item.install.path.as_deref().and_then(|path| {
+                    crate::legacy_migration::revision_fingerprint(Path::new(path)).ok()
+                });
+                let local_edit = crate::local_edits::unmanaged_view(
+                    "kept",
+                    kept.base_revision.clone(),
+                    fingerprint,
+                );
+                let guarded = crate::local_edits::guarded_reason(
+                    &local_edit.state,
+                    skill,
+                    &item.install.target,
+                    None,
+                    false,
+                );
+                item.install.status = "skipped".to_string();
+                item.install.reason = Some(match item.install.reason.take() {
+                    Some(reason) => format!("{reason}；{guarded}"),
+                    None => guarded,
+                });
+                item.selectable = false;
+                item.default_selected = false;
+                item.local_edit = Some(local_edit);
+            }
+            continue;
+        };
+        let Some(local_edit) = crate::local_edits::classify_record(loc, local_state, record) else {
+            continue;
+        };
+        let guarded = crate::local_edits::guarded_reason(
+            &local_edit.state,
+            skill,
+            &item.install.target,
+            local_edit.revision.as_deref(),
+            local_edit.options.iter().any(|option| option == "restore"),
+        );
+        let original_action = item.action.clone();
+        if local_edit.state == "kept" {
+            item.action = "keep".to_string();
+            if original_action == "remove" {
+                item.install.status = "blocked".to_string();
+                item.install.reason = Some(
+                    "本机自管：本机自管的内容不会被移除；如需恢复跟踪请使用 --replace".to_string(),
+                );
+            } else {
+                item.install.status = "skipped".to_string();
+                item.install.reason = Some(guarded.clone());
+            }
+        } else {
+            item.install.status = "blocked".to_string();
+            item.install.reason = Some(guarded.clone());
+        }
+        item.selectable = false;
+        item.default_selected = false;
+        item.local_edit = Some(local_edit);
+    }
+}
+
 /// 只读生成统一分发预览；不写 Harness、资源库或安装记录。
 pub fn preview_distribution(
     loc: &LegacyLocations,
@@ -906,76 +985,17 @@ pub fn preview_distribution(
             &local_state,
         )?);
     }
-    for item in &mut items {
-        if matches!(item.action.as_str(), "replace" | "keepLocal") {
-            continue;
-        }
-        let Some(agent_id) = item.install.agent_id.as_deref() else {
-            continue;
-        };
-        let Some(record) = store
-            .installs
-            .iter()
-            .find(|record| record.skill == req.skill && record.agent_id == agent_id)
-        else {
-            if let Some(kept) = crate::local_edits::kept_entry(&local_state, &req.skill, agent_id) {
-                let fingerprint = item.install.path.as_deref().and_then(|path| {
-                    crate::legacy_migration::revision_fingerprint(Path::new(path)).ok()
-                });
-                let local_edit = crate::local_edits::unmanaged_view(
-                    "kept",
-                    kept.base_revision.clone(),
-                    fingerprint,
-                );
-                let guarded = crate::local_edits::guarded_reason(
-                    &local_edit.state,
-                    &req.skill,
-                    &item.install.target,
-                    None,
-                    false,
-                );
-                item.install.status = "skipped".to_string();
-                item.install.reason = Some(match item.install.reason.take() {
-                    Some(reason) => format!("{reason}；{guarded}"),
-                    None => guarded,
-                });
-                item.selectable = false;
-                item.default_selected = false;
-                item.local_edit = Some(local_edit);
-            }
-            continue;
-        };
-        let Some(local_edit) = crate::local_edits::classify_record(loc, &local_state, record)
-        else {
-            continue;
-        };
-        let guarded = crate::local_edits::guarded_reason(
-            &local_edit.state,
-            &req.skill,
-            &item.install.target,
-            local_edit.revision.as_deref(),
-            local_edit.options.iter().any(|option| option == "restore"),
-        );
-        let original_action = item.action.clone();
-        if local_edit.state == "kept" {
-            item.action = "keep".to_string();
-            if original_action == "remove" {
-                item.install.status = "blocked".to_string();
-                item.install.reason = Some(
-                    "本机自管：本机自管的内容不会被移除；如需恢复跟踪请使用 --replace".to_string(),
-                );
-            } else {
-                item.install.status = "skipped".to_string();
-                item.install.reason = Some(guarded.clone());
-            }
-        } else {
-            item.install.status = "blocked".to_string();
-            item.install.reason = Some(guarded.clone());
-        }
-        item.selectable = false;
-        item.default_selected = false;
-        item.local_edit = Some(local_edit);
-    }
+    apply_local_edit_guards(
+        loc,
+        &store,
+        &local_state,
+        &mut items,
+        &req.skill,
+        |record, item| {
+            record.skill == req.skill
+                && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
+        },
+    );
     for item in &mut items {
         if item.local_edit.is_some() || matches!(item.action.as_str(), "replace" | "keepLocal") {
             continue;
@@ -1078,6 +1098,19 @@ fn preview_deleted_distribution(
             from_revision,
         )?);
     }
+    let local_state = crate::local_edits::read_state(loc)?;
+    apply_local_edit_guards(
+        loc,
+        &store,
+        &local_state,
+        &mut items,
+        display,
+        |record, item| {
+            record.target == item.install.target
+                && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
+                && crate::util::normalize_title(&record.skill) == normalized_name
+        },
+    );
     finish_preview(display, &normalized, items)
 }
 
