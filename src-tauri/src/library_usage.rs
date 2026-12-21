@@ -235,11 +235,14 @@ pub(crate) fn protection_map(
     let mut map = BTreeMap::new();
     if let Ok(records) = crate::library_install::install_records(loc) {
         for record in records {
-            add_reason(
-                &mut map,
-                &record.revision,
-                format!("本机 {} 安装使用中", record.target_name),
-            );
+            let reason = match record.method.as_str() {
+                "link" | "junction" => {
+                    format!("本机 {} 链接安装指向此修订", record.target_name)
+                }
+                "copy" => format!("本机 {} 复制安装使用中", record.target_name),
+                _ => format!("本机 {} 安装使用中", record.target_name),
+            };
+            add_reason(&mut map, &record.revision, reason);
         }
     }
     for device in devices {
