@@ -4162,4 +4162,61 @@ mod tests {
         assert!(!res.results.is_empty());
         assert!(agent_dir.join("my-skill").exists());
     }
+
+    #[test]
+    fn legacy_sync_is_retired_once_library_exists() {
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir_all(data.path().join("library")).unwrap();
+        let service = AppService::from_store(
+            Arc::new(AppStore::with_data_dir(data.path().to_path_buf()).unwrap()),
+            Arc::new(crate::sync::MemorySecretStore::new()),
+        )
+        .unwrap();
+        service
+            .sync_set_config(
+                SyncConfig {
+                    enabled: true,
+                    endpoint: String::new(),
+                    encrypt: false,
+                    ..SyncConfig::default()
+                },
+                None,
+                None,
+            )
+            .unwrap();
+
+        assert!(
+            !service.sync_manager.is_running(),
+            "资源库初始化后不得启动旧版后台同步"
+        );
+        let sync_error = service.sync_now().unwrap_err().to_string();
+        assert!(
+            sync_error.contains("旧版同步已停用"),
+            "sync_now 应拒绝旧版同步：{sync_error}"
+        );
+        let gc_error = service.sync_gc().unwrap_err().to_string();
+        assert!(
+            gc_error.contains("旧版同步已停用"),
+            "sync_gc 应拒绝旧版同步：{gc_error}"
+        );
+        assert!(service.sync_status().unwrap().retired);
+
+        let active_data = tempfile::tempdir().unwrap();
+        let active = AppService::from_store(
+            Arc::new(AppStore::with_data_dir(active_data.path().to_path_buf()).unwrap()),
+            Arc::new(crate::sync::MemorySecretStore::new()),
+        )
+        .unwrap();
+        active
+            .sync_set_config(
+                SyncConfig {
+                    enabled: false,
+                    ..SyncConfig::default()
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(!active.sync_status().unwrap().retired);
+    }
 }
