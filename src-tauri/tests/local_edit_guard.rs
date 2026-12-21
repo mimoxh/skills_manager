@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -2337,5 +2338,201 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
     assert_eq!(
         alpha_record_after, alpha_record_before,
         "alpha 安装记录不得变化"
+    );
+}
+
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(iso: &Path) -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        let stdin = child.stdin.take().expect("MCP stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+        let mut session = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        session.call(json!({
+            "method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"local-edit-test","version":"0"}}
+        }));
+        session
+    }
+
+    fn call(&mut self, mut request: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        request["jsonrpc"] = json!("2.0");
+        request["id"] = json!(id);
+        writeln!(self.stdin, "{request}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call(json!({
+            "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        }))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn mcp_result_json(response: &Value) -> Value {
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP 文本结果");
+    serde_json::from_str(text).expect("MCP 文本应为 JSON")
+}
+
+#[test]
+fn mcp_lists_local_edits_read_only_and_exposes_no_mutation_tools() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    verify_revision(&fix.iso, &r1, "trae");
+    let installed = install_copy_confirmed(&fix.iso, &["trae"]);
+    assert_eq!(installed["executed"], true);
+    let mut text =
+        fs::read_to_string(fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md")).unwrap();
+    text.push_str("MCP 只读列表测试修改\n");
+    fs::write(fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md"), text).unwrap();
+
+    let cli_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let cli = json_stdout(&cli_output, "library-local-edits all");
+    let filtered_output = run(
+        &["library-local-edits", "--skill", "pdf-tools", "--json"],
+        &fix.iso,
+    );
+    let filtered = json_stdout(&filtered_output, "library-local-edits filtered");
+    let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+
+    let mut mcp = McpSession::start(&fix.iso);
+    let tools = mcp.call(json!({"method":"tools/list"}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"list_local_edits"),
+        "tools/list 应包含 list_local_edits：{names:?}"
+    );
+    let response = mcp.call_tool("list_local_edits", json!({}));
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    assert_eq!(mcp_result_json(&response), cli, "MCP 全量列表应等于 CLI");
+    let response = mcp.call_tool("list_local_edits", json!({"skill":"pdf-tools"}));
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    assert_eq!(
+        mcp_result_json(&response),
+        filtered,
+        "MCP Skill 过滤列表应等于 CLI"
+    );
+    for name in [
+        "keep_local_edit",
+        "save_local_edit",
+        "replace_local_edit",
+        "import_modified_revision",
+        "restore_revision",
+    ] {
+        let response = mcp.call_tool(name, json!({}));
+        assert_eq!(
+            response["error"]["code"],
+            json!(-32601),
+            "{name} 不得作为 MCP 工具存在：{response}"
+        );
+    }
+    drop(mcp);
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before,
+        "MCP 只读列表与不存在工具调用不得写入"
+    );
+}
+
+#[test]
+fn local_edit_commands_and_mcp_refused_before_migration() {
+    let fix = fixture();
+    let before = full_snapshot(&fix.iso, &[]);
+    let zero_revision = format!("sha256:{}", "0".repeat(64));
+    let commands: Vec<Vec<&str>> = vec![
+        vec!["library-local-edits", "--json"],
+        vec![
+            "library-local-keep",
+            "pdf-tools",
+            "--target",
+            "trae",
+            "--json",
+        ],
+        vec![
+            "library-local-save",
+            "pdf-tools",
+            "--target",
+            "trae",
+            "--json",
+        ],
+        vec!["library-revision-import", &zero_revision, "--json"],
+        vec!["library-revision-restore", &zero_revision, "--json"],
+        vec![
+            "library-distribute",
+            "pdf-tools",
+            "--replace",
+            "trae",
+            "--json",
+        ],
+    ];
+    for args in commands {
+        let output = run(&args, &fix.iso);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "迁移前 {args:?} 应退出 1：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("请先完成迁移"),
+            "迁移前 {args:?} 错误：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let mut mcp = McpSession::start(&fix.iso);
+    let response = mcp.call_tool("list_local_edits", json!({}));
+    assert_eq!(
+        response["result"]["isError"],
+        json!(true),
+        "迁移前 MCP list_local_edits 应拒绝：{response}"
+    );
+    drop(mcp);
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before,
+        "迁移前 CLI/MCP 本机修改命令不得写入"
     );
 }
