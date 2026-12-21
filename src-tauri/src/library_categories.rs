@@ -277,6 +277,14 @@ pub fn rename_category(
     }
     affected.sort();
     index.categories.sort();
+    for final_name in index.category_renames.values_mut() {
+        if normalize(final_name) == wanted {
+            *final_name = to.clone();
+        }
+    }
+    index
+        .category_renames
+        .insert(normalize(&stored), to.clone());
     write_index_atomic(&library_path(loc), &index)?;
     crate::harness_category_links::rename_linked_category(loc, &stored, &to)?;
     Ok(serde_json::json!({

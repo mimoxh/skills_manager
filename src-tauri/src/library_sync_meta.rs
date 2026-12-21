@@ -129,6 +129,8 @@ pub(crate) fn metadata_kind(key: &str) -> Option<&'static str> {
         Some("recommended")
     } else if key.starts_with("skill/") && key.ends_with("/categories") {
         Some("skillCategories")
+    } else if key.starts_with("categoryRename/") {
+        Some("categoryRename")
     } else if key.starts_with("category/") {
         Some("category")
     } else if key.starts_with("verification/") {
@@ -545,6 +547,12 @@ fn collect_local_items(
             shareable.value(),
         );
     }
+    for (normalized, final_name) in &index.category_renames {
+        items.insert(
+            format!("categoryRename/{}", encode_key_part(normalized)),
+            Value::String(final_name.clone()),
+        );
+    }
     let implicit_presets = collect_category_items(index, baseline, &mut items);
     Ok((items, implicit_presets))
 }
@@ -701,6 +709,35 @@ fn apply_skill_categories(
     Ok(true)
 }
 
+fn apply_category_rename(
+    loc: &LegacyLocations,
+    key: &str,
+    value: &Value,
+) -> Result<bool, String> {
+    let Some(encoded) = key.strip_prefix("categoryRename/") else {
+        return Err("malformed".to_string());
+    };
+    if encoded.is_empty() {
+        return Err("malformed".to_string());
+    }
+    let Some(normalized) = decode_key_part(encoded) else {
+        return Err("malformed".to_string());
+    };
+    let Some(display) = value.as_str() else {
+        return Err("malformed".to_string());
+    };
+    if display.trim() != display
+        || display.is_empty()
+        || display.chars().count() > 64
+        || display.chars().any(|ch| ch.is_control())
+    {
+        return Err("malformed".to_string());
+    }
+    crate::harness_category_links::rename_linked_category(loc, &normalized, display)
+        .map_err(|_| "writeFailed".to_string())?;
+    Ok(false)
+}
+
 fn apply_category(index: &mut LibraryIndex, key: &str, value: &Value) -> Result<bool, String> {
     let Some(normalized) = key.strip_prefix("category/") else {
         return Err("malformed".to_string());
@@ -846,6 +883,7 @@ pub(crate) fn apply_remote_item(
         Some("recommended") => apply_recommended(loc, index, key, value),
         Some("skillCategories") => apply_skill_categories(index, key, value),
         Some("category") => apply_category(index, key, value),
+        Some("categoryRename") => apply_category_rename(loc, key, value),
         Some("verification") => apply_verification(loc, key, value),
         Some("mcpServer") => apply_mcp_server(loc, key, value),
         _ => Err("unsupported".to_string()),
