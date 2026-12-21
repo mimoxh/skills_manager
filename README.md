@@ -229,7 +229,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 只有通过关联分发安装、之后失去全部关联且未手动保留的安装才会出现卸载建议，且默认不勾选；手动安装（`library-distribute` / `library-install`）的 Skill 不受关联变化影响。从资源库删除（`library-delete` 或同步来的删除记录）的 Skill 在已安装的目标上给出卸载建议（关联安装、手动保留与手动安装都适用），默认不勾选，确认前 Harness 安装保持不变。
 - `library-install-keep <Skill> --target <目标>` 手动保留某个安装，保留后不受关联变化影响（预览中显示为不可执行的「已手动保留」项）；`library-install-unkeep` 取消保留后恢复关联语义。
 - 与统一分发一样，所有变更只能经 `library-link-distribute` 预览加 `--preview-id` 确认执行；预览编号失效或伪造同样拒绝且零写入，关联、保留与分类变更本身永远不触碰 Harness 目录或安装记录。
-- 分类重命名会跟随改写关联；删除被关联的分类时确认提示会列出关联的 Harness，删除后关联保留但标记为已缺失、不再匹配任何内容。
+- 分类重命名会跟随改写关联；其他设备改名分类同步过来后，本机关联也会跟随新名字。删除被关联的分类时确认提示会列出关联的 Harness，删除后关联保留但标记为已缺失、不再匹配任何内容。
 - MCP 只读：`list_harness_links` 与 `preview_link_distribution` 返回与对应 CLI `--json` 完全相同的结果，绝不执行或写入。
 
 ### 固定版本、更新与回退
@@ -284,6 +284,14 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 新增只允许不重名的名称；重命名会同步更新所有 Skill 的条目且不改变锁定状态，目标与另一分类重名时拒绝（仅大小写变化允许）。`library-category-set` 只能使用已有分类，未知分类拒绝并列出可用分类。
 - `library-category-delete <名称>` 在分类仍被 Skill 使用或有 Harness 关联时先提示影响（使用该分类的 Skill 及锁定状态、删除后变为待分类的 Skill、关联的 Harness），不加 `--yes` 时退出码仍为 0 且不写任何文件；确认删除请加 `--yes`。
 - MCP 只读：`list_library_categories` 查询分类清单，`list_library_skills` 支持 `category` / `uncategorized` 筛选参数（互斥），不提供任何分类变更工具。
+
+### AI 自动分类
+
+- `library-ai-config --endpoint <http(s)地址> --model <模型> --api-key-env <环境变量名>` 配置 OpenAI 兼容接口；密钥只从指定环境变量读入本机机密存储，绝不写入 `library-ai.json`、不回显、不同步。`--clear-api-key` 只清除密钥，`--clear` 清空配置与密钥；未配置时入库与手动分类都不发送请求、不写 `library-ai.json`。
+- 配置后，`library-add`、`library-import` 与草稿入库（`draft-promote`）会自动分类新入库修订；`library-ai-classify [Skill...]` 可手动运行。首次请求只发送 Skill 名称与简介；只有把握不足时才发起第二次请求并附上脱敏后的 SKILL.md 正文；附件、references 与脚本内容从不发送。
+- 脱敏会先移除代码块，再遮蔽邮箱、本地路径、URL 认证信息、常见令牌/密钥样式与 `api_key` 一类赋值；请求与错误摘要都不会包含 API 密钥。
+- 高把握且只使用已有分类时直接写入（不锁定）；提议新分类、把握不足或接口失败会进入 `library-ai-review` 待审。`library-ai-approve <Skill>` 批准待审建议并锁定分类，`library-ai-dismiss <Skill>` 忽略；失败项只能重试或忽略。锁定的 Skill（包括同步来的锁定）不发送请求。
+- 接口传输错误、408、429 与 5xx 最多重试 3 次，退避间隔 500ms、1000ms；其他 4xx 与格式无效的成功响应不重试。桌面设置页可保存同一配置，Skills 页的「AI 待审」面板可批准、忽略或重新分类。
 
 ### 新版同步（S3）
 
@@ -362,6 +370,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `get_library_sync_status`: 只读查看新版 S3 同步状态、待确认敏感内容与用户决定；结果与 CLI `library-sync-status --json` 一致。
 - `list_library_sync_conflicts`: 只读列出同步冲突清单；结果与 CLI `library-sync-conflicts --json` 一致。
 - `get_library_sync_conflict`: 按参数 `id` 只读查看单个同步冲突详情；结果与 CLI `library-sync-conflict <id> --json` 一致。
+- `get_ai_classify_status`: 只读查询 AI 自动分类配置状态，结果与 CLI `library-ai-config --json` 相同，绝不包含密钥。
+- `list_ai_classify_reviews`: 只读列出 AI 自动分类待审项，结果与 CLI `library-ai-review --json` 相同。
 
 ### 2. 命令行 CLI 用法
 
@@ -471,6 +481,13 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --json
 .\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --preview-id <预览编号> --deselect pdf-tools@claudeCode --select pdf-tools@cursor --json
 .\SkillsManager.exe library-installs --json
+
+# 配置并运行 AI 自动分类；密钥只从环境变量写入本机机密存储
+.\SkillsManager.exe library-ai-config --endpoint https://api.example.com/v1 --model <model> --api-key-env OPENAI_API_KEY
+.\SkillsManager.exe library-ai-review --json
+.\SkillsManager.exe library-ai-approve pdf-tools
+.\SkillsManager.exe library-ai-dismiss pdf-tools
+.\SkillsManager.exe library-ai-classify pdf-tools --json
 
 # 维护 Harness 分类关联并预览关联分发；卸载建议默认不勾选，需显式 select
 .\SkillsManager.exe harness-category-link opencode 开发 文档

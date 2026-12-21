@@ -1022,6 +1022,11 @@ pub fn print_help() {
     println!("    --variant <名>                入库为指定变体");
     println!("    --target <目标>               专用变体目标（可重复）");
     println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager library-ai-config    显示或保存 AI 自动分类接口配置（密钥只从环境变量读取，支持 --json）");
+    println!("  skills-manager library-ai-review    列出 AI 分类待审项（支持 --json）");
+    println!("  skills-manager library-ai-approve <Skill> 批准 AI 分类待审并锁定（支持 --json）");
+    println!("  skills-manager library-ai-dismiss <Skill> 忽略 AI 分类待审（支持 --json）");
+    println!("  skills-manager library-ai-classify [Skill...] 手动执行 AI 分类（支持 --json）");
     println!("  skills-manager library-sync-config  显示或保存新版 S3 同步配置（凭据只从环境变量读取，支持 --json）");
     println!("  skills-manager library-sync-test    测试新版同步地址、凭据与桶权限（支持 --json）");
     println!("  skills-manager library-sync         手动执行一次新版资源库同步（先拉后推，支持 --json）");
@@ -1407,12 +1412,28 @@ pub fn library_add(args: &[String]) -> AppResult<()> {
             origin: None,
         },
     )?;
+    let classification = crate::library_ai_classify::classify_after_ingest(
+        &locations,
+        &outcome.skill,
+        &outcome.revision,
+    )?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        let mut value = serde_json::to_value(&outcome)?;
+        if let Some(report) = &classification {
+            value["autoClassification"] = serde_json::to_value(report)?;
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
     } else if outcome.status == "duplicate" {
         println!("内容相同，已有修订 {}，未新增", outcome.revision);
     } else {
         println!("已入库新修订 {}", outcome.revision);
+    }
+    if !json {
+        if let Some(report) = &classification {
+            if let Some(summary) = crate::library_ai_classify::human_summary(report) {
+                println!("{summary}");
+            }
+        }
     }
     Ok(())
 }
@@ -2056,8 +2077,25 @@ pub fn library_import(args: &[String]) -> AppResult<()> {
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let outcome =
         crate::library_import::import_selected(&locations, &source, &selected, &decisions)?;
+    let mut classification: Option<crate::library_ai_classify::AutoClassificationReport> = None;
+    for item in &outcome.imported {
+        if let Some(report) = crate::library_ai_classify::classify_after_ingest(
+            &locations,
+            &item.outcome.skill,
+            &item.outcome.revision,
+        )? {
+            classification
+                .get_or_insert_with(Default::default)
+                .results
+                .extend(report.results);
+        }
+    }
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        let mut value = serde_json::to_value(&outcome)?;
+        if let Some(report) = &classification {
+            value["autoClassification"] = serde_json::to_value(report)?;
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         for item in &outcome.imported {
             println!(
@@ -2067,6 +2105,16 @@ pub fn library_import(args: &[String]) -> AppResult<()> {
         }
         for item in &outcome.pending {
             println!("待确认 {} → 同名 Skill {}", item.path, item.existing_skill);
+        }
+        if let Some(report) = &classification {
+            for result in &report.results {
+                let single = crate::library_ai_classify::AutoClassificationReport {
+                    results: vec![result.clone()],
+                };
+                if let Some(summary) = crate::library_ai_classify::human_summary(&single) {
+                    println!("{summary}");
+                }
+            }
         }
     }
     if !outcome.pending.is_empty() {
@@ -2723,13 +2771,27 @@ pub fn draft_promote(args: &[String]) -> AppResult<()> {
             targets,
         },
     )?;
+    let classification = crate::library_ai_classify::classify_after_ingest(
+        &locations,
+        &outcome.skill,
+        &outcome.revision,
+    )?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        let mut value = serde_json::to_value(&outcome)?;
+        if let Some(report) = &classification {
+            value["autoClassification"] = serde_json::to_value(report)?;
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         println!(
             "草稿 {id} 已入库为 {} / {} / 修订 {}",
             outcome.skill, outcome.variant, outcome.revision
         );
+        if let Some(report) = &classification {
+            if let Some(summary) = crate::library_ai_classify::human_summary(report) {
+                println!("{summary}");
+            }
+        }
     }
     Ok(())
 }

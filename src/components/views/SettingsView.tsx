@@ -6,6 +6,7 @@ import type { AgentProfile, AppUpdateInfo, AppUpdateInstallResult, MigrationStat
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ConflictDialog } from "./ConflictDialog";
 import { LibrarySyncPanel } from "./LibrarySyncPanel";
+import { AiClassifySettingsPanel } from "./AiClassifySettingsPanel";
 
 interface SettingsViewProps {
   palette: Palette;
@@ -383,6 +384,7 @@ export function SettingsView({
           </div>
         </div>
         <LibrarySyncPanel />
+        <AiClassifySettingsPanel />
       </section>
 
       <section id="settings-agents" className="settings-section" tabIndex={-1}>

@@ -86,6 +86,8 @@ pub(crate) struct LibraryIndex {
     pub(crate) categories: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) category_presets_applied: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) category_renames: BTreeMap<String, String>,
     pub(crate) skills: Vec<LibrarySkill>,
 }
 
@@ -644,6 +646,7 @@ fn build_library_index(
         }),
         categories: categories.into_iter().collect(),
         category_presets_applied: false,
+        category_renames: Default::default(),
         skills,
     };
     crate::library_recommend::fill_missing_recommendations(&mut index);
@@ -895,6 +898,7 @@ fn init_empty_library(loc: &LegacyLocations) -> AppResult<()> {
             migration: None,
             categories: Vec::new(),
             category_presets_applied: false,
+            category_renames: Default::default(),
             skills: Vec::new(),
         };
         fs::write(

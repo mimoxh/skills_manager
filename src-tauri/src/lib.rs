@@ -18,6 +18,7 @@ pub mod isolation;
 pub mod legacy_migration;
 pub mod library;
 pub mod library_import;
+pub mod library_ai_classify;
 pub mod library_categories;
 pub mod library_revisions;
 pub mod library_drafts;
@@ -40,6 +41,7 @@ pub mod mcp_opencode;
 pub mod mcp_service;
 pub mod mcp_trae;
 pub mod cli;
+pub mod cli_ai_classify;
 pub mod cli_harness_links;
 pub mod mcp_server;
 pub mod models;
@@ -253,6 +255,12 @@ pub fn run() {
             delete_library_category,
             set_library_skill_categories,
             unlock_library_skill_categories,
+            get_ai_classify_config,
+            save_ai_classify_config,
+            list_ai_classify_reviews,
+            approve_ai_classify_review,
+            dismiss_ai_classify_review,
+            run_ai_classify,
             get_library_sync_status,
             save_library_sync_config,
             test_library_sync_connection,

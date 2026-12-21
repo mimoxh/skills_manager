@@ -882,7 +882,7 @@ pub async fn promote_draft(
     let locations = draft_locations(mode.inner())?;
     run_blocking(move || {
         let _ = sweep_drafts_or_default(&locations);
-        crate::library_drafts::promote_draft(
+        let outcome = crate::library_drafts::promote_draft(
             &locations,
             &PromoteRequest {
                 id,
@@ -890,7 +890,13 @@ pub async fn promote_draft(
                 variant,
                 targets,
             },
-        )
+        )?;
+        let _ = crate::library_ai_classify::classify_after_ingest(
+            &locations,
+            &outcome.skill,
+            &outcome.revision,
+        );
+        Ok(outcome)
     })
     .await
 }
@@ -1267,7 +1273,16 @@ pub async fn import_library_skills(
     };
     let decisions = decisions.unwrap_or_default();
     run_blocking(move || {
-        crate::library_import::import_selected(&locations, &source, &paths, &decisions)
+        let outcome =
+            crate::library_import::import_selected(&locations, &source, &paths, &decisions)?;
+        for item in &outcome.imported {
+            let _ = crate::library_ai_classify::classify_after_ingest(
+                &locations,
+                &item.outcome.skill,
+                &item.outcome.revision,
+            );
+        }
+        Ok(outcome)
     })
     .await
 }
@@ -1367,6 +1382,81 @@ pub async fn unlock_library_skill_categories(
     let locations = category_locations(mode.inner())?;
     run_blocking(move || crate::library_categories::unlock_skill_categories(&locations, &skill))
         .await
+}
+
+/// 正常模式下读取 AI 自动分类配置状态；密钥永不回显。
+#[tauri::command]
+pub async fn get_ai_classify_config(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_ai_classify::AiConfigView> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::library_ai_classify::ai_config_status(&locations)).await
+}
+
+/// 正常模式下保存 AI 自动分类配置；密钥直接写入本机机密存储。
+#[tauri::command]
+pub async fn save_ai_classify_config(
+    endpoint: Option<String>,
+    model: Option<String>,
+    api_key: Option<String>,
+    clear_api_key: Option<bool>,
+    clear: Option<bool>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_ai_classify::AiConfigView> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::library_ai_classify::configure_ai(
+            &locations,
+            &crate::library_ai_classify::AiConfigOptions {
+                endpoint,
+                model,
+                api_key,
+                clear_api_key: clear_api_key.unwrap_or(false),
+                clear: clear.unwrap_or(false),
+                ..Default::default()
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下列出 AI 自动分类待审项。
+#[tauri::command]
+pub async fn list_ai_classify_reviews(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::library_ai_classify::list_reviews(&locations)).await
+}
+
+/// 正常模式下批准 AI 自动分类待审项；批准后锁定分类。
+#[tauri::command]
+pub async fn approve_ai_classify_review(
+    skill: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::library_ai_classify::approve_review(&locations, &skill)).await
+}
+
+/// 正常模式下忽略 AI 自动分类待审项。
+#[tauri::command]
+pub async fn dismiss_ai_classify_review(
+    skill: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::library_ai_classify::dismiss_review(&locations, &skill)).await
+}
+
+/// 正常模式下手动运行 AI 自动分类。
+#[tauri::command]
+pub async fn run_ai_classify(
+    skills: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_ai_classify::AutoClassificationReport> {
+    let locations = category_locations(mode.inner())?;
+    run_blocking(move || crate::library_ai_classify::run_classify(&locations, &skills)).await
 }
 
 /// 正常模式下读取新版 S3 同步状态。

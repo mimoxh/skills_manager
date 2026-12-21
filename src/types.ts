@@ -1436,3 +1436,41 @@ export interface VersionPreview {
   items: DistributionItem[];
   summary?: DistributionSummary;
 }
+
+export interface AiClassifyConfigView {
+  configured: boolean;
+  endpoint: string | null;
+  model: string | null;
+  hasApiKey: boolean;
+  reviewCount: number;
+}
+
+export interface AiClassifyReviewEntry {
+  skill: string;
+  kind: "newCategory" | "lowConfidence" | "failed" | string;
+  stage: string;
+  suggestedCategories: string[];
+  proposedCategories: string[];
+  confidence: number | null;
+  reason: string;
+  attempts: number;
+  revision: string;
+  at: string;
+}
+
+export interface AiClassifyReviewListing {
+  items: AiClassifyReviewEntry[];
+}
+
+export interface AiClassifyResult {
+  skill: string;
+  outcome: string;
+  categories?: string[];
+  reviewKind?: string;
+  reason?: string;
+  requests: number;
+}
+
+export interface AiClassifyReport {
+  results: AiClassifyResult[];
+}

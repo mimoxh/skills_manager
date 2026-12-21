@@ -686,6 +686,22 @@ fn get_tool_definitions() -> Vec<Value> {
                 "required": ["id"]
             }
         }),
+        json!({
+            "name": "get_ai_classify_status",
+            "description": "只读查看 AI 自动分类接口配置状态，结果与 CLI library-ai-config --json 相同；不包含密钥",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "list_ai_classify_reviews",
+            "description": "只读列出 AI 分类待审项，结果与 CLI library-ai-review --json 相同",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
     ]
 }
 
@@ -1378,6 +1394,24 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     "isError": true
                 })),
             }
+        }
+        "get_ai_classify_status" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let status =
+                crate::library_ai_classify::ai_config_status(&locations).map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&status).unwrap_or_default(),
+            ))
+        }
+        "list_ai_classify_reviews" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            let reviews = crate::library_ai_classify::list_reviews(&locations)
+                .map_err(to_jsonrpc_err)?;
+            Ok(tool_success(
+                serde_json::to_string_pretty(&reviews).unwrap_or_default(),
+            ))
         }
         _ => Err(JsonRpcError {
             code: -32601,
