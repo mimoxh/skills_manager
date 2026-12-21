@@ -1180,3 +1180,188 @@ fn external_change_after_preview_requires_reconfirmation() {
         Some("never")
     );
 }
+
+/// 以真实程序启动 stdio MCP，依次调用 tools/list 与若干工具，返回各响应的 result。
+fn mcp_session(iso: &Path, calls: &[(&str, Value)]) -> (Value, Vec<Value>) {
+    use std::io::{BufRead, BufReader, Write};
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("启动 MCP 失败");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("MCP 响应不是 JSON：{e}\n{line}"))
+    };
+    call(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"sm22-test","version":"0"}}}));
+    let tools = call(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))["result"].clone();
+    let mut results = Vec::new();
+    for (index, (name, arguments)) in calls.iter().enumerate() {
+        let response = call(json!({"jsonrpc":"2.0","id":index + 2,"method":"tools/call","params":{"name":name,"arguments":arguments}}));
+        results.push(response["result"].clone());
+    }
+    drop(call);
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "MCP 进程应正常退出");
+    (tools, results)
+}
+
+fn tree_snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.is_dir() {
+                out.push((path.clone(), Vec::new()));
+                stack.push(path);
+            } else {
+                out.push((path.clone(), fs::read(&path).unwrap_or_default()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// MCP 只提供只读预览：preview_mcp_distribution 与 CLI 预览完全一致、零写入；
+/// 没有执行 MCP 分发的工具。
+#[test]
+fn mcp_offers_read_only_preview_identical_to_cli_and_no_execution_tool() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = single_instance(temp.path());
+    add_library_mcp(
+        &iso,
+        &json!({"mcpServers": {"alpha": {"command": "npx", "args": ["-y", "alpha-mcp"]}}}),
+    );
+    write_file(&iso.join("home/.codex/config.toml"), CODEX_USER_TOML);
+    write_file(&iso.join("home/.claude.json"), CLAUDE_USER_JSON);
+    add_agent(&iso, &["codex"]);
+    add_agent(&iso, &["claudeCode"]);
+    let cli_preview = preview(
+        &iso,
+        &["--target", "alpha=codex", "--remove", "alpha=claudeCode"],
+    );
+
+    let before = tree_snapshot(&iso);
+    let (tools, results) = mcp_session(
+        &iso,
+        &[(
+            "preview_mcp_distribution",
+            json!({"targets": ["alpha=codex"], "removes": ["alpha=claudeCode"]}),
+        )],
+    );
+    assert_eq!(tree_snapshot(&iso), before, "MCP 预览不得写入任何文件");
+    let result = &results[0];
+    assert_ne!(result["isError"], json!(true), "{result}");
+    let text = result["content"][0]["text"].as_str().expect("结果文本");
+    let mcp_preview: Value = serde_json::from_str(text).expect("结果应为 JSON");
+    assert_eq!(mcp_preview, cli_preview, "MCP 预览应与 CLI 预览相同");
+
+    let names: Vec<&str> = tools["tools"]
+        .as_array()
+        .expect("tools/list")
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"preview_mcp_distribution"), "{names:?}");
+    let writers: Vec<&&str> = names
+        .iter()
+        .filter(|name| {
+            name.contains("mcp_distribution") && **name != "preview_mcp_distribution"
+                || name.contains("distribute_mcp")
+                || name.contains("write_mcp")
+        })
+        .collect();
+    assert!(writers.is_empty(), "MCP 不得提供执行 MCP 分发的工具：{writers:?}");
+}
+
+/// 读取与写入对得上：scan-mcp 读出 Codex 的 http_headers、bearer_token_env_var 与 Claude Code
+/// projects.*.mcpServers；本程序写进 Codex 和 Claude Code 的条目再扫描回来，与资源库判定为同一配置。
+#[test]
+fn scan_reads_back_codex_headers_bearer_and_claude_project_servers_and_written_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = single_instance(temp.path());
+    let home = iso.join("home");
+    let header_secret = token("FAKE-sm22-header");
+    write_file(
+        &home.join(".codex/config.toml"),
+        &format!(
+            "[mcp_servers.hdr]\nurl = \"https://hdr.example.invalid/mcp\"\n\n[mcp_servers.hdr.http_headers]\nX-Api-Key = \"{header_secret}\"\n\n[mcp_servers.bearer]\nurl = \"https://bearer.example.invalid/mcp\"\nbearer_token_env_var = \"BEARER_TOKEN\"\n"
+        ),
+    );
+    write_file(
+        &home.join(".claude.json"),
+        "{\n  \"projects\": {\n    \"/work/demo\": {\n      \"mcpServers\": {\n        \"projsrv\": {\"type\": \"stdio\", \"command\": \"npx\", \"args\": [\"-y\", \"proj-mcp\"]}\n      }\n    }\n  }\n}\n",
+    );
+    add_agent(&iso, &["codex"]);
+    add_agent(&iso, &["claudeCode"]);
+
+    let scan = json_stdout(&run(&["scan-mcp", "--json"], &iso), "scan-mcp");
+    assert!(!scan.to_string().contains(&header_secret), "扫描输出不得含密钥");
+    let candidate = |name: &str| -> Value {
+        scan["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|candidate| candidate["name"] == name)
+            .unwrap_or_else(|| panic!("扫描应列出 {name}：{scan}"))
+            .clone()
+    };
+    let hdr = candidate("hdr");
+    assert_eq!(hdr["headers"]["X-Api-Key"], "<secret:headers.X-Api-Key>", "{hdr}");
+    let bearer = candidate("bearer");
+    assert_eq!(
+        bearer["headers"]["Authorization"], "<secret:headers.Authorization>",
+        "bearer_token_env_var 应读成 Authorization 头：{bearer}"
+    );
+    let projsrv = candidate("projsrv");
+    assert_eq!(projsrv["command"], "npx", "{projsrv}");
+    assert_eq!(projsrv["args"], json!(["-y", "proj-mcp"]));
+
+    json_stdout(
+        &run(&["import-mcp", "--select", "hdr", "--select", "bearer", "--json"], &iso),
+        "import-mcp",
+    );
+    let args = ["--target", "hdr=claudeCode", "--target", "bearer=claudeCode"];
+    let planned = preview(&iso, &args);
+    let done = confirm(&iso, &args, &planned, &[]);
+    assert_eq!(done["summary"]["succeeded"], 2, "{done}");
+    let claude = read_json(&home.join(".claude.json"));
+    assert_eq!(
+        claude["mcpServers"]["bearer"]["headers"]["Authorization"],
+        "Bearer ${BEARER_TOKEN}"
+    );
+
+    let rescan = json_stdout(&run(&["scan-mcp", "--json"], &iso), "再次 scan-mcp");
+    for name in ["hdr", "bearer"] {
+        let matches: Vec<&Value> = rescan["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|candidate| candidate["name"] == name)
+            .collect();
+        assert_eq!(matches.len(), 1, "{name} 在两边读出的配置应合并为一个候选：{rescan}");
+        let sources: Vec<&str> = matches[0]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|source| source["harnessName"].as_str().unwrap())
+            .collect();
+        assert_eq!(sources.len(), 2, "{name} 应来自 Codex 与 Claude Code：{sources:?}");
+        assert_eq!(matches[0]["library"], "same", "{name} 读回后应与资源库相同：{}", matches[0]);
+    }
+}
