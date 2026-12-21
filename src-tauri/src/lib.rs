@@ -37,6 +37,7 @@ pub mod mcp_service;
 pub mod mcp_trae;
 pub mod cli;
 pub mod cli_harness_links;
+pub mod cli_local_edits;
 pub mod mcp_server;
 pub mod models;
 pub mod remote_source;

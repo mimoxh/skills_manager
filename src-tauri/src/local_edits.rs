@@ -7,7 +7,7 @@ use crate::{
     library_revisions::{revision_integrity, RevisionIntegrity},
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,4 +221,178 @@ pub(crate) fn guarded_reason(state: &str) -> &'static str {
         "missing" => "安装目录已不存在：已安装目录与安装记录不一致，暂停同步和分发",
         _ => "已安装目录与安装记录不一致",
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LocalContentDiff {
+    pub(crate) added: Vec<String>,
+    pub(crate) removed: Vec<String>,
+    pub(crate) modified: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LocalEditInstallEntry {
+    pub(crate) id: String,
+    pub(crate) skill: String,
+    pub(crate) target: String,
+    pub(crate) target_name: String,
+    pub(crate) agent_id: String,
+    pub(crate) path: String,
+    pub(crate) method: String,
+    pub(crate) revision: String,
+    pub(crate) state: String,
+    pub(crate) label: String,
+    pub(crate) reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) current_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) diff: Option<LocalContentDiff>,
+    pub(crate) options: Vec<String>,
+    pub(crate) saved_drafts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kept_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LocalEditsListing {
+    pub(crate) installs: Vec<LocalEditInstallEntry>,
+    pub(crate) revisions: Vec<serde_json::Value>,
+    pub(crate) backups: Vec<LocalEditBackup>,
+}
+
+fn disk_file_hashes(path: &Path) -> AppResult<BTreeMap<String, String>> {
+    let root = crate::hash::resolve_dir_source(path);
+    let skip_git = |entry: &walkdir::DirEntry| {
+        !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
+    };
+    let mut files = BTreeMap::new();
+    for entry in walkdir::WalkDir::new(&root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(skip_git)
+    {
+        let entry = entry.map_err(|error| AppError::Message(error.to_string()))?;
+        if entry.path() == root {
+            continue;
+        }
+        let bytes = if entry.file_type().is_symlink() {
+            fs::read_link(entry.path())?
+                .to_string_lossy()
+                .as_bytes()
+                .to_vec()
+        } else if entry.file_type().is_file() {
+            fs::read(entry.path())?
+        } else {
+            continue;
+        };
+        let relative = entry
+            .path()
+            .strip_prefix(&root)
+            .map_err(|error| AppError::Message(error.to_string()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        files.insert(relative, crate::legacy_migration::sha256_bytes(&bytes));
+    }
+    Ok(files)
+}
+
+fn revision_file_hashes(
+    loc: &LegacyLocations,
+    revision: &str,
+) -> AppResult<BTreeMap<String, String>> {
+    let path = crate::library_install::revision_content_dir(loc, revision)
+        .parent()
+        .ok_or_else(|| AppError::Message("修订目录没有父目录".to_string()))?
+        .join("revision.json");
+    let text = fs::read_to_string(&path).map_err(|error| {
+        AppError::Message(format!("修订清单不可读 {}：{error}", path.display()))
+    })?;
+    let index: crate::library::RevisionIndex = serde_json::from_str(&text).map_err(|error| {
+        AppError::Message(format!("修订清单无法解析 {}：{error}", path.display()))
+    })?;
+    Ok(index
+        .files
+        .into_iter()
+        .map(|file| (file.path, file.sha256))
+        .collect())
+}
+
+fn diff_against_revision(
+    loc: &LegacyLocations,
+    record: &InstallRecord,
+) -> Option<LocalContentDiff> {
+    let revision = revision_file_hashes(loc, &record.revision).ok()?;
+    let disk = disk_file_hashes(Path::new(&record.path)).ok()?;
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut modified = Vec::new();
+    for (path, sha) in &disk {
+        match revision.get(path) {
+            None => added.push(path.clone()),
+            Some(old) if old != sha => modified.push(path.clone()),
+            _ => {}
+        }
+    }
+    for path in revision.keys() {
+        if !disk.contains_key(path) {
+            removed.push(path.clone());
+        }
+    }
+    Some(LocalContentDiff {
+        added,
+        removed,
+        modified,
+    })
+}
+
+/// 只读列出非一致安装；revisions/backups 的完整画面随后续切片填入同一结构。
+pub(crate) fn list_local_edits(
+    loc: &LegacyLocations,
+    skill: Option<&str>,
+) -> AppResult<LocalEditsListing> {
+    let state = read_state(loc)?;
+    let mut installs = Vec::new();
+    for record in crate::library_install::install_records(loc)? {
+        if skill.is_some_and(|skill| skill != record.skill) {
+            continue;
+        }
+        let Some(view) = classify_record(loc, &state, &record) else {
+            continue;
+        };
+        let kept_at =
+            kept_entry(&state, &record.skill, &record.agent_id).map(|entry| entry.kept_at.clone());
+        let saved_drafts = state
+            .saved
+            .iter()
+            .filter(|entry| entry.skill == record.skill && entry.agent_id == record.agent_id)
+            .map(|entry| entry.draft_id.clone())
+            .collect();
+        installs.push(LocalEditInstallEntry {
+            id: format!("{}@{}", record.skill, record.target),
+            skill: record.skill.clone(),
+            target: record.target.clone(),
+            target_name: record.target_name.clone(),
+            agent_id: record.agent_id.clone(),
+            path: record.path.clone(),
+            method: record.method.clone(),
+            revision: record.revision.clone(),
+            state: view.state.clone(),
+            label: view.label.clone(),
+            reason: guarded_reason(&view.state).to_string(),
+            current_fingerprint: view.current_fingerprint.clone(),
+            diff: diff_against_revision(loc, &record),
+            options: view.options,
+            saved_drafts,
+            kept_at,
+        });
+    }
+    installs.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(LocalEditsListing {
+        installs,
+        revisions: Vec::new(),
+        backups: state.backups,
+    })
 }
