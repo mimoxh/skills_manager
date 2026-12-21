@@ -665,3 +665,182 @@ fn synced_deletion_keeps_peer_installs_and_suggests_uninstall() {
     assert_eq!(link_entry["action"], "remove");
     assert_eq!(link_entry["defaultSelected"], false);
 }
+
+/// T3（集成 09 F2）：新版同步不上传本机安装、关联与接管数据。
+#[test]
+fn library_sync_uploads_no_local_install_link_or_takeover_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    initialize_library(&iso_a);
+    initialize_library(&iso_b);
+    write_harness_state(&iso_a, &["cursor", "opencode", "trae"]);
+    write_harness_state(&iso_b, &["cursor", "opencode", "trae"]);
+
+    let r1 = add_pdf(&iso_a, "1.0.0", "T3 正文。");
+    for target in ["cursor", "opencode", "trae"] {
+        verify_revision(&iso_a, &r1, target);
+    }
+    set_categories(&iso_a, "pdf-tools", &["开发"]);
+
+    // 接管登记：手放副本到 cursor 并接管为 history（pendingConfirmation）。
+    let pending_dir = iso_a.join("home/.cursor/skills/pdf-tools");
+    write_skill(
+        &pending_dir,
+        "pdf-tools",
+        "1.0.0",
+        "T3 接管待确认的不同正文。",
+    );
+    let output = run(&["harness-scan", "--json"], &iso_a);
+    let scan = json_stdout(&output, "harness-scan");
+    let pending_path = pending_dir.to_string_lossy().to_string();
+    let skill_id = scan["skills"]
+        .as_array()
+        .expect("scan skills")
+        .iter()
+        .find(|skill| {
+            skill["copies"]
+                .as_array()
+                .expect("copies")
+                .iter()
+                .any(|copy| copy["path"].as_str() == Some(pending_path.as_str()))
+        })
+        .unwrap_or_else(|| panic!("手放副本应被扫描到：{scan}"))["id"]
+        .as_str()
+        .expect("扫描 id")
+        .to_string();
+    let decision = format!("{skill_id}=history");
+    let output = run(
+        &[
+            "harness-takeover",
+            "--select",
+            &skill_id,
+            "--decide",
+            &decision,
+            "--json",
+        ],
+        &iso_a,
+    );
+    let takeover = json_stdout(&output, "harness-takeover");
+    assert_eq!(takeover["imported"][0]["status"], "added");
+    assert!(
+        iso_a.join("data/harness-takeovers.json").exists(),
+        "接管登记应存在"
+    );
+
+    // 关联安装（follow）到 opencode。
+    link_target(&iso_a, "opencode", "开发");
+    let linked = link_install_confirmed(&iso_a);
+    assert_eq!(item(&linked, "pdf-tools@opencode")["result"], "succeeded");
+
+    // 手动安装到 trae 并固定为 pinned。
+    let manual = install_confirmed(&iso_a, "pdf-tools", "trae");
+    assert_eq!(item(&manual, "pdf-tools@trae")["result"], "succeeded");
+    let pinned = confirmed(
+        vec![
+            "library-pin".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "trae".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_a,
+        "library-pin",
+    );
+    assert_eq!(item(&pinned, "pdf-tools@trae")["result"], "succeeded");
+
+    // 手动保留（keptInstalls）。
+    let output = run(
+        &["library-install-keep", "pdf-tools", "--target", "trae", "--json"],
+        &iso_a,
+    );
+    json_stdout(&output, "library-install-keep");
+    let tags = fs::read_to_string(iso_a.join("data/harness-tags.json")).unwrap();
+    assert!(tags.contains("linkedCategories"), "前置：{tags}");
+    assert!(tags.contains("linkedInstalls"), "前置：{tags}");
+    assert!(tags.contains("keptInstalls"), "前置：{tags}");
+
+    configure_sync(&iso_a, &s3.endpoint, "nas-skills");
+    configure_sync(&iso_b, &s3.endpoint, "nas-skills");
+    sync_ok(&iso_a, "A 同步");
+
+    // 遍历本地 S3 磁盘上的全部对象文件：不得含本机安装/关联/接管数据。
+    let agent_id_a = format!(
+        "cursor:{}",
+        iso_a.join("home/.cursor/skills").display()
+    );
+    let skills_path_a = iso_a.join("home/.cursor/skills").to_string_lossy().to_string();
+    let forbidden = [
+        "linkedInstalls".to_string(),
+        "keptInstalls".to_string(),
+        "linkedCategories".to_string(),
+        "\"pinned\"".to_string(),
+        skills_path_a.clone(),
+        agent_id_a.clone(),
+        "harness-takeovers".to_string(),
+        pending_path.clone(),
+    ];
+    let mut object_count = 0;
+    let mut pdf_mentions = 0;
+    let bucket = s3.bucket_dir("nas-skills");
+    let mut stack = vec![bucket.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("遍历 S3 桶目录") {
+            let path = entry.expect("目录项").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let bytes = fs::read(&path).expect("读取 S3 对象");
+            let text = String::from_utf8_lossy(&bytes);
+            object_count += 1;
+            if text.contains("pdf-tools") {
+                pdf_mentions += 1;
+            }
+            for needle in &forbidden {
+                assert!(
+                    !text.contains(needle.as_str()),
+                    "对象 {} 不得包含 {needle}",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(object_count > 0, "同步后应有对象");
+    assert!(pdf_mentions > 0, "正向对照：至少一个对象应含 pdf-tools");
+
+    // 对端同步后：没有任何本机安装、关联或接管数据。
+    sync_ok(&iso_b, "B 同步");
+    let installs_b = iso_b.join("data/library-installs.json");
+    if installs_b.exists() {
+        let text = fs::read_to_string(&installs_b).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert!(
+            value["installs"].as_array().map(Vec::is_empty).unwrap_or(true),
+            "B 不应有任何安装记录：{text}"
+        );
+    }
+    let tags_b = iso_b.join("data/harness-tags.json");
+    if tags_b.exists() {
+        let text = fs::read_to_string(&tags_b).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        for entry in value["harnessTags"].as_array().into_iter().flatten() {
+            for key in ["linkedCategories", "linkedInstalls", "keptInstalls"] {
+                assert!(
+                    entry[key].as_array().map(Vec::is_empty).unwrap_or(true),
+                    "B 的 harness-tags 不应有 {key}：{text}"
+                );
+            }
+        }
+    }
+    assert!(
+        !iso_b.join("data/harness-takeovers.json").exists(),
+        "B 不应有接管登记"
+    );
+}
