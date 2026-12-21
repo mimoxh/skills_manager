@@ -1045,3 +1045,362 @@ pub fn confirm_purge(loc: &LegacyLocations, preview_id: &str) -> AppResult<Value
         "removedHistoryEntries": 0,
     }))
 }
+
+// ---- 变体/版本墓碑同步（DESIGN §3）----
+
+/// 版本/变体 trash 项对应的结构墓碑键；其他 kind 返回 None。
+fn partial_tombstone_key(item: &TrashItem) -> Option<String> {
+    let normalized = item.normalized.as_deref()?;
+    let variant = item.variant.as_deref()?;
+    match item.kind.as_str() {
+        "version" => Some(format!(
+            "tombstone/version/{}/{}/{}",
+            crate::library_sync_meta::encode_key_part(normalized),
+            crate::library_sync_meta::encode_key_part(variant),
+            crate::library_sync_meta::encode_key_part(item.version.as_deref()?)
+        )),
+        "variant" => Some(format!(
+            "tombstone/variant/{}/{}",
+            crate::library_sync_meta::encode_key_part(normalized),
+            crate::library_sync_meta::encode_key_part(variant)
+        )),
+        _ => None,
+    }
+}
+
+/// 解析墓碑键：返回（是否版本级, normalized, variant, version）。
+fn parse_partial_key(key: &str) -> Option<(bool, String, String, Option<String>)> {
+    let rest = key.strip_prefix("tombstone/")?;
+    let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        ["version", skill, variant, version] => Some((
+            true,
+            crate::library_sync_meta::decode_key_part(skill)?,
+            crate::library_sync_meta::decode_key_part(variant)?,
+            Some(crate::library_sync_meta::decode_key_part(version)?),
+        )),
+        ["variant", skill, variant] => Some((
+            false,
+            crate::library_sync_meta::decode_key_part(skill)?,
+            crate::library_sync_meta::decode_key_part(variant)?,
+            None,
+        )),
+        _ => None,
+    }
+}
+
+fn item_id_for_key(is_version: bool, normalized: &str, variant: &str, version: Option<&str>) -> String {
+    if is_version {
+        format!(
+            "version:{}/{}/{}",
+            normalized,
+            variant,
+            version.unwrap_or_default()
+        )
+    } else {
+        format!("variant:{}/{}", normalized, variant)
+    }
+}
+
+/// 本机 trash 中活跃版本/变体项的墓碑键值（value 非 null），供结构层发布。
+pub(crate) fn local_tombstone_entries(loc: &LegacyLocations) -> Vec<(String, Value)> {
+    read_items(loc)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|item| {
+            if item.value.is_null() {
+                return None;
+            }
+            partial_tombstone_key(item).map(|key| (key, item.value.clone()))
+        })
+        .collect()
+}
+
+/// 该修订是否被本机任一 version/variant 墓碑覆盖（value 非 null，含已 purged），用于拉取过滤。
+pub(crate) fn revision_blocked(loc: &LegacyLocations, normalized: &str, revision: &str) -> bool {
+    let Ok(items) = read_items(loc) else {
+        return false;
+    };
+    items.iter().any(|item| {
+        if item.value.is_null()
+            || !matches!(item.kind.as_str(), "version" | "variant")
+            || item.normalized.as_deref() != Some(normalized)
+        {
+            return false;
+        }
+        let in_item = item.entries.iter().any(|entry| entry.revision == revision);
+        let in_value = item
+            .value
+            .get("entries")
+            .and_then(Value::as_array)
+            .is_some_and(|list| {
+                list.iter()
+                    .any(|entry| entry.get("revision").and_then(Value::as_str) == Some(revision))
+            });
+        in_item || in_value
+    })
+}
+
+fn find_item_by_key(items: &[TrashItem], key: &str) -> Option<usize> {
+    items.iter().position(|item| {
+        matches!(item.kind.as_str(), "version" | "variant")
+            && partial_tombstone_key(item).as_deref() == Some(key)
+    })
+}
+
+/// 把 trash 项条目回索引（幂等：已存在的修订跳过）。调用方负责排序与写盘。
+fn reinsert_entries(
+    index: &mut LibraryIndex,
+    display: &str,
+    normalized: &str,
+    variant_name: &str,
+    entries: &[crate::library_deletions::DeletionEntry],
+) -> bool {
+    let mut changed = false;
+    if entries.is_empty() {
+        return false;
+    }
+    if !index
+        .skills
+        .iter()
+        .any(|skill| crate::util::normalize_title(&skill.name) == normalized)
+    {
+        index.skills.push(crate::library::LibrarySkill {
+            name: display.to_string(),
+            categories: Vec::new(),
+            variants: Vec::new(),
+        });
+        changed = true;
+    }
+    let skill = index
+        .skills
+        .iter_mut()
+        .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+        .expect("刚插入");
+    if !skill.variants.iter().any(|v| v.name == variant_name) {
+        skill.variants.push(crate::library::LibraryVariant {
+            name: variant_name.to_string(),
+            targets: Vec::new(),
+            recommended: None,
+            versions: Vec::new(),
+        });
+        changed = true;
+    }
+    let variant = skill
+        .variants
+        .iter_mut()
+        .find(|v| v.name == variant_name)
+        .expect("刚插入");
+    for entry in entries {
+        let position = variant
+            .versions
+            .iter()
+            .position(|v| v.version == entry.version)
+            .unwrap_or_else(|| {
+                variant.versions.push(crate::library::LibraryVersion {
+                    version: entry.version.clone(),
+                    version_inferred: entry.version_inferred,
+                    revisions: Vec::new(),
+                });
+                changed = true;
+                variant.versions.len() - 1
+            });
+        let version = &mut variant.versions[position];
+        if !version
+            .revisions
+            .iter()
+            .any(|revision| revision.revision == entry.revision)
+        {
+            version.revisions.push(crate::library::LibraryRevision {
+                revision: entry.revision.clone(),
+                imported_at: entry.imported_at.clone(),
+                origins: entry.origins.clone(),
+            });
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// 应用收敛后的变体/版本墓碑（DESIGN §3）。不产生删改冲突；返回索引是否变化。
+pub(crate) fn apply_partial_tombstone(
+    loc: &LegacyLocations,
+    index: &mut LibraryIndex,
+    next_base: &mut BTreeMap<String, MetaItem>,
+    key: &str,
+    value: &Value,
+) -> Result<bool, String> {
+    let Some((is_version, normalized, variant, version)) = parse_partial_key(key) else {
+        return Err("malformed".to_string());
+    };
+    let id = item_id_for_key(is_version, &normalized, &variant, version.as_deref());
+    let now = rfc3339(now_text());
+    let mut items = read_items(loc).map_err(|_| "readFailed".to_string())?;
+
+    if value.is_null() {
+        // 恢复：有项且未 purged → 条目回索引、parkedMeta 重新应用并回 base、删项；
+        // 已 purged → 只删项；无项 → 无操作。
+        let Some(position) = find_item_by_key(&items, key) else {
+            return Ok(false);
+        };
+        let item = items.remove(position);
+        write_items(loc, &items).map_err(|_| "writeFailed".to_string())?;
+        if item.purged_at.is_some() {
+            return Ok(false);
+        }
+        let display = item.skill.clone().unwrap_or_else(|| normalized.clone());
+        let variant_name = item.variant.clone().unwrap_or(variant.clone());
+        let changed = reinsert_entries(index, &display, &normalized, &variant_name, &item.entries);
+        for (scoped_key, meta) in &item.parked_meta {
+            crate::library_sync_meta::apply_remote_item(loc, index, scoped_key, &meta.value)?;
+            next_base.insert(scoped_key.clone(), meta.clone());
+        }
+        Ok(changed)
+    } else {
+        let covered: std::collections::BTreeSet<String> = value
+            .get("entries")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "malformed".to_string())?
+            .iter()
+            .filter_map(|entry| entry.get("revision").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let display = value
+            .get("skill")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "malformed".to_string())?
+            .to_string();
+        let deleted_at = value
+            .get("deletedAt")
+            .and_then(Value::as_str)
+            .unwrap_or(&now)
+            .to_string();
+
+        // 本机该范围内被墓碑覆盖的修订移出索引；空版本、空变体随之移除。
+        let mut removed: Vec<crate::library_deletions::DeletionEntry> = Vec::new();
+        let mut changed = false;
+        let mut remove_skill = false;
+        if let Some(skill_position) = index
+            .skills
+            .iter()
+            .position(|skill| crate::util::normalize_title(&skill.name) == normalized)
+        {
+            let skill = &mut index.skills[skill_position];
+            if let Some(variant_position) = skill.variants.iter().position(|v| v.name == variant) {
+                let variant_entry = &mut skill.variants[variant_position];
+                let mut kept_versions: Vec<crate::library::LibraryVersion> = Vec::new();
+                let versions = std::mem::take(&mut variant_entry.versions);
+                for version_entry in versions {
+                    if is_version && version_entry.version != version.clone().unwrap_or_default() {
+                        kept_versions.push(version_entry);
+                        continue;
+                    }
+                    let version_inferred = version_entry.version_inferred;
+                    let version_label = version_entry.version.clone();
+                    let mut kept_revisions = Vec::new();
+                    for revision in version_entry.revisions {
+                        if covered.contains(&revision.revision) {
+                            removed.push(crate::library_deletions::DeletionEntry {
+                                variant: variant.clone(),
+                                version: version_label.clone(),
+                                version_inferred,
+                                revision: revision.revision,
+                                imported_at: revision.imported_at,
+                                origins: revision.origins,
+                            });
+                            changed = true;
+                        } else {
+                            kept_revisions.push(revision);
+                        }
+                    }
+                    if !kept_revisions.is_empty() {
+                        kept_versions.push(crate::library::LibraryVersion {
+                            version: version_label,
+                            version_inferred,
+                            revisions: kept_revisions,
+                        });
+                    }
+                }
+                variant_entry.versions = kept_versions;
+                if variant_entry.versions.is_empty() {
+                    skill.variants.remove(variant_position);
+                }
+                remove_skill = skill.variants.is_empty();
+            }
+        }
+        if remove_skill {
+            index
+                .skills
+                .retain(|skill| crate::util::normalize_title(&skill.name) != normalized);
+        }
+
+        // variant 墓碑：next_base 中 variant/<s>/<v>/ 键停入 parkedMeta。
+        let mut parked_meta = BTreeMap::new();
+        if !is_version {
+            let prefix = format!(
+                "variant/{}/{}/",
+                crate::library_sync_meta::encode_key_part(&normalized),
+                crate::library_sync_meta::encode_key_part(&variant)
+            );
+            let scoped: Vec<String> = next_base
+                .keys()
+                .filter(|key| key.starts_with(&prefix))
+                .cloned()
+                .collect();
+            for scoped_key in scoped {
+                if let Some(item) = next_base.remove(&scoped_key) {
+                    parked_meta.insert(scoped_key, item);
+                }
+            }
+        }
+
+        // 写 trash 项（source sync；本机先删的保持 local）。
+        if let Some(position) = find_item_by_key(&items, key) {
+            let existing = &mut items[position];
+            for entry in removed {
+                if !existing.entries.iter().any(|kept| {
+                    kept.variant == entry.variant
+                        && kept.version == entry.version
+                        && kept.revision == entry.revision
+                }) {
+                    existing.entries.push(entry);
+                }
+            }
+            existing.parked_meta.extend(parked_meta);
+            existing.value = value.clone();
+            if existing.source != "local" {
+                existing.source = "sync".to_string();
+            }
+        } else {
+            items.push(TrashItem {
+                id,
+                kind: if is_version { "version" } else { "variant" }.to_string(),
+                skill: Some(display),
+                normalized: Some(normalized),
+                variant: Some(variant),
+                version: if is_version { version } else { None },
+                entries: removed,
+                parked_meta,
+                server: None,
+                value: value.clone(),
+                deleted_at,
+                source: "sync".to_string(),
+                recorded_at: now,
+                purged_at: None,
+            });
+        }
+        write_items(loc, &items).map_err(|_| "writeFailed".to_string())?;
+        Ok(changed)
+    }
+}
+
+/// 服务文件重建时清掉对应 mcp 回收站项（恢复经同步到达）。
+pub(crate) fn clear_mcp_trash_in(data_dir: &std::path::Path, name: &str) {
+    let id = format!("mcp:{}", name.to_lowercase());
+    if let Ok(mut items) = read_items_in(data_dir) {
+        let before = items.len();
+        items.retain(|item| item.id != id);
+        if items.len() != before {
+            let _ = write_items_in(data_dir, &items);
+        }
+    }
+}

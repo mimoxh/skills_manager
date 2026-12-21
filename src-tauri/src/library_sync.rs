@@ -1475,6 +1475,10 @@ fn pull_remote_entries(
                     continue;
                 }
             }
+            // 变体/版本墓碑覆盖的修订同样跳过（DESIGN §3 拉取过滤）。
+            if crate::library_trash::revision_blocked(loc, &normalized, &entry.revision) {
+                continue;
+            }
             let blocked_name = if remapped {
                 None
             } else {
