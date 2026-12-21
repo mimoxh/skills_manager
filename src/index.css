@@ -2884,3 +2884,87 @@ select.input:focus {
 .install-versions-repreview {
   margin-left: 8px;
 }
+
+.library-upstream {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 14px;
+  margin-bottom: 14px;
+}
+
+.library-upstream-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.library-upstream-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.library-upstream-result {
+  margin-top: 12px;
+}
+
+.library-upstream-items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.library-upstream-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--surface-alt);
+}
+
+.library-upstream-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.library-upstream-id {
+  color: var(--text);
+}
+
+.library-upstream-source,
+.library-upstream-version,
+.library-upstream-diff-counts,
+.library-upstream-reason,
+.library-upstream-item-result {
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.library-upstream-reason {
+  color: var(--text);
+}
+
+.library-upstream-item-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.library-upstream-summary {
+  margin-top: 10px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.library-upstream-badge-danger {
+  background: var(--danger-light);
+  border-color: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
+}

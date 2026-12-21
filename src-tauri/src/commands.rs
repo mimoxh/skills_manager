@@ -1016,6 +1016,51 @@ pub async fn confirm_install_versions(
     .await
 }
 
+/// 正常模式下只读检查资源库 Skill 的上游更新。
+#[tauri::command]
+pub async fn preview_library_upstream(
+    skills: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_upstream::UpstreamPreview> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::library_upstream::preview_upstream(
+            &locations,
+            &crate::library_upstream::UpstreamRequest {
+                skills,
+                preview_id: None,
+                select: Vec::new(),
+                deselect: Vec::new(),
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下按预览编号确认所选上游更新。
+#[tauri::command]
+pub async fn confirm_library_upstream(
+    skills: Vec<String>,
+    preview_id: String,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_upstream::UpstreamPreview> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::library_upstream::confirm_upstream(
+            &locations,
+            &crate::library_upstream::UpstreamRequest {
+                skills,
+                preview_id: Some(preview_id),
+                select,
+                deselect,
+            },
+        )
+    })
+    .await
+}
+
 /// 正常模式下读取资源库修订中的文本文件预览。
 #[tauri::command]
 pub async fn read_library_revision_file(
