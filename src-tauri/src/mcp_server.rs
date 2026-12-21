@@ -1,9 +1,6 @@
 use crate::{
     error::{AppError, AppResult},
-    models::{
-        ConflictPolicy, McpServerConfig, McpTransport, RemoteInstallOptions,
-        RemoteMcpInstallOptions,
-    },
+    models::{ConflictPolicy, McpServerConfig, McpTransport, RemoteInstallOptions, RemoteMcpInstallOptions},
     service::AppService,
 };
 use serde::{Deserialize, Serialize};
@@ -220,10 +217,7 @@ fn respond(
         "tools/call" => {
             let params = req.params.unwrap_or_else(|| json!({}));
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let arguments = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             call_tool(tool_name, &arguments)
         }
         _ => Err(JsonRpcError {
@@ -695,26 +689,27 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
     match name {
         "list_agents" => {
             let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-            let list: Vec<Value> = agents.iter().map(crate::harness::agent_summary).collect();
-            Ok(tool_success(
-                serde_json::to_string_pretty(&list).unwrap_or_default(),
-            ))
+            let list: Vec<Value> = agents
+                .iter()
+                .map(crate::harness::agent_summary)
+                .collect();
+            Ok(tool_success(serde_json::to_string_pretty(&list).unwrap_or_default()))
         }
         "list_harness_presets" => {
             let presets = service.list_harness_presets().map_err(to_jsonrpc_err)?;
-            Ok(tool_success(
-                serde_json::to_string_pretty(&presets).unwrap_or_default(),
-            ))
+            Ok(tool_success(serde_json::to_string_pretty(&presets).unwrap_or_default()))
         }
-        "list_library_mcp_servers" => match service.list_library_mcp_servers() {
-            Ok(servers) => Ok(tool_success(
-                serde_json::to_string_pretty(&servers).unwrap_or_default(),
-            )),
-            Err(error) => Ok(json!({
-                "content": [{"type": "text", "text": error.to_string()}],
-                "isError": true
-            })),
-        },
+        "list_library_mcp_servers" => {
+            match service.list_library_mcp_servers() {
+                Ok(servers) => Ok(tool_success(
+                    serde_json::to_string_pretty(&servers).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
+        }
         "list_skills" => {
             let skills = service.scan_agent_skills().map_err(to_jsonrpc_err)?;
             let list: Vec<Value> = skills
@@ -729,9 +724,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     })
                 })
                 .collect();
-            Ok(tool_success(
-                serde_json::to_string_pretty(&list).unwrap_or_default(),
-            ))
+            Ok(tool_success(serde_json::to_string_pretty(&list).unwrap_or_default()))
         }
         "inspect_source" => {
             let source = args
@@ -791,23 +784,22 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     inspection.recommended_agent_ids.first().map(String::as_str).unwrap_or("universal")
                 );
 
-                return Ok(tool_confirmation(
-                    confirmation_text,
-                    json!({
-                        "status": "needs_confirmation",
-                        "source": source,
-                        "skills": inspection.skills,
-                        "availableAgents": inspection.available_agents,
-                        "recommendedAgentIds": inspection.recommended_agent_ids
-                    }),
-                ));
+                return Ok(tool_confirmation(confirmation_text, json!({
+                    "status": "needs_confirmation",
+                    "source": source,
+                    "skills": inspection.skills,
+                    "availableAgents": inspection.available_agents,
+                    "recommendedAgentIds": inspection.recommended_agent_ids
+                })));
             };
 
             let to_hub = args.get("to_hub").and_then(|v| v.as_bool()).unwrap_or(true);
             let conflict_policy = parse_conflict_policy(args.get("conflict_policy"));
             let skill_name = args.get("skill_name").and_then(|v| v.as_str());
 
-            let selected_skills = skill_name.map(|s| vec![s.to_string()]).unwrap_or_default();
+            let selected_skills = skill_name
+                .map(|s| vec![s.to_string()])
+                .unwrap_or_default();
 
             let res = service
                 .install_remote_source(RemoteInstallOptions {
@@ -859,49 +851,32 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                         non_hub_ids
                     };
                     let mut locations = Vec::new();
-                    let installed = s
-                        .installed_agent_ids
-                        .iter()
-                        .map(|id| {
-                            let name = s
-                                .copies
-                                .iter()
-                                .find(|c| &c.agent_id == id)
-                                .map(|c| &c.agent_name)
-                                .unwrap_or(id);
-                            let is_hub = id.starts_with("universal:");
-                            let label = if is_hub { "（中枢）" } else { "" };
-                            locations.push(format!("- {name}{label} [{id}]"));
-                            json!({"id": id, "name": name, "isHub": is_hub})
-                        })
-                        .collect::<Vec<_>>();
+                    let installed = s.installed_agent_ids.iter().map(|id| {
+                        let name = s.copies.iter().find(|c| &c.agent_id == id)
+                            .map(|c| &c.agent_name).unwrap_or(id);
+                        let is_hub = id.starts_with("universal:");
+                        let label = if is_hub { "（中枢）" } else { "" };
+                        locations.push(format!("- {name}{label} [{id}]"));
+                        json!({"id": id, "name": name, "isHub": is_hub})
+                    }).collect::<Vec<_>>();
                     let prompt = format!(
                         "技能 '{}' 安装在以下位置：\n{}\n卸载中枢副本会删除原件。请向用户确认卸载位置后，带上 agent_ids 再调用 uninstall_skill。",
                         s.title, locations.join("\n")
                     );
-                    Ok(tool_confirmation(
-                        prompt,
-                        json!({
-                            "status": "needs_confirmation",
-                            "skill": s.title,
-                            "installedAgents": installed,
-                            "recommendedAgentIds": target_ids
-                        }),
-                    ))
+                    Ok(tool_confirmation(prompt, json!({
+                        "status": "needs_confirmation",
+                        "skill": s.title,
+                        "installedAgents": installed,
+                        "recommendedAgentIds": target_ids
+                    })))
                 } else {
-                    Ok(tool_success(format!(
-                        "未找到技能 '{}'，可能已被卸载",
-                        skill_id
-                    )))
+                    Ok(tool_success(format!("未找到技能 '{}'，可能已被卸载", skill_id)))
                 }
             }
         }
         "list_mcp_servers" => {
             let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-            let (servers, warnings) = service
-                .mcp()
-                .scan_mcp_servers(&agents)
-                .map_err(to_jsonrpc_err)?;
+            let (servers, warnings) = service.mcp().scan_mcp_servers(&agents).map_err(to_jsonrpc_err)?;
             let text = format!(
                 "MCP 服务列表 (共 {} 项):\n{}\n{}",
                 servers.len(),
@@ -916,22 +891,12 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
         }
         "install_mcp_server" => {
             let target_agent_ids = parse_targets(args, "agent_ids")?.unwrap_or_default();
-            let mut name = args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let mut command = args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
+            let mut name = args.get("name").and_then(|v| v.as_str()).map(ToString::to_string);
+            let mut command = args.get("command").and_then(|v| v.as_str()).map(ToString::to_string);
             let mut cmd_args: Vec<String> = args
                 .get("args")
                 .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToString::to_string))
-                        .collect()
-                })
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
                 .unwrap_or_default();
             let env: HashMap<String, String> = args
                 .get("env")
@@ -963,7 +928,10 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             // 若未指定目标 Agent，返回可用 MCP Agent 列表并提示向用户确认
             if target_agent_ids.is_empty() {
                 let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-                let mcp_agents: Vec<_> = agents.into_iter().filter(agent_supports_mcp).collect();
+                let mcp_agents: Vec<_> = agents
+                    .into_iter()
+                    .filter(agent_supports_mcp)
+                    .collect();
 
                 let mut options_text = String::new();
                 for (idx, a) in mcp_agents.iter().enumerate() {
@@ -980,14 +948,11 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     options_text
                 );
 
-                return Ok(tool_confirmation(
-                    prompt_text,
-                    json!({
-                        "status": "needs_confirmation",
-                        "mcpName": name,
-                        "availableMcpAgents": mcp_agents.into_iter().map(|a| json!({ "id": a.id, "name": a.name })).collect::<Vec<_>>()
-                    }),
-                ));
+                return Ok(tool_confirmation(prompt_text, json!({
+                    "status": "needs_confirmation",
+                    "mcpName": name,
+                    "availableMcpAgents": mcp_agents.into_iter().map(|a| json!({ "id": a.id, "name": a.name })).collect::<Vec<_>>()
+                })));
             }
 
             let server_name = name.ok_or_else(|| invalid_params("缺失 MCP 服务名称 'name'"))?;
@@ -1422,34 +1387,20 @@ mod tests {
     use super::*;
 
     fn deletion(service: &AppService, name: &str, arguments: Value) -> Value {
-        handle_request(
-            service,
-            JsonRpcRequest {
-                jsonrpc: "2.0".into(),
-                id: Some(json!(1)),
-                method: "tools/call".into(),
-                params: Some(json!({ "name": name, "arguments": arguments })),
-            },
-        )
-        .unwrap()
-        .result
-        .unwrap()
+        handle_request(service, JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(1)),
+            method: "tools/call".into(),
+            params: Some(json!({ "name": name, "arguments": arguments })),
+        }).unwrap().result.unwrap()
     }
 
     #[test]
     fn missing_deletion_targets_keep_success_messages() {
         let service = AppService::in_memory().unwrap();
         for (tool, args, message) in [
-            (
-                "uninstall_skill",
-                json!({"skill_id": "sm-absent"}),
-                "未找到技能 'sm-absent'，可能已被卸载",
-            ),
-            (
-                "remove_mcp_server",
-                json!({"name": "sm-absent"}),
-                "未找到名为 'sm-absent' 的 MCP 服务",
-            ),
+            ("uninstall_skill", json!({"skill_id": "sm-absent"}), "未找到技能 'sm-absent'，可能已被卸载"),
+            ("remove_mcp_server", json!({"name": "sm-absent"}), "未找到名为 'sm-absent' 的 MCP 服务"),
         ] {
             let result = deletion(&service, tool, args);
             assert_eq!(result["isError"], false);
@@ -1467,28 +1418,19 @@ mod tests {
         let id = format!("universal:{path}");
         let skill = hub.path().join("hub-only");
         std::fs::create_dir(&skill).unwrap();
-        std::fs::write(
-            skill.join("SKILL.md"),
-            "---\nname: hub-only\ndescription: d\n---\n",
-        )
-        .unwrap();
-        service
-            .add_agent(AgentProfile {
-                id: id.clone(),
-                name: "Test Hub".into(),
-                agent_type: AgentType::Universal,
-                skills_path: path,
-                adapter_config: None,
-                user_tags: Vec::new(),
-                supports_universal: true,
-            })
-            .unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: hub-only\ndescription: d\n---\n").unwrap();
+        service.add_agent(AgentProfile {
+            id: id.clone(),
+            name: "Test Hub".into(),
+            agent_type: AgentType::Universal,
+            skills_path: path,
+            adapter_config: None,
+            user_tags: Vec::new(),
+            supports_universal: true,
+        }).unwrap();
         let result = deletion(&service, "uninstall_skill", json!({"skill_id": "hub-only"}));
         let meta = &result["metadata"];
-        assert_eq!(
-            meta["installedAgents"],
-            json!([{"id": id, "name": "Test Hub", "isHub": true}])
-        );
+        assert_eq!(meta["installedAgents"], json!([{"id": id, "name": "Test Hub", "isHub": true}]));
         assert_eq!(meta["recommendedAgentIds"], json!([id]));
         assert!(skill.join("SKILL.md").exists());
     }
@@ -1510,26 +1452,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut failures = Vec::new();
         for (tool, field, mut args) in [
-            (
-                "install_skill",
-                "target_agent_ids",
-                json!({"source": temp.path()}),
-            ),
-            (
-                "uninstall_skill",
-                "agent_ids",
-                json!({"skill_id": "missing-test-skill"}),
-            ),
-            (
-                "install_mcp_server",
-                "agent_ids",
-                json!({"name": "test", "command": "test"}),
-            ),
-            (
-                "remove_mcp_server",
-                "agent_ids",
-                json!({"name": "missing-test-server"}),
-            ),
+            ("install_skill", "target_agent_ids", json!({"source": temp.path()})),
+            ("uninstall_skill", "agent_ids", json!({"skill_id": "missing-test-skill"})),
+            ("install_mcp_server", "agent_ids", json!({"name": "test", "command": "test"})),
+            ("remove_mcp_server", "agent_ids", json!({"name": "missing-test-server"})),
         ] {
             for invalid in [json!(null), json!("a"), json!(["a", 1])] {
                 args[field] = invalid.clone();
