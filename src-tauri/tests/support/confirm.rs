@@ -11,7 +11,7 @@ use std::{
     cell::Cell,
     collections::BTreeSet,
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output},
 };
 
