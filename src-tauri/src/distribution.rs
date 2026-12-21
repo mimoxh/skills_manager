@@ -900,6 +900,8 @@ pub fn preview_distribution(
                     &local_edit.state,
                     &req.skill,
                     &item.install.target,
+                    None,
+                    false,
                 );
                 item.install.status = "skipped".to_string();
                 item.install.reason = Some(match item.install.reason.take() {
@@ -916,8 +918,13 @@ pub fn preview_distribution(
         else {
             continue;
         };
-        let guarded =
-            crate::local_edits::guarded_reason(&local_edit.state, &req.skill, &item.install.target);
+        let guarded = crate::local_edits::guarded_reason(
+            &local_edit.state,
+            &req.skill,
+            &item.install.target,
+            local_edit.revision.as_deref(),
+            local_edit.options.iter().any(|option| option == "restore"),
+        );
         let original_action = item.action.clone();
         if local_edit.state == "kept" {
             item.action = "keep".to_string();
@@ -937,6 +944,39 @@ pub fn preview_distribution(
         item.selectable = false;
         item.default_selected = false;
         item.local_edit = Some(local_edit);
+    }
+    for item in &mut items {
+        if item.local_edit.is_some() || matches!(item.action.as_str(), "replace" | "keepLocal") {
+            continue;
+        }
+        let Some(revision) = item.install.revision.clone() else {
+            continue;
+        };
+        if crate::library_revisions::revision_integrity(loc, &revision)
+            != crate::library_revisions::RevisionIntegrity::Mismatch
+        {
+            continue;
+        }
+        let content = revision_content_dir(loc, &revision);
+        let fingerprint = crate::legacy_migration::revision_fingerprint(&content).ok();
+        let view = crate::local_edits::library_modified_view(loc, &revision, fingerprint);
+        let reason = crate::local_edits::guarded_reason(
+            "libraryModified",
+            &req.skill,
+            &item.install.target,
+            Some(&revision),
+            view.options.iter().any(|option| option == "restore"),
+        );
+        item.install.reason = Some(match item.install.reason.take() {
+            Some(existing) if !existing.starts_with("资源库内容被直接修改：") => {
+                format!("{reason}；{existing}")
+            }
+            Some(existing) => existing,
+            None => reason,
+        });
+        item.selectable = false;
+        item.default_selected = false;
+        item.local_edit = Some(view);
     }
     items.extend(takeover_registration_items(loc, &req.skill, &harnesses)?);
     finish_preview(&req.skill, &normalized, items)

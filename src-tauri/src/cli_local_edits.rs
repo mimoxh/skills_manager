@@ -125,3 +125,98 @@ pub fn library_local_save(args: &[String]) -> AppResult<()> {
     }
     Ok(())
 }
+
+fn parse_revision_command(
+    args: &[String],
+    usage: &str,
+    allow_preview_id: bool,
+) -> AppResult<(String, Option<String>, bool)> {
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut revision = None;
+    let mut preview_id = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--preview-id" if allow_preview_id => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --preview-id 的值".into()));
+                };
+                if preview_id.replace(value.clone()).is_some() {
+                    return Err(AppError::Message("--preview-id 只能指定一次".into()));
+                }
+            }
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")))
+            }
+            value => {
+                if revision.is_some() {
+                    return Err(AppError::Message(format!("多余的修订参数：{value}")));
+                }
+                revision = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(revision) = revision else {
+        return Err(AppError::Message(usage.to_string()));
+    };
+    if preview_id.is_some() && !allow_preview_id {
+        return Err(AppError::Message("--preview-id 不能用于该命令".into()));
+    }
+    Ok((revision, preview_id, json))
+}
+
+/// 把被直接修改的资源库修订导入为待验证草稿。
+pub fn library_revision_import(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-revision-import"));
+    let (revision, _preview_id, json) = parse_revision_command(
+        args,
+        "用法: skills-manager library-revision-import <修订> [--json]",
+        false,
+    )?;
+    let locations = LegacyLocations::from_env()?;
+    let outcome = crate::local_edits::import_modified_revision(&locations, &revision)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!(
+            "已导入为待验证草稿 {}（指纹 {}）",
+            outcome.draft.id, outcome.draft.fingerprint
+        );
+    }
+    Ok(())
+}
+
+/// 预览或确认恢复被直接修改的资源库修订。
+pub fn library_revision_restore(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-revision-restore"));
+    let (revision, preview_id, json) = parse_revision_command(
+        args,
+        "用法: skills-manager library-revision-restore <修订> [--preview-id <编号>] [--json]",
+        true,
+    )?;
+    let locations = LegacyLocations::from_env()?;
+    let outcome = if let Some(preview_id) = preview_id {
+        crate::local_edits::confirm_revision_restore(&locations, &revision, &preview_id)?
+    } else {
+        crate::local_edits::preview_revision_restore(&locations, &revision)?
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else if outcome.executed {
+        println!("已恢复修订 {}", outcome.revision);
+        if let Some(backup) = &outcome.backup {
+            println!("备份：{}", backup.path);
+        }
+    } else {
+        println!("修订 {} 恢复预览（未写入）：", outcome.revision);
+        println!("  可恢复：{}", outcome.restorable);
+        if let Some(reason) = &outcome.reason {
+            println!("  原因：{reason}");
+        }
+        println!("  确认：--preview-id {}", outcome.preview_id);
+    }
+    Ok(())
+}

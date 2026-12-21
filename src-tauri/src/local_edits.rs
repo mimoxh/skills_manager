@@ -155,6 +155,85 @@ fn view(
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RestoreSource {
+    pub(crate) kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<String>,
+}
+
+fn remote_revisions(loc: &LegacyLocations) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(loc.data_dir.join("library-sync.json")) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    value["remoteRevisions"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 恢复修订内容的可靠来源：先是完好的 copy 安装，再是远端对象。
+pub(crate) fn restore_sources(
+    loc: &LegacyLocations,
+    records: &[InstallRecord],
+    revision: &str,
+) -> Vec<RestoreSource> {
+    let mut sources = Vec::new();
+    for record in records
+        .iter()
+        .filter(|record| {
+            record.revision == revision && record.method == "copy" && record.fingerprint == revision
+        })
+        .filter(|record| record_matches_disk(record))
+    {
+        sources.push(RestoreSource {
+            kind: "install".to_string(),
+            id: Some(format!("{}@{}", record.skill, record.target)),
+            path: Some(record.path.clone()),
+        });
+    }
+    if remote_revisions(loc).iter().any(|item| item == revision) {
+        sources.push(RestoreSource {
+            kind: "remote".to_string(),
+            id: None,
+            path: None,
+        });
+    }
+    sources
+}
+
+pub(crate) fn library_modified_view(
+    loc: &LegacyLocations,
+    revision: &str,
+    fingerprint: Option<String>,
+) -> LocalEditView {
+    let records = crate::library_install::install_records(loc).unwrap_or_default();
+    let restorable = !restore_sources(loc, &records, revision).is_empty();
+    let options = if restorable {
+        vec!["import".to_string(), "restore".to_string()]
+    } else {
+        vec!["import".to_string()]
+    };
+    LocalEditView {
+        state: "libraryModified".to_string(),
+        label: "资源库内容被直接修改".to_string(),
+        revision: Some(revision.to_string()),
+        current_fingerprint: fingerprint,
+        options,
+    }
+}
+
 /// 对一条安装记录做现场判定；kept 优先，其余状态不落盘。
 pub(crate) fn classify_record(
     loc: &LegacyLocations,
@@ -192,13 +271,7 @@ pub(crate) fn classify_record(
             if read_target == *link_target
                 && revision_integrity(loc, &record.revision) == RevisionIntegrity::Mismatch
             {
-                return Some(view(
-                    "libraryModified",
-                    "资源库内容被直接修改",
-                    Some(record.revision.clone()),
-                    fingerprint,
-                    &["replace"],
-                ));
+                return Some(library_modified_view(loc, &record.revision, fingerprint));
             }
         }
     }
@@ -211,7 +284,13 @@ pub(crate) fn classify_record(
     ))
 }
 
-pub(crate) fn guarded_reason(state: &str, skill: &str, target: &str) -> String {
+pub(crate) fn guarded_reason(
+    state: &str,
+    skill: &str,
+    target: &str,
+    revision: Option<&str>,
+    restorable: bool,
+) -> String {
     match state {
         "kept" => format!(
             "本机自管：已按你的选择保留本机内容，不再被分发覆盖；如需恢复跟踪，用 library-distribute {skill} --replace {target} 替换"
@@ -220,7 +299,18 @@ pub(crate) fn guarded_reason(state: &str, skill: &str, target: &str) -> String {
             "本机已修改：已安装目录与安装记录不一致，暂停分发与更新；可选择保留（library-local-keep {skill} --target {target}）、存回（library-local-save {skill} --target {target}）或替换（library-distribute {skill} --replace {target}）"
         ),
         "libraryModified" => {
-            "资源库内容被直接修改：已安装目录与安装记录不一致，暂停同步和分发".to_string()
+            if let Some(revision) = revision {
+                let restore = if restorable {
+                    format!("，或 library-revision-restore {revision} 恢复原状")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "资源库内容被直接修改：修订 {revision} 的内容与指纹不符（可能经链接安装在 Harness 中被修改），已安装目录与安装记录不一致，暂停同步和分发；可用 library-revision-import {revision} 导入为新修订{restore}"
+                )
+            } else {
+                "资源库内容被直接修改：已安装目录与安装记录不一致，暂停同步和分发".to_string()
+            }
         }
         "missing" => "安装目录已不存在：已安装目录与安装记录不一致，暂停同步和分发".to_string(),
         _ => "已安装目录与安装记录不一致".to_string(),
@@ -380,7 +470,7 @@ pub(crate) struct LocalEditInstallEntry {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LocalEditsListing {
     pub(crate) installs: Vec<LocalEditInstallEntry>,
-    pub(crate) revisions: Vec<serde_json::Value>,
+    pub(crate) revisions: Vec<LocalEditRevisionEntry>,
     pub(crate) backups: Vec<LocalEditBackup>,
 }
 
@@ -553,27 +643,29 @@ fn backup_failure(error: impl std::fmt::Display) -> AppError {
     AppError::Message(format!("备份本机内容失败：{error}"))
 }
 
-/// 在替换前逐字节复制本机内容并记录备份；失败时清掉半成品目录。
-pub(crate) fn backup_install_content(
+#[allow(clippy::too_many_arguments)]
+fn backup_content(
     loc: &LegacyLocations,
+    kind: &str,
     skill: &str,
-    target: &str,
-    agent: &str,
-    path: &str,
+    target: Option<String>,
+    agent: Option<String>,
+    original_path: &str,
+    content_path: &Path,
     revision: Option<String>,
 ) -> AppResult<LocalEditBackup> {
-    let fingerprint = revision_fingerprint(Path::new(path)).map_err(backup_failure)?;
+    let fingerprint = revision_fingerprint(content_path).map_err(backup_failure)?;
     let id = new_backup_id();
     let backup_dir = backup_root(loc).join(&id);
     let content_dir = backup_dir.join("content");
     let backup = LocalEditBackup {
         id,
-        kind: "install".to_string(),
+        kind: kind.to_string(),
         skill: skill.to_string(),
-        target: Some(target.to_string()),
-        agent_id: Some(agent.to_string()),
+        target,
+        agent_id: agent,
         revision,
-        original_path: path.to_string(),
+        original_path: original_path.to_string(),
         path: content_dir.to_string_lossy().to_string(),
         fingerprint: fingerprint.clone(),
         created_at: now_text(),
@@ -582,7 +674,7 @@ pub(crate) fn backup_install_content(
         crate::library::fail_point("local-edit:backup")?;
         fs::create_dir_all(&content_dir)?;
         crate::library::copy_content_tree(
-            &crate::hash::resolve_dir_source(Path::new(path)),
+            &crate::hash::resolve_dir_source(content_path),
             &content_dir,
         )?;
         if revision_fingerprint(&content_dir)? != fingerprint {
@@ -599,6 +691,45 @@ pub(crate) fn backup_install_content(
         return Err(backup_failure(error));
     }
     Ok(backup)
+}
+
+/// 在替换前逐字节复制本机内容并记录备份；失败时清掉半成品目录。
+pub(crate) fn backup_install_content(
+    loc: &LegacyLocations,
+    skill: &str,
+    target: &str,
+    agent: &str,
+    path: &str,
+    revision: Option<String>,
+) -> AppResult<LocalEditBackup> {
+    backup_content(
+        loc,
+        "install",
+        skill,
+        Some(target.to_string()),
+        Some(agent.to_string()),
+        path,
+        Path::new(path),
+        revision,
+    )
+}
+
+fn backup_revision_content(
+    loc: &LegacyLocations,
+    skill: &str,
+    revision: &str,
+    content: &Path,
+) -> AppResult<LocalEditBackup> {
+    backup_content(
+        loc,
+        "revision",
+        skill,
+        None,
+        None,
+        &content.to_string_lossy(),
+        content,
+        Some(revision.to_string()),
+    )
 }
 
 /// 替换预览所需的差异：方向为本机内容相对目标修订。
@@ -631,16 +762,406 @@ pub(crate) fn diff_for_replace(
     })
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LocalEditRevisionEntry {
+    pub(crate) revision: String,
+    pub(crate) skill: String,
+    pub(crate) variant: String,
+    pub(crate) version: String,
+    pub(crate) state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) current_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) diff: Option<LocalContentDiff>,
+    pub(crate) affected_installs: Vec<String>,
+    pub(crate) restore_sources: Vec<RestoreSource>,
+    pub(crate) restorable: bool,
+    pub(crate) reason: String,
+    pub(crate) options: Vec<String>,
+    pub(crate) imported_drafts: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RevisionOwner {
+    pub(crate) skill: String,
+    pub(crate) variant: String,
+    pub(crate) version: String,
+}
+
+pub(crate) fn find_revision_owner(
+    index: &crate::library::LibraryIndex,
+    revision: &str,
+) -> Option<RevisionOwner> {
+    index.skills.iter().find_map(|skill| {
+        skill.variants.iter().find_map(|variant| {
+            variant.versions.iter().find_map(|version| {
+                version
+                    .revisions
+                    .iter()
+                    .any(|entry| entry.revision == revision)
+                    .then(|| RevisionOwner {
+                        skill: skill.name.clone(),
+                        variant: variant.name.clone(),
+                        version: version.version.clone(),
+                    })
+            })
+        })
+    })
+}
+
+fn diff_revision_current(loc: &LegacyLocations, revision: &str) -> Option<LocalContentDiff> {
+    let original = revision_file_hashes(loc, revision).ok()?;
+    let content = crate::library_install::revision_content_dir(loc, revision);
+    let disk = disk_file_hashes(&content).ok()?;
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut modified = Vec::new();
+    for (path, sha) in &disk {
+        match original.get(path) {
+            None => added.push(path.clone()),
+            Some(old) if old != sha => modified.push(path.clone()),
+            _ => {}
+        }
+    }
+    for path in original.keys() {
+        if !disk.contains_key(path) {
+            removed.push(path.clone());
+        }
+    }
+    Some(LocalContentDiff {
+        added,
+        removed,
+        modified,
+    })
+}
+
+fn revision_reason(revision: &str, restorable: bool) -> String {
+    if restorable {
+        format!(
+            "可用 library-revision-import {revision} 导入为新修订，或 library-revision-restore {revision} 恢复原状"
+        )
+    } else {
+        format!("没有可靠来源可以恢复原状；可用 library-revision-import {revision} 导入为新修订")
+    }
+}
+
+fn revision_entry(
+    loc: &LegacyLocations,
+    state: &LocalEditsState,
+    records: &[InstallRecord],
+    owner: RevisionOwner,
+    revision: &str,
+) -> LocalEditRevisionEntry {
+    let content = crate::library_install::revision_content_dir(loc, revision);
+    let fingerprint = revision_fingerprint(&content).ok();
+    let mut affected: Vec<String> = records
+        .iter()
+        .filter(|record| {
+            record.revision == revision && matches!(record.method.as_str(), "link" | "junction")
+        })
+        .map(|record| format!("{}@{}", record.skill, record.target))
+        .collect();
+    affected.sort();
+    let sources = restore_sources(loc, records, revision);
+    let restorable = !sources.is_empty();
+    let imported_drafts = state
+        .imports
+        .iter()
+        .filter(|entry| entry.revision == revision)
+        .map(|entry| entry.draft_id.clone())
+        .collect();
+    LocalEditRevisionEntry {
+        revision: revision.to_string(),
+        skill: owner.skill,
+        variant: owner.variant,
+        version: owner.version,
+        state: "libraryModified".to_string(),
+        current_fingerprint: fingerprint,
+        diff: diff_revision_current(loc, revision),
+        affected_installs: affected,
+        restore_sources: sources,
+        restorable,
+        reason: revision_reason(revision, restorable),
+        options: if restorable {
+            vec!["import".to_string(), "restore".to_string()]
+        } else {
+            vec!["import".to_string()]
+        },
+        imported_drafts,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RevisionImportOutcome {
+    pub(crate) status: String,
+    pub(crate) draft: crate::library_drafts::DraftDetail,
+}
+
+/// 把被直接修改的修订内容导入为待验证草稿；修订与 Harness 均不写。
+pub(crate) fn import_modified_revision(
+    loc: &LegacyLocations,
+    revision: &str,
+) -> AppResult<RevisionImportOutcome> {
+    let revision = crate::variant_verification::normalize_revision(revision)?;
+    let index = crate::library_revisions::read_index(loc)?;
+    if find_revision_owner(&index, &revision).is_none() {
+        return Err(AppError::Message(format!("修订不存在：{revision}")));
+    }
+    match crate::library_revisions::revision_integrity(loc, &revision) {
+        crate::library_revisions::RevisionIntegrity::Ok => {
+            return Err(AppError::Message(format!(
+                "修订 {revision} 未被修改，不能导入"
+            )))
+        }
+        crate::library_revisions::RevisionIntegrity::Missing => {
+            return Err(AppError::Message(format!("修订不存在：{revision}")))
+        }
+        crate::library_revisions::RevisionIntegrity::Mismatch => {}
+    }
+    let content = crate::library_install::revision_content_dir(loc, &revision);
+    let fingerprint = revision_fingerprint(&content)?;
+    let draft =
+        crate::library_drafts::create_from_local_edit(loc, &content, &fingerprint, &revision)?;
+    let mut state = read_state(loc)?;
+    state.imports.push(ImportedRevision {
+        revision,
+        draft_id: draft.id.clone(),
+        fingerprint,
+        at: now_text(),
+    });
+    write_state(loc, &state)?;
+    Ok(RevisionImportOutcome {
+        status: "imported".to_string(),
+        draft,
+    })
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RestoreAffectedInstall {
+    pub(crate) id: String,
+    pub(crate) target: String,
+    pub(crate) target_name: String,
+    pub(crate) path: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RevisionRestorePreview {
+    pub(crate) revision: String,
+    pub(crate) skill: String,
+    pub(crate) variant: String,
+    pub(crate) version: String,
+    pub(crate) executed: bool,
+    pub(crate) preview_id: String,
+    pub(crate) state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) current_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) diff: Option<LocalContentDiff>,
+    pub(crate) restorable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<RestoreSource>,
+    pub(crate) restore_sources: Vec<RestoreSource>,
+    pub(crate) affected: Vec<RestoreAffectedInstall>,
+    pub(crate) backup_root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) backup: Option<LocalEditBackup>,
+}
+
+fn revision_dir(loc: &LegacyLocations, revision: &str) -> std::path::PathBuf {
+    crate::library_install::revision_content_dir(loc, revision)
+        .parent()
+        .expect("revision content 一定有父目录")
+        .to_path_buf()
+}
+
+/// 生成修订恢复预览；本身只读。
+pub(crate) fn preview_revision_restore(
+    loc: &LegacyLocations,
+    revision: &str,
+) -> AppResult<RevisionRestorePreview> {
+    let revision = crate::variant_verification::normalize_revision(revision)?;
+    let index = crate::library_revisions::read_index(loc)?;
+    let Some(owner) = find_revision_owner(&index, &revision) else {
+        return Err(AppError::Message(format!("修订不存在：{revision}")));
+    };
+    match crate::library_revisions::revision_integrity(loc, &revision) {
+        crate::library_revisions::RevisionIntegrity::Ok => {
+            return Err(AppError::Message(format!(
+                "修订完好，不需要恢复：{revision}"
+            )))
+        }
+        crate::library_revisions::RevisionIntegrity::Missing => {
+            return Err(AppError::Message(format!("修订不存在：{revision}")))
+        }
+        crate::library_revisions::RevisionIntegrity::Mismatch => {}
+    }
+    let records = crate::library_install::install_records(loc)?;
+    let content = crate::library_install::revision_content_dir(loc, &revision);
+    let current_fingerprint = revision_fingerprint(&content).ok();
+    let sources = restore_sources(loc, &records, &revision);
+    let restorable = !sources.is_empty();
+    let mut affected: Vec<RestoreAffectedInstall> = records
+        .iter()
+        .filter(|record| {
+            record.revision == revision && matches!(record.method.as_str(), "link" | "junction")
+        })
+        .map(|record| RestoreAffectedInstall {
+            id: format!("{}@{}", record.skill, record.target),
+            target: record.target.clone(),
+            target_name: record.target_name.clone(),
+            path: record.path.clone(),
+        })
+        .collect();
+    affected.sort_by(|a, b| a.id.cmp(&b.id));
+    let source = sources.first().cloned();
+    let fingerprint = crate::hash::stable_fingerprint(&serde_json::json!({
+        "revision": revision,
+        "currentFingerprint": current_fingerprint,
+        "restoreSources": sources,
+        "source": source,
+        "affected": affected,
+    }))?;
+    Ok(RevisionRestorePreview {
+        revision: revision.clone(),
+        skill: owner.skill,
+        variant: owner.variant,
+        version: owner.version,
+        executed: false,
+        preview_id: format!("rp-{}", &fingerprint[..32]),
+        state: "libraryModified".to_string(),
+        current_fingerprint,
+        diff: diff_revision_current(loc, &revision),
+        restorable,
+        reason: (!restorable).then(|| revision_reason(&revision, false)),
+        source,
+        restore_sources: sources,
+        affected,
+        backup_root: backup_root(loc).to_string_lossy().to_string(),
+        status: None,
+        backup: None,
+    })
+}
+
+fn cleanup_dir_or_symlink(path: &Path) {
+    let _ = crate::hash::remove_dir_or_symlink(path);
+}
+
+fn execute_revision_restore(
+    loc: &LegacyLocations,
+    preview: &RevisionRestorePreview,
+) -> AppResult<LocalEditBackup> {
+    let source = preview
+        .source
+        .clone()
+        .ok_or_else(|| AppError::Message(revision_reason(&preview.revision, false)))?;
+    let staging_id = new_backup_id();
+    let staging_root = loc
+        .data_dir
+        .join("library/.staging")
+        .join(format!("restore-{staging_id}"));
+    let staged_content = staging_root.join("content");
+    let result = (|| -> AppResult<()> {
+        fs::create_dir_all(&staged_content)?;
+        match source.kind.as_str() {
+            "install" => {
+                let path = source
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| AppError::Message("install 恢复来源缺少路径".to_string()))?;
+                crate::library::copy_content_tree(
+                    &crate::hash::resolve_dir_source(Path::new(path)),
+                    &staged_content,
+                )?;
+            }
+            "remote" => {
+                return Err(AppError::Message("远端恢复来源暂不可用".to_string()));
+            }
+            other => return Err(AppError::Message(format!("未知恢复来源：{other}"))),
+        }
+        let fingerprint = revision_fingerprint(&staged_content)?;
+        if fingerprint != preview.revision {
+            return Err(AppError::Message(format!(
+                "恢复来源指纹校验不一致：预期 {}，实际 {fingerprint}",
+                preview.revision
+            )));
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&staging_root);
+        return Err(error);
+    }
+
+    let content = crate::library_install::revision_content_dir(loc, &preview.revision);
+    let backup = match backup_revision_content(loc, &preview.skill, &preview.revision, &content) {
+        Ok(backup) => backup,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging_root);
+            return Err(error);
+        }
+    };
+    let revision_dir = revision_dir(loc, &preview.revision);
+    let old = revision_dir.join(format!(".content-old-{staging_id}"));
+    let swap = (|| -> AppResult<()> {
+        fs::rename(&content, &old)?;
+        if let Err(error) = fs::rename(&staged_content, &content) {
+            let _ = fs::rename(&old, &content);
+            return Err(error.into());
+        }
+        crate::hash::remove_dir_or_symlink(&old)?;
+        let _ = fs::remove_dir_all(&staging_root);
+        Ok(())
+    })();
+    if swap.is_err() {
+        cleanup_dir_or_symlink(&staged_content);
+        let _ = fs::remove_dir_all(&staging_root);
+    }
+    swap?;
+    Ok(backup)
+}
+
+/// 重新生成恢复预览并确认执行；编号不符或不可恢复时零写入。
+pub(crate) fn confirm_revision_restore(
+    loc: &LegacyLocations,
+    revision: &str,
+    preview_id: &str,
+) -> AppResult<RevisionRestorePreview> {
+    let mut preview = preview_revision_restore(loc, revision)?;
+    if preview.preview_id != preview_id {
+        return Err(AppError::Message(format!(
+            "预览生成后修订内容或恢复来源发生了变化，预览编号已失效，需要重新确认；新的预览编号：{}",
+            preview.preview_id
+        )));
+    }
+    if !preview.restorable {
+        return Err(AppError::Message(revision_reason(&preview.revision, false)));
+    }
+    let backup = execute_revision_restore(loc, &preview)
+        .map_err(|error| AppError::Message(format!("恢复失败：{error}")))?;
+    preview.executed = true;
+    preview.status = Some("restored".to_string());
+    preview.backup = Some(backup);
+    Ok(preview)
+}
+
 /// 只读列出非一致安装；revisions/backups 的完整画面随后续切片填入同一结构。
 pub(crate) fn list_local_edits(
     loc: &LegacyLocations,
-    skill: Option<&str>,
+    skill_filter: Option<&str>,
 ) -> AppResult<LocalEditsListing> {
     let state = read_state(loc)?;
     let records = crate::library_install::install_records(loc)?;
     let mut installs = Vec::new();
     for record in &records {
-        if skill.is_some_and(|skill| skill != record.skill) {
+        if skill_filter.is_some_and(|skill| skill != record.skill) {
             continue;
         }
         let Some(view) = classify_record(loc, &state, &record) else {
@@ -665,7 +1186,13 @@ pub(crate) fn list_local_edits(
             revision: Some(record.revision.clone()),
             state: view.state.clone(),
             label: view.label.clone(),
-            reason: guarded_reason(&view.state, &record.skill, &record.target),
+            reason: guarded_reason(
+                &view.state,
+                &record.skill,
+                &record.target,
+                view.revision.as_deref(),
+                view.options.iter().any(|option| option == "restore"),
+            ),
             current_fingerprint: view.current_fingerprint.clone(),
             diff: diff_against_revision(loc, &record),
             options: view.options,
@@ -676,7 +1203,7 @@ pub(crate) fn list_local_edits(
     for kept in state
         .kept
         .iter()
-        .filter(|entry| skill.is_none_or(|skill| skill == entry.skill))
+        .filter(|entry| skill_filter.is_none_or(|skill| skill == entry.skill))
     {
         if records
             .iter()
@@ -703,7 +1230,7 @@ pub(crate) fn list_local_edits(
             revision: None,
             state: view.state.clone(),
             label: view.label.clone(),
-            reason: guarded_reason(&view.state, &kept.skill, &kept.target),
+            reason: guarded_reason(&view.state, &kept.skill, &kept.target, None, false),
             current_fingerprint: view.current_fingerprint.clone(),
             diff: None,
             options: view.options,
@@ -712,9 +1239,39 @@ pub(crate) fn list_local_edits(
         });
     }
     installs.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut revisions = Vec::new();
+    let index = crate::library_revisions::read_index(loc)?;
+    for skill in &index.skills {
+        if skill_filter.is_some_and(|filter| filter != skill.name.as_str()) {
+            continue;
+        }
+        for variant in &skill.variants {
+            for version in &variant.versions {
+                for library_revision in &version.revisions {
+                    if crate::library_revisions::revision_integrity(loc, &library_revision.revision)
+                        != crate::library_revisions::RevisionIntegrity::Mismatch
+                    {
+                        continue;
+                    }
+                    revisions.push(revision_entry(
+                        loc,
+                        &state,
+                        &records,
+                        RevisionOwner {
+                            skill: skill.name.clone(),
+                            variant: variant.name.clone(),
+                            version: version.version.clone(),
+                        },
+                        &library_revision.revision,
+                    ));
+                }
+            }
+        }
+    }
+    revisions.sort_by(|a, b| a.revision.cmp(&b.revision));
     Ok(LocalEditsListing {
         installs,
-        revisions: Vec::new(),
+        revisions,
         backups: state.backups,
     })
 }
