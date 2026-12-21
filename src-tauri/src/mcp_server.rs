@@ -1398,8 +1398,8 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
         "get_ai_classify_status" => {
             let locations =
                 crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
-            let status = crate::library_ai_classify::ai_config_status(&locations)
-                .map_err(to_jsonrpc_err)?;
+            let status =
+                crate::library_ai_classify::ai_config_status(&locations).map_err(to_jsonrpc_err)?;
             Ok(tool_success(
                 serde_json::to_string_pretty(&status).unwrap_or_default(),
             ))

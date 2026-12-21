@@ -709,11 +709,7 @@ fn apply_skill_categories(
     Ok(true)
 }
 
-fn apply_category_rename(
-    loc: &LegacyLocations,
-    key: &str,
-    value: &Value,
-) -> Result<bool, String> {
+fn apply_category_rename(loc: &LegacyLocations, key: &str, value: &Value) -> Result<bool, String> {
     let Some(encoded) = key.strip_prefix("categoryRename/") else {
         return Err("malformed".to_string());
     };

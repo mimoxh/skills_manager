@@ -1273,7 +1273,8 @@ pub async fn import_library_skills(
     };
     let decisions = decisions.unwrap_or_default();
     run_blocking(move || {
-        let outcome = crate::library_import::import_selected(&locations, &source, &paths, &decisions)?;
+        let outcome =
+            crate::library_import::import_selected(&locations, &source, &paths, &decisions)?;
         for item in &outcome.imported {
             let _ = crate::library_ai_classify::classify_after_ingest(
                 &locations,
