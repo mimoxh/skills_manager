@@ -20,6 +20,7 @@ use std::{
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
 const VARIANT: &str = "skills-manager-variant";
 const IMPORT: &str = "skills-manager-import";
+const ALL: [&str; 5] = [VARIANT, IMPORT, UPDATE, CLASSIFY, MCP];
 const TARGETS: [(&str, &str, &str); 3] = [
     ("claudeCode", "Claude Code", ".claude"),
     ("cursor", "Cursor", ".cursor"),
@@ -263,7 +264,7 @@ fn chosen_skill_is_installed_recognized_and_stays_out_of_the_library_and_sync() 
         .iter()
         .map(|skill| skill["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, [VARIANT, IMPORT, UPDATE, MCP]);
+    assert_eq!(names, ALL);
     assert_eq!(iso.status(VARIANT, "claudeCode")["status"], "notInstalled");
 
     let pair = format!("{VARIANT}=claudeCode");
@@ -324,7 +325,7 @@ fn chosen_skill_is_installed_recognized_and_stays_out_of_the_library_and_sync() 
 #[test]
 fn maintenance_skills_are_not_synced() {
     let iso = Iso::new();
-    iso.install(&[(VARIANT, "cursor"), (IMPORT, "cursor")]);
+    iso.install(&ALL.map(|name| (name, "cursor")));
     let s3 = local_s3::LocalS3::start(
         &iso.root.join("../s3"),
         &["demo"],
@@ -362,7 +363,7 @@ fn maintenance_skills_are_not_synced() {
         ));
     }
     assert!(remote.contains("pdf-tools"), "资源库内容应已同步");
-    for name in [VARIANT, IMPORT, "maintenance-skills"] {
+    for name in ALL.into_iter().chain(["maintenance-skills"]) {
         assert!(!remote.contains(name), "远端不应出现 {name}");
     }
 }
@@ -1707,4 +1708,110 @@ fn update_skill_flow_requests_approval_for_scripts_and_keeps_local_edits() {
     let preview = mcp.ok("update_library_installs", update);
     assert_eq!(preview["status"], "previewOnly", "{preview}");
     assert_eq!(kit_version(&iso, "cursor"), edited);
+}
+
+// ── 分类与分发 ────────────────────────────────────────────────────────
+
+const CLASSIFY: &str = "skills-manager-classify";
+
+/// 查看待分类与待审 → 只能提议 → 用户采用后，按 Harness 与分类的关联分发，单独确认。
+#[test]
+fn classify_skill_flow_only_proposes_and_distributes_after_confirmation() {
+    let iso = Iso::new();
+    let locked = iso.add("notes", "1.0.0", "笔记");
+    iso.write(&[
+        "library-category-set",
+        "notes",
+        "--category",
+        "文档",
+        "--json",
+    ]);
+    iso.install(&[(CLASSIFY, "claudeCode")]);
+    let mut mcp = McpSession::start(&iso);
+    required_tools(&iso, &mut mcp, CLASSIFY, "claudeCode");
+
+    // 待分类里只有普通 Skill，没有维护 Skill。
+    let waiting = mcp.ok("list_library_skills", json!({"uncategorized": true}));
+    let names: Vec<&str> = waiting["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["pdf-tools"]);
+    let categories = mcp.ok("list_library_categories", json!({}));
+
+    // 锁定的 Skill 不能提议；提议只进待审，不改分类、不建分类、不碰 Harness。
+    let before = outside_reviews(&iso);
+    let reason = mcp.refused(
+        "propose_skill_categories",
+        json!({"skill": "notes", "categories": ["设计"], "reason": "试试"}),
+    );
+    assert!(reason.contains("锁定"), "{reason}");
+    let proposed = mcp.ok(
+        "propose_skill_categories",
+        json!({"skill": "pdf-tools", "categories": ["文档", "办公"], "reason": "处理 PDF"}),
+    );
+    assert_eq!(proposed["status"], "proposed", "{proposed}");
+    assert_eq!(proposed["review"]["suggestedCategories"], json!(["文档"]));
+    assert_eq!(proposed["review"]["proposedCategories"], json!(["办公"]));
+    let reviews = mcp.ok("list_ai_classify_reviews", json!({}));
+    assert_eq!(reviews["items"][0]["skill"], "pdf-tools", "{reviews}");
+    assert_eq!(mcp.ok("list_library_categories", json!({})), categories);
+    assert_same(&before, &outside_reviews(&iso), "提议只能登记待审");
+    // 没有任何工具能替用户采用建议、改分类、解锁或建分类。
+    for tool in mcp.tools() {
+        assert!(
+            ![
+                "approve",
+                "unlock",
+                "set_categ",
+                "add_categ",
+                "category_add"
+            ]
+            .iter()
+            .any(|part| tool.contains(part)),
+            "不应提供 {tool}"
+        );
+    }
+
+    // 关联由用户自己设置。待分类的 Skill 不会随关联分发。
+    iso.write(&["harness-category-link", "cursor", "文档", "--json"]);
+    accept_revision(&iso, &locked, "cursor");
+    let links = mcp.ok("list_harness_links", json!({"target": "cursor"}));
+    assert!(links.to_string().contains("文档"), "{links}");
+    let targets = json!({"targets": ["cursor"]});
+    let preview = mcp.ok("preview_link_distribution", targets.clone());
+    let items = preview["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "只有已分类的那一个：{preview}");
+    assert_eq!(items[0]["skill"], "notes");
+
+    let before = iso.snapshot();
+    let preview = mcp.ok("distribute_library_links", targets.clone());
+    assert_eq!(preview["status"], "needsConfirmation", "{preview}");
+    assert_same(&before, &iso.snapshot(), "确认前不得分发");
+    mcp.ok(
+        "distribute_library_links",
+        with_mcp_code(&targets, &preview),
+    );
+    assert!(iso.installed("cursor", "notes").join("SKILL.md").is_file());
+    assert!(!iso.installed("cursor", "pdf-tools").exists());
+    assert!(!iso.installed("trae", "notes").exists());
+
+    // 用户采用建议后才有分类，并从待审里消失。
+    iso.write(&["library-ai-approve", "pdf-tools", "--json"]);
+    let reviews = mcp.ok("list_ai_classify_reviews", json!({}));
+    assert_eq!(reviews["items"], json!([]));
+    let reason = mcp.refused(
+        "propose_skill_categories",
+        json!({"skill": "pdf-tools", "categories": ["设计"], "reason": "再改"}),
+    );
+    assert!(reason.contains("锁定"), "用户采用后即锁定：{reason}");
+}
+
+/// 除待审登记外的全部内容。
+fn outside_reviews(iso: &Iso) -> BTreeMap<String, Vec<u8>> {
+    let mut files = iso.snapshot();
+    files.retain(|path, _| path != "data/library-ai.json");
+    files
 }
