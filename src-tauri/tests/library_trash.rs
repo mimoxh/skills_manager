@@ -1621,3 +1621,366 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
         .collect();
     assert_eq!(versions, vec!["1.1.0"], "A 仍不应有 1.0.0：{shown}");
 }
+
+fn write_harness_state_with_extras(iso: &Path, targets: &[&str], extras: Value) {
+    let agents: Vec<Value> = targets
+        .iter()
+        .map(|target| {
+            let leaf = match *target {
+                "cursor" => ".cursor/skills",
+                other => panic!("未知测试 Harness：{other}"),
+            };
+            let skills = iso.join("home").join(leaf);
+            json!({
+                "id": format!("{}:{}", target, skills.display()),
+                "name": "Cursor",
+                "type": target,
+                "skillsPath": skills.to_string_lossy(),
+            })
+        })
+        .collect();
+    let mut state = json!({ "agents": agents });
+    if let (Some(obj), Some(extra)) = (state.as_object_mut(), extras.as_object()) {
+        for (key, value) in extra {
+            obj.insert(key.clone(), value.clone());
+        }
+    }
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+}
+
+fn bucket_files(s3: &LocalS3) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![s3.bucket_dir(BUCKET)];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// S5：使用记录只以匿名 id 标识设备。
+#[test]
+fn usage_records_identify_devices_only_by_anonymous_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &[BUCKET],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    let extras = json!({"deviceName": "sm30-laptop-of-alice", "deviceId": "legacy-device-sm30"});
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        configure_sync(iso, &s3.endpoint);
+    }
+    write_harness_state_with_extras(&iso_a, &[], extras.clone());
+    write_harness_state_with_extras(&iso_b, &["cursor"], extras.clone());
+
+    let r1 = add_pdf_at(&iso_a, "1.0.0", "s5-v1 正文", false);
+    sync_ok(&iso_a, "A 初始同步");
+    sync_ok(&iso_b, "B 初始同步");
+    verify_revision(&iso_b, &r1, "cursor");
+    let installed = confirmed(
+        vec![
+            "library-install".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "cursor".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_b,
+        "library-install",
+    );
+    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    sync_ok(&iso_b, "B 发布使用记录");
+    sync_ok(&iso_a, "A 再同步");
+
+    let output = run(&["library-sync-status", "--json"], &iso_a);
+    let status_a = json_stdout(&output, "A sync-status");
+    let device_a = status_a["deviceId"].as_str().expect("A deviceId").to_string();
+    let output = run(&["library-sync-status", "--json"], &iso_b);
+    let status_b = json_stdout(&output, "B sync-status");
+    let device_b = status_b["deviceId"].as_str().expect("B deviceId").to_string();
+
+    // 桶内 usage/ 恰有 2 个对象，文件名即 deviceId，顶层键恰为设计的 5 个。
+    let usage_dir = s3.bucket_dir(BUCKET).join("skills-manager-v2/usage");
+    let mut usage_files: Vec<PathBuf> = fs::read_dir(&usage_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    usage_files.sort();
+    assert_eq!(usage_files.len(), 2, "usage 应恰有 2 个对象：{usage_files:?}");
+    let names: Vec<String> = usage_files
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        names.contains(&format!("{device_a}.json")) && names.contains(&format!("{device_b}.json")),
+        "usage 文件名应为两个 deviceId：{names:?}"
+    );
+    for path in &usage_files {
+        let text = fs::read_to_string(path).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("顶层对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec!["deviceId", "formatVersion", "retiredDevices", "revisions", "updatedAt"],
+            "顶层键应恰为设计的 5 个：{text}"
+        );
+    }
+    let b_text = fs::read_to_string(usage_dir.join(format!("{device_b}.json"))).unwrap();
+    let b_usage: Value = serde_json::from_str(&b_text).unwrap();
+    assert!(
+        b_usage["revisions"]
+            .as_array()
+            .expect("revisions")
+            .iter()
+            .any(|revision| revision.as_str() == Some(r1.as_str())),
+        "B 的 revisions 应含已安装修订：{b_usage}"
+    );
+
+    // 桶内任何对象都不含设备名、旧 id、home 路径、Harness 显示名。
+    let home_b = iso_b.join("home").to_string_lossy().to_string();
+    for path in bucket_files(&s3) {
+        let bytes = fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        for forbidden in ["sm30-laptop-of-alice", "legacy-device-sm30", "Cursor"] {
+            assert!(
+                !text.contains(forbidden),
+                "{} 不应含 {forbidden}",
+                path.display()
+            );
+        }
+        assert!(
+            !text.contains(&home_b),
+            "{} 不应含 B 的 home 路径",
+            path.display()
+        );
+    }
+
+    // library-devices：两项、匿名 label、thisDevice 正确。
+    let output = run(&["library-devices", "--json"], &iso_a);
+    let devices = json_stdout(&output, "library-devices");
+    let list = devices["devices"].as_array().expect("devices");
+    assert_eq!(list.len(), 2, "devices 应恰 2 项：{devices}");
+    for entry in list {
+        let id = entry["deviceId"].as_str().expect("deviceId");
+        assert!(
+            id == device_a || id == device_b,
+            "deviceId 应为同步 id：{entry}"
+        );
+        assert_eq!(
+            entry["label"],
+            json!(format!("设备 {}", &id[..8])),
+            "label 应为匿名形式：{entry}"
+        );
+        assert_eq!(entry["thisDevice"], json!(id == device_a));
+    }
+    let b_entry = list
+        .iter()
+        .find(|entry| entry["deviceId"] == device_b)
+        .expect("B 项");
+    assert!(
+        b_entry["revisions"]
+            .as_array()
+            .expect("revisions")
+            .iter()
+            .any(|revision| revision.as_str() == Some(r1.as_str())),
+        "B 项 revisions 应含该修订：{b_entry}"
+    );
+    let text = serde_json::to_string(&devices).unwrap();
+    assert!(!text.contains("sm30-laptop-of-alice"), "输出不应含设备名");
+    assert!(!text.contains("legacy-device-sm30"), "输出不应含旧 id");
+}
+
+fn distribute_preview(iso: &Path, args: &[&str], label: &str) -> Value {
+    let output = run(args, iso);
+    let preview = json_stdout(&output, label);
+    assert!(
+        preview["previewId"].as_str().is_some(),
+        "{label} 应含 previewId：{preview}"
+    );
+    preview
+}
+
+/// S6：本机链接安装保护其修订不被清理。
+#[test]
+fn local_link_install_protects_its_revision_from_purge() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = isolated_instance(temp.path(), "iso");
+    initialize_library(&iso);
+    write_harness_state(&iso, &["cursor"]);
+
+    let r1 = add_pdf_at(&iso, "1.0.0", "s6-v1 正文", false);
+    let r2 = add_pdf_at(&iso, "1.1.0", "s6-v2 正文", true);
+    let output = run(
+        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &iso,
+    );
+    json_stdout(&output, "recommend r2");
+    verify_revision(&iso, &r1, "cursor");
+    verify_revision(&iso, &r2, "cursor");
+    let installed = confirmed(
+        vec![
+            "library-install".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "cursor".to_string(),
+            "--json".to_string(),
+        ],
+        &iso,
+        "library-install",
+    );
+    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    let pinned = confirmed(
+        vec![
+            "library-pin".to_string(),
+            "pdf-tools".to_string(),
+            "--target".to_string(),
+            "cursor".to_string(),
+            "--version".to_string(),
+            "1.0.0".to_string(),
+            "--json".to_string(),
+        ],
+        &iso,
+        "library-pin",
+    );
+    assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
+
+    let installs: Value = serde_json::from_str(
+        &fs::read_to_string(iso.join("data/library-installs.json")).unwrap(),
+    )
+    .unwrap();
+    let record = installs["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor")
+        .expect("cursor 安装记录");
+    assert_eq!(record["revision"], json!(r1));
+    let method = record["method"].as_str().expect("method").to_string();
+    let expected_reason = match method.as_str() {
+        "copy" => "复制",
+        _ => "链接",
+    };
+
+    let output = run(
+        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.0.0", "--json"],
+        &iso,
+    );
+    json_stdout(&output, "删除 1.0.0");
+
+    // +31 天：受本机链接安装保护。
+    let future = at_days(31);
+    let output = run_with_env(
+        &["library-purge", "--json"],
+        &iso,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let preview = json_stdout(&output, "+31 清理预览");
+    assert_eq!(preview["usage"]["source"], "local", "未配置同步应为本机来源");
+    assert_eq!(preview["usage"]["readable"], true);
+    let planned = purge_item(&preview, "version:pdf-tools/general/1.0.0");
+    assert_eq!(planned["action"], "keep", "受保护应保留：{planned}");
+    assert_eq!(planned["reason"], "受保护");
+    let reasons: Vec<&str> = planned["protectedRevisions"]
+        .as_array()
+        .expect("protectedRevisions")
+        .iter()
+        .find(|entry| entry["revision"] == r1)
+        .expect("r1 保护")["reasons"]
+        .as_array()
+        .expect("reasons")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("本机") && reason.contains(expected_reason)),
+        "原因应含本机与{expected_reason}：{reasons:?}（method={method}）"
+    );
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let output = run_with_env(
+        &["library-purge", "--preview-id", &preview_id, "--json"],
+        &iso,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let confirmed = json_stdout(&output, "+31 确认");
+    assert_eq!(confirmed["purged"], json!([]), "受保护不应清理：{confirmed}");
+    assert!(revision_dir_exists(&iso, &r1), "r1 目录应在");
+    let skill_link = iso.join("home/.cursor/skills/pdf-tools/SKILL.md");
+    assert!(
+        fs::read_to_string(&skill_link).unwrap().contains("s6-v1 正文"),
+        "Harness 链接应仍读到 r1 内容"
+    );
+
+    // 卸载后不再保护。
+    let preview = distribute_preview(
+        &iso,
+        &["library-distribute", "pdf-tools", "--remove", "cursor", "--json"],
+        "卸载预览",
+    );
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let output = run_owned(
+        &vec![
+            "library-distribute".to_string(),
+            "pdf-tools".to_string(),
+            "--remove".to_string(),
+            "cursor".to_string(),
+            "--preview-id".to_string(),
+            preview_id.clone(),
+            "--select".to_string(),
+            "pdf-tools@cursor".to_string(),
+            "--json".to_string(),
+        ],
+        &iso,
+    );
+    let removed = json_stdout(&output, "卸载确认");
+    assert_eq!(item(&removed, "pdf-tools@cursor")["result"], "succeeded");
+
+    let output = run_with_env(
+        &["library-purge", "--json"],
+        &iso,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let preview = json_stdout(&output, "卸载后 +31 预览");
+    let planned = purge_item(&preview, "version:pdf-tools/general/1.0.0");
+    assert_eq!(planned["action"], "purge", "卸载后应可清理：{planned}");
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let output = run_with_env(
+        &["library-purge", "--preview-id", &preview_id, "--json"],
+        &iso,
+        &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+    );
+    let confirmed = json_stdout(&output, "卸载后确认");
+    let purged: Vec<&str> = confirmed["purged"]
+        .as_array()
+        .expect("purged")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        purged.contains(&"version:pdf-tools/general/1.0.0"),
+        "purged 应含该项：{confirmed}"
+    );
+    assert!(!revision_dir_exists(&iso, &r1), "r1 目录应删除");
+}
