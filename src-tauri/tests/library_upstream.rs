@@ -10,6 +10,11 @@ use std::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
 const MARKER: &str = ".skills-manager-isolation";
+const CACHE_EXCLUDES: [&str; 3] = [
+    "data/catalog-index.sqlite",
+    "data/catalog-index.sqlite-wal",
+    "data/catalog-index.sqlite-shm",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 enum SnapEntry {
@@ -1286,7 +1291,8 @@ fn check_never_modifies_library_or_harness_and_mcp_matches_cli() {
     import_git_skill(&fix.iso, &format!("{failed_url}/tree/main/skills"), "f-kit");
     fs::remove_dir_all(&failed_repo).unwrap();
 
-    let excludes = ["inbox", "githome"];
+    // MCP 启动构造 AppService 时创建目录缓存，属既有行为，#17/#18 测试同样排除。
+    let excludes = ["inbox", "githome", CACHE_EXCLUDES[0], CACHE_EXCLUDES[1], CACHE_EXCLUDES[2]];
     let before = full_snapshot(&fix.iso, &excludes);
     let cli_output = run(&["library-upstream-check", "--json"], &fix.iso);
     assert!(
