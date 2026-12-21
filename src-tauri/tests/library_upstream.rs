@@ -934,3 +934,109 @@ fn advanced_recommendation_gives_follow_installs_update_suggestions_but_not_pinn
         "trae keep reason：{trae_item}"
     );
 }
+
+#[test]
+fn one_failing_source_does_not_block_other_sources() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let mut imported = Vec::new();
+    for (repo_name, skills) in [
+        ("a-repo", vec!["a-kit"]),
+        ("b-repo", vec!["b-kit"]),
+        ("c-repo", vec!["c-kit", "c2-kit"]),
+    ] {
+        let repo = fix.iso.join(format!("inbox/{repo_name}"));
+        init_git_repo(&repo, &fix.git_home);
+        for skill in &skills {
+            write_repo_file(
+                &repo,
+                &format!("skills/{skill}/SKILL.md"),
+                &kit_skill_md(skill, "1.0.0", "V1"),
+            );
+        }
+        commit_git_repo(&repo, &fix.git_home);
+        let url = file_url(&repo);
+        for skill in &skills {
+            let revision = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), skill);
+            verify_manual(&fix.iso, &revision, "cursor", "passed");
+            imported.push((repo.clone(), (*skill).to_string(), revision));
+        }
+    }
+
+    let a_repo = fix.iso.join("inbox/a-repo");
+    write_repo_file(
+        &a_repo,
+        "skills/a-kit/SKILL.md",
+        &kit_skill_md("a-kit", "1.1.0", "A2"),
+    );
+    commit_git_repo(&a_repo, &fix.git_home);
+    fs::remove_dir_all(fix.iso.join("inbox/b-repo")).unwrap();
+    let c_repo = fix.iso.join("inbox/c-repo");
+    fs::remove_dir_all(c_repo.join("skills/c-kit")).unwrap();
+    write_repo_file(
+        &c_repo,
+        "skills/c2-kit/SKILL.md",
+        &kit_skill_md("c2-kit", "1.1.0", "C2"),
+    );
+    commit_git_repo(&c_repo, &fix.git_home);
+
+    let first = check(&fix.iso, &[]);
+    assert_eq!(first["executed"], false);
+    let items = first["items"].as_array().expect("items");
+    assert_eq!(items.len(), 4, "应恰好四项：{first}");
+    let item = |skill: &str| {
+        items
+            .iter()
+            .find(|item| item["skill"] == skill)
+            .unwrap_or_else(|| panic!("缺少 {skill}：{first}"))
+    };
+    let a = item("a-kit");
+    assert_eq!(a["status"], "updateAvailable");
+    assert_eq!(a["selectable"], true);
+    assert_eq!(a["defaultSelected"], true);
+    let b = item("b-kit");
+    assert_eq!(b["status"], "failed");
+    assert!(
+        b["reason"]
+            .as_str()
+            .expect("b reason")
+            .contains("Git 拉取失败"),
+        "b-kit reason：{b}"
+    );
+    let c = item("c-kit");
+    assert_eq!(c["status"], "failed");
+    assert!(
+        c["reason"]
+            .as_str()
+            .expect("c reason")
+            .contains("来源中已不存在"),
+        "c-kit reason：{c}"
+    );
+    let c2 = item("c2-kit");
+    assert_eq!(c2["status"], "updateAvailable");
+    assert_eq!(c2["selectable"], true);
+    assert_eq!(c2["defaultSelected"], true);
+
+    let first_id = first["previewId"].as_str().expect("previewId").to_string();
+    let second = check(&fix.iso, &[]);
+    assert_eq!(
+        second["previewId"], first_id,
+        "同一状态下失败说明与预览编号应稳定"
+    );
+    let confirmed = confirm(&fix.iso, &first_id, &[]);
+    assert_eq!(confirmed["executed"], true);
+    let item = |skill: &str| preview_item(&confirmed, &format!("{skill}/general"));
+    assert_eq!(item("a-kit")["result"]["status"], "imported");
+    assert_eq!(item("c2-kit")["result"]["status"], "imported");
+    assert_eq!(item("b-kit")["result"]["status"], "skipped");
+    assert_eq!(item("c-kit")["result"]["status"], "skipped");
+    assert_eq!(confirmed["summary"]["imported"], 2);
+    assert_eq!(confirmed["summary"]["skipped"], 2);
+    assert_eq!(revision_count(&show(&fix.iso, "a-kit")), 2);
+    assert_eq!(revision_count(&show(&fix.iso, "c2-kit")), 2);
+    assert_eq!(revision_count(&show(&fix.iso, "b-kit")), 1);
+    assert_eq!(revision_count(&show(&fix.iso, "c-kit")), 1);
+    for (_, _, revision) in imported {
+        assert!(!revision.is_empty());
+    }
+}
