@@ -1027,3 +1027,100 @@ fn removing_written_servers_is_unchecked_by_default_and_restores_original_bytes(
     let planned = preview(&iso, &["--remove", "mine=claudeCode"]);
     assert_eq!(item(&planned, "mine@claudeCode")["status"], "blocked");
 }
+
+fn confirm_with_env(iso: &Path, args: &[&str], preview: &Value, envs: &[(&str, &str)]) -> Value {
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    let mut all = vec!["library-mcp-distribute".to_string()];
+    all.extend(args.iter().map(|arg| arg.to_string()));
+    all.extend(["--preview-id".to_string(), preview_id, "--json".to_string()]);
+    let refs: Vec<&str> = all.iter().map(String::as_str).collect();
+    json_stdout(&run_with_env(&refs, iso, envs), "带环境的确认")
+}
+
+/// 写入失败时配置文件恢复原样（包括原来不存在的文件），不留下写入记录；
+/// 一个配置文件写不进去不影响其他 Harness 的写入。
+#[test]
+fn failed_writes_restore_config_files_and_do_not_block_other_harnesses() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = single_instance(temp.path());
+    let home = iso.join("home");
+    add_library_mcp(
+        &iso,
+        &json!({"mcpServers": {"alpha": {"command": "npx", "args": ["-y", "alpha-mcp"]}}}),
+    );
+    let claude_config = home.join(".claude.json");
+    write_file(&claude_config, CLAUDE_USER_JSON);
+    let codex_config = home.join(".codex/config.toml");
+    write_file(&codex_config, CODEX_USER_TOML);
+    let trae_config = app_config_dir(&iso).join("Trae/User/mcp.json");
+    fs::create_dir_all(trae_config.parent().unwrap()).unwrap();
+    for agent in ["claudeCode", "codex", "trae"] {
+        add_agent(&iso, &[agent]);
+    }
+    let args = [
+        "--target",
+        "alpha=claudeCode",
+        "--target",
+        "alpha=codex",
+        "--target",
+        "alpha=trae",
+    ];
+    let unchanged = || {
+        assert_eq!(fs::read_to_string(&claude_config).unwrap(), CLAUDE_USER_JSON);
+        assert_eq!(fs::read_to_string(&codex_config).unwrap(), CODEX_USER_TOML);
+        assert!(!trae_config.exists(), "原来不存在的 Trae 配置不得留下");
+    };
+
+    for fail_point in ["mcp-distribution:write", "mcp-distribution:record"] {
+        let planned = preview(&iso, &args);
+        let done = confirm_with_env(
+            &iso,
+            &args,
+            &planned,
+            &[("SKILLS_MANAGER_TEST_FAIL_POINT", fail_point)],
+        );
+        for id in ["alpha@claudeCode", "alpha@codex", "alpha@trae"] {
+            let entry = item(&done, id);
+            assert_eq!(entry["result"], "failed", "{fail_point}：{entry}");
+        }
+        if fail_point == "mcp-distribution:record" {
+            assert!(
+                item(&done, "alpha@codex")["resultReason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("恢复原样")),
+                "{done}"
+            );
+        }
+        unchanged();
+        let again = preview(&iso, &args);
+        assert_eq!(
+            item(&again, "alpha@codex")["action"],
+            "install",
+            "失败后不得留下写入记录：{again}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let codex_dir = home.join(".codex");
+        fs::set_permissions(&codex_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let planned = preview(&iso, &args);
+        let done = confirm(&iso, &args, &planned, &[]);
+        fs::set_permissions(&codex_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(item(&done, "alpha@codex")["result"], "failed", "{done}");
+        assert_eq!(item(&done, "alpha@claudeCode")["result"], "succeeded", "{done}");
+        assert_eq!(item(&done, "alpha@trae")["result"], "succeeded", "{done}");
+        assert_eq!(fs::read_to_string(&codex_config).unwrap(), CODEX_USER_TOML);
+        assert_eq!(
+            read_json(&claude_config)["mcpServers"]["alpha"]["command"],
+            "npx"
+        );
+        assert_eq!(read_json(&trae_config)["mcpServers"]["alpha"]["command"], "npx");
+        let leftovers: Vec<_> = fs::read_dir(&codex_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, vec![std::ffi::OsString::from("config.toml")]);
+    }
+}
