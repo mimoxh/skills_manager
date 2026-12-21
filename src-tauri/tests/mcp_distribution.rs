@@ -312,3 +312,278 @@ fn codex_write_keeps_unrelated_entries_pauses_missing_secret_and_writes_the_othe
     );
     assert!(!written.contains(&beta_secret));
 }
+
+fn single_instance(temp: &Path) -> PathBuf {
+    let iso = isolated_instance(temp, "iso");
+    initialize_library(&iso);
+    iso
+}
+
+fn add_agent(iso: &Path, args: &[&str]) {
+    let mut all = vec!["add-agent"];
+    all.extend_from_slice(args);
+    let output = run(&all, iso);
+    assert!(
+        output.status.success(),
+        "add-agent {args:?} 失败：\n{}{}",
+        stdout_text(&output),
+        stderr_text(&output)
+    );
+}
+
+fn custom_agent_target(iso: &Path, name: &str) -> String {
+    let agents = json_stdout(&run(&["list-agents", "--json"], iso), "list-agents");
+    let id = agents
+        .as_array()
+        .expect("list-agents 应为数组")
+        .iter()
+        .find(|agent| agent["name"] == name)
+        .unwrap_or_else(|| panic!("应有自定义 Harness {name}：{agents}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    format!("custom:{id}")
+}
+
+/// 平台的应用配置目录（隔离用户目录下）：Trae 的 mcp.json 在其中的 Trae/User 下。
+fn app_config_dir(iso: &Path) -> PathBuf {
+    let home = iso.join("home");
+    if cfg!(windows) {
+        home.join("AppData/Roaming")
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        home.join(".config")
+    }
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap())
+        .unwrap_or_else(|error| panic!("{} 应为合法 JSON：{error}", path.display()))
+}
+
+fn assert_no_secret_in(output: &Output, secrets: &[&str], label: &str) {
+    let all = format!("{}{}", stdout_text(output), stderr_text(output));
+    for secret in secrets {
+        assert!(!all.contains(secret), "{label} 输出不得包含真实密钥");
+    }
+}
+
+/// 每个服务各自选择目标 Harness，并按各 Harness 的真实格式写入：
+/// Claude Code、OpenCode、Trae、填写了 MCP 格式的自定义 Harness（generic 与 codex 两种格式）。
+#[test]
+fn each_server_chooses_its_own_targets_and_is_written_in_each_real_format() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = single_instance(temp.path());
+    let home = iso.join("home");
+
+    let files_token = token("FAKE-sm22-files-token");
+    let search_token = token("FAKE-sm22-search-token");
+    add_library_mcp(
+        &iso,
+        &json!({"mcpServers": {
+            "files": {
+                "command": "npx",
+                "args": ["-y", "files-mcp"],
+                "env": {"FILES_TOKEN": files_token, "LOG_LEVEL": "debug"}
+            },
+            "search": {
+                "type": "http",
+                "url": "https://mcp.example.invalid/mcp",
+                "headers": {"Authorization": format!("Bearer {search_token}")}
+            },
+            "events": {"type": "sse", "url": "https://events.example.invalid/sse"}
+        }}),
+    );
+
+    let claude_config = home.join(".claude.json");
+    write_file(&claude_config, "{\n  \"numStartups\": 3,\n  \"mcpServers\": {}\n}\n");
+    let opencode_config = home.join(".config/opencode/opencode.json");
+    write_file(
+        &opencode_config,
+        "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"theme\": \"system\"\n}\n",
+    );
+    let trae_config = app_config_dir(&iso).join("Trae/User/mcp.json");
+    write_file(&trae_config, "{\n  \"mcpServers\": {}\n}\n");
+    let generic_config = home.join("tools/generic/mcp.json");
+    write_file(&generic_config, "{}\n");
+    let toml_config = home.join("tools/tomltool/config.toml");
+    write_file(&toml_config, "# 自定义 TOML 工具\n");
+    fs::create_dir_all(home.join(".codex")).unwrap();
+
+    add_agent(&iso, &["claudeCode"]);
+    add_agent(&iso, &["opencode"]);
+    add_agent(&iso, &["trae"]);
+    add_agent(&iso, &["codex"]);
+    let generic_skills = home.join("tools/generic/skills");
+    let toml_skills = home.join("tools/tomltool/skills");
+    fs::create_dir_all(&generic_skills).unwrap();
+    fs::create_dir_all(&toml_skills).unwrap();
+    add_agent(
+        &iso,
+        &[
+            "custom",
+            "--name",
+            "GenericTool",
+            "--path",
+            generic_skills.to_str().unwrap(),
+            "--mcp-config",
+            generic_config.to_str().unwrap(),
+            "--mcp-format",
+            "generic",
+        ],
+    );
+    add_agent(
+        &iso,
+        &[
+            "custom",
+            "--name",
+            "TomlTool",
+            "--path",
+            toml_skills.to_str().unwrap(),
+            "--mcp-config",
+            toml_config.to_str().unwrap(),
+            "--mcp-format",
+            "codex",
+        ],
+    );
+    let generic = custom_agent_target(&iso, "GenericTool");
+    let tomltool = custom_agent_target(&iso, "TomlTool");
+
+    let pairs = [
+        "files=claudeCode".to_string(),
+        "files=opencode".to_string(),
+        "files=trae".to_string(),
+        format!("files={generic}"),
+        "search=claudeCode".to_string(),
+        "search=opencode".to_string(),
+        "search=trae".to_string(),
+        format!("search={tomltool}"),
+        "events=claudeCode".to_string(),
+        "events=opencode".to_string(),
+        "events=trae".to_string(),
+        "events=codex".to_string(),
+    ];
+    let mut args: Vec<&str> = Vec::new();
+    for pair in &pairs {
+        args.push("--target");
+        args.push(pair);
+    }
+    let preview_output = distribute(&iso, &args);
+    assert_no_secret_in(&preview_output, &[&files_token, &search_token], "预览");
+    let planned = json_stdout(&preview_output, "预览");
+    let ids: Vec<&str> = planned["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), pairs.len(), "只为请求的服务与目标生成项：{ids:?}");
+    assert!(!ids.contains(&"files@codex") && !ids.contains(&"search@codex"));
+    let events_codex = item(&planned, "events@codex");
+    assert_eq!(events_codex["status"], "blocked", "{events_codex}");
+    assert!(
+        events_codex["reason"].as_str().is_some_and(|r| r.contains("SSE")),
+        "Codex 不支持 SSE：{events_codex}"
+    );
+    for pair in pairs.iter().filter(|pair| pair.as_str() != "events=codex") {
+        let (server, target) = pair.split_once('=').unwrap();
+        let entry = item(&planned, &format!("{server}@{target}"));
+        assert_eq!(entry["status"], "ready", "{entry}");
+        assert_eq!(entry["defaultSelected"], true, "{entry}");
+    }
+    assert_eq!(
+        item(&planned, "files@claudeCode")["configPath"],
+        claude_config.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        item(&planned, "files@opencode")["configPath"],
+        opencode_config.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        item(&planned, "files@trae")["configPath"],
+        trae_config.to_string_lossy().as_ref()
+    );
+
+    let preview_id = planned["previewId"].as_str().unwrap().to_string();
+    let mut confirm_args = args.clone();
+    confirm_args.push("--preview-id");
+    confirm_args.push(&preview_id);
+    let confirm_output = distribute(&iso, &confirm_args);
+    assert_no_secret_in(&confirm_output, &[&files_token, &search_token], "确认");
+    let done = json_stdout(&confirm_output, "确认");
+    assert_eq!(done["summary"]["succeeded"], 11, "{done}");
+    assert_eq!(item(&done, "events@codex")["result"], "skipped");
+
+    let files_env = json!({"FILES_TOKEN": files_token, "LOG_LEVEL": "debug"});
+    let search_headers = json!({"Authorization": format!("Bearer {search_token}")});
+
+    let claude = read_json(&claude_config);
+    assert_eq!(claude["numStartups"], 3);
+    assert_eq!(
+        claude["mcpServers"]["files"],
+        json!({"type": "stdio", "command": "npx", "args": ["-y", "files-mcp"], "env": files_env})
+    );
+    assert_eq!(
+        claude["mcpServers"]["search"],
+        json!({"type": "http", "url": "https://mcp.example.invalid/mcp", "headers": search_headers})
+    );
+    assert_eq!(
+        claude["mcpServers"]["events"],
+        json!({"type": "sse", "url": "https://events.example.invalid/sse"})
+    );
+
+    let opencode = read_json(&opencode_config);
+    assert_eq!(opencode["$schema"], "https://opencode.ai/config.json");
+    assert_eq!(opencode["theme"], "system");
+    assert_eq!(
+        opencode["mcp"]["files"],
+        json!({"type": "local", "command": ["npx", "-y", "files-mcp"], "environment": files_env, "enabled": true})
+    );
+    assert_eq!(
+        opencode["mcp"]["search"],
+        json!({"type": "remote", "url": "https://mcp.example.invalid/mcp", "headers": search_headers, "enabled": true})
+    );
+    assert_eq!(
+        opencode["mcp"]["events"],
+        json!({"type": "remote", "url": "https://events.example.invalid/sse", "enabled": true})
+    );
+
+    let trae = read_json(&trae_config);
+    assert_eq!(
+        trae["mcpServers"]["files"],
+        json!({"command": "npx", "args": ["-y", "files-mcp"], "env": files_env})
+    );
+    assert_eq!(
+        trae["mcpServers"]["search"],
+        json!({"url": "https://mcp.example.invalid/mcp", "headers": search_headers})
+    );
+    assert_eq!(
+        trae["mcpServers"]["events"],
+        json!({"url": "https://events.example.invalid/sse"})
+    );
+
+    let generic_json = read_json(&generic_config);
+    assert_eq!(
+        generic_json["mcpServers"]["files"],
+        json!({"type": "stdio", "command": "npx", "args": ["-y", "files-mcp"], "env": files_env})
+    );
+
+    let toml_parsed = read_toml(&toml_config);
+    let search_toml = &toml_parsed["mcp_servers"]["search"];
+    assert_eq!(
+        search_toml["url"].as_str(),
+        Some("https://mcp.example.invalid/mcp")
+    );
+    assert_eq!(
+        search_toml["http_headers"]["Authorization"].as_str(),
+        Some(format!("Bearer {search_token}").as_str())
+    );
+    assert!(fs::read_to_string(&toml_config)
+        .unwrap()
+        .starts_with("# 自定义 TOML 工具\n"));
+    assert!(
+        !home.join(".codex/config.toml").exists(),
+        "被阻止的 events@codex 不得创建 Codex 配置"
+    );
+}
