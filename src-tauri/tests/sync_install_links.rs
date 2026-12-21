@@ -1,0 +1,667 @@
+//! 集成 09 语义衔接验收：资源库删除后的卸载建议（#29→#17）、同步不携带本机安装/关联/接管数据、
+//! 推荐同步冲突暂停更新建议。
+//!
+//! 只通过真实程序子进程与进程内回环 S3（127.0.0.1）验收；子进程 PATH 不含任何真实 Harness CLI，凭据均为假值。
+
+#[path = "support/local_s3.rs"]
+mod local_s3;
+
+use local_s3::{LocalS3, Policy};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const MARKER: &str = ".skills-manager-isolation";
+const ACCESS_KEY: &str = "FAKEAKIDSM23TEST";
+const SECRET_KEY: &str = "fake-secret-sm23-do-not-use";
+
+fn isolation_scaffold(iso: &Path) {
+    for dir in [
+        "home",
+        "data",
+        "hub",
+        "tmp",
+        "secrets",
+        "home/.config",
+        "home/.local/share",
+        "home/.cache",
+        "data/webview",
+    ] {
+        fs::create_dir_all(iso.join(dir)).unwrap();
+    }
+    if cfg!(windows) {
+        fs::create_dir_all(iso.join("home/AppData/Roaming")).unwrap();
+        fs::create_dir_all(iso.join("home/AppData/Local")).unwrap();
+    }
+}
+
+fn isolated_instance(root: &Path, name: &str) -> PathBuf {
+    let iso = root.join(name);
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    iso
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
+    fn walk(dir: &Path, root: &Path, exclude: &[&str], out: &mut BTreeMap<String, SnapEntry>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
+            {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if metadata.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if metadata.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
+fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("SKILLS_MANAGER_DATA_DIR")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
+        .env_remove("SKILLS_MANAGER_TEST_NOW")
+        .env_remove("SM23_AK")
+        .env_remove("SM23_SK")
+        .env_remove("SM23_PW");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("启动程序失败")
+}
+
+fn run(args: &[&str], iso: &Path) -> Output {
+    run_with_env(args, iso, &[])
+}
+
+fn run_owned(args: &[String], iso: &Path) -> Output {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&refs, iso)
+}
+
+fn json_stdout(output: &Output, label: &str) -> Value {
+    assert!(
+        output.status.success(),
+        "{label} 退出码应成功：stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .unwrap_or_else(|error| panic!("{label} stdout 应为 JSON：{error}"))
+}
+
+fn write_skill(dir: &Path, name: &str, version: &str, body: &str) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        format!(
+            "---\nname: {name}\ndescription: {name} 描述\nversion: \"{version}\"\n---\n\n{body}\n"
+        ),
+    )
+    .unwrap();
+}
+
+fn write_harness_state(iso: &Path, targets: &[&str]) {
+    let agents: Vec<Value> = targets
+        .iter()
+        .map(|target| {
+            let leaf = match *target {
+                "cursor" => ".cursor/skills",
+                "trae" => ".trae/skills",
+                "codex" => ".codex/skills",
+                "claudeCode" => ".claude/skills",
+                "opencode" => ".config/opencode/skills",
+                other => panic!("未知测试 Harness：{other}"),
+            };
+            let skills = iso.join("home").join(leaf);
+            json!({
+                "id": format!("{}:{}", target, skills.display()),
+                "name": match *target {
+                    "claudeCode" => "Claude Code",
+                    "cursor" => "Cursor",
+                    "codex" => "Codex",
+                    "trae" => "Trae",
+                    "opencode" => "OpenCode",
+                    other => other,
+                },
+                "type": target,
+                "skillsPath": skills.to_string_lossy(),
+            })
+        })
+        .collect();
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&json!({ "agents": agents })).unwrap(),
+    )
+    .unwrap();
+}
+
+fn migrate(iso: &Path) {
+    let output = run(&["migration-preview", "--json"], iso);
+    let preview = json_stdout(&output, "migration-preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let output = run(
+        &["migration-confirm", "--preview-id", preview_id, "--json"],
+        iso,
+    );
+    assert_eq!(
+        json_stdout(&output, "migration-confirm")["status"],
+        "migrated"
+    );
+}
+
+fn initialize_library(iso: &Path) {
+    let output = run(&["library-list", "--json"], iso);
+    json_stdout(&output, "library-list 初始化");
+}
+
+fn add_pdf(iso: &Path, version: &str, marker: &str) -> String {
+    let source = iso.join("inbox").join(format!("pdf-tools-{marker}"));
+    write_skill(&source, "pdf-tools", version, marker);
+    let source_arg = source.to_string_lossy().to_string();
+    let output = run(&["library-add", &source_arg, "--json"], iso);
+    let added = json_stdout(&output, "library-add pdf-tools");
+    assert_eq!(added["status"], "added", "library-add 结果：{added}");
+    added["revision"]
+        .as_str()
+        .expect("修订应为字符串")
+        .to_string()
+}
+
+fn verify_revision(iso: &Path, revision: &str, target: &str) {
+    let output = run(
+        &[
+            "library-verify",
+            revision,
+            "--target",
+            target,
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        iso,
+    );
+    assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
+}
+
+fn configure_sync(iso: &Path, endpoint: &str, bucket: &str) {
+    let output = run_with_env(
+        &[
+            "library-sync-config",
+            "--endpoint",
+            endpoint,
+            "--bucket",
+            bucket,
+            "--access-key-id-env",
+            "SM23_AK",
+            "--secret-access-key-env",
+            "SM23_SK",
+            "--encrypt",
+            "off",
+            "--json",
+        ],
+        iso,
+        &[("SM23_AK", ACCESS_KEY), ("SM23_SK", SECRET_KEY)],
+    );
+    json_stdout(&output, "library-sync-config");
+}
+
+fn sync_ok(iso: &Path, label: &str) -> Value {
+    let output = run(&["library-sync", "--json"], iso);
+    let report = json_stdout(&output, label);
+    assert_eq!(report["status"], "ok", "{label} 报告：{report}");
+    report
+}
+
+fn item<'a>(preview: &'a Value, id: &str) -> &'a Value {
+    preview["items"]
+        .as_array()
+        .expect("items 应为数组")
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap_or_else(|| panic!("缺少项 {id}：{preview}"))
+}
+
+fn find_item<'a>(preview: &'a Value, id: &str) -> Option<&'a Value> {
+    preview["items"]
+        .as_array()
+        .expect("items 应为数组")
+        .iter()
+        .find(|item| item["id"] == id)
+}
+
+fn confirm_args(mut args: Vec<String>, preview_id: &str, extra: &[&str]) -> Vec<String> {
+    let json_position = args.len() - 1;
+    args.insert(json_position, "--preview-id".to_string());
+    args.insert(json_position + 1, preview_id.to_string());
+    for value in extra {
+        args.insert(args.len() - 1, (*value).to_string());
+    }
+    args
+}
+
+/// 预览加编号确认执行：返回确认结果。
+fn confirmed(args: Vec<String>, iso: &Path, label: &str) -> Value {
+    let preview_output = run_owned(&args, iso);
+    let preview = json_stdout(&preview_output, &format!("{label} preview"));
+    let preview_id = preview["previewId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{label} 预览应含 previewId"))
+        .to_string();
+    let confirm_output = run_owned(&confirm_args(args, &preview_id, &[]), iso);
+    json_stdout(&confirm_output, &format!("{label} confirm"))
+}
+
+fn install_confirmed(iso: &Path, skill: &str, target: &str) -> Value {
+    confirmed(
+        vec![
+            "library-install".to_string(),
+            skill.to_string(),
+            "--target".to_string(),
+            target.to_string(),
+            "--json".to_string(),
+        ],
+        iso,
+        "library-install",
+    )
+}
+
+fn set_categories(iso: &Path, skill: &str, categories: &[&str]) {
+    let mut args = vec!["library-category-set".to_string(), skill.to_string()];
+    for category in categories {
+        args.push("--category".to_string());
+        args.push((*category).to_string());
+    }
+    args.push("--json".to_string());
+    let output = run_owned(&args, iso);
+    json_stdout(&output, "library-category-set");
+}
+
+fn link_target(iso: &Path, target: &str, category: &str) {
+    let output = run(
+        &["harness-category-link", target, category, "--json"],
+        iso,
+    );
+    json_stdout(&output, "harness-category-link");
+}
+
+fn link_install_confirmed(iso: &Path) -> Value {
+    confirmed(
+        vec![
+            "library-link-distribute".to_string(),
+            "--json".to_string(),
+        ],
+        iso,
+        "library-link-distribute",
+    )
+}
+
+fn skill_dir(iso: &Path, target: &str, skill: &str) -> PathBuf {
+    let leaf = match target {
+        "cursor" => ".cursor/skills",
+        "trae" => ".trae/skills",
+        "codex" => ".codex/skills",
+        "claudeCode" => ".claude/skills",
+        "opencode" => ".config/opencode/skills",
+        other => panic!("未知测试 Harness：{other}"),
+    };
+    iso.join("home").join(leaf).join(skill)
+}
+
+fn linked_installs(iso: &Path, target: &str) -> Vec<String> {
+    let output = run(&["harness-category-links", "--json"], iso);
+    let links = json_stdout(&output, "harness-category-links");
+    links["links"]
+        .as_array()
+        .expect("links")
+        .iter()
+        .find(|link| link["target"] == target)
+        .unwrap_or_else(|| panic!("缺少 {target} 关联：{links}"))["linkedInstalls"]
+        .as_array()
+        .expect("linkedInstalls 应为数组")
+        .iter()
+        .filter_map(|name| name.as_str().map(str::to_string))
+        .collect()
+}
+
+fn distribute_preview(iso: &Path, args: &[&str], label: &str) -> Value {
+    let output = run(args, iso);
+    json_stdout(&output, label)
+}
+
+/// T1（集成 09 F1）：本机 library-delete 后安装不变，分发预览与关联分发预览出默认不勾选的卸载建议；
+/// 逐项勾选确认后才移除。
+#[test]
+fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = isolated_instance(temp.path(), "iso");
+    write_harness_state(&iso, &["cursor", "opencode"]);
+    migrate(&iso);
+
+    let r1 = add_pdf(&iso, "1.0.0", "T1 正文。");
+    verify_revision(&iso, &r1, "cursor");
+    verify_revision(&iso, &r1, "opencode");
+
+    let manual = install_confirmed(&iso, "pdf-tools", "cursor");
+    assert_eq!(item(&manual, "pdf-tools@cursor")["result"], "succeeded");
+
+    set_categories(&iso, "pdf-tools", &["开发"]);
+    link_target(&iso, "opencode", "开发");
+    let linked = link_install_confirmed(&iso);
+    assert_eq!(item(&linked, "pdf-tools@opencode")["result"], "succeeded");
+    assert!(linked_installs(&iso, "opencode").contains(&"pdf-tools".to_string()));
+
+    let cursor_dir = skill_dir(&iso, "cursor", "pdf-tools");
+    let opencode_dir = skill_dir(&iso, "opencode", "pdf-tools");
+    assert!(cursor_dir.exists());
+    assert!(opencode_dir.exists());
+    let home_before = full_snapshot(&iso.join("home"), &[]);
+    let installs_before = fs::read(iso.join("data/library-installs.json")).unwrap();
+
+    let output = run(&["library-delete", "pdf-tools", "--json"], &iso);
+    json_stdout(&output, "library-delete");
+
+    assert_eq!(
+        full_snapshot(&iso.join("home"), &[]),
+        home_before,
+        "删除不得改动任何 Harness 安装"
+    );
+    assert_eq!(
+        fs::read(iso.join("data/library-installs.json")).unwrap(),
+        installs_before,
+        "删除不得改动安装记录"
+    );
+
+    let preview = distribute_preview(
+        &iso,
+        &["library-distribute", "pdf-tools", "--json"],
+        "删除后分发预览",
+    );
+    for target in ["cursor", "opencode"] {
+        let entry = item(&preview, &format!("pdf-tools@{target}"));
+        assert_eq!(entry["action"], "remove", "{target} 应为移除项：{entry}");
+        assert_eq!(
+            entry["defaultSelected"], false,
+            "{target} 卸载建议应默认不勾选：{entry}"
+        );
+        assert_eq!(entry["selectable"], true, "{target} 应可勾选：{entry}");
+        assert!(
+            entry["cause"]
+                .as_str()
+                .expect("cause")
+                .contains("已从资源库删除"),
+            "{target} cause 应说明已删除：{entry}"
+        );
+    }
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+
+    let link_preview = distribute_preview(
+        &iso,
+        &["library-link-distribute", "--json"],
+        "删除后关联分发预览",
+    );
+    let link_entry = item(&link_preview, "pdf-tools@opencode");
+    assert_eq!(link_entry["action"], "remove");
+    assert_eq!(link_entry["defaultSelected"], false);
+    assert!(
+        link_entry["cause"]
+            .as_str()
+            .expect("cause")
+            .contains("已从资源库删除"),
+        "关联卸载建议应保留删除原因：{link_entry}"
+    );
+
+    let data_before = full_snapshot(&iso.join("data"), &[]);
+    let output = run(
+        &["library-distribute", "pdf-tools", "--target", "cursor", "--json"],
+        &iso,
+    );
+    assert!(
+        !output.status.success(),
+        "对已删除 Skill 指定 --target 应失败：{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let message = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        message.contains("已从资源库删除"),
+        "报错应说明已删除：{message}"
+    );
+    assert_eq!(
+        full_snapshot(&iso.join("data"), &[]),
+        data_before,
+        "报错应零写入"
+    );
+
+    // 用编号确认但不 --select：默认不勾选，不移除。
+    let noop = run_owned(
+        &confirm_args(
+            vec![
+                "library-distribute".to_string(),
+                "pdf-tools".to_string(),
+                "--json".to_string(),
+            ],
+            &preview_id,
+            &[],
+        ),
+        &iso,
+    );
+    json_stdout(&noop, "不带勾选的确认");
+    assert!(cursor_dir.exists(), "未勾选不得移除 cursor 安装");
+    assert!(opencode_dir.exists());
+
+    // 勾选 cursor 项确认：只移除 cursor。
+    let preview = distribute_preview(
+        &iso,
+        &["library-distribute", "pdf-tools", "--json"],
+        "第二次删除后分发预览",
+    );
+    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let confirmed = run_owned(
+        &confirm_args(
+            vec![
+                "library-distribute".to_string(),
+                "pdf-tools".to_string(),
+                "--json".to_string(),
+            ],
+            &preview_id,
+            &["--select", "pdf-tools@cursor"],
+        ),
+        &iso,
+    );
+    let confirmed = json_stdout(&confirmed, "勾选 cursor 的确认");
+    assert_eq!(item(&confirmed, "pdf-tools@cursor")["result"], "succeeded");
+    assert!(!cursor_dir.exists(), "勾选确认后 cursor 安装应被移除");
+    assert!(opencode_dir.exists(), "opencode 安装应保持不变");
+    let installs: Value = serde_json::from_str(
+        &fs::read_to_string(iso.join("data/library-installs.json")).unwrap(),
+    )
+    .unwrap();
+    let records = installs["installs"].as_array().expect("installs");
+    assert!(
+        !records
+            .iter()
+            .any(|record| record["target"] == "cursor" && record["skill"] == "pdf-tools"),
+        "cursor 安装记录应被移除：{installs}"
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record["target"] == "opencode" && record["skill"] == "pdf-tools"),
+        "opencode 安装记录应保留：{installs}"
+    );
+
+    // 经关联分发勾选 opencode 项确认：移除 opencode，linkedInstalls 清理。
+    let link_preview = distribute_preview(
+        &iso,
+        &["library-link-distribute", "--json"],
+        "第二次关联分发预览",
+    );
+    let link_preview_id = link_preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
+    let confirmed = run_owned(
+        &confirm_args(
+            vec![
+                "library-link-distribute".to_string(),
+                "--json".to_string(),
+            ],
+            &link_preview_id,
+            &["--select", "pdf-tools@opencode"],
+        ),
+        &iso,
+    );
+    let confirmed = json_stdout(&confirmed, "关联勾选 opencode 的确认");
+    assert_eq!(
+        item(&confirmed, "pdf-tools@opencode")["result"],
+        "succeeded"
+    );
+    assert!(!opencode_dir.exists(), "勾选确认后 opencode 安装应被移除");
+    assert!(
+        !linked_installs(&iso, "opencode").contains(&"pdf-tools".to_string()),
+        "linkedInstalls 不应再含 pdf-tools"
+    );
+}
+
+/// T2（集成 09 F1）：同步来的删除记录同样保留对端安装并出卸载建议。
+#[test]
+fn synced_deletion_keeps_peer_installs_and_suggests_uninstall() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        write_harness_state(iso, &["cursor", "opencode"]);
+        configure_sync(iso, &s3.endpoint, "nas-skills");
+    }
+
+    let r1 = add_pdf(&iso_a, "1.0.0", "T2 正文。");
+    verify_revision(&iso_a, &r1, "cursor");
+    verify_revision(&iso_a, &r1, "opencode");
+    set_categories(&iso_a, "pdf-tools", &["开发"]);
+    sync_ok(&iso_a, "A 初始同步");
+    sync_ok(&iso_b, "B 初始同步");
+
+    let manual = install_confirmed(&iso_b, "pdf-tools", "cursor");
+    assert_eq!(item(&manual, "pdf-tools@cursor")["result"], "succeeded");
+    link_target(&iso_b, "opencode", "开发");
+    let linked = link_install_confirmed(&iso_b);
+    assert_eq!(item(&linked, "pdf-tools@opencode")["result"], "succeeded");
+
+    let cursor_dir = skill_dir(&iso_b, "cursor", "pdf-tools");
+    let opencode_dir = skill_dir(&iso_b, "opencode", "pdf-tools");
+    let home_before = full_snapshot(&iso_b.join("home"), &[]);
+    let installs_before = fs::read(iso_b.join("data/library-installs.json")).unwrap();
+
+    let output = run(&["library-delete", "pdf-tools", "--json"], &iso_a);
+    json_stdout(&output, "A library-delete");
+    sync_ok(&iso_a, "A 删除后同步");
+    sync_ok(&iso_b, "B 删除后同步");
+
+    assert_eq!(
+        full_snapshot(&iso_b.join("home"), &[]),
+        home_before,
+        "同步删除不得改动对端 Harness 安装"
+    );
+    assert_eq!(
+        fs::read(iso_b.join("data/library-installs.json")).unwrap(),
+        installs_before,
+        "同步删除不得改动对端安装记录"
+    );
+    assert!(cursor_dir.exists());
+    assert!(opencode_dir.exists());
+
+    let output = run(&["library-sync-status", "--json"], &iso_b);
+    let status = json_stdout(&output, "B library-sync-status");
+    let deletions = status["libraryDeletions"]
+        .as_array()
+        .expect("libraryDeletions 应为数组");
+    assert!(
+        deletions
+            .iter()
+            .any(|deletion| deletion["skill"] == "pdf-tools"),
+        "libraryDeletions 应含 pdf-tools：{status}"
+    );
+
+    let preview = distribute_preview(
+        &iso_b,
+        &["library-distribute", "pdf-tools", "--json"],
+        "B 删除后分发预览",
+    );
+    for target in ["cursor", "opencode"] {
+        let entry = item(&preview, &format!("pdf-tools@{target}"));
+        assert_eq!(entry["action"], "remove", "{target} 应为移除项：{entry}");
+        assert_eq!(
+            entry["defaultSelected"], false,
+            "{target} 卸载建议应默认不勾选：{entry}"
+        );
+        assert_eq!(entry["selectable"], true, "{target} 应可勾选：{entry}");
+        assert!(
+            entry["cause"]
+                .as_str()
+                .expect("cause")
+                .contains("已从资源库删除"),
+            "{target} cause 应说明已删除：{entry}"
+        );
+    }
+
+    let link_preview = distribute_preview(
+        &iso_b,
+        &["library-link-distribute", "--json"],
+        "B 删除后关联分发预览",
+    );
+    let link_entry = item(&link_preview, "pdf-tools@opencode");
+    assert_eq!(link_entry["action"], "remove");
+    assert_eq!(link_entry["defaultSelected"], false);
+}
