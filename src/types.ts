@@ -1,25 +1,4 @@
 export type AgentType = "universal" | "codex" | "claude" | "claudeCode" | "claudeCowork" | "cursor" | "trae" | "custom" | "cherryStudio" | "opencode";
-export type ConflictPolicy = "prompt" | "backupOverwrite" | "skip" | "rename";
-export type SkillsFilter = "all" | "covered" | "partial" | "needed";
-
-export interface SkillManifest {
-  id: string;
-  name: string;
-  version: string;
-  description?: string;
-  tags?: string[];
-  supportedAgents: string[];
-  entry?: string;
-  files: string[];
-}
-
-export interface SkillSummary {
-  manifest: SkillManifest;
-  sourcePath: string;
-  fingerprint: string;
-  manifestPath: string;
-}
-
 export interface AgentSkillCopy {
   agentId: string;
   agentName: string;
@@ -49,11 +28,6 @@ export interface GroupedSkill {
   installedAt?: string | null;
   isUniversal?: boolean;
   universalAgentId?: string | null;
-}
-
-export interface ImportSkillFile {
-  relativePath: string;
-  bytes: number[];
 }
 
 export interface ImportSkillResult {
@@ -104,138 +78,14 @@ export interface HarnessVerification {
   records: HarnessVerificationRecord[];
 }
 
-export interface InstallResult {
-  agentId: string;
-  skillId: string;
-  action: "installed" | "updated" | "skipped" | "renamed" | "linked" | "unlinked" | "error";
-  targetPath: string;
-  backupPath?: string | null;
-  message: string;
-  distributionMethod?: "symlink" | "junction" | "copy" | "special" | "link" | null;
-}
-
 export interface InitialData {
   skills: GroupedSkill[];
   agents: AgentProfile[];
-  noFullCoverageTitles: string[];
-  noFullCoverageMcpTitles: string[];
-  /** 后端下发的内置默认 catalog 源 id（避免前端硬编码 "clawhub"） */
-  defaultCatalogSourceId: string;
-}
-
-export type CatalogSourceKind = "builtIn" | "custom";
-export type CatalogSort = "downloads" | "publishedDesc" | "updatedDesc" | "source";
-export type CatalogInstallStatus = "notInstalled" | "installed" | "updateAvailable" | "conflict";
-export type CatalogSafetyMode = "all" | "nonSuspicious";
-
-export interface CatalogSource {
-  id: string;
-  name: string;
-  url: string;
-  kind: CatalogSourceKind;
-  icon: string;
-  enabled: boolean;
-  lastRefreshedAt?: string | null;
-  cachePath?: string | null;
-}
-
-export interface CatalogSkill {
-  id: string;
-  name: string;
-  sourceId: string;
-  sourceName: string;
-  sourceIcon: string;
-  sourcePath: string;
-  relativePath: string;
-  description?: string | null;
-  tags: string[];
-  supportedAgents: string[];
-  publishedAt?: string | null;
-  updatedAt?: string | null;
-  downloadCount?: number | null;
-  installCount?: number | null;
-  hasSkillMd: boolean;
-  hasScripts: boolean;
-  hasReferences: boolean;
-  hasAssets: boolean;
-  installStatus: CatalogInstallStatus;
-}
-
-export interface CatalogSearchResult {
-  items: CatalogSkill[];
-  total: number;
-  page: number;
-  pageSize: number;
-  hasMore: boolean;
-}
-
-export interface CatalogFilters {
-  sourceIds: string[];
-  agentTypes: string[];
-  installStatuses: CatalogInstallStatus[];
-  hasDownloadData?: boolean | null;
-  timeWindowDays?: number | null;
-  contentCapabilities: string[];
-  safetyMode: CatalogSafetyMode;
-}
-
-export interface CatalogRefreshResult {
-  sourceId: string;
-  refreshed: boolean;
-  skillCount: number;
-  message: string;
-}
-
-export interface CatalogRefreshStatus {
-  sourceId: string;
-  safetyMode: CatalogSafetyMode;
-  isRunning: boolean;
-  isComplete: boolean;
-  fetchedCount: number;
-  nextCursor?: string | null;
-  generation: number;
-  lastError?: string | null;
-  updatedAt?: string | null;
 }
 
 // ── MCP 类型 ──────────────────────────────────────────────────────────
 
 export type McpTransport = "stdio" | "http" | "sse";
-
-export interface McpServerConfig {
-  name: string;
-  transport: McpTransport;
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  url?: string;
-  headers?: Record<string, string>;
-  disabled?: boolean;
-  timeoutSec?: number;
-}
-
-export interface AgentMcpServer {
-  agentId: string;
-  agentName: string;
-  configPath: string;
-  config: McpServerConfig;
-  fingerprint: string;
-  rawConfig?: string;
-}
-
-export interface GroupedMcpServer {
-  name: string;
-  copies: AgentMcpServer[];
-  agentIds: string[];
-  disabledAgentIds?: string[];
-}
-
-export interface McpOperationResult {
-  agentId: string;
-  serverName: string;
-  action: string;
-  message: string;
-}
 
 // ── MCP 资源库类型（#24）─────────────────────────────────────────────
 
@@ -303,127 +153,9 @@ export interface McpImportOutcome {
 
 // ── Skills 同步类型 ──────────────────────────────────────────────────
 
-export interface SyncConfig {
-  enabled: boolean;
-  endpoint: string;
-  bucket: string;
-  region: string;
-  pathStyle: boolean;
-  accessKeyId: string;
-  pollSecs: number;
-  encrypt: boolean;
-}
-
-export interface SyncStatus {
-  configured: boolean;
-  enabled: boolean;
-  running: boolean;
-  retired?: boolean;
-  lastRunAt?: string | null;
-  lastError?: string | null;
-  pendingConflicts: number;
-  deviceId: string;
-  deviceName: string;
-}
-
-export type SyncConflictKind = "bothModified" | "deleteVsModify";
-export type SyncConflictChoice = "local" | "remote" | "rename";
-
-export interface SyncConflict {
-  skillId: string;
-  name: string;
-  dirName: string;
-  localHash?: string | null;
-  remoteHash?: string | null;
-  remoteDeviceId: string;
-  kind: SyncConflictKind;
-  detectedAt: string;
-}
-
 // ── 远程源码与外部 Agent 集成类型 ─────────────────────────────────────
 
-export type RemoteSourceType = "singleSkill" | "multiSkill" | "mcpServer" | "both" | "unknown";
-
-export interface DetectedSkillInfo {
-  name: string;
-  title: string;
-  description: string;
-  version?: string;
-  relativePath: string;
-}
-
-export interface DetectedMcpInfo {
-  name: string;
-  description: string;
-  transport: McpTransport;
-  command?: string;
-  args: string[];
-  env: Record<string, string>;
-}
-
-export interface AgentChoice {
-  id: string;
-  name: string;
-  agentType: AgentType;
-  skillsDir: string;
-  isHub: boolean;
-  supportsUniversal: boolean;
-  supportsMcp: boolean;
-}
-
-export interface RemoteSourceInspection {
-  url: string;
-  repoName: string;
-  branch?: string;
-  subpath?: string;
-  detectedType: RemoteSourceType;
-  skills: DetectedSkillInfo[];
-  mcpServers: DetectedMcpInfo[];
-  availableAgents: AgentChoice[];
-  recommendedAgentIds: string[];
-}
-
-export interface RemoteInstallOptions {
-  url: string;
-  targetAgentIds: string[];
-  conflictPolicy: ConflictPolicy;
-  toHub?: boolean;
-  selectedSkills?: string[];
-}
-
-export interface RemoteInstallResult {
-  url: string;
-  results: InstallResult[];
-  message: string;
-}
-
-export interface RemoteMcpInstallOptions {
-  config: McpServerConfig;
-  targetAgentIds: string[];
-  conflictPolicy: ConflictPolicy;
-}
-
 // ── 更新类型 ──────────────────────────────────────────────────────────
-
-export type SkillUpdateState = "upToDate" | "updateAvailable" | "localModified" | "error";
-
-export interface SkillUpdateInfo {
-  title: string;
-  dirName: string;
-  sourceUrl: string;
-  state: SkillUpdateState;
-  localModified: boolean;
-  message?: string | null;
-}
-
-export interface SkillUpdateResult {
-  title: string;
-  dirName: string;
-  updated: boolean;
-  error: boolean;
-  backupPath?: string | null;
-  message: string;
-}
 
 export interface AppUpdateInfo {
   currentVersion: string;
@@ -443,14 +175,6 @@ export interface AppUpdateInstallResult {
   version: string;
   exePath: string;
   message: string;
-}
-
-export interface PendingHubSkill {
-  skillKey: string;
-  title: string;
-  dirName: string;
-  notified: boolean;
-  message?: string | null;
 }
 
 // ---- 旧版数据迁移预览（工单 #5） ----
@@ -1463,6 +1187,15 @@ export interface DistributionPreview {
   items: DistributionItem[];
   conflicts: DistributionConflict[];
   summary?: DistributionSummary;
+}
+
+/** 本程序写入 Harness、尚未移除的 MCP 条目。 */
+export interface McpInstallView {
+  server: string;
+  target: string;
+  targetName: string;
+  configPath: string;
+  inLibrary: boolean;
 }
 
 export interface McpDistributionGroup {

@@ -284,6 +284,29 @@ pub fn cleanup_update_leftovers(exe: &Path) -> bool {
     clean
 }
 
+/// 用系统浏览器打开固定的发布页；macOS 只用这个入口更新。
+pub fn open_release_page() -> AppResult<()> {
+    let url = format!("https://github.com/{RELEASE_REPO}/releases");
+    if crate::isolation::is_active() {
+        return Err(AppError::Message(format!(
+            "隔离运行中，不打开浏览器。发布页：{url}"
+        )));
+    }
+    let (program, args): (&str, &[&str]) = if cfg!(windows) {
+        ("rundll32.exe", &["url.dll,FileProtocolHandler"])
+    } else if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else {
+        ("xdg-open", &[])
+    };
+    std::process::Command::new(program)
+        .args(args)
+        .arg(&url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| AppError::Message(format!("无法打开浏览器（{error}）。发布页：{url}")))
+}
+
 pub fn install_app_update() -> AppResult<AppUpdateInstallResult> {
     refuse_when_isolated()?;
     if !can_auto_install() {
@@ -295,13 +318,18 @@ pub fn install_app_update() -> AppResult<AppUpdateInstallResult> {
     if !is_newer(&release.tag_name, current_version()) {
         return Err(AppError::Message("当前已是最新版本。".into()));
     }
-    let asset = select_portable_asset(&release)
+    let exe = std::env::current_exe()
+        .map_err(|error| AppError::Message(format!("无法获取当前程序路径：{error}")))?;
+    install_release(&release, &exe)
+}
+
+/// 下载、校验 SHA-256、取出主程序，全部通过后才替换 `exe`。
+fn install_release(release: &GithubRelease, exe: &Path) -> AppResult<AppUpdateInstallResult> {
+    let asset = select_portable_asset(release)
         .ok_or_else(|| AppError::Message("新版本还没有上传便携版 zip。".into()))?;
     let zip_bytes = download_asset(asset)?;
     let exe_bytes = extract_exe_from_zip(&zip_bytes)?;
-    let exe = std::env::current_exe()
-        .map_err(|error| AppError::Message(format!("无法获取当前程序路径：{error}")))?;
-    swap_executable(&exe, &exe_bytes)?;
+    swap_executable(exe, &exe_bytes)?;
     let version = release.tag_name.trim_start_matches(['v', 'V']).to_string();
     Ok(AppUpdateInstallResult {
         message: format!("已下载并替换为 v{version}，重启后生效。"),
@@ -426,6 +454,58 @@ mod tests {
         assert!(cleanup_update_leftovers(&exe));
         assert!(!old.exists());
         assert!(exe.exists());
+    }
+
+    /// 只应答一次的本机下载地址。
+    fn serve_once(body: Vec<u8>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a.zip", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+        url
+    }
+
+    /// 走完整的下载安装流程：缺少摘要或摘要不符时拒绝，程序目录一个文件都不变；相符才替换。
+    #[test]
+    fn install_replaces_the_program_only_when_sha256_matches() {
+        let zip = zip_with(&[("Skills Manager/Skills Manager.exe", b"MZnew")]);
+        let good = format!("sha256:{:x}", Sha256::digest(&zip));
+        let other = format!("sha256:{:x}", Sha256::digest(b"other"));
+        for (digest, reason) in [
+            (None, "缺少有效的 SHA-256"),
+            (Some(String::new()), "缺少有效的 SHA-256"),
+            (Some(other), "SHA-256 不匹配"),
+            (Some(good), ""),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("Skills Manager.exe");
+            fs::write(&exe, b"MZold").unwrap();
+            let asset = GithubAsset {
+                browser_download_url: serve_once(zip.clone()),
+                size: zip.len() as u64,
+                digest,
+                ..portable_asset()
+            };
+            let result = install_release(&release("v9.9.9", vec![asset]), &exe);
+            if reason.is_empty() {
+                assert_eq!(result.unwrap().version, "9.9.9");
+                assert_eq!(fs::read(&exe).unwrap(), b"MZnew");
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(reason), "{error}");
+                assert_eq!(fs::read(&exe).unwrap(), b"MZold");
+                assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+            }
+        }
     }
 
     /// 联网验证真实发布：`cargo test app_update -- --ignored`

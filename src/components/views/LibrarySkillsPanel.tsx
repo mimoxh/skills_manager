@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
-import { handleCardActivation } from "../../lib/utils";
+import { handleCardActivation, formatTime } from "../../lib/utils";
 import { verificationTargetOptions } from "../../lib/verificationTargets";
 import { LibraryDraftsPanel } from "./LibraryDraftsPanel";
 import { LibraryInstallPanel } from "./LibraryInstallPanel";
-import { HarnessCategoryLinksPanel } from "./HarnessCategoryLinksPanel";
+import { LibraryTrashPanel } from "./LibraryTrashPanel";
+import { Menu, type MenuEntry } from "../ui/Menu";
 import { AiClassifyReviewPanel } from "./AiClassifyReviewPanel";
 import { LocalEditsPanel } from "./LocalEditsPanel";
 import { LibraryUpstreamPanel } from "./LibraryUpstreamPanel";
@@ -186,7 +187,7 @@ function RevisionVerificationBlock({
               <span className="library-muted">{verification.target}</span>
               <span className="badge badge-muted">{verification.method === "manual" ? "人工" : "自动"}</span>
               {!verification.targetConfigured && <span className="badge badge-warning">本机未配置</span>}
-              <span className="library-muted">{new Date(verification.recordedAt).toLocaleString()}</span>
+              <span className="library-muted">{formatTime(verification.recordedAt)}</span>
             </div>
             {!verification.structure.ok && (
               <ul className="library-verification-list">
@@ -352,7 +353,7 @@ function SameNameDiffView({
                 变体 {comparison.variant}
                 {comparison.targets.length > 0 && `（目标：${comparison.targets.join("、")}）`}
                 {" "}最新修订 {comparison.version} · {comparison.revision.replace(/^sha256:/, "").slice(0, 12)} ·{" "}
-                {new Date(comparison.importedAt).toLocaleString()}
+                {formatTime(comparison.importedAt)}
               </div>
               <div className="library-muted">
                 已有来源 {comparison.origins.map(originLabel).join("、") || "来源未知"}
@@ -375,7 +376,29 @@ function SameNameDiffView({
   );
 }
 
-export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryListing; onImported: () => Promise<void> | void }) {
+/** 占用整页的单项任务；关闭后回到三栏列表。 */
+type Tool = "import" | "takeover" | "upstream" | "drafts" | "ai" | "edits" | "trash";
+
+const TOOL_TITLES: Record<Tool, string> = {
+  import: "导入 Skill",
+  takeover: "接管 Harness 里已有的 Skill",
+  upstream: "检查上游更新",
+  drafts: "草稿",
+  ai: "AI 分类待审",
+  edits: "本机修改",
+  trash: "回收站与历史",
+};
+
+export function LibrarySkillsPanel({
+  listing,
+  initialTool,
+  onImported,
+}: {
+  listing: LibraryListing;
+  initialTool?: "add" | "ai" | "edits" | null;
+  onImported: () => Promise<void> | void;
+}) {
+  const [tool, setTool] = useState<Tool | null>(initialTool === "add" ? "import" : initialTool ?? null);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [detail, setDetail] = useState<LibrarySkillEntry | null>(null);
@@ -392,12 +415,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
   const [recommendError, setRecommendError] = useState<string | null>(null);
   const [recommending, setRecommending] = useState<string | null>(null);
   const [detailReloadToken, setDetailReloadToken] = useState(0);
-  const [importOpen, setImportOpen] = useState(false);
-  const [linksOpen, setLinksOpen] = useState(false);
-  const [aiReviewOpen, setAiReviewOpen] = useState(false);
   const [aiReviewCount, setAiReviewCount] = useState(0);
-  const [localEditsOpen, setLocalEditsOpen] = useState(false);
-  const [upstreamOpen, setUpstreamOpen] = useState(false);
   const [importSource, setImportSource] = useState("");
   const [importScan, setImportScan] = useState<ImportScan | null>(null);
   const [selectedImportPaths, setSelectedImportPaths] = useState<string[]>([]);
@@ -409,7 +427,6 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
   const [importDiffLoading, setImportDiffLoading] = useState<string | null>(null);
   const [sameNameChoices, setSameNameChoices] = useState<Record<string, SameNameChoiceState>>({});
   const [pendingImportPaths, setPendingImportPaths] = useState<string[]>([]);
-  const [takeoverOpen, setTakeoverOpen] = useState(false);
   const [takeoverScan, setTakeoverScan] = useState<HarnessScan | null>(null);
   const [selectedTakeoverIds, setSelectedTakeoverIds] = useState<string[]>([]);
   const [scanningTakeover, setScanningTakeover] = useState(false);
@@ -613,6 +630,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
     setDraftCopyError(null);
     try {
       const draft = await api.createDraft(revision.revision);
+      setTool("drafts");
       await draftPanelRef.current?.refreshAndSelect(draft.id);
     } catch (cause) {
       setDraftCopyError(String(cause));
@@ -637,18 +655,16 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
     setImportNotice(null);
   }
 
-  async function chooseImportFolder() {
-    const selected = await pickImportFolder();
-    if (selected) changeImportSource(selected);
+  async function chooseImport(pick: () => Promise<string | null>) {
+    setTool("import");
+    const selected = await pick();
+    if (!selected) return;
+    changeImportSource(selected);
+    scanImportSource(selected);
   }
 
-  async function chooseImportZip() {
-    const selected = await pickImportZip();
-    if (selected) changeImportSource(selected);
-  }
-
-  function scanImportSource() {
-    const source = importSource.trim();
+  function scanImportSource(chosen?: string) {
+    const source = (chosen ?? importSource).trim();
     if (!source) {
       setImportError("请输入文件夹路径、ZIP 文件或 Git URL");
       return;
@@ -746,6 +762,11 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
         setImportDiffs({});
         setSameNameChoices({});
         await onImported();
+        // 全部入库就收起扫描结果；还有同名项等决定时才留在这一页。
+        if (pendingPaths.length === 0) {
+          setImportScan(null);
+          return;
+        }
         try {
           setImportScan(await api.scanLibraryImport(source));
         } catch {
@@ -887,41 +908,57 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
       });
   }
 
+  /** 面板里可能恢复、入库或改过分类，回到列表时重新读取。 */
+  function closeTool() {
+    setTool(null);
+    setDetailReloadToken((token) => token + 1);
+    void Promise.all([refreshLibraryData(), reloadCategories(), reloadAiReviewCount()]).catch((error) => setDetailError(String(error)));
+  }
+
+  const addEntries: MenuEntry[] = [
+    { label: "从文件夹导入", hint: "扫描后勾选，保留多个技能各自的目录", onSelect: () => void chooseImport(pickImportFolder) },
+    { label: "从 ZIP 导入", onSelect: () => void chooseImport(pickImportZip) },
+    { label: "从 Git 网址导入", hint: "可指定分支和子目录", onSelect: () => setTool("import") },
+    {
+      label: "接管 Harness 里已有的 Skill",
+      hint: "复制进资源库，原件保持不变",
+      onSelect: () => {
+        setTool("takeover");
+        scanHarnesses();
+      },
+    },
+  ];
+  const moreEntries: MenuEntry[] = [
+    { label: "检查上游更新", onSelect: () => setTool("upstream") },
+    { label: "草稿", onSelect: () => setTool("drafts") },
+    { label: `AI 分类待审（${aiReviewCount}）`, onSelect: () => setTool("ai") },
+    { label: "本机修改", onSelect: () => setTool("edits") },
+    { label: "回收站与历史", onSelect: () => setTool("trash") },
+  ];
+
   return (
-    <div className="library-panel">
-      <div className="library-toolbar">
-        <div>
-          <div className="card-title">资源库</div>
-          <div className="card-desc">集中保存的 Skill、版本与修订</div>
-        </div>
-        <button className="btn btn-secondary" onClick={() => setImportOpen((open) => !open)} type="button">
-          导入技能
-        </button>
-        <button className="btn btn-secondary" onClick={() => setUpstreamOpen((open) => !open)} type="button">
-          上游更新
-        </button>
-        <button className="btn btn-secondary" onClick={() => setTakeoverOpen((open) => !open)} type="button">
-          发现已有技能
-        </button>
-        <button className="btn btn-secondary" onClick={() => setLinksOpen((open) => !open)} type="button">
-          分类关联
-        </button>
-        <button className="btn btn-secondary" onClick={() => setAiReviewOpen((open) => !open)} type="button">
-          AI 待审（{aiReviewCount}）
-        </button>
-        <button className="btn btn-secondary" onClick={() => setLocalEditsOpen((open) => !open)} type="button">
-          本机修改
-        </button>
-        <input
-          aria-label="搜索资源库 Skill"
-          className="library-search"
-          onChange={(event) => setSearchQuery(event.target.value)}
-          placeholder="按名称搜索"
-          type="text"
-          value={searchQuery}
-        />
-      </div>
-      {upstreamOpen && (
+    <div className="skills-page">
+      <header className="page-head">
+        {tool && (
+          <button className="btn btn-secondary btn-sm" onClick={closeTool} type="button">返回列表</button>
+        )}
+        <h1>{tool ? TOOL_TITLES[tool] : "Skills"}</h1>
+        <span className="page-head-space" />
+        {!tool && (
+          <input
+            aria-label="搜索资源库 Skill"
+            className="library-search"
+            onChange={(event) => setSearchQuery(event.target.value)}
+            placeholder="按名称搜索"
+            type="search"
+            value={searchQuery}
+          />
+        )}
+        <Menu entries={moreEntries} label="更多" />
+        <Menu entries={addEntries} label="添加" primary />
+      </header>
+      <div className={`library-tool${tool ? "" : " hidden"}`}>
+      {tool === "upstream" && (
         <LibraryUpstreamPanel
           onChanged={async () => {
             await refreshLibraryData();
@@ -929,7 +966,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
           }}
         />
       )}
-      {importOpen && (
+      {tool === "import" && (
         <section className="library-import" aria-label="导入技能">
           <div className="library-import-controls">
             <input
@@ -940,16 +977,16 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
               type="text"
               value={importSource}
             />
-            <button className="btn btn-secondary" onClick={() => void chooseImportFolder()} type="button">
+            <button className="btn btn-secondary" onClick={() => void chooseImport(pickImportFolder)} type="button">
               选择文件夹
             </button>
-            <button className="btn btn-secondary" onClick={() => void chooseImportZip()} type="button">
+            <button className="btn btn-secondary" onClick={() => void chooseImport(pickImportZip)} type="button">
               选择 ZIP
             </button>
             <button
               className="btn btn-primary"
               disabled={scanningImport || !importSource.trim()}
-              onClick={scanImportSource}
+              onClick={() => scanImportSource()}
               type="button"
             >
               {scanningImport ? "扫描中…" : "扫描"}
@@ -1025,7 +1062,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
           )}
         </section>
       )}
-      {takeoverOpen && (
+      {tool === "takeover" && (
         <section className="library-import" aria-label="发现已有技能">
           <div className="library-import-controls">
             <button
@@ -1135,12 +1172,8 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
           )}
         </section>
       )}
-      {linksOpen && (
-        <section className="library-import" aria-label="Harness 分类关联">
-          <HarnessCategoryLinksPanel />
-        </section>
-      )}
-      {aiReviewOpen && (
+      {tool === "trash" && <LibraryTrashPanel />}
+      {tool === "ai" && (
         <section className="library-import" aria-label="AI 自动分类待审">
           <AiClassifyReviewPanel
             onLibraryChanged={async () => {
@@ -1151,17 +1184,21 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
           />
         </section>
       )}
-      {localEditsOpen && (
+      {tool === "edits" && (
         <section className="library-import" aria-label="本机修改与目录冲突保护">
           <LocalEditsPanel />
         </section>
       )}
-      <LibraryDraftsPanel
-        customAgents={agents.filter((agent) => agent.type === "custom")}
-        onLibraryChanged={refreshLibraryData}
-        ref={draftPanelRef}
-      />
-      <div className="library-body">
+        {/* 一直挂着：过期清理提醒和「复制为草稿」都要用到它 */}
+        <div className={tool === "drafts" ? "" : "hidden"}>
+          <LibraryDraftsPanel
+            customAgents={agents.filter((agent) => agent.type === "custom")}
+            onLibraryChanged={refreshLibraryData}
+            ref={draftPanelRef}
+          />
+        </div>
+      </div>
+      <div className={`library-body${detailCollapsed ? " detail-collapsed" : ""}${tool ? " hidden" : ""}`}>
         <LibraryCategoryColumn
           filter={categoryFilter}
           listing={categoryListing}
@@ -1193,13 +1230,13 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                   ))}
                   {warning && <span className="badge badge-warning">{warning}</span>}
                 </div>
-                <div className="library-row-counts">
-                  {variantCount} 变体 · {versionCount} 版本 · {revisions.length} 修订
+                <div className="library-row-counts" title={`${variantCount} 变体 · ${versionCount} 版本 · ${revisions.length} 修订`}>
+                  {skill.variants.find((variant) => variant.recommended)?.recommended?.version ?? "未推荐"}
                 </div>
               </div>
             );
           })}
-          {!currentListing.skills.length && <div className="library-empty">资源库中还没有 Skill</div>}
+          {!currentListing.skills.length && <div className="library-empty">资源库还是空的。点右上角「添加」，从文件夹、ZIP、Git 网址导入，或接管 Harness 里已有的 Skill。</div>}
           {!!currentListing.skills.length && !filteredSkills.length && (
             <div className="library-empty">没有匹配的资源库 Skill</div>
           )}
@@ -1287,6 +1324,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
             {draftCopyError && <div className="library-error">{draftCopyError}</div>}
             {detail && !detailLoading && (
               <div className="library-detail-content">
+                <LibraryInstallPanel skillName={detail.name} variants={detail.variants} />
                 {detail.variants.map((variant) => (
                   <section className="library-variant" key={variant.name}>
                     <div className="library-variant-title">
@@ -1297,7 +1335,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                         推荐 {variant.recommended.version} · {variant.recommended.revision.replace(/^sha256:/, "").slice(0, 12)} ·{" "}
                         {variant.recommended.mode === "auto"
                           ? "首个版本自动推荐"
-                          : `手动改选于 ${new Date(variant.recommended.setAt).toLocaleString()}`}
+                          : `手动改选于 ${formatTime(variant.recommended.setAt)}`}
                       </div>
                     )}
                     {recommendError && <div className="library-error">{recommendError}</div>}
@@ -1313,7 +1351,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                               {integrityBadge(revision)}
                               {protectionBadge(revision)}
                               <span className="library-muted" title={revision.importedAt}>
-                                入库 {new Date(revision.importedAt).toLocaleString()}
+                                入库 {formatTime(revision.importedAt)}
                               </span>
                               {variant.recommended?.revision === revision.revision ? (
                                 <span className="badge badge-success">推荐</span>
@@ -1405,7 +1443,7 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                           {variantHistory.history.map((entry) => (
                             <div className="library-history-row" key={entry.revision}>
                               <span className="library-muted" title={entry.importedAt}>
-                                {new Date(entry.importedAt).toLocaleString()}
+                                {formatTime(entry.importedAt)}
                               </span>
                               <span>
                                 版本 {entry.version}
@@ -1432,7 +1470,6 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
                     })()}
                   </section>
                 ))}
-                <LibraryInstallPanel skillName={detail.name} variants={detail.variants} />
               </div>
             )}
           </aside>

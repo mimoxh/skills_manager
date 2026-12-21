@@ -191,13 +191,6 @@ pub struct InstallResult {
 pub struct InitialData {
     pub skills: Vec<GroupedSkill>,
     pub agents: Vec<AgentProfile>,
-    #[serde(default)]
-    pub no_full_coverage_titles: Vec<String>,
-    #[serde(default)]
-    pub no_full_coverage_mcp_titles: Vec<String>,
-    /// 内置默认 catalog 源 id（当前为 "clawhub"），由后端下发，避免前端硬编码。
-    #[serde(default)]
-    pub default_catalog_source_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

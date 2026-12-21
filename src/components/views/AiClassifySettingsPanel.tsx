@@ -97,7 +97,6 @@ export function AiClassifySettingsPanel() {
     <div className="card settings-card ai-classify-settings">
       <div className="card-body settings-stack-lg">
         <div>
-          <div className="card-title">AI 自动分类</div>
           <div className="card-desc">
             只发送名称和简介，把握不足时才发送脱敏正文；从不发送附件和脚本。密钥只存在本机机密存储，不同步。
           </div>

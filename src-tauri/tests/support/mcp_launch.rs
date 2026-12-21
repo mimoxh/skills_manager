@@ -104,11 +104,7 @@ fn copy_tree(from: &Path, to: &Path) {
         let entry = entry.unwrap();
         let (source, target): (PathBuf, PathBuf) = (entry.path(), to.join(entry.file_name()));
         let kind = fs::symlink_metadata(&source).unwrap().file_type();
-        assert!(
-            !kind.is_symlink(),
-            "副本里不应有链接：{}",
-            source.display()
-        );
+        assert!(!kind.is_symlink(), "副本里不应有链接：{}", source.display());
         if kind.is_dir() {
             copy_tree(&source, &target);
         } else {

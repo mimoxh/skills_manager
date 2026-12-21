@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../../api";
+import { formatTime } from "../../lib/utils";
 import type { ChangeRequest, ChangeRequestMcpDefinition } from "../../types";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 
@@ -21,7 +22,7 @@ function launchLine(definition: ChangeRequestMcpDefinition | null | undefined): 
   return names.length > 0 ? `${line}（环境变量：${names.join("、")}）` : line || "（无）";
 }
 
-function LaunchChange({ before, after }: { before: ChangeRequestMcpDefinition | null; after: ChangeRequestMcpDefinition | null }) {
+export function LaunchChange({ before, after }: { before: ChangeRequestMcpDefinition | null; after: ChangeRequestMcpDefinition | null }) {
   return (
     <>
       <div>原来：<code>{launchLine(before)}</code></div>
@@ -67,23 +68,17 @@ function RequestPreview({ request }: { request: ChangeRequest }) {
 }
 
 /** CLI 与 MCP 发起、必须由本人在这里决定的变更。 */
-export function ChangeRequestsPanel({ onExecuted }: { onExecuted: () => Promise<void> | void }) {
-  const [requests, setRequests] = useState<ChangeRequest[]>([]);
+export function ChangeRequestsPanel({
+  requests,
+  onDecided,
+}: {
+  requests: ChangeRequest[];
+  onDecided: (approved: boolean) => Promise<void> | void;
+}) {
   const [confirming, setConfirming] = useState<ChangeRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-
-  const load = useCallback(
-    () => api.listChangeRequests().then((list) => setRequests(list.requests)).catch(() => undefined),
-    [],
-  );
-
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 5_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
 
   const decide = async (request: ChangeRequest, approve: boolean) => {
     setBusy(true);
@@ -92,13 +87,12 @@ export function ChangeRequestsPanel({ onExecuted }: { onExecuted: () => Promise<
     try {
       await (approve ? api.approveChangeRequest(request.id) : api.rejectChangeRequest(request.id));
       setMessage(`${approve ? "已批准并执行" : "已拒绝，未做任何改动"}：${request.title}`);
-      if (approve) await onExecuted();
     } catch (reason) {
       setError(`${request.title}：${reason instanceof Error ? reason.message : String(reason)}`);
     } finally {
+      await onDecided(approve);
       setConfirming(null);
       setBusy(false);
-      await load();
     }
   };
 
@@ -120,7 +114,7 @@ export function ChangeRequestsPanel({ onExecuted }: { onExecuted: () => Promise<
             <div className="library-sync-conflict-heading">
               <span className="badge">{ENTRY_LABELS[request.entry] ?? request.entry}</span>
               <strong>{request.title}</strong>
-              <span className="card-desc">{new Date(request.createdAt).toLocaleString()}</span>
+              <span className="card-desc">{formatTime(request.createdAt)}</span>
               <code>{request.id}</code>
             </div>
             <ul className="change-request-reasons">

@@ -15,7 +15,7 @@ export function ConfirmDialog({
   onConfirm: () => void;
 }) {
   return (
-    <Dialog maxWidth={420} zIndex={60} dark onClose={onClose}>
+    <Dialog label={title} maxWidth={420} zIndex={60} dark onClose={onClose}>
       <div style={{ padding: "20px 24px" }}>
         <h3 style={{ fontSize: 15, fontWeight: 600, color: "var(--text)", marginBottom: 8 }}>{title}</h3>
         <p style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.6 }}>{message}</p>

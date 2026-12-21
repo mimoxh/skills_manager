@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
+import { methodText } from "../../lib/utils";
 import type {
   DistributionItem,
   DistributionPreview,
@@ -358,7 +359,7 @@ export function DistributionPreviewPanel({
           <code className="distribution-preview-id">{item.id}</code>
           <span className={`badge ${statusClass(item.status)}`}>{statusText(item.status)}</span>
           {item.result && <span className={`badge ${resultClass(item.result)}`}>结果：{resultText(item.result)}</span>}
-          {item.method && <span className="library-muted">方式 {item.method}</span>}
+          {item.method && <span className="library-muted">{methodText(item.method)}</span>}
           {item.localEdit && <span className="badge badge-warning">{item.localEdit.label}</span>}
         </div>
         <div className="distribution-preview-cause">{item.cause}</div>
@@ -407,7 +408,7 @@ export function DistributionPreviewPanel({
         {!loading && harnesses.length === 0 && <div className="library-muted">本机没有可安装目标</div>}
       </div>
       <div className="library-muted library-install-note">
-        勾选目标后自动预览；移除默认不勾选，确认时才按 previewId 执行
+        勾选目标后自动预览；移除默认不勾选，确认后才写入
       </div>
       {error && (
         <div className="library-error">
@@ -509,7 +510,7 @@ export function DistributionPreviewPanel({
               <span className="library-install-target-name">{record.targetName}</span>
               <span>{record.variant} · {record.version}</span>
               <span className="library-muted">
-                {record.mode === "pinned" ? "固定" : "跟随推荐"} · {selectionText(record.selection)} · {record.method}
+                {record.mode === "pinned" ? "固定" : "跟随推荐"} · {selectionText(record.selection)} · {methodText(record.method)}
               </span>
               <button
                 className="btn btn-secondary btn-sm"

@@ -18,6 +18,16 @@ const KIND_LABELS: Record<string, string> = {
   sameName: "同名 Skill",
 };
 
+const CATEGORY_LABELS: Record<string, string> = { modify: "两边都改了", deleteModify: "一边删除、一边修改", sameName: "同名" };
+const RESOLUTION_LABELS: Record<string, string> = { local: "用本机", remote: "用其他设备", keep: "保留", delete: "删除", decide: "已决定归并方式" };
+
+/** 冲突针对的 Skill：后端没单独给出时从 skill/<名称>/… 或 variant/<名称>/… 取。 */
+function subject(conflict: LibrarySyncConflict): string | null {
+  if (conflict.skill) return conflict.skill;
+  const [scope, name] = (conflict.key ?? "").split("/");
+  return name && (scope === "skill" || scope === "variant") ? decodeURIComponent(name) : null;
+}
+
 function kindLabel(conflict: LibrarySyncConflict): string {
   const base = KIND_LABELS[conflict.kind] ?? conflict.kind;
   if (conflict.kind === "recommended" && conflict.key) {
@@ -42,7 +52,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function valueSummary(conflict: LibrarySyncConflict, side: LibrarySyncConflictSide | null | undefined): string {
   if (!side) return "—";
   const value = side.value;
-  if (value === null) return "已删除";
+  if (value === null) return conflict.kind === "skillCategories" ? "没有分类" : "已删除";
   if (!isRecord(value)) return String(value);
   if (conflict.kind === "recommended") {
     const revision = typeof value.revision === "string" ? shortRevision(value.revision) : "";
@@ -63,10 +73,10 @@ function valueSummary(conflict: LibrarySyncConflict, side: LibrarySyncConflictSi
     return `修订 ${revisions} 个`;
   }
   if (conflict.kind === "skillCategories" && Array.isArray(value.categories)) {
-    return `分类 ${value.categories.length} 项`;
+    return value.categories.length > 0 ? `分类：${value.categories.join("、")}` : "没有分类";
   }
   if (conflict.kind === "variantTargets" && Array.isArray(value.targets)) {
-    return `目标 ${value.targets.length} 项`;
+    return `目标：${value.targets.join("、") || "无"}`;
   }
   if (conflict.kind === "mcpServer") {
     return typeof value.name === "string" ? value.name : "（服务配置）";
@@ -94,7 +104,7 @@ export function LibrarySyncConflictsPanel({ conflicts, onResolved }: Props) {
         const extra = result.choice
           ? `（${result.choice}${result.name ? `:${result.name}` : ""}，下次同步生效）`
           : "";
-        setMessages((prev) => ({ ...prev, [conflict.id]: `已解决：${result.resolution}${extra}` }));
+        setMessages((prev) => ({ ...prev, [conflict.id]: `已解决：${RESOLUTION_LABELS[result.resolution] ?? result.resolution}${extra}` }));
         onResolved();
       })
       .catch((error: unknown) => {
@@ -115,10 +125,9 @@ export function LibrarySyncConflictsPanel({ conflicts, onResolved }: Props) {
         {conflicts.map((conflict) => (
           <div className="library-sync-conflict-item" key={conflict.id}>
             <div className="library-sync-conflict-heading">
-              <span className="badge">{conflict.category}</span>
+              <span className="badge">{CATEGORY_LABELS[conflict.category] ?? conflict.category}</span>
               <strong>{kindLabel(conflict)}</strong>
-              {conflict.skill && <span>{conflict.skill}</span>}
-              {conflict.key && <code>{conflict.key}</code>}
+              {subject(conflict) ? <span>{subject(conflict)}</span> : conflict.key && <code>{conflict.key}</code>}
             </div>
             <div className="library-sync-conflict-sides">
               {conflict.local && (
@@ -140,13 +149,14 @@ export function LibrarySyncConflictsPanel({ conflicts, onResolved }: Props) {
             </details>
             <div className="library-sync-conflict-actions">
               {conflict.resolutions.includes("local") && (
-                <button type="button" disabled={busy[conflict.id]} onClick={() => resolve(conflict, "local")}>
+                <button className="btn btn-secondary btn-sm" type="button" disabled={busy[conflict.id]} onClick={() => resolve(conflict, "local")}>
                   用本机
                 </button>
               )}
               {conflict.resolutions.includes("remote") &&
                 conflict.remote.map((side) => (
                   <button
+                    className="btn btn-secondary btn-sm"
                     type="button"
                     key={side.device}
                     disabled={busy[conflict.id]}
@@ -156,18 +166,18 @@ export function LibrarySyncConflictsPanel({ conflicts, onResolved }: Props) {
                   </button>
                 ))}
               {conflict.resolutions.includes("keep") && (
-                <button type="button" disabled={busy[conflict.id]} onClick={() => resolve(conflict, "keep")}>
+                <button className="btn btn-secondary btn-sm" type="button" disabled={busy[conflict.id]} onClick={() => resolve(conflict, "keep")}>
                   保留
                 </button>
               )}
               {conflict.resolutions.includes("delete") && (
-                <button type="button" disabled={busy[conflict.id]} onClick={() => resolve(conflict, "delete")}>
+                <button className="btn btn-secondary btn-sm" type="button" disabled={busy[conflict.id]} onClick={() => resolve(conflict, "delete")}>
                   删除
                 </button>
               )}
               {conflict.kind === "sameName" && (
                 <span className="library-sync-conflict-decide">
-                  <select
+                  <select className="library-install-select"
                     value={decideChoice[conflict.id] ?? "history"}
                     onChange={(event) =>
                       setDecideChoice((prev) => ({ ...prev, [conflict.id]: event.target.value }))
@@ -177,7 +187,7 @@ export function LibrarySyncConflictsPanel({ conflicts, onResolved }: Props) {
                     <option value="variant">新变体</option>
                     <option value="separate">独立 Skill</option>
                   </select>
-                  <input
+                  <input className="library-search"
                     type="text"
                     placeholder="名称（可空）"
                     value={decideName[conflict.id] ?? ""}
@@ -186,6 +196,7 @@ export function LibrarySyncConflictsPanel({ conflicts, onResolved }: Props) {
                     }
                   />
                   <button
+                    className="btn btn-secondary btn-sm"
                     type="button"
                     disabled={busy[conflict.id]}
                     onClick={() => {

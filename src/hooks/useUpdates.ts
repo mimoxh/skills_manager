@@ -2,72 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { ToastType } from "../components/ui/Toast";
 import { hasTauriRuntime } from "../lib/env";
-import type { AppUpdateInfo, AppUpdateInstallResult, SkillUpdateInfo, SkillUpdateResult } from "../types";
+import type { AppUpdateInfo, AppUpdateInstallResult } from "../types";
 
 interface Props {
   showToast: (text: string, type?: ToastType) => void;
-  refreshAll: () => Promise<void>;
 }
 
-export function useUpdates({ showToast, refreshAll }: Props) {
-  const [skillUpdates, setSkillUpdates] = useState<SkillUpdateInfo[] | null>(null);
-  const [skillUpdatesChecking, setSkillUpdatesChecking] = useState(false);
-  const [skillUpdating, setSkillUpdating] = useState(false);
+export function useUpdates({ showToast }: Props) {
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
   const [appUpdateChecking, setAppUpdateChecking] = useState(false);
   const [appUpdateInstalling, setAppUpdateInstalling] = useState(false);
   const [appUpdateInstalled, setAppUpdateInstalled] = useState<AppUpdateInstallResult | null>(null);
   const startupCheckedRef = useRef(false);
-
-  async function checkSkillUpdates() {
-    setSkillUpdatesChecking(true);
-    try {
-      const infos = await api.checkSkillUpdates();
-      setSkillUpdates(infos);
-      const available = infos.filter((info) => info.state === "updateAvailable").length;
-      const failed = infos.filter((info) => info.state === "error").length;
-      if (!infos.length) {
-        showToast("中枢中没有记录来源的 Skill（通过 Git / URL 安装的 Skill 才能检查更新）。", "info");
-      } else {
-        const parts = [`已检查 ${infos.length} 个 Skill`, available ? `${available} 个可更新` : "均为最新"];
-        if (failed) parts.push(`${failed} 个检查失败`);
-        showToast(parts.join("，") + "。", failed ? "error" : available ? "info" : "success");
-      }
-    } catch (error) {
-      showToast(`检查 Skill 更新失败：${String(error)}`, "error");
-    } finally {
-      setSkillUpdatesChecking(false);
-    }
-  }
-
-  async function updateSkills(dirNames: string[]): Promise<SkillUpdateResult[]> {
-    if (!dirNames.length) return [];
-    setSkillUpdating(true);
-    try {
-      const results = await api.updateSkillsFromSource(dirNames);
-      const updated = results.filter((result) => result.updated);
-      const failed = results.filter((result) => result.error);
-      setSkillUpdates((current) =>
-        current?.map((info) =>
-          updated.some((result) => result.dirName === info.dirName)
-            ? { ...info, title: updated.find((result) => result.dirName === info.dirName)?.title ?? info.title, state: "upToDate", localModified: false, message: null }
-            : info,
-        ) ?? current,
-      );
-      await refreshAll();
-      if (failed.length) {
-        showToast(`已更新 ${updated.length} 个，${failed.length} 个失败：${failed[0].message}`, "error");
-      } else {
-        showToast(updated.length ? `已更新 ${updated.length} 个 Skill，原内容已备份。` : "所选 Skill 已是最新版本。", "success");
-      }
-      return results;
-    } catch (error) {
-      showToast(`更新 Skill 失败：${String(error)}`, "error");
-      return [];
-    } finally {
-      setSkillUpdating(false);
-    }
-  }
 
   const checkAppUpdate = useCallback(async (silent = false) => {
     setAppUpdateChecking(true);
@@ -99,6 +45,14 @@ export function useUpdates({ showToast, refreshAll }: Props) {
     }
   }
 
+  async function openReleasePage() {
+    try {
+      await api.openReleasePage();
+    } catch (error) {
+      showToast(String(error), "error");
+    }
+  }
+
   async function restartApp() {
     try {
       await api.restartApp();
@@ -118,11 +72,6 @@ export function useUpdates({ showToast, refreshAll }: Props) {
   }, [checkAppUpdate]);
 
   return {
-    skillUpdates,
-    skillUpdatesChecking,
-    skillUpdating,
-    checkSkillUpdates,
-    updateSkills,
     appUpdate,
     appUpdateChecking,
     appUpdateInstalling,
@@ -130,5 +79,6 @@ export function useUpdates({ showToast, refreshAll }: Props) {
     checkAppUpdate,
     installAppUpdate,
     restartApp,
+    openReleasePage,
   };
 }

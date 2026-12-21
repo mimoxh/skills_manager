@@ -4,39 +4,15 @@ import { normalizeAgentType } from "./lib/agentType";
 import type {
   ChangeRequest,
   AgentProfile,
-  CatalogFilters,
-  CatalogRefreshResult,
-  CatalogRefreshStatus,
-  CatalogSafetyMode,
-  CatalogSearchResult,
-  CatalogSort,
-  CatalogSource,
-  ConflictPolicy,
-  GroupedMcpServer,
   HarnessPreset,
   HarnessVerification,
-  ImportSkillFile,
   ImportSkillResult,
   InitialData,
-  InstallResult,
-  PendingHubSkill,
   LibraryMcpServer,
   FillOutcome,
   McpImportOutcome,
   McpImportSelection,
-  McpOperationResult,
   McpScanResult,
-  McpServerConfig,
-  RemoteInstallOptions,
-  RemoteInstallResult,
-  RemoteMcpInstallOptions,
-  RemoteSourceInspection,
-  SyncConfig,
-  SyncConflict,
-  SyncConflictChoice,
-  SyncStatus,
-  SkillUpdateInfo,
-  SkillUpdateResult,
   AppUpdateInfo,
   AppUpdateInstallResult,
   MigrationStartup,
@@ -81,6 +57,7 @@ import type {
   AiClassifyReviewListing,
   AiClassifyReport,
   McpDistributionOutput,
+  McpInstallView,
   VersionOperation,
   VersionPreview,
   LibraryTrashView,
@@ -101,7 +78,8 @@ function command<T>(name: string, args: Record<string, unknown>, fallback: () =>
   if (hasTauriRuntime()) {
     return invoke<T>(name, args);
   }
-  return Promise.resolve(fallback());
+  // 浏览器预览没有后端：后备函数抛出的错误也要成为被拒绝的 Promise，否则会让整页白屏。
+  return new Promise<T>((resolve) => resolve(fallback()));
 }
 
 function normalizeProfile(agent: AgentProfile): AgentProfile {
@@ -114,16 +92,6 @@ function normalizePreset(preset: HarnessPreset): HarnessPreset {
 
 function normalizeInitialData(data: InitialData): InitialData {
   return { ...data, agents: data.agents.map(normalizeProfile) };
-}
-
-function normalizeInspection(data: RemoteSourceInspection): RemoteSourceInspection {
-  return {
-    ...data,
-    availableAgents: data.availableAgents.map((agent) => ({
-      ...agent,
-      agentType: normalizeAgentType(agent.agentType),
-    })),
-  };
 }
 
 export const api = {
@@ -237,6 +205,29 @@ export const api = {
       { skill, targets, removes, replaces, choices, previewId, select, deselect },
       () => {
         throw new Error("Distribution confirmation is available in the desktop app");
+      },
+    );
+  },
+  listMcpInstalls() {
+    return command<McpInstallView[]>("list_mcp_installs", {}, () => []);
+  },
+  previewSelfRegistration(targets: string[], removes: string[]) {
+    return command<McpDistributionOutput>("preview_self_registration", { targets, removes }, () => {
+      throw new Error("接入预览只能在桌面应用中使用");
+    });
+  },
+  confirmSelfRegistration(
+    targets: string[],
+    removes: string[],
+    previewId: string,
+    select: string[],
+    deselect: string[],
+  ) {
+    return command<McpDistributionOutput>(
+      "confirm_self_registration",
+      { targets, removes, previewId, select, deselect },
+      () => {
+        throw new Error("接入只能在桌面应用中确认");
       },
     );
   },
@@ -455,20 +446,7 @@ export const api = {
     return command<InitialData>("get_initial_data", {}, () => ({
       skills: [],
       agents: [],
-      noFullCoverageTitles: [],
-      noFullCoverageMcpTitles: [],
-      defaultCatalogSourceId: "clawhub",
     })).then(normalizeInitialData);
-  },
-  importSkillUpload(fileName: string, files: ImportSkillFile[], targetAgentIds: string[], conflictPolicy: ConflictPolicy, toHub = true) {
-    return command<ImportSkillResult>("import_skill_upload", { fileName, files, targetAgentIds, conflictPolicy, toHub }, () => ({
-      imported: 0,
-      skipped: 0,
-      message: "Upload import is available in the desktop app",
-    }));
-  },
-  detectAgents() {
-    return command<AgentProfile[]>("detect_agents", {}, () => []).then((agents) => agents.map(normalizeProfile));
   },
   listAgents() {
     return command<AgentProfile[]>("list_agents", {}, () => []).then((agents) => agents.map(normalizeProfile));
@@ -504,31 +482,6 @@ export const api = {
       records: [],
     }));
   },
-  syncGroupedSkill(title: string, sourceAgentId: string | null | undefined, targetAgentIds: string[], conflictPolicy: ConflictPolicy, toHub = true) {
-    return command<InstallResult[]>(
-      "sync_grouped_skill",
-      { title, sourceAgentId, targetAgentIds, conflictPolicy, toHub },
-      () => [],
-    );
-  },
-  setHubSkillTargets(title: string, targetAgentIds: string[]) {
-    return command<InstallResult[]>("set_hub_skill_targets", { title, targetAgentIds }, () => []);
-  },
-  listPendingHubSkills() {
-    return command<PendingHubSkill[]>("list_pending_hub_skills", {}, () => []);
-  },
-  acknowledgePendingHubSkills(keys: string[]) {
-    return command<void>("acknowledge_pending_hub_skills", { keys }, () => undefined);
-  },
-  uninstallSkill(skillId: string, agentId: string) {
-    return command<void>("uninstall_skill", { skillId, agentId }, () => undefined);
-  },
-  uninstallSkillFromAgents(skillId: string, agentIds: string[]) {
-    return command<void>("uninstall_skill_from_agents", { skillId, agentIds }, () => undefined);
-  },
-  rollbackLast(agentId: string, skillId: string) {
-    return command<void>("rollback_last", { agentId, skillId }, () => undefined);
-  },
   repairClaudeCoworkManifest(agentId: string) {
     return command<ImportSkillResult>(
       "repair_claude_cowork_manifest",
@@ -540,205 +493,12 @@ export const api = {
       }),
     );
   },
-  toggleNoFullCoverage(title: string) {
-    return command<boolean>("toggle_no_full_coverage", { title }, () => false);
-  },
-  toggleMcpNoFullCoverage(title: string) {
-    return command<boolean>("toggle_no_full_coverage_mcp", { title }, () => false);
-  },
-  setSkillTags(title: string, tags: string[]) {
-    return command<string[]>("set_skill_tags", { title, tags }, () => tags);
-  },
-  setAgentTags(agentId: string, tags: string[]) {
-    return command<string[]>("set_agent_tags", { agentId, tags }, () => tags);
-  },
-  listCatalogSources() {
-    return command<CatalogSource[]>("list_catalog_sources", {}, () => []);
-  },
-  saveCatalogSource(source: CatalogSource) {
-    return command<CatalogSource>("save_catalog_source", { source }, () => source);
-  },
-  refreshCatalogSource(sourceId: string) {
-    return command<CatalogRefreshResult>("refresh_catalog_source", { sourceId }, () => ({
-      sourceId,
-      refreshed: false,
-      skillCount: 0,
-      message: "Catalog refresh is available in the desktop app",
-    }));
-  },
-  searchCatalogSkills(query: string, sort: CatalogSort, filters: CatalogFilters, page = 1, pageSize = 100) {
-    return command<CatalogSearchResult>(
-      "search_catalog_skills",
-      { query, sort, filters, page, pageSize },
-      () => ({ items: [], total: 0, page, pageSize, hasMore: false }),
-    );
-  },
-  startCatalogRefresh(sourceId: string, safetyMode: CatalogSafetyMode) {
-    return command<CatalogRefreshStatus>(
-      "start_catalog_refresh",
-      { sourceId, safetyMode },
-      () => ({
-        sourceId,
-        safetyMode,
-        isRunning: false,
-        isComplete: false,
-        fetchedCount: 0,
-        nextCursor: null,
-        generation: 0,
-        lastError: "Desktop only",
-        updatedAt: null,
-      }),
-    );
-  },
-  getCatalogRefreshStatus(sourceId: string, safetyMode: CatalogSafetyMode) {
-    return command<CatalogRefreshStatus>(
-      "get_catalog_refresh_status",
-      { sourceId, safetyMode },
-      () => ({
-        sourceId,
-        safetyMode,
-        isRunning: false,
-        isComplete: false,
-        fetchedCount: 0,
-        nextCursor: null,
-        generation: 0,
-        lastError: null,
-        updatedAt: null,
-      }),
-    );
-  },
-  cancelCatalogRefresh(sourceId: string, safetyMode: CatalogSafetyMode) {
-    return command<CatalogRefreshStatus>(
-      "cancel_catalog_refresh",
-      { sourceId, safetyMode },
-      () => ({
-        sourceId,
-        safetyMode,
-        isRunning: false,
-        isComplete: false,
-        fetchedCount: 0,
-        nextCursor: null,
-        generation: 0,
-        lastError: "Desktop only",
-        updatedAt: null,
-      }),
-    );
-  },
-  installCatalogSkill(catalogSkillId: string, targetAgentIds: string[], conflictPolicy: ConflictPolicy, toHub = true) {
-    return command<InstallResult[]>(
-      "install_catalog_skill",
-      { catalogSkillId, targetAgentIds, conflictPolicy, toHub },
-      () => [],
-    );
-  },
-  // ── Skills 同步 API ──
-  syncGetConfig() {
-    return command<SyncConfig>("sync_get_config", {}, () => ({
-      enabled: false,
-      endpoint: "",
-      bucket: "",
-      region: "us-east-1",
-      pathStyle: true,
-      accessKeyId: "",
-      pollSecs: 60,
-      encrypt: true,
-    }));
-  },
-  syncSetConfig(config: SyncConfig, secretAccessKey?: string, encryptPassword?: string) {
-    return command<SyncConfig>(
-      "sync_set_config",
-      { config, secretAccessKey, encryptPassword },
-      () => config,
-    );
-  },
-  syncNow() {
-    return command<SyncStatus>("sync_now", {}, () => ({
-      configured: false,
-      enabled: false,
-      running: false,
-      lastRunAt: null,
-      lastError: "Desktop only",
-      pendingConflicts: 0,
-      deviceId: "",
-      deviceName: "",
-    }));
-  },
-  syncStatus() {
-    return command<SyncStatus>("sync_status", {}, () => ({
-      configured: false,
-      enabled: false,
-      running: false,
-      lastRunAt: null,
-      lastError: null,
-      pendingConflicts: 0,
-      deviceId: "",
-      deviceName: "",
-    }));
-  },
-  syncListConflicts() {
-    return command<SyncConflict[]>("sync_list_conflicts", {}, () => []);
-  },
-  syncResolveConflict(skillId: string, choice: SyncConflictChoice) {
-    return command<SyncStatus>("sync_resolve_conflict", { skillId, choice }, () => ({
-      configured: false,
-      enabled: false,
-      running: false,
-      lastRunAt: null,
-      lastError: "Desktop only",
-      pendingConflicts: 0,
-      deviceId: "",
-      deviceName: "",
-    }));
-  },
-  syncTestConnection(config: SyncConfig) {
-    return command<string>("sync_test_connection", { config }, () => "Desktop only");
-  },
-  syncGc() {
-    return command<number>("sync_gc", {}, () => 0);
-  },
-  // ── MCP API ──
-  scanMcpServers() {
-    return command<[GroupedMcpServer[], string[]]>("scan_mcp_servers", {}, () => [[], []]);
-  },
-  readAgentSkillReadme(skillPath: string) {
-    return command<string | null>("read_agent_skill_readme", { skillPath }, () => null);
-  },
-  addMcpServer(agentIds: string[], config: McpServerConfig, conflictPolicy: ConflictPolicy) {
-    return command<McpOperationResult[]>("add_mcp_server", { agentIds, config, conflictPolicy }, () => []);
-  },
-  updateMcpServer(agentId: string, originalName: string, config: McpServerConfig) {
-    return command<McpOperationResult>("update_mcp_server", { agentId, originalName, config }, () => ({
-      agentId,
-      serverName: config.name,
-      action: "skipped",
-      message: "Desktop only",
-    }));
-  },
-  removeMcpServer(agentId: string, name: string) {
-    return command<McpOperationResult>("remove_mcp_server", { agentId, name }, () => ({
-      agentId,
-      serverName: name,
-      action: "skipped",
-      message: "Desktop only",
-    }));
-  },
-  toggleMcpServer(agentId: string, name: string, disabled: boolean) {
-    return command<McpOperationResult>("toggle_mcp_server", { agentId, name, disabled }, () => ({
-      agentId,
-      serverName: name,
-      action: "skipped",
-      message: "Desktop only",
-    }));
-  },
-  syncMcpServer(serverName: string, sourceAgentId: string, targetAgentIds: string[], conflictPolicy: ConflictPolicy) {
-    return command<McpOperationResult[]>("sync_mcp_server", { serverName, sourceAgentId, targetAgentIds, conflictPolicy }, () => []);
-  },
-  removeMcpServerFromAgents(serverName: string, agentIds: string[]) {
-    return command<McpOperationResult[]>("remove_mcp_server_from_agents", { serverName, agentIds }, () => []);
-  },
   // ── MCP 资源库 API（#24）──
   listLibraryMcpServers() {
     return command<LibraryMcpServer[]>("list_library_mcp_servers", {}, () => []);
+  },
+  removeLibraryMcpServer(name: string) {
+    return command<unknown>("remove_library_mcp_server", { name }, () => undefined);
   },
   fillLibraryMcpServer(name: string, secrets: Record<string, string>, localPaths: Record<string, string>) {
     return command<FillOutcome>("fill_library_mcp_server", { name, secrets, localPaths }, () => ({
@@ -759,43 +519,10 @@ export const api = {
     return command<McpImportOutcome>("add_library_mcp_servers", { text }, () => ({ imported: [], unchanged: [] }));
   },
   // ── 远程源码与外部 Agent 集成 API ──
-  inspectRemoteSource(url: string) {
-    return command<RemoteSourceInspection>("inspect_remote_source", { url }, () => ({
-      url,
-      repoName: "demo",
-      detectedType: "singleSkill",
-      skills: [],
-      mcpServers: [],
-      availableAgents: [],
-      recommendedAgentIds: [],
-    })).then(normalizeInspection);
-  },
-  installRemoteSource(options: RemoteInstallOptions) {
-    return command<RemoteInstallResult>("install_remote_source", { options }, () => ({
-      url: options.url,
-      results: [],
-      message: "Desktop only",
-    }));
-  },
-  installRemoteMcp(options: RemoteMcpInstallOptions) {
-    return command<McpOperationResult[]>("install_remote_mcp", { options }, () => []);
-  },
   getSelfExecutablePath() {
     return command<string>("get_self_executable_path", {}, () => "SkillsManager.exe");
   },
-  registerSelfAsMcp(targetAgentIds: string[]) {
-    return command<McpOperationResult[]>("register_self_as_mcp", { targetAgentIds }, () => []);
-  },
   // ── 更新 API ──
-  checkSkillUpdates() {
-    return command<SkillUpdateInfo[]>("check_skill_updates", {}, () => []);
-  },
-  updateSkillsFromSource(dirNames: string[]) {
-    return command<SkillUpdateResult[]>("update_skills_from_source", { dirNames }, () => []);
-  },
-  getAppVersion() {
-    return command<string>("get_app_version", {}, () => __APP_VERSION__);
-  },
   checkAppUpdate() {
     return command<AppUpdateInfo>("check_app_update", {}, () => ({
       currentVersion: __APP_VERSION__,
@@ -809,6 +536,9 @@ export const api = {
     return command<AppUpdateInstallResult>("install_app_update", {}, () => {
       throw new Error("Desktop only");
     });
+  },
+  openReleasePage() {
+    return command<void>("open_release_page", {}, () => undefined);
   },
   restartApp() {
     return command<void>("restart_app", {}, () => undefined);

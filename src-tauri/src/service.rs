@@ -175,7 +175,7 @@ impl AppService {
     }
 
     pub fn from_store(store: Arc<AppStore>, secrets: Arc<dyn SecretStore>) -> AppResult<Self> {
-        let catalog_index = Arc::new(CatalogIndex::new(&store.data_dir())?);
+        let catalog_index = Arc::new(CatalogIndex::new(&store.data_dir()));
         let service = Self {
             store: Arc::clone(&store),
             mcp_service: Arc::new(McpService::new(&store)),
@@ -440,33 +440,7 @@ impl AppService {
                 Vec::new()
             }
         };
-        let no_full_coverage_titles = match self.store.list_no_full_coverage() {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("[skills_manager] get_initial_data list_no_full_coverage failed: {e}");
-                Vec::new()
-            }
-        };
-        let no_full_coverage_mcp_titles = match self.store.list_no_full_coverage_mcp() {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!(
-                    "[skills_manager] get_initial_data list_no_full_coverage_mcp failed: {e}"
-                );
-                Vec::new()
-            }
-        };
-        Ok(InitialData {
-            skills,
-            agents,
-            no_full_coverage_titles,
-            no_full_coverage_mcp_titles,
-            default_catalog_source_id: built_in_catalog_sources()
-                .into_iter()
-                .next()
-                .map(|source| source.id)
-                .unwrap_or_else(|| "clawhub".to_string()),
-        })
+        Ok(InitialData { skills, agents })
     }
 
     pub fn toggle_no_full_coverage(&self, title: &str) -> AppResult<bool> {

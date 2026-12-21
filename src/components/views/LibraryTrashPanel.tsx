@@ -187,7 +187,7 @@ export function LibraryTrashPanel() {
                           ))}
                     </td>
                     <td>
-                      <button type="button" disabled={busy} onClick={() => restore(item.id)}>
+                      <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => restore(item.id)}>
                         恢复
                       </button>
                     </td>
@@ -205,7 +205,7 @@ export function LibraryTrashPanel() {
           <div className="card-desc">预览后按编号确认；使用记录不可读时不清理任何内容</div>
         </div>
         <div className="card-body">
-          <button type="button" disabled={busy} onClick={loadPurgePreview}>
+          <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={loadPurgePreview}>
             预览清理
           </button>
           {purge ? (
@@ -222,7 +222,7 @@ export function LibraryTrashPanel() {
                   </li>
                 ))}
               </ul>
-              <button type="button" disabled={busy || !purgeReadable} onClick={confirmPurge}>
+              <button className="btn btn-secondary btn-sm" type="button" disabled={busy || !purgeReadable} onClick={confirmPurge}>
                 {purgeReadable ? "确认清理" : "使用记录不可读，不能确认"}
               </button>
             </div>
@@ -262,7 +262,7 @@ export function LibraryTrashPanel() {
                     <td>{device.retired ? `已退役 ${device.retiredAt ?? ""}` : "在用"}</td>
                     <td>
                       {!device.thisDevice && !device.retired ? (
-                        <button type="button" disabled={busy} onClick={() => retire(device.deviceId)}>
+                        <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => retire(device.deviceId)}>
                           退役
                         </button>
                       ) : null}
@@ -282,16 +282,16 @@ export function LibraryTrashPanel() {
         </div>
         <div className="card-body">
           <div className="library-trash-history-form">
-            <select value={historyKind} onChange={(event) => setHistoryKind(event.target.value as "skill" | "mcp")}>
+            <select className="library-install-select" value={historyKind} onChange={(event) => setHistoryKind(event.target.value as "skill" | "mcp")}>
               <option value="skill">Skill</option>
               <option value="mcp">MCP 服务</option>
             </select>
-            <input
+            <input className="library-search"
               value={historyTarget}
               onChange={(event) => setHistoryTarget(event.target.value)}
               placeholder={historyKind === "skill" ? "Skill 名称" : "MCP 服务名称"}
             />
-            <button type="button" disabled={busy} onClick={loadHistory}>
+            <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={loadHistory}>
               查看历史
             </button>
           </div>
@@ -301,7 +301,7 @@ export function LibraryTrashPanel() {
                 <li key={entry.id}>
                   {entry.at}
                   {entry.current ? "（当前）" : ""}
-                  <button type="button" disabled={busy} onClick={() => restoreHistory(entry.id)}>
+                  <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => restoreHistory(entry.id)}>
                     恢复到此状态
                   </button>
                 </li>

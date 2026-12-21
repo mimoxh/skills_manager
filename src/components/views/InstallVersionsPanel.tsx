@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
+import { methodText } from "../../lib/utils";
 import type {
   DistributionItem,
   InstallListing,
@@ -277,7 +278,7 @@ export function InstallVersionsPanel({
           <code className="install-versions-id">{item.id}</code>
           <span className={`badge ${statusClass(item.status)}`}>{statusText(item.status)}</span>
           {item.result && <span className={`badge ${resultClass(item.result)}`}>结果：{resultText(item.result)}</span>}
-          {item.method && <span className="library-muted">方式 {item.method}</span>}
+          {item.method && <span className="library-muted">{methodText(item.method)}</span>}
         </div>
         <div className="install-versions-cause">{item.cause}</div>
         {(item.fromRevision || item.revision) && (

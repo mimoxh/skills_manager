@@ -5,14 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Skills Manager</title>
     <style>
-      /* 骨架屏：立即显示 UI 轮廓，消除黑屏/白屏 */
+      /* 骨架屏：立即显示 UI 轮廓，消除黑屏/白屏；颜色与默认的中性主题一致，明暗跟随系统 */
+      :root { color-scheme: light dark; --sk-bg: #fafafa; --sk-surface: #ffffff; --sk-line: #e6e6e8; --sk-mark: #18181b; }
+      @media (prefers-color-scheme: dark) { :root { --sk-bg: #111112; --sk-surface: #19191b; --sk-line: #2a2a2d; --sk-mark: #ececee; } }
       html, body {
         margin: 0;
         padding: 0;
         width: 100%;
         height: 100%;
         overflow: hidden;
-        background: #f3f3f0;
+        background: var(--sk-bg);
         font-family: "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
       }
       
@@ -26,8 +28,8 @@
       /* 标题栏骨架 */
       .skeleton-titlebar {
         height: 44px;
-        background: rgba(253, 253, 252, 0.92);
-        border-bottom: 1px solid #e7e5df;
+        background: var(--sk-bg);
+        border-bottom: 1px solid var(--sk-line);
         display: flex;
         align-items: center;
         padding-left: 16px;
@@ -37,13 +39,13 @@
         width: 24px;
         height: 24px;
         border-radius: 6px;
-        background: #2f7d72;
+        background: var(--sk-mark);
       }
       .skeleton-titlebar-text {
         width: 100px;
         height: 14px;
         border-radius: 3px;
-        background: #e7e5df;
+        background: var(--sk-line);
         animation: pulse 1.5s ease-in-out infinite;
       }
       
@@ -56,9 +58,9 @@
       
       /* 侧边栏骨架 */
       .skeleton-sidebar {
-        width: 256px;
-        background: rgba(247, 247, 245, 0.92);
-        border-right: 1px solid #e7e5df;
+        width: 200px;
+        background: var(--sk-bg);
+        border-right: 1px solid var(--sk-line);
         padding: 16px 12px;
         display: flex;
         flex-direction: column;
@@ -67,7 +69,7 @@
       .skeleton-nav-item {
         height: 44px;
         border-radius: 6px;
-        background: #e7e5df;
+        background: var(--sk-line);
         animation: pulse 1.5s ease-in-out infinite;
       }
       .skeleton-nav-item:nth-child(2) {
@@ -91,14 +93,14 @@
       /* 命令栏骨架 */
       .skeleton-commandbar {
         padding: 16px 24px;
-        border-bottom: 1px solid #e7e5df;
-        background: rgba(253, 253, 252, 0.86);
+        border-bottom: 1px solid var(--sk-line);
+        background: var(--sk-bg);
       }
       .skeleton-search {
         height: 36px;
         border-radius: 6px;
-        background: #ffffff;
-        border: 1px solid #e7e5df;
+        background: var(--sk-surface);
+        border: 1px solid var(--sk-line);
         animation: pulse 1.5s ease-in-out infinite;
       }
       
@@ -117,8 +119,8 @@
       .skeleton-metric {
         height: 80px;
         border-radius: 8px;
-        background: #ffffff;
-        border: 1px solid #e7e5df;
+        background: var(--sk-surface);
+        border: 1px solid var(--sk-line);
         animation: pulse 1.5s ease-in-out infinite;
       }
       .skeleton-metric:nth-child(2) { animation-delay: 0.1s; }
@@ -128,8 +130,8 @@
       .skeleton-card {
         height: 200px;
         border-radius: 8px;
-        background: #ffffff;
-        border: 1px solid #e7e5df;
+        background: var(--sk-surface);
+        border: 1px solid var(--sk-line);
         animation: pulse 1.5s ease-in-out infinite;
         animation-delay: 0.4s;
       }

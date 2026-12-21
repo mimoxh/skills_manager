@@ -73,24 +73,22 @@ fn map_row(
 }
 
 impl CatalogIndex {
-    pub fn new(data_dir: &Path) -> AppResult<Self> {
-        std::fs::create_dir_all(data_dir)?;
-        let index = Self {
+    /// 只记住位置，不碰文件：仓库目录已移除，旧索引损坏也不能影响程序启动。
+    pub fn new(data_dir: &Path) -> Self {
+        Self {
             db_path: data_dir.join("catalog-index.sqlite"),
-        };
-        index.init()?;
-        Ok(index)
+        }
     }
 
     fn connect(&self) -> AppResult<Connection> {
         let conn = Connection::open(&self.db_path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let _ = conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+        Self::create_tables(&conn)?;
         Ok(conn)
     }
 
-    fn init(&self) -> AppResult<()> {
-        let conn = self.connect()?;
+    fn create_tables(conn: &Connection) -> AppResult<()> {
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS catalog_skills (
@@ -590,7 +588,7 @@ mod tests {
     #[test]
     fn indexes_and_pages_clawhub_skills_without_loading_everything() {
         let dir = tempfile::tempdir().unwrap();
-        let index = CatalogIndex::new(dir.path()).unwrap();
+        let index = CatalogIndex::new(dir.path());
         index
             .begin_refresh("clawhub", CatalogSafetyMode::All)
             .unwrap();
@@ -627,7 +625,7 @@ mod tests {
     #[test]
     fn stores_refresh_cursor_for_resume() {
         let dir = tempfile::tempdir().unwrap();
-        let index = CatalogIndex::new(dir.path()).unwrap();
+        let index = CatalogIndex::new(dir.path());
         let generation = index
             .begin_refresh("clawhub", CatalogSafetyMode::All)
             .unwrap();
@@ -657,7 +655,7 @@ mod tests {
     #[test]
     fn keeps_all_and_non_suspicious_indexes_separate() {
         let dir = tempfile::tempdir().unwrap();
-        let index = CatalogIndex::new(dir.path()).unwrap();
+        let index = CatalogIndex::new(dir.path());
         index
             .upsert_skills("clawhub", CatalogSafetyMode::All, 1, &[skill("all", 1)])
             .unwrap();
@@ -705,7 +703,7 @@ mod tests {
     #[test]
     fn installed_filter_matches_clawhub_slug_before_duplicate_name() {
         let dir = tempfile::tempdir().unwrap();
-        let index = CatalogIndex::new(dir.path()).unwrap();
+        let index = CatalogIndex::new(dir.path());
         index
             .upsert_skills(
                 "clawhub",

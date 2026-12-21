@@ -202,6 +202,39 @@ pub(crate) fn written_entries(data_dir: &Path) -> AppResult<Vec<serde_json::Valu
         .collect())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpInstallView {
+    pub server: String,
+    pub target: String,
+    pub target_name: String,
+    pub config_path: String,
+    /// 资源库里还有没有这个服务；没有时只能预览移除。
+    pub in_library: bool,
+}
+
+/// 本程序写入各 Harness 配置、尚未移除的 MCP 条目（只读，不含配置内容与密钥）。
+pub fn list_mcp_installs(service: &AppService) -> AppResult<Vec<McpInstallView>> {
+    let stored = mcp_library::list_stored_servers(&service.data_dir())?;
+    let agents = service.list_agents()?;
+    let mut installs = read_records(&service.data_dir())?.installs;
+    installs.sort_by(|a, b| (&a.target, &a.server).cmp(&(&b.target, &b.server)));
+    Ok(installs
+        .into_iter()
+        .map(|record| McpInstallView {
+            target_name: agents
+                .iter()
+                .find(|agent| agent.id == record.agent_id)
+                .map(agent_display_name)
+                .unwrap_or_else(|| target_fallback_name(&record.target)),
+            in_library: mcp_library::find_stored(&stored, &record.server).is_some(),
+            server: record.server,
+            target: record.target,
+            config_path: record.config_path,
+        })
+        .collect())
+}
+
 fn write_records(data_dir: &Path, records: &InstallRecords) -> AppResult<()> {
     crate::library::fail_point("mcp-distribution:record")?;
     mcp_library::atomic_write_str(
@@ -983,18 +1016,18 @@ fn finish_preview(
 fn generate_preview(
     service: &AppService,
     loc: &LegacyLocations,
+    stored: &[StoredServer],
     target_pairs: &[PairRequest],
     remove_pairs: &[PairRequest],
 ) -> AppResult<McpDistributionOutput> {
     mcp_library::require_library(service)?;
-    let stored = mcp_library::list_stored_servers(&service.data_dir())?;
     let local = mcp_library::read_local_file(&service.data_dir())?;
     let records = read_records(&service.data_dir())?;
-    let (targets, removes) = normalize_request(loc, &stored, target_pairs, remove_pairs)?;
+    let (targets, removes) = normalize_request(loc, stored, target_pairs, remove_pairs)?;
     let agents = service.list_agents()?;
     let mut items = Vec::new();
     for pair in &targets {
-        let server = mcp_library::find_stored(&stored, &pair.server)
+        let server = mcp_library::find_stored(stored, &pair.server)
             .expect("normalize_request 已检查目标服务")
             .clone();
         items.push(build_install_item(
@@ -1118,6 +1151,7 @@ fn restore_original_file(path: &Path, original_bytes: &Option<Vec<u8>>) -> Resul
 
 fn execute_preview(
     service: &AppService,
+    stored: &[StoredServer],
     mut output: McpDistributionOutput,
     selected: &BTreeSet<String>,
 ) -> AppResult<McpDistributionOutput> {
@@ -1157,7 +1191,6 @@ fn execute_preview(
         }
     }
 
-    let stored = mcp_library::list_stored_servers(&service.data_dir())?;
     let local = mcp_library::read_local_file(&service.data_dir())?;
     let mut records = read_records(&service.data_dir())?;
     for (group_index, indices) in grouped.into_iter().enumerate() {
@@ -1195,14 +1228,18 @@ fn execute_preview(
             let item = output.items[index].clone();
             let format = item.format.clone().unwrap_or_default();
             if matches!(item.action.as_str(), "install" | "update") {
-                let Some(server) = mcp_library::find_stored(&stored, &item.server).cloned() else {
+                let Some(server) = mcp_library::find_stored(stored, &item.server).cloned() else {
                     output.items[index].result = Some("failed".to_string());
                     output.items[index].result_reason =
                         Some(format!("资源库中没有名为「{}」的 MCP 服务", item.server));
                     continue;
                 };
                 let outcome = (|| -> AppResult<String> {
-                    let resolved = mcp_library::resolve_server_for_write(service, &server.name)?;
+                    let resolved = if server.origin == SELF_ORIGIN {
+                        config_from_stored(&server)?
+                    } else {
+                        mcp_library::resolve_server_for_write(service, &server.name)?
+                    };
                     mcp_config_edit::upsert_entry(&format, &text, &server.name, &resolved)
                         .map_err(AppError::Message)
                 })();
@@ -1395,7 +1432,8 @@ pub fn preview_mcp_distribution(
         remove_pairs.push(parse_pair(Some(value), "--remove")?);
     }
     let locations = LegacyLocations::from_env()?;
-    generate_preview(service, &locations, &target_pairs, &remove_pairs)
+    let stored = mcp_library::list_stored_servers(&service.data_dir())?;
+    generate_preview(service, &locations, &stored, &target_pairs, &remove_pairs)
 }
 
 pub fn confirm_mcp_distribution(
@@ -1415,9 +1453,68 @@ pub fn confirm_mcp_distribution(
         remove_pairs.push(parse_pair(Some(value), "--remove")?);
     }
     let locations = LegacyLocations::from_env()?;
-    let preview = generate_preview(service, &locations, &target_pairs, &remove_pairs)?;
+    let stored = mcp_library::list_stored_servers(&service.data_dir())?;
+    let preview = generate_preview(service, &locations, &stored, &target_pairs, &remove_pairs)?;
     let selected = check_confirmation(&preview, preview_id, select, deselect)?;
-    execute_preview(service, preview, &selected)
+    execute_preview(service, &stored, preview, &selected)
+}
+
+/// 把本程序的 MCP 服务写进各 Harness 时用的条目名；它不进资源库。
+pub const SELF_SERVER: &str = "skills-manager";
+const SELF_ORIGIN: &str = "self";
+
+/// 本程序的 MCP 服务：当前程序加 `mcp` 参数，没有密钥。
+fn self_server() -> AppResult<StoredServer> {
+    let program = std::env::current_exe()?;
+    Ok(StoredServer {
+        format_version: 1,
+        name: SELF_SERVER.to_string(),
+        transport: "stdio".to_string(),
+        command: Some(program.to_string_lossy().to_string()),
+        args: vec!["mcp".to_string()],
+        env: BTreeMap::new(),
+        url: None,
+        headers: BTreeMap::new(),
+        secrets: Vec::new(),
+        local_paths: Vec::new(),
+        origin: SELF_ORIGIN.to_string(),
+        added_at: String::new(),
+    })
+}
+
+fn self_pairs(targets: &[String]) -> Vec<PairRequest> {
+    targets
+        .iter()
+        .map(|target| PairRequest {
+            server: SELF_SERVER.to_string(),
+            target: target.clone(),
+        })
+        .collect()
+}
+
+/// 只读预览：把本程序接入或移出所选 Harness。规则与其他 MCP 分发相同，别人写的同名条目不覆盖。
+pub fn preview_self_registration(
+    service: &AppService,
+    targets: &[String],
+    removes: &[String],
+) -> AppResult<McpDistributionOutput> {
+    let locations = LegacyLocations::from_env()?;
+    let stored = [self_server()?];
+    let (targets, removes) = (self_pairs(targets), self_pairs(removes));
+    generate_preview(service, &locations, &stored, &targets, &removes)
+}
+
+pub fn confirm_self_registration(
+    service: &AppService,
+    targets: &[String],
+    removes: &[String],
+    preview_id: &str,
+    select: &[String],
+    deselect: &[String],
+) -> AppResult<McpDistributionOutput> {
+    let preview = preview_self_registration(service, targets, removes)?;
+    let selected = check_confirmation(&preview, preview_id, select, deselect)?;
+    execute_preview(service, &[self_server()?], preview, &selected)
 }
 
 fn pair_arguments(pairs: &[PairRequest]) -> Vec<String> {

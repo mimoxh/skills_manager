@@ -13,16 +13,9 @@ use crate::{
     library_install::InstallListing,
     library_revisions::{LibraryListing, LibrarySkillEntry, RevisionFileText},
     models::{
-        AgentProfile, CatalogFilters, CatalogRefreshResult, CatalogRefreshStatus,
-        CatalogSafetyMode, CatalogSearchResult, CatalogSort, CatalogSource, ConflictPolicy,
-        GroupedMcpServer, GroupedSkill, ImportSkillFile, ImportSkillResult, InitialData,
-        InstallResult, McpOperationResult, McpServerConfig, RemoteInstallOptions,
-        RemoteInstallResult, RemoteMcpInstallOptions, RemoteSourceInspection, SyncConfig,
-        SyncConflict, SyncConflictChoice, SyncStatus, SkillUpdateInfo, SkillUpdateResult,
-        AppUpdateInfo, AppUpdateInstallResult,
+        AgentProfile, AppUpdateInfo, AppUpdateInstallResult, ImportSkillResult, InitialData,
     },
     service::AppService,
-    store::PendingHubSkill,
     variant_verification::{ManualVerdict, VerificationOutcome, VerifyRequest},
 };
 use tauri::State;
@@ -53,33 +46,6 @@ where
 pub async fn get_initial_data(service: State<'_, AppService>) -> AppResult<InitialData> {
     let service = service.inner().clone();
     run_blocking(move || service.get_initial_data()).await
-}
-
-#[tauri::command]
-pub async fn import_skill_upload(
-    file_name: String,
-    files: Vec<ImportSkillFile>,
-    target_agent_ids: Vec<String>,
-    conflict_policy: ConflictPolicy,
-    to_hub: Option<bool>,
-    service: State<'_, AppService>,
-) -> AppResult<ImportSkillResult> {
-    let service = service.inner().clone();
-    run_change(service.locations()?, move || {
-        service.import_uploaded_files(
-            &file_name,
-            &files,
-            &target_agent_ids,
-            conflict_policy,
-            to_hub.unwrap_or(true),
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-pub fn detect_agents(service: State<AppService>) -> AppResult<Vec<AgentProfile>> {
-    service.detect_agents()
 }
 
 #[tauri::command]
@@ -131,93 +97,6 @@ pub async fn record_harness_verification(
     .await
 }
 
-#[tauri::command]
-pub async fn scan_agent_skills(service: State<'_, AppService>) -> AppResult<Vec<GroupedSkill>> {
-    let service = service.inner().clone();
-    run_blocking(move || service.scan_agent_skills()).await
-}
-
-#[tauri::command]
-pub fn read_agent_skill_readme(
-    skill_path: String,
-    service: State<AppService>,
-) -> AppResult<Option<String>> {
-    service.read_agent_skill_readme(&skill_path)
-}
-
-#[tauri::command]
-pub async fn sync_grouped_skill(
-    title: String,
-    source_agent_id: Option<String>,
-    target_agent_ids: Vec<String>,
-    conflict_policy: ConflictPolicy,
-    to_hub: Option<bool>,
-    service: State<'_, AppService>,
-) -> AppResult<Vec<InstallResult>> {
-    let service = service.inner().clone();
-    run_change(service.locations()?, move || {
-        service.sync_grouped_skill(
-            &title,
-            source_agent_id.as_deref(),
-            target_agent_ids,
-            conflict_policy,
-            to_hub.unwrap_or(true),
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn set_hub_skill_targets(
-    title: String, target_agent_ids: Vec<String>, service: State<'_, AppService>,
-) -> AppResult<Vec<InstallResult>> {
-    let service = service.inner().clone();
-    run_change(service.locations()?, move || service.set_hub_skill_targets(&title, &target_agent_ids)).await
-}
-
-#[tauri::command]
-pub fn list_pending_hub_skills(service: State<AppService>) -> AppResult<Vec<PendingHubSkill>> {
-    service.list_pending_hub_skills()
-}
-
-#[tauri::command]
-pub fn acknowledge_pending_hub_skills(keys: Vec<String>, service: State<AppService>) -> AppResult<()> {
-    service.acknowledge_pending_hub_skills(&keys)
-}
-
-#[tauri::command(async)]
-pub fn uninstall_skill(
-    skill_id: String,
-    agent_id: String,
-    service: State<AppService>,
-) -> AppResult<()> {
-    exclusive(&service.locations()?, || {
-        service.uninstall_skill(&skill_id, &agent_id)
-    })
-}
-
-#[tauri::command(async)]
-pub fn uninstall_skill_from_agents(
-    skill_id: String,
-    agent_ids: Vec<String>,
-    service: State<AppService>,
-) -> AppResult<()> {
-    exclusive(&service.locations()?, || {
-        service.uninstall_skill_from_agents(&skill_id, &agent_ids)
-    })
-}
-
-#[tauri::command(async)]
-pub fn rollback_last(
-    agent_id: String,
-    skill_id: String,
-    service: State<AppService>,
-) -> AppResult<()> {
-    exclusive(&service.locations()?, || {
-        service.rollback_last(&agent_id, &skill_id)
-    })
-}
-
 #[tauri::command(async)]
 pub fn repair_claude_cowork_manifest(
     agent_id: String,
@@ -228,280 +107,9 @@ pub fn repair_claude_cowork_manifest(
     })
 }
 
-#[tauri::command]
-pub fn toggle_no_full_coverage(title: String, service: State<AppService>) -> AppResult<bool> {
-    service.toggle_no_full_coverage(&title)
-}
-
-#[tauri::command]
-pub fn toggle_no_full_coverage_mcp(title: String, service: State<AppService>) -> AppResult<bool> {
-    service.toggle_no_full_coverage_mcp(&title)
-}
-
-#[tauri::command(async)]
-pub fn set_skill_tags(
-    title: String,
-    tags: Vec<String>,
-    service: State<AppService>,
-) -> AppResult<Vec<String>> {
-    exclusive(&service.locations()?, || {
-        service.set_skill_tags(&title, tags)
-    })
-}
-
-#[tauri::command(async)]
-pub fn set_agent_tags(
-    agent_id: String,
-    tags: Vec<String>,
-    service: State<AppService>,
-) -> AppResult<Vec<String>> {
-    exclusive(&service.locations()?, || {
-        service.set_agent_tags(&agent_id, tags)
-    })
-}
-
-#[tauri::command]
-pub fn list_catalog_sources(service: State<AppService>) -> AppResult<Vec<CatalogSource>> {
-    service.list_catalog_sources()
-}
-
-#[tauri::command]
-pub fn save_catalog_source(
-    source: CatalogSource,
-    service: State<AppService>,
-) -> AppResult<CatalogSource> {
-    service.save_catalog_source(source)
-}
-
-#[tauri::command]
-pub async fn refresh_catalog_source(
-    source_id: String,
-    service: State<'_, AppService>,
-) -> AppResult<CatalogRefreshResult> {
-    let service = service.inner().clone();
-    run_blocking(move || service.refresh_catalog_source(&source_id)).await
-}
-
-#[tauri::command]
-pub async fn start_catalog_refresh(
-    source_id: String,
-    safety_mode: CatalogSafetyMode,
-    service: State<'_, AppService>,
-) -> AppResult<CatalogRefreshStatus> {
-    let service = service.inner().clone();
-    run_blocking(move || service.start_catalog_refresh(&source_id, safety_mode)).await
-}
-
-#[tauri::command]
-pub fn get_catalog_refresh_status(
-    source_id: String,
-    safety_mode: CatalogSafetyMode,
-    service: State<AppService>,
-) -> AppResult<CatalogRefreshStatus> {
-    service.get_catalog_refresh_status(&source_id, safety_mode)
-}
-
-#[tauri::command]
-pub fn cancel_catalog_refresh(
-    source_id: String,
-    safety_mode: CatalogSafetyMode,
-    service: State<AppService>,
-) -> AppResult<CatalogRefreshStatus> {
-    service.cancel_catalog_refresh(&source_id, safety_mode)
-}
-
-#[tauri::command]
-pub async fn search_catalog_skills(
-    query: Option<String>,
-    sort: CatalogSort,
-    filters: CatalogFilters,
-    page: Option<usize>,
-    page_size: Option<usize>,
-    service: State<'_, AppService>,
-) -> AppResult<CatalogSearchResult> {
-    let service = service.inner().clone();
-    run_blocking(move || {
-        service.search_catalog_skills(query.as_deref(), sort, filters, page, page_size)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn install_catalog_skill(
-    catalog_skill_id: String,
-    target_agent_ids: Vec<String>,
-    conflict_policy: ConflictPolicy,
-    to_hub: Option<bool>,
-    service: State<'_, AppService>,
-) -> AppResult<Vec<InstallResult>> {
-    let service = service.inner().clone();
-    run_change(service.locations()?, move || {
-        service.install_catalog_skill(
-            &catalog_skill_id,
-            target_agent_ids,
-            conflict_policy,
-            to_hub.unwrap_or(true),
-        )
-    })
-    .await
-}
-
 // ── Skills 同步 Commands ──────────────────────────────────────────────
 
-#[tauri::command]
-pub fn sync_get_config(service: State<AppService>) -> AppResult<SyncConfig> {
-    service.sync_get_config()
-}
-
-#[tauri::command]
-pub fn sync_set_config(
-    config: SyncConfig,
-    secret_access_key: Option<String>,
-    encrypt_password: Option<String>,
-    service: State<AppService>,
-) -> AppResult<SyncConfig> {
-    service.sync_set_config(config, secret_access_key, encrypt_password)
-}
-
-#[tauri::command]
-pub async fn sync_now(service: State<'_, AppService>) -> AppResult<SyncStatus> {
-    let service = service.inner().clone();
-    run_blocking(move || service.sync_now()).await
-}
-
-#[tauri::command]
-pub fn sync_status(service: State<AppService>) -> AppResult<SyncStatus> {
-    service.sync_status()
-}
-
-#[tauri::command]
-pub fn sync_list_conflicts(service: State<AppService>) -> AppResult<Vec<SyncConflict>> {
-    service.sync_list_conflicts()
-}
-
-#[tauri::command]
-pub fn sync_resolve_conflict(
-    skill_id: String,
-    choice: SyncConflictChoice,
-    service: State<AppService>,
-) -> AppResult<SyncStatus> {
-    service.sync_resolve_conflict(&skill_id, choice)
-}
-
-#[tauri::command]
-pub fn sync_test_connection(
-    config: SyncConfig,
-    service: State<AppService>,
-) -> AppResult<String> {
-    service.sync_test_connection(config)
-}
-
-#[tauri::command]
-pub async fn sync_gc(service: State<'_, AppService>) -> AppResult<usize> {
-    let service = service.inner().clone();
-    run_blocking(move || service.sync_gc()).await
-}
-
 // ── MCP Commands ──────────────────────────────────────────────────────
-
-#[tauri::command]
-pub fn scan_mcp_servers(
-    service: State<AppService>,
-) -> AppResult<(Vec<GroupedMcpServer>, Vec<String>)> {
-    let agents = service.list_agents()?;
-    service.mcp().scan_mcp_servers(&agents)
-}
-
-#[tauri::command(async)]
-pub fn add_mcp_server(
-    agent_ids: Vec<String>,
-    config: McpServerConfig,
-    conflict_policy: ConflictPolicy,
-    service: State<AppService>,
-) -> AppResult<Vec<McpOperationResult>> {
-    exclusive(&service.locations()?, || {
-        let agents = service.list_agents()?;
-        service
-            .mcp()
-            .add_mcp_server(&agents, &agent_ids, &config, conflict_policy)
-    })
-}
-
-#[tauri::command(async)]
-pub fn update_mcp_server(
-    agent_id: String,
-    original_name: String,
-    config: McpServerConfig,
-    service: State<AppService>,
-) -> AppResult<McpOperationResult> {
-    exclusive(&service.locations()?, || {
-        let agents = service.list_agents()?;
-        service
-            .mcp()
-            .update_mcp_server(&agents, &agent_id, &original_name, &config)
-    })
-}
-
-#[tauri::command(async)]
-pub fn remove_mcp_server(
-    agent_id: String,
-    name: String,
-    service: State<AppService>,
-) -> AppResult<McpOperationResult> {
-    exclusive(&service.locations()?, || {
-        let agents = service.list_agents()?;
-        service.mcp().remove_mcp_server(&agents, &agent_id, &name)
-    })
-}
-
-#[tauri::command(async)]
-pub fn toggle_mcp_server(
-    agent_id: String,
-    name: String,
-    disabled: bool,
-    service: State<AppService>,
-) -> AppResult<McpOperationResult> {
-    exclusive(&service.locations()?, || {
-        let agents = service.list_agents()?;
-        service
-            .mcp()
-            .toggle_mcp_server(&agents, &agent_id, &name, disabled)
-    })
-}
-
-#[tauri::command(async)]
-pub fn sync_mcp_server(
-    server_name: String,
-    source_agent_id: String,
-    target_agent_ids: Vec<String>,
-    conflict_policy: ConflictPolicy,
-    service: State<AppService>,
-) -> AppResult<Vec<McpOperationResult>> {
-    exclusive(&service.locations()?, || {
-        let agents = service.list_agents()?;
-        service.mcp().sync_mcp_server(
-            &agents,
-            &server_name,
-            &source_agent_id,
-            &target_agent_ids,
-            conflict_policy,
-        )
-    })
-}
-
-#[tauri::command(async)]
-pub fn remove_mcp_server_from_agents(
-    server_name: String,
-    agent_ids: Vec<String>,
-    service: State<AppService>,
-) -> AppResult<Vec<McpOperationResult>> {
-    exclusive(&service.locations()?, || {
-        let agents = service.list_agents()?;
-        service
-            .mcp()
-            .remove_mcp_server_from_agents(&agents, &server_name, &agent_ids)
-    })
-}
 
 #[tauri::command]
 pub fn list_library_mcp_servers(
@@ -560,34 +168,6 @@ pub fn add_library_mcp_servers(
 // ── 远程源码与外部 Agent 集成 Commands ─────────────────────────────────────
 
 #[tauri::command]
-pub async fn inspect_remote_source(
-    url: String,
-    service: State<'_, AppService>,
-) -> AppResult<RemoteSourceInspection> {
-    let service = service.inner().clone();
-    run_blocking(move || service.inspect_remote_source(&url)).await
-}
-
-#[tauri::command]
-pub async fn install_remote_source(
-    options: RemoteInstallOptions,
-    service: State<'_, AppService>,
-) -> AppResult<RemoteInstallResult> {
-    let service = service.inner().clone();
-    run_change(service.locations()?, move || service.install_remote_source(options)).await
-}
-
-#[tauri::command(async)]
-pub fn install_remote_mcp(
-    options: RemoteMcpInstallOptions,
-    service: State<AppService>,
-) -> AppResult<Vec<McpOperationResult>> {
-    exclusive(&service.locations()?, || {
-        service.install_remote_mcp(options)
-    })
-}
-
-#[tauri::command]
 pub fn get_self_executable_path() -> AppResult<String> {
     let exe = std::env::current_exe()
         .map_err(|e| AppError::Message(format!("获取程序路径失败: {}", e)))?;
@@ -595,26 +175,6 @@ pub fn get_self_executable_path() -> AppResult<String> {
 }
 
 // ── 更新 Commands ─────────────────────────────────────────────────────
-
-#[tauri::command]
-pub async fn check_skill_updates(service: State<'_, AppService>) -> AppResult<Vec<SkillUpdateInfo>> {
-    let service = service.inner().clone();
-    run_blocking(move || service.check_skill_updates()).await
-}
-
-#[tauri::command]
-pub async fn update_skills_from_source(
-    dir_names: Vec<String>,
-    service: State<'_, AppService>,
-) -> AppResult<Vec<SkillUpdateResult>> {
-    let service = service.inner().clone();
-    run_change(service.locations()?, move || service.update_skills_from_source(&dir_names)).await
-}
-
-#[tauri::command]
-pub fn get_app_version() -> String {
-    crate::app_update::current_version().to_string()
-}
 
 #[tauri::command]
 pub async fn check_app_update() -> AppResult<AppUpdateInfo> {
@@ -627,18 +187,13 @@ pub async fn install_app_update() -> AppResult<AppUpdateInstallResult> {
 }
 
 #[tauri::command]
-pub fn restart_app(app: tauri::AppHandle) {
-    app.restart();
+pub async fn open_release_page() -> AppResult<()> {
+    run_blocking(crate::app_update::open_release_page).await
 }
 
-#[tauri::command(async)]
-pub fn register_self_as_mcp(
-    target_agent_ids: Vec<String>,
-    service: State<AppService>,
-) -> AppResult<Vec<McpOperationResult>> {
-    exclusive(&service.locations()?, || {
-        service.register_self_as_mcp(&target_agent_ids)
-    })
+#[tauri::command]
+pub fn restart_app(app: tauri::AppHandle) {
+    app.restart();
 }
 
 /// 迁移预览模式：只提供 `get_migration_preview`，绝不构造 AppService。
@@ -1023,6 +578,15 @@ pub async fn confirm_distribution(
     .await
 }
 
+/// 列出本程序写入各 Harness 的 MCP 条目（只读）。
+#[tauri::command]
+pub async fn list_mcp_installs(
+    service: State<'_, AppService>,
+) -> AppResult<Vec<crate::mcp_distribution::McpInstallView>> {
+    let service = service.inner().clone();
+    run_blocking(move || crate::mcp_distribution::list_mcp_installs(&service)).await
+}
+
 /// 正常模式下只读预览 MCP 分发。
 #[tauri::command]
 pub async fn preview_mcp_distribution(
@@ -1059,6 +623,54 @@ pub async fn confirm_mcp_distribution(
         )
     })
     .await
+}
+
+/// 只读预览：把本程序的 MCP 服务接入或移出所选 Harness。
+#[tauri::command]
+pub async fn preview_self_registration(
+    targets: Vec<String>,
+    removes: Vec<String>,
+    service: State<'_, AppService>,
+) -> AppResult<crate::mcp_distribution::McpDistributionOutput> {
+    let service = service.inner().clone();
+    run_blocking(move || {
+        crate::mcp_distribution::preview_self_registration(&service, &targets, &removes)
+    })
+    .await
+}
+
+/// 按预览编号确认本程序的接入或移出。
+#[tauri::command]
+pub async fn confirm_self_registration(
+    targets: Vec<String>,
+    removes: Vec<String>,
+    preview_id: String,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    service: State<'_, AppService>,
+) -> AppResult<crate::mcp_distribution::McpDistributionOutput> {
+    let service = service.inner().clone();
+    run_change(service.locations()?, move || {
+        crate::mcp_distribution::confirm_self_registration(
+            &service,
+            &targets,
+            &removes,
+            &preview_id,
+            &select,
+            &deselect,
+        )
+    })
+    .await
+}
+
+/// 从资源库删除一个 MCP 服务：进回收站，不改动任何 Harness 配置。
+#[tauri::command]
+pub async fn remove_library_mcp_server(
+    name: String,
+    service: State<'_, AppService>,
+) -> AppResult<crate::mcp_library::RemovedServer> {
+    let service = service.inner().clone();
+    run_change(service.locations()?, move || service.remove_library_mcp_server(&name)).await
 }
 
 /// 正常模式下列出 Harness 分类持续关联。

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../api";
+import { methodText } from "../../lib/utils";
 import type {
   DistributionItem,
   DistributionPreview,
@@ -49,7 +50,7 @@ function stateClass(state: string): string {
 function sourceText(source?: { kind: string; id?: string; path?: string }): string {
   if (!source) return "没有可靠来源";
   if (source.kind === "install") return `本机完整 copy 安装 ${source.id ?? ""}`;
-  if (source.kind === "remote") return "新版同步远端";
+  if (source.kind === "remote") return "同步的远端";
   return source.kind;
 }
 
@@ -310,7 +311,7 @@ export function LocalEditsPanel() {
           <span className={`badge ${stateClass(install.state)}`}>{install.label}</span>
           <strong>{install.skill}</strong>
           <span>{install.targetName}</span>
-          <span className="library-muted">{install.method}</span>
+          <span className="library-muted">{methodText(install.method)}</span>
           {install.revision && <code>{shortRevision(install.revision)}</code>}
         </div>
         <div className="local-edits-path" title={install.path}>{install.path}</div>

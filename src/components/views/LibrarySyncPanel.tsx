@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
+import { formatTime } from "../../lib/utils";
 import type {
   LibrarySyncConfigInput,
   LibrarySyncConnectionReport,
@@ -170,8 +171,7 @@ export function LibrarySyncPanel() {
     <div className="card settings-card library-sync-panel">
       <div className="card-header settings-card-header-row">
         <div>
-          <div className="card-title">新版同步（S3）</div>
-          <div className="card-desc">只读写同一个桶内的 skills-manager-v2/ 前缀；同步在启动时、资源库变更后与定时间隔自动运行，也可随时手动触发。</div>
+          <div className="card-desc">多台电脑通过你自己的 S3 桶同步资源库，只读写其中的 skills-manager-v2/。启动时、资源库变更后和定时自动运行，也可以手动触发。</div>
         </div>
         <span className={`badge ${status?.lastError ? "badge-warning" : status?.configured ? "badge-success" : ""}`}>
           {status?.configured ? "已配置" : "未配置"}
@@ -284,7 +284,7 @@ export function LibrarySyncPanel() {
         </div>
         <div className="library-sync-meta">
           <span>远端前缀：<code>{status?.prefix || "skills-manager-v2/"}</code></span>
-          <span>上次运行：{status?.lastRunAt ? new Date(status.lastRunAt).toLocaleString() : "从未"}</span>
+          <span>上次运行：{status?.lastRunAt ? formatTime(status.lastRunAt) : "从未"}</span>
         </div>
         {status?.lastError && <div className="settings-error-message">{status.lastError}</div>}
         <div className="settings-action-row library-sync-actions">

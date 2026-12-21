@@ -6,6 +6,7 @@ import { api } from "./api";
 import type { MigrationStartup } from "./types";
 import "./index.css";
 import "./themes.css";
+import "./neutral.css";
 
 type StartupState =
   | { phase: "pending" }

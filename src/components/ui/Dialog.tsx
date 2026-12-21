@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 /**
  * 通用对话框容器：固定遮罩 + 居中面板。
@@ -12,6 +12,7 @@ export function Dialog({
   dark = false,
   large = false,
   fillHeight = false,
+  label,
   onClose,
   children,
 }: {
@@ -23,9 +24,31 @@ export function Dialog({
   large?: boolean;
   /** 大对话框固定占满 88vh（与 maxHeight 同时生效），用于内容必然超高的弹窗 */
   fillHeight?: boolean;
+  /** 读屏软件念出的对话框名称 */
+  label?: string;
   onClose: () => void;
   children: ReactNode;
 }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  // 打开后焦点进对话框，Esc 关闭最上面的一层，关闭后焦点回到原处。
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    panelRef.current?.focus({ preventScroll: true });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const layers = document.querySelectorAll("[role=dialog]");
+      if (layers[layers.length - 1] === panelRef.current) closeRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      before?.focus({ preventScroll: true });
+    };
+  }, []);
+
   const panel: React.CSSProperties = large
     ? {
         height: fillHeight ? "88vh" : undefined,
@@ -62,7 +85,16 @@ export function Dialog({
         padding: 20,
       }}
     >
-      <div onClick={(e) => e.stopPropagation()} style={panel}>
+      <div
+        aria-label={label}
+        aria-modal="true"
+        className="dialog-panel"
+        onClick={(e) => e.stopPropagation()}
+        ref={panelRef}
+        role="dialog"
+        style={panel}
+        tabIndex={-1}
+      >
         {children}
       </div>
     </div>

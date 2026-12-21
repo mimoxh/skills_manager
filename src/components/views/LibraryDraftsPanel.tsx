@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useState } from "react";
 import { api } from "../../api";
+import { formatTime } from "../../lib/utils";
 import { verificationTargetOptions } from "../../lib/verificationTargets";
 import type {
   AgentProfile,
@@ -233,7 +234,7 @@ export const LibraryDraftsPanel = forwardRef<
                 <span className="library-muted">{draft.id}</span>
               </span>
               <span className="library-draft-row-meta">
-                过期 {new Date(draft.expiresAt).toLocaleString()}
+                过期 {formatTime(draft.expiresAt)}
                 {draft.passedTargets.length > 0 && ` · 已通过 ${draft.passedTargets.join("、")}`}
               </span>
             </button>

@@ -1,4 +1,5 @@
 export type Palette =
+  | "neutral"
   | "m3-cobalt"
   | "m3-berry"
   | "m3-lime"
@@ -8,9 +9,9 @@ export type Palette =
   | "parchment";
 
 /** 组件语言：决定按钮、卡片、导航等组件形态；配色由 Palette 的 CSS 变量决定。 */
-export type ThemeStyle = "m3" | "linear" | "classic";
+export type ThemeStyle = "neutral" | "m3" | "linear" | "classic";
 
-export type ThemeGroup = "Material 3 Expressive" | "Linear / Raycast" | "经典";
+export type ThemeGroup = "默认" | "Material 3 Expressive" | "Linear / Raycast" | "经典";
 
 export interface ThemeOption {
   value: Palette;
@@ -22,9 +23,17 @@ export interface ThemeOption {
   swatch: { light: [string, string, string, string]; dark: [string, string, string, string] };
 }
 
-export const DEFAULT_PALETTE: Palette = "m3-cobalt";
+export const DEFAULT_PALETTE: Palette = "neutral";
 
 export const THEME_OPTIONS: ThemeOption[] = [
+  {
+    value: "neutral",
+    label: "中性",
+    desc: "黑白灰，颜色只用来表示状态",
+    group: "默认",
+    style: "neutral",
+    swatch: { light: ["#fafafa", "#18181b", "#ededee", "#ffffff"], dark: ["#111112", "#ececee", "#2a2a2d", "#19191b"] },
+  },
   {
     value: "m3-cobalt",
     label: "钴蓝 · 杏橙",
@@ -83,7 +92,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
   },
 ];
 
-export const THEME_GROUPS: ThemeGroup[] = ["Material 3 Expressive", "Linear / Raycast", "经典"];
+export const THEME_GROUPS: ThemeGroup[] = ["默认", "Material 3 Expressive", "Linear / Raycast", "经典"];
 
 export function isPalette(value: string | null): value is Palette {
   return THEME_OPTIONS.some((option) => option.value === value);
