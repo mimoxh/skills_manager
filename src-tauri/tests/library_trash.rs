@@ -1169,3 +1169,249 @@ fn recommending_a_version_in_trash_is_refused_until_restored() {
     let value = json_stdout(&output, "恢复后推荐 1.0.0");
     assert_eq!(value["status"], "changed", "恢复后推荐应成功：{value}");
 }
+
+fn at_days(days: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339()
+}
+
+fn run_at(args: &[&str], iso: &Path, days: i64) -> Output {
+    let now = at_days(days);
+    run_with_env(args, iso, &[("SKILLS_MANAGER_TEST_NOW", now.as_str())])
+}
+
+fn history_entry_at<'a>(entries: &'a [Value], predicate: impl Fn(&Value) -> bool, label: &str) -> &'a Value {
+    entries
+        .iter()
+        .find(|entry| predicate(*entry))
+        .unwrap_or_else(|| panic!("缺少状态 {label}：{entries:?}"))
+}
+
+fn entry_revision(entry: &Value) -> &str {
+    entry["value"]["variants"]["general"]["recommended"]["revision"]
+        .as_str()
+        .expect("recommended revision")
+}
+
+fn entry_categories(entry: &Value) -> Vec<&str> {
+    entry["value"]["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect()
+}
+
+/// S3：状态历史记录每次改动并可恢复到任一早期状态。
+#[test]
+fn state_history_keeps_every_change_and_restores_any_earlier_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = isolated_instance(temp.path(), "iso");
+    initialize_library(&iso);
+
+    let home_before = full_snapshot(&iso.join("home"), &[]);
+
+    // +0/+1：两个版本（首个版本自动推荐 r1）。
+    let source = iso.join("inbox").join("pdf-tools-v1");
+    write_skill(&source, "pdf-tools", "1.0.0", "s3-v1 正文");
+    let source_arg = source.to_string_lossy().to_string();
+    let output = run_at(&["library-add", &source_arg, "--json"], &iso, 0);
+    let added = json_stdout(&output, "library-add 1.0.0");
+    let r1 = added["revision"].as_str().expect("r1").to_string();
+    let source = iso.join("inbox").join("pdf-tools-v2");
+    write_skill(&source, "pdf-tools", "1.1.0", "s3-v2 正文");
+    let source_arg = source.to_string_lossy().to_string();
+    let output = run_at(
+        &["library-add", &source_arg, "--skill", "pdf-tools", "--json"],
+        &iso,
+        1,
+    );
+    let added = json_stdout(&output, "library-add 1.1.0");
+    let r2 = added["revision"].as_str().expect("r2").to_string();
+
+    // +2：分类 开发；+3：推荐 r2；+4：分类 文档。
+    let output = run_at(
+        &["library-category-set", "pdf-tools", "--category", "开发", "--json"],
+        &iso,
+        2,
+    );
+    json_stdout(&output, "category-set 开发");
+    let output = run_at(
+        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &iso,
+        3,
+    );
+    json_stdout(&output, "recommend r2");
+    let output = run_at(
+        &["library-category-set", "pdf-tools", "--category", "文档", "--json"],
+        &iso,
+        4,
+    );
+    json_stdout(&output, "category-set 文档");
+
+    // 历史：新到旧、最新 current、四种状态各一条、at 递减。
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso);
+    let history = json_stdout(&output, "state-history pdf-tools");
+    assert_eq!(history["kind"], "skill");
+    let entries = history["entries"].as_array().expect("entries");
+    assert!(entries.len() >= 4, "应至少 4 条历史：{history}");
+    assert_eq!(entries[0]["current"], true, "最新一条应 current=true");
+    assert_eq!(entry_categories(&entries[0]), vec!["文档"], "最新应为文档分类");
+    assert_eq!(entry_revision(&entries[0]), r2, "最新应推荐 r2");
+    let dev_r1 = history_entry_at(
+        entries,
+        |entry| entry_categories(entry) == vec!["开发"] && entry_revision(entry) == r1,
+        "开发+r1",
+    );
+    history_entry_at(
+        entries,
+        |entry| entry_categories(entry) == vec!["开发"] && entry_revision(entry) == r2,
+        "开发+r2",
+    );
+    let plain_r1 = history_entry_at(
+        entries,
+        |entry| entry_categories(entry).is_empty() && entry_revision(entry) == r1,
+        "无分类+r1",
+    );
+    let times: Vec<&str> = entries.iter().filter_map(|entry| entry["at"].as_str()).collect();
+    let mut sorted = times.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(times, sorted, "entries 应按时间递减：{times:?}");
+    let dev_r1_id = dev_r1["id"].as_str().expect("entry id").to_string();
+    let plain_r1_id = plain_r1["id"].as_str().expect("entry id").to_string();
+
+    // +29：恢复「开发+r1」。
+    let output = run_at(&["library-state-restore", &dev_r1_id, "--json"], &iso, 29);
+    let restored = json_stdout(&output, "恢复 开发+r1");
+    assert_eq!(restored["kind"], "skill");
+    let shown = show_json(&iso, "pdf-tools", "恢复后 library-show");
+    let categories: Vec<&str> = shown["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert_eq!(categories, vec!["开发"], "恢复后分类应为开发：{shown}");
+    let general = variant(&shown, "general").expect("general");
+    assert_eq!(general["recommended"]["revision"], r1, "推荐应回到 r1");
+    assert_eq!(general["recommended"]["mode"], "manual", "恢复后推荐 mode 应为 manual");
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso);
+    let history = json_stdout(&output, "恢复后 state-history");
+    let newest = &history["entries"][0];
+    assert_eq!(newest["current"], true, "恢复后最新一条应 current=true");
+    assert_eq!(entry_categories(newest), vec!["开发"]);
+    assert_eq!(entry_revision(newest), r1);
+
+    // 再恢复「无分类+r1」。
+    let output = run_at(&["library-state-restore", &plain_r1_id, "--json"], &iso, 29);
+    json_stdout(&output, "恢复 无分类+r1");
+    let shown = show_json(&iso, "pdf-tools", "再次恢复后 library-show");
+    let categories: Vec<&str> = shown["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert!(categories.is_empty(), "恢复后应无分类：{shown}");
+
+    // MCP：add(--a) → remove → add(--b)。
+    let output = run_at(
+        &[
+            "add-library-mcp",
+            "--config",
+            "{\"mcpServers\":{\"sm30-mcp\":{\"command\":\"npx\",\"args\":[\"--a\"]}}}",
+            "--json",
+        ],
+        &iso,
+        10,
+    );
+    json_stdout(&output, "add sm30-mcp --a");
+    let output = run_at(&["remove-library-mcp", "sm30-mcp", "--json"], &iso, 11);
+    json_stdout(&output, "remove sm30-mcp");
+    let output = run_at(
+        &[
+            "add-library-mcp",
+            "--config",
+            "{\"mcpServers\":{\"sm30-mcp\":{\"command\":\"npx\",\"args\":[\"--b\"]}}}",
+            "--json",
+        ],
+        &iso,
+        12,
+    );
+    json_stdout(&output, "add sm30-mcp --b");
+
+    let output = run(&["library-state-history", "--mcp", "sm30-mcp", "--json"], &iso);
+    let mcp_history = json_stdout(&output, "state-history sm30-mcp");
+    assert_eq!(mcp_history["kind"], "mcpServer");
+    let mcp_entries = mcp_history["entries"].as_array().expect("entries");
+    let args_a = mcp_entries
+        .iter()
+        .find(|entry| entry["value"]["args"] == json!(["--a"]))
+        .unwrap_or_else(|| panic!("应有 args --a 状态：{mcp_history}"));
+    assert!(
+        mcp_entries.iter().any(|entry| entry["value"].is_null()),
+        "应有 null 状态：{mcp_history}"
+    );
+    assert_eq!(mcp_entries[0]["value"]["args"], json!(["--b"]), "最新应为 --b");
+    assert_eq!(mcp_entries[0]["current"], true);
+    let args_a_id = args_a["id"].as_str().expect("id").to_string();
+    let null_id = mcp_entries
+        .iter()
+        .find(|entry| entry["value"].is_null())
+        .expect("null entry")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    // 恢复 args --a。
+    let output = run_at(&["library-state-restore", &args_a_id, "--json"], &iso, 29);
+    json_stdout(&output, "恢复 mcp --a");
+    let servers = list_library_mcp(&iso, "恢复后 list-library-mcp");
+    let server = servers
+        .iter()
+        .find(|server| server["name"] == "sm30-mcp")
+        .expect("sm30-mcp 应在");
+    assert_eq!(server["args"], json!(["--a"]), "恢复后 args 应为 --a：{server}");
+
+    // 拒绝：value 为 null 的条目。
+    let data_before = full_snapshot(&iso.join("data"), &[]);
+    let output = run_at(&["library-state-restore", &null_id, "--json"], &iso, 29);
+    assert!(!output.status.success(), "恢复 null 条目应失败");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("回收站"), "null 条目提示应含回收站：{stderr}");
+
+    // 拒绝：未知 entryId。
+    let output = run_at(&["library-state-restore", "h-000000000000", "--json"], &iso, 29);
+    assert!(!output.status.success(), "未知 entryId 应失败");
+
+    // 拒绝：推荐修订在回收站。先删 1.1.0（推荐已是 r1）。
+    let output = run_at(
+        &["library-delete", "pdf-tools", "--variant", "general", "--version", "1.1.0", "--json"],
+        &iso,
+        13,
+    );
+    json_stdout(&output, "删除 1.1.0");
+    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso);
+    let history = json_stdout(&output, "删除后 state-history");
+    let entries = history["entries"].as_array().expect("entries");
+    let dev_r2 = history_entry_at(
+        entries,
+        |entry| entry_categories(entry) == vec!["开发"] && entry_revision(entry) == r2,
+        "开发+r2",
+    );
+    let dev_r2_id = dev_r2["id"].as_str().expect("id").to_string();
+    let output = run_at(&["library-state-restore", &dev_r2_id, "--json"], &iso, 29);
+    assert!(!output.status.success(), "推荐修订在回收站应拒绝");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("回收站"), "提示应含回收站：{stderr}");
+
+    assert_eq!(
+        full_snapshot(&iso.join("data"), &[]),
+        data_before,
+        "拒绝操作不得改动 data"
+    );
+    assert_eq!(
+        full_snapshot(&iso.join("home"), &[]),
+        home_before,
+        "全程不得改动 home"
+    );
+}
