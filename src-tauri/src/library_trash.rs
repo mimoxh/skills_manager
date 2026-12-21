@@ -862,6 +862,55 @@ fn plan_items(
     protection: &BTreeMap<String, Vec<String>>,
 ) -> AppResult<Vec<Value>> {
     let mut planned = Vec::new();
+    // 整个 Skill 的回收站项来自 deletions.json（#29）。
+    if let Ok(index) = crate::library_revisions::read_index(loc) {
+        if let Ok(records) = crate::library_deletions::read_records(loc) {
+            for record in records {
+                if record.value.is_null()
+                    || record.purged_at.is_some()
+                    || index
+                        .skills
+                        .iter()
+                        .any(|skill| crate::util::normalize_title(&skill.name) == record.normalized)
+                {
+                    continue;
+                }
+                let mut revisions: Vec<String> = record
+                    .entries
+                    .iter()
+                    .map(|entry| entry.revision.clone())
+                    .collect();
+                revisions.sort();
+                revisions.dedup();
+                let protected = crate::library_usage::protected_list(protection, &revisions);
+                let deleted_at = record
+                    .value
+                    .get("deletedAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&record.recorded_at)
+                    .to_string();
+                let expires = expires_at(&deleted_at);
+                let expired = expires.is_some_and(|time| now >= time);
+                let (action, reason) = if !expired {
+                    ("keep", Some("未到期"))
+                } else if !protected.is_empty() {
+                    ("keep", Some("受保护"))
+                } else {
+                    ("purge", None)
+                };
+                planned.push(json!({
+                    "id": format!("skill:{}", record.normalized),
+                    "kind": "skill",
+                    "deletedAt": deleted_at,
+                    "expiresAt": expires.map(rfc3339),
+                    "expired": expired,
+                    "action": action,
+                    "reason": reason,
+                    "protectedRevisions": protected,
+                }));
+            }
+        }
+    }
     for item in read_items(loc)? {
         if item.purged_at.is_some() {
             continue;
@@ -934,9 +983,11 @@ fn purge_plan(loc: &LegacyLocations) -> Result<Value, String> {
     let now = now_text();
     let usage = usage_and_protection(loc);
     let items = plan_items(loc, now, &usage.protection).map_err(|error| error.to_string())?;
+    let cutoff = now - chrono::Duration::days(RETENTION_DAYS);
+    let expired_entries = crate::library_history::expired_count(&loc.data_dir, cutoff);
     let canonical = json!({
         "trash": items,
-        "historyExpiredEntries": 0,
+        "historyExpiredEntries": expired_entries,
     });
     let digest = crate::sync::sha256_hex(canonical.to_string().as_bytes());
     let mut usage_view = json!({
@@ -951,7 +1002,7 @@ fn purge_plan(loc: &LegacyLocations) -> Result<Value, String> {
         "now": rfc3339(now),
         "usage": usage_view,
         "trash": items,
-        "history": {"expiredEntries": 0},
+        "history": {"expiredEntries": expired_entries},
     }))
 }
 
@@ -965,29 +1016,6 @@ fn revision_hex(revision: &str) -> Option<&str> {
     revision.strip_prefix("sha256:")
 }
 
-fn revision_referenced_elsewhere(
-    index: &LibraryIndex,
-    items: &[TrashItem],
-    purging: &TrashItem,
-    revision: &str,
-) -> bool {
-    let in_index = index.skills.iter().any(|skill| {
-        skill.variants.iter().any(|variant| {
-            variant.versions.iter().any(|version| {
-                version
-                    .revisions
-                    .iter()
-                    .any(|entry| entry.revision == revision)
-            })
-        })
-    });
-    in_index
-        || items.iter().any(|item| {
-            item.id != purging.id
-                && item.purged_at.is_none()
-                && item.entries.iter().any(|entry| entry.revision == revision)
-        })
-}
 
 /// library-purge 确认：现读使用记录重算计划，编号不一致则零写入。
 pub fn confirm_purge(loc: &LegacyLocations, preview_id: &str) -> AppResult<Value> {
@@ -1002,48 +1030,141 @@ pub fn confirm_purge(loc: &LegacyLocations, preview_id: &str) -> AppResult<Value
     if plan["previewId"].as_str() != Some(preview_id) {
         return Err(AppError::Message("清理预览已过期，请重新预览".to_string()));
     }
+    let now_time = now_text();
+    let now = rfc3339(now_time);
     let mut items = read_items(loc)?;
+    let mut records = crate::library_deletions::read_records(loc)?;
     let index = crate::library_revisions::read_index(loc)?;
-    let now = rfc3339(now_text());
-    let mut purged = Vec::new();
+
+    // 待清理 id 集合与各项修订。
+    let mut purge_ids: Vec<String> = Vec::new();
     let mut kept = Vec::new();
-    let mut removed_revisions = Vec::new();
+    let mut revisions_by_id: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for planned in plan["trash"].as_array().cloned().unwrap_or_default() {
-        let id = planned["id"].as_str().unwrap_or_default();
+        let id = planned["id"].as_str().unwrap_or_default().to_string();
         if planned["action"] != "purge" {
-            kept.push(id.to_string());
+            kept.push(id);
             continue;
         }
-        let Some(position) = items.iter().position(|item| item.id == id) else {
-            continue;
+        let revisions = if let Some(item) = items.iter().find(|item| item.id == id) {
+            item_revisions(item)
+        } else if let Some(normalized) = id.strip_prefix("skill:") {
+            records
+                .iter()
+                .find(|record| record.normalized == normalized)
+                .map(|record| {
+                    let mut list: Vec<String> = record
+                        .entries
+                        .iter()
+                        .map(|entry| entry.revision.clone())
+                        .collect();
+                    list.sort();
+                    list.dedup();
+                    list
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
-        let revisions = item_revisions(&items[position]);
+        revisions_by_id.insert(id.clone(), revisions);
+        purge_ids.push(id);
+    }
+
+    // 引用检查：本机索引、不在清理集合内的未清理回收站项与删除记录。
+    let purging: std::collections::BTreeSet<&str> =
+        purge_ids.iter().map(String::as_str).collect();
+    let referenced_elsewhere = |revision: &str| -> bool {
+        let in_index = index.skills.iter().any(|skill| {
+            skill.variants.iter().any(|variant| {
+                variant.versions.iter().any(|version| {
+                    version
+                        .revisions
+                        .iter()
+                        .any(|entry| entry.revision == revision)
+                })
+            })
+        });
+        if in_index {
+            return true;
+        }
+        let in_trash = items.iter().any(|item| {
+            !purging.contains(item.id.as_str())
+                && item.purged_at.is_none()
+                && item.entries.iter().any(|entry| entry.revision == revision)
+        });
+        if in_trash {
+            return true;
+        }
+        records.iter().any(|record| {
+            !purging.contains(format!("skill:{}", record.normalized).as_str())
+                && record.purged_at.is_none()
+                && !record.value.is_null()
+                && record.entries.iter().any(|entry| entry.revision == revision)
+        })
+    };
+
+    let mut removed_revisions = Vec::new();
+    for revisions in revisions_by_id.values() {
         for revision in revisions {
-            if revision_referenced_elsewhere(&index, &items, &items[position], &revision) {
+            if removed_revisions.contains(revision) || referenced_elsewhere(revision) {
                 continue;
             }
-            if let Some(hex) = revision_hex(&revision) {
+            if let Some(hex) = revision_hex(revision) {
                 let dir = loc.data_dir.join("library/revisions").join(hex);
                 if dir.exists() {
                     std::fs::remove_dir_all(&dir)?;
                 }
-                removed_revisions.push(revision.clone());
             }
+            removed_revisions.push(revision.clone());
         }
-        if items[position].kind == "mcpServer" {
-            items.remove(position);
+    }
+    removed_revisions.sort();
+    removed_revisions.dedup();
+
+    // 桶内对象：没有任何设备清单引用才删除；清单不可读则保留。
+    let removed_remote = if removed_revisions.is_empty() {
+        0
+    } else {
+        crate::library_sync::purge_remote_objects(loc, &removed_revisions)
+    };
+
+    // 回收站项：mcp 删除，其余写 purgedAt；Skill 记录写 purgedAt。
+    let mut index_to_remove = Vec::new();
+    for (position, item) in items.iter_mut().enumerate() {
+        if !purging.contains(item.id.as_str()) {
+            continue;
+        }
+        if item.kind == "mcpServer" {
+            index_to_remove.push(position);
         } else {
-            items[position].purged_at = Some(now.clone());
+            item.purged_at = Some(now.clone());
         }
-        purged.push(id.to_string());
+    }
+    for position in index_to_remove.into_iter().rev() {
+        items.remove(position);
     }
     write_items(loc, &items)?;
+    let mut records_changed = false;
+    for record in records.iter_mut() {
+        if purging.contains(format!("skill:{}", record.normalized).as_str()) {
+            record.purged_at = Some(now.clone());
+            records_changed = true;
+        }
+    }
+    if records_changed {
+        crate::library_deletions::write_records(loc, &records)?;
+    }
+
+    // 历史：删除 at 早于 now-30d 的条目。
+    let cutoff = now_time - chrono::Duration::days(RETENTION_DAYS);
+    let removed_history = crate::library_history::purge_expired(&loc.data_dir, cutoff).unwrap_or(0);
+
     Ok(json!({
-        "purged": purged,
+        "purged": purge_ids,
         "kept": kept,
         "removedRevisions": removed_revisions,
-        "removedRemoteObjects": 0,
-        "removedHistoryEntries": 0,
+        "removedRemoteObjects": removed_remote,
+        "removedHistoryEntries": removed_history,
     }))
 }
 

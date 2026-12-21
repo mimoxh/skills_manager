@@ -988,7 +988,79 @@ fn revision_hex(revision: &str) -> Option<&str> {
     (hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit())).then_some(hex)
 }
 
-fn revision_object_key(revision: &str, crypto: Option<&Crypto>) -> AppResult<Option<String>> {
+/// 清理确认：读取全部设备清单，删除没有任何清单引用的修订对象（DESIGN §7）。
+/// 未配置同步、远端无 format、任一清单不可读/解密/解析失败或传输出错时保留对象（返回 0 或已删数）。
+pub(crate) fn purge_remote_objects(loc: &LegacyLocations, revisions: &[String]) -> usize {
+    let Ok(Some(state)) = load_state(loc) else {
+        return 0;
+    };
+    let Ok(resolved) = resolve_config(&state) else {
+        return 0;
+    };
+    let Ok(access) = open_remote_access(&state, &resolved, false) else {
+        return 0;
+    };
+    if !access.has_format {
+        return 0;
+    }
+    let transport = &access.transport;
+    let crypto = access.crypto.as_ref();
+    let encrypted = crypto.is_some();
+    let Ok(keys) = transport.list(DEVICES_PREFIX) else {
+        return 0;
+    };
+    let mut referenced = std::collections::BTreeSet::new();
+    for key in keys {
+        if encrypted != key.ends_with(".bin") {
+            continue;
+        }
+        if !encrypted && !key.ends_with(".json") {
+            continue;
+        }
+        let Ok(Some(bytes)) = transport.get(&key) else {
+            return 0;
+        };
+        let manifest_bytes = match crypto {
+            Some(crypto) => {
+                let Some(device_id) = key
+                    .strip_prefix(DEVICES_PREFIX)
+                    .and_then(|name| name.strip_suffix(".bin"))
+                else {
+                    continue;
+                };
+                match crypto.decrypt(&bytes, &format!("device:{device_id}")) {
+                    Ok(bytes) => bytes,
+                    Err(_) => return 0,
+                }
+            }
+            None => bytes,
+        };
+        let Ok(manifest) = serde_json::from_slice::<DeviceManifest>(&manifest_bytes) else {
+            return 0;
+        };
+        if manifest.format_version != 1 {
+            return 0;
+        }
+        for entry in manifest.entries {
+            referenced.insert(entry.revision);
+        }
+    }
+    let mut removed = 0;
+    for revision in revisions {
+        if referenced.contains(revision) {
+            continue;
+        }
+        let Ok(Some(key)) = revision_object_key(revision, crypto) else {
+            continue;
+        };
+        if transport.delete(&key).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+pub(crate) fn revision_object_key(revision: &str, crypto: Option<&Crypto>) -> AppResult<Option<String>> {
     let Some(hex) = revision_hex(revision) else {
         return Ok(None);
     };

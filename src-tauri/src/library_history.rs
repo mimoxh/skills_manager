@@ -219,9 +219,6 @@ pub fn state_history(loc: &LegacyLocations, skill: Option<&str>, mcp: Option<&st
         .iter()
         .filter(|entry| entry.kind == kind && entry.name == name)
         .collect();
-    if mine.is_empty() {
-        return Err(AppError::Message(format!("没有 {name} 的历史记录")));
-    }
     mine.reverse();
     let current_value = current_values(&loc.data_dir)
         .get(&(kind.to_string(), name.clone()))
@@ -246,6 +243,11 @@ pub fn state_history(loc: &LegacyLocations, skill: Option<&str>, mcp: Option<&st
     let display = mine
         .first()
         .map(|entry| entry.display.clone())
+        .or_else(|| {
+            current_values(&loc.data_dir)
+                .get(&(kind.to_string(), name.clone()))
+                .map(|(display, _)| display.clone())
+        })
         .unwrap_or_else(|| name.clone());
     Ok(json!({
         "kind": kind,

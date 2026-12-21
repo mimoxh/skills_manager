@@ -68,7 +68,7 @@ pub(crate) fn read_records(loc: &LegacyLocations) -> AppResult<Vec<DeletionRecor
     Ok(file.skills)
 }
 
-fn write_records(loc: &LegacyLocations, records: &[DeletionRecord]) -> AppResult<()> {
+pub(crate) fn write_records(loc: &LegacyLocations, records: &[DeletionRecord]) -> AppResult<()> {
     let file = DeletionsFile {
         format_version: 1,
         skills: records.to_vec(),
