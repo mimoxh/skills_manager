@@ -1292,7 +1292,13 @@ fn check_never_modifies_library_or_harness_and_mcp_matches_cli() {
     fs::remove_dir_all(&failed_repo).unwrap();
 
     // MCP 启动构造 AppService 时创建目录缓存，属既有行为，#17/#18 测试同样排除。
-    let excludes = ["inbox", "githome", CACHE_EXCLUDES[0], CACHE_EXCLUDES[1], CACHE_EXCLUDES[2]];
+    let excludes = [
+        "inbox",
+        "githome",
+        CACHE_EXCLUDES[0],
+        CACHE_EXCLUDES[1],
+        CACHE_EXCLUDES[2],
+    ];
     let before = full_snapshot(&fix.iso, &excludes);
     let cli_output = run(&["library-upstream-check", "--json"], &fix.iso);
     assert!(

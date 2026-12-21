@@ -539,9 +539,7 @@ fn stable_git_failure(stderr: &[u8], stdout: &[u8], clone_dir: &Path) -> AppErro
     let error = git_failure(stderr, stdout);
     let clone_path = clone_dir.to_string_lossy().to_string();
     match error {
-        AppError::Message(message) => {
-            AppError::Message(message.replace(&clone_path, "<临时目录>"))
-        }
+        AppError::Message(message) => AppError::Message(message.replace(&clone_path, "<临时目录>")),
         other => other,
     }
 }
