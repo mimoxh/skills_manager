@@ -887,6 +887,29 @@ pub fn preview_distribution(
             .iter()
             .find(|record| record.skill == req.skill && record.agent_id == agent_id)
         else {
+            if let Some(kept) = crate::local_edits::kept_entry(&local_state, &req.skill, agent_id) {
+                let fingerprint = item.install.path.as_deref().and_then(|path| {
+                    crate::legacy_migration::revision_fingerprint(Path::new(path)).ok()
+                });
+                let local_edit = crate::local_edits::unmanaged_view(
+                    "kept",
+                    kept.base_revision.clone(),
+                    fingerprint,
+                );
+                let guarded = crate::local_edits::guarded_reason(
+                    &local_edit.state,
+                    &req.skill,
+                    &item.install.target,
+                );
+                item.install.status = "skipped".to_string();
+                item.install.reason = Some(match item.install.reason.take() {
+                    Some(reason) => format!("{reason}；{guarded}"),
+                    None => guarded,
+                });
+                item.selectable = false;
+                item.default_selected = false;
+                item.local_edit = Some(local_edit);
+            }
             continue;
         };
         let Some(local_edit) = crate::local_edits::classify_record(loc, &local_state, record)

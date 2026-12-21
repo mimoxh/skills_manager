@@ -637,8 +637,9 @@ pub(crate) fn list_local_edits(
     skill: Option<&str>,
 ) -> AppResult<LocalEditsListing> {
     let state = read_state(loc)?;
+    let records = crate::library_install::install_records(loc)?;
     let mut installs = Vec::new();
-    for record in crate::library_install::install_records(loc)? {
+    for record in &records {
         if skill.is_some_and(|skill| skill != record.skill) {
             continue;
         }
@@ -670,6 +671,44 @@ pub(crate) fn list_local_edits(
             options: view.options,
             saved_drafts,
             kept_at,
+        });
+    }
+    for kept in state
+        .kept
+        .iter()
+        .filter(|entry| skill.is_none_or(|skill| skill == entry.skill))
+    {
+        if records
+            .iter()
+            .any(|record| record.skill == kept.skill && record.agent_id == kept.agent_id)
+        {
+            continue;
+        }
+        let fingerprint = current_fingerprint(&kept.path);
+        let view = unmanaged_view("kept", kept.base_revision.clone(), fingerprint);
+        let saved_drafts = state
+            .saved
+            .iter()
+            .filter(|entry| entry.skill == kept.skill && entry.agent_id == kept.agent_id)
+            .map(|entry| entry.draft_id.clone())
+            .collect();
+        installs.push(LocalEditInstallEntry {
+            id: format!("{}@{}", kept.skill, kept.target),
+            skill: kept.skill.clone(),
+            target: kept.target.clone(),
+            target_name: crate::library_install::target_display_name(&kept.target),
+            agent_id: kept.agent_id.clone(),
+            path: kept.path.clone(),
+            method: "unmanaged".to_string(),
+            revision: None,
+            state: view.state.clone(),
+            label: view.label.clone(),
+            reason: guarded_reason(&view.state, &kept.skill, &kept.target),
+            current_fingerprint: view.current_fingerprint.clone(),
+            diff: None,
+            options: view.options,
+            saved_drafts,
+            kept_at: Some(kept.kept_at.clone()),
         });
     }
     installs.sort_by(|a, b| a.id.cmp(&b.id));

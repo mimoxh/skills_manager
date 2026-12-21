@@ -2963,9 +2963,16 @@ fn parse_distribution_cli(
         "library-distribute"
     };
     let Some(skill) = skill else {
-        return Err(AppError::Message(format!(
-            "用法: skills-manager {command} <Skill> --target <目标>... [--replace <目标>...] [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]"
-        )));
+        let usage = if install_command {
+            format!(
+                "用法: skills-manager {command} <Skill> --target <目标>... [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]"
+            )
+        } else {
+            format!(
+                "用法: skills-manager {command} <Skill> (--target <目标>... | --remove <目标>... | --replace <目标>...) [--variant <目标>=<变体>]... [--preview-id <编号> [--select <项>]... [--deselect <项>]...] [--json]"
+            )
+        };
+        return Err(AppError::Message(usage));
     };
     if preview_id.is_none() && (!select.is_empty() || !deselect.is_empty()) {
         return Err(AppError::Message(
