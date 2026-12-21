@@ -1111,6 +1111,29 @@ fn preview_deleted_distribution(
                 && crate::util::normalize_title(&record.skill) == normalized_name
         },
     );
+    for item in &mut items {
+        let Some(local_edit) = item.local_edit.as_mut() else {
+            continue;
+        };
+        if local_edit.state != "localModified" {
+            continue;
+        }
+        let record_skill = store
+            .installs
+            .iter()
+            .find(|record| {
+                record.target == item.install.target
+                    && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
+                    && crate::util::normalize_title(&record.skill) == normalized_name
+            })
+            .map(|record| record.skill.clone())
+            .unwrap_or_else(|| display.to_string());
+        item.install.reason = Some(crate::local_edits::deleted_skill_modified_reason(
+            &record_skill,
+            &item.install.target,
+        ));
+        local_edit.options.retain(|option| option != "replace");
+    }
     finish_preview(display, &normalized, items)
 }
 

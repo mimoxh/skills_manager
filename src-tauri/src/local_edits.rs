@@ -317,6 +317,13 @@ pub(crate) fn guarded_reason(
     }
 }
 
+/// 已删除 Skill 的本机已修改项：资源库已无修订可替换，只给保留、存回或自行删除。
+pub(crate) fn deleted_skill_modified_reason(skill: &str, target: &str) -> String {
+    format!(
+        "本机已修改：已安装目录与安装记录不一致，暂停卸载；该 Skill 已从资源库删除，不能替换。可选择保留本机修改（library-local-keep {skill} --target {target}）、存回为草稿（library-local-save {skill} --target {target}），或不再需要时在 Harness 中自行删除该目录"
+    )
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct KeepLocalEditOutcome {
