@@ -425,6 +425,22 @@ fn main() {
         return;
     }
 
+    if command == Some("library-trash") {
+        if let Err(e) = cli::library_trash(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-purge") {
+        if let Err(e) = cli::library_purge(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("library-sync-conflicts") {
         if let Err(e) = cli::library_sync_conflicts(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);

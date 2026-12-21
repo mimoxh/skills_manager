@@ -61,6 +61,10 @@ pub(crate) struct LibrarySyncState {
     pub(crate) meta_base: BTreeMap<String, MetaItem>,
     #[serde(default)]
     pub(crate) metadata_conflicts: Vec<MetadataConflict>,
+    #[serde(default)]
+    pub(crate) usage_cache: Option<crate::library_usage::UsageCache>,
+    #[serde(default)]
+    pub(crate) retired_devices: BTreeMap<String, String>,
 }
 
 fn default_interval_minutes() -> u32 {
@@ -86,6 +90,8 @@ impl Default for LibrarySyncState {
             same_name_conflicts: Vec::new(),
             meta_base: BTreeMap::new(),
             metadata_conflicts: Vec::new(),
+            usage_cache: None,
+            retired_devices: BTreeMap::new(),
         }
     }
 }
@@ -699,13 +705,13 @@ pub(crate) fn configure_library_sync(
     )
 }
 
-struct ResolvedConfig {
-    endpoint: String,
-    bucket: String,
-    region: String,
-    access_key_id: String,
-    secret_access_key: String,
-    password: Option<String>,
+pub(crate) struct ResolvedConfig {
+    pub(crate) endpoint: String,
+    pub(crate) bucket: String,
+    pub(crate) region: String,
+    pub(crate) access_key_id: String,
+    pub(crate) secret_access_key: String,
+    pub(crate) password: Option<String>,
 }
 
 fn connection_check(status: &str, message: impl Into<String>) -> ConnectionCheck {
@@ -907,7 +913,7 @@ pub(crate) fn test_connection(
     }
 }
 
-fn resolve_config(state: &LibrarySyncState) -> AppResult<ResolvedConfig> {
+pub(crate) fn resolve_config(state: &LibrarySyncState) -> AppResult<ResolvedConfig> {
     let store = crate::sync::secrets::default_secret_store();
     let endpoint = state.endpoint.clone();
     let bucket = state.bucket.clone();
@@ -1003,7 +1009,7 @@ fn revision_from_object_key(key: &str) -> Option<String> {
         .then(|| format!("sha256:{hex}"))
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         out.push_str(&format!("{byte:02x}"));
@@ -1011,7 +1017,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn hex_decode(value: &str) -> Option<Vec<u8>> {
+pub(crate) fn hex_decode(value: &str) -> Option<Vec<u8>> {
     if value.len() % 2 != 0 {
         return None;
     }
@@ -1747,11 +1753,19 @@ fn write_device_manifest(
     Ok(())
 }
 
-fn sync_inner(
-    loc: &LegacyLocations,
-    state: &mut LibrarySyncState,
+pub(crate) struct RemoteAccess {
+    pub(crate) transport: S3Transport,
+    pub(crate) encrypted: bool,
+    pub(crate) crypto: Option<Crypto>,
+    pub(crate) has_format: bool,
+}
+
+/// 读取远端 format.json 并按配置建立 Crypto；同步可初始化 format.json，清理只读时不初始化。
+pub(crate) fn open_remote_access(
+    state: &LibrarySyncState,
     resolved: &ResolvedConfig,
-) -> AppResult<(SyncReport, BTreeSet<String>, Vec<SameNameConflict>)> {
+    create_format: bool,
+) -> AppResult<RemoteAccess> {
     let transport = S3Transport::new(
         &resolved.endpoint,
         &resolved.bucket,
@@ -1759,10 +1773,17 @@ fn sync_inner(
         &resolved.access_key_id,
         &resolved.secret_access_key,
     )?;
-
     let remote_format = transport.get(FORMAT_KEY)?;
-    let (encrypted, crypto) = match remote_format {
+    let (encrypted, crypto, has_format) = match remote_format {
         None => {
+            if !create_format {
+                return Ok(RemoteAccess {
+                    transport,
+                    encrypted: false,
+                    crypto: None,
+                    has_format: false,
+                });
+            }
             if !transport.list(PREFIX)?.is_empty() {
                 return Err(AppError::Message(
                     "远端新版目录缺少 format.json，拒绝写入".to_string(),
@@ -1783,10 +1804,10 @@ fn sync_inner(
                     }
                 });
                 transport.put(FORMAT_KEY, serde_json::to_string(&format)?.as_bytes())?;
-                (true, Some(crypto))
+                (true, Some(crypto), true)
             } else {
                 transport.put(FORMAT_KEY, br#"{"formatVersion":1,"encryption":null}"#)?;
-                (false, None)
+                (false, None, true)
             }
         }
         Some(bytes) => {
@@ -1844,7 +1865,7 @@ fn sync_inner(
                             .to_string(),
                     ));
                 }
-                (true, Some(crypto))
+                (true, Some(crypto), true)
             } else {
                 if state.encrypt {
                     return Err(AppError::Message(
@@ -1852,10 +1873,27 @@ fn sync_inner(
                             .to_string(),
                     ));
                 }
-                (false, None)
+                (false, None, true)
             }
         }
     };
+    Ok(RemoteAccess {
+        transport,
+        encrypted,
+        crypto,
+        has_format,
+    })
+}
+
+fn sync_inner(
+    loc: &LegacyLocations,
+    state: &mut LibrarySyncState,
+    resolved: &ResolvedConfig,
+) -> AppResult<(SyncReport, BTreeSet<String>, Vec<SameNameConflict>)> {
+    let remote = open_remote_access(state, resolved, true)?;
+    let transport = remote.transport;
+    let encrypted = remote.encrypted;
+    let crypto = remote.crypto;
 
     let mut report = SyncReport {
         status: "ok".to_string(),
@@ -1935,6 +1973,7 @@ fn sync_inner(
         &tombstone_scratch,
         &mut report,
     )?;
+    crate::library_usage::publish_and_read(loc, &transport, state, crypto.as_ref())?;
     write_device_manifest(&transport, state, manifest_entries, crypto.as_ref())?;
     state.meta_base = next_base
         .into_iter()

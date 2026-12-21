@@ -1003,7 +1003,7 @@ pub fn print_help() {
     println!("  skills-manager library-category-delete <名称> [--yes] 删除分类（不影响 Skill 本身，支持 --json）");
     println!("  skills-manager library-category-set <Skill> (--category <分类>... | --none) 手动设置分类并锁定（支持 --json）");
     println!("  skills-manager library-category-unlock <Skill> 解锁分类（支持 --json）");
-    println!("  skills-manager library-delete <Skill> 从资源库删除 Skill（不改动任何 Harness 安装，支持 --json）");
+    println!("  skills-manager library-delete <Skill> [--variant <变体> [--version <版本>]] 删除 Skill 或版本到回收站（不改动 Harness，支持 --json）");
     println!("    library-list 可用 --category <分类> 或 --uncategorized 筛选");
     println!("  skills-manager draft-import <文件夹> 将外部文件夹导入为可编辑草稿");
     println!("    --json                        以 JSON 输出草稿");
@@ -1054,6 +1054,8 @@ pub fn print_help() {
     println!(
         "    以上版本操作均先预览，加 --preview-id <编号> 确认，支持 --select/--deselect 与 --json"
     );
+    println!("  skills-manager library-trash     列出回收站项与保护状态（支持 --json）");
+    println!("  skills-manager library-purge     预览到期回收站清理；--preview-id <编号> 确认（支持 --json）");
     println!("  skills-manager library-sync-conflicts 列出同步冲突（支持 --json）");
     println!("  skills-manager library-sync-conflict <id> 查看单个同步冲突详情（支持 --json）");
     println!("  skills-manager library-sync-resolve <id> (--local | --remote [<设备>] | --keep | --delete | --decide <选择>) 解决同步冲突（支持 --json）");
@@ -2269,9 +2271,26 @@ pub fn library_delete(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-delete"));
     let json = args.iter().any(|arg| arg == "--json");
     let mut skill: Option<String> = None;
-    for arg in args {
-        match arg.as_str() {
+    let mut variant: Option<String> = None;
+    let mut version: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
             "--json" => {}
+            "--variant" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --variant 的值".into()));
+                };
+                variant = Some(value.clone());
+            }
+            "--version" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --version 的值".into()));
+                };
+                version = Some(value.clone());
+            }
             value if value.starts_with('-') => {
                 return Err(AppError::Message(format!("未知参数：{value}")));
             }
@@ -2282,13 +2301,38 @@ pub fn library_delete(args: &[String]) -> AppResult<()> {
                 skill = Some(value.to_string());
             }
         }
+        index += 1;
     }
     let Some(skill) = skill else {
         return Err(AppError::Message(
-            "用法: skills-manager library-delete <Skill> [--json]".into(),
+            "用法: skills-manager library-delete <Skill> [--variant <变体> [--version <版本>]] [--json]".into(),
         ));
     };
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    if let Some(variant) = variant {
+        let Some(version) = version else {
+            return Err(AppError::Message(
+                "本切片暂只支持版本删除：请同时提供 --version".into(),
+            ));
+        };
+        let outcome =
+            crate::library_trash::delete_version(&locations, &skill, &variant, &version)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&outcome)?);
+        } else {
+            println!(
+                "已将 {} / {} / {} 移入回收站（修订 {} 个；未改动任何 Harness 安装）",
+                outcome.skill,
+                outcome.variant,
+                outcome.version,
+                outcome.revisions.len()
+            );
+        }
+        return Ok(());
+    }
+    if version.is_some() {
+        return Err(AppError::Message("--version 需要同时提供 --variant".into()));
+    }
     let outcome = crate::library_deletions::delete_skill(&locations, &skill)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
@@ -2298,6 +2342,70 @@ pub fn library_delete(args: &[String]) -> AppResult<()> {
             outcome.skill,
             outcome.revisions.len()
         );
+    }
+    Ok(())
+}
+
+/// 回收站只读列表。
+pub fn library_trash(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-trash"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let view = crate::library_trash::list_trash(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+    } else {
+        let empty = Vec::new();
+        let items = view["items"].as_array().unwrap_or(&empty);
+        println!("回收站（共 {} 项）：", items.len());
+        for item in items {
+            println!(
+                "  {}（{}，删除于 {}）",
+                item["id"].as_str().unwrap_or_default(),
+                item["kind"].as_str().unwrap_or_default(),
+                item["deletedAt"].as_str().unwrap_or_default()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 清理预览或按编号确认。
+pub fn library_purge(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-purge"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut preview_id: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--preview-id" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --preview-id 的值".into()));
+                };
+                preview_id = Some(value.clone());
+            }
+            value => return Err(AppError::Message(format!("未知参数：{value}"))),
+        }
+        index += 1;
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = match preview_id {
+        Some(ref id) => crate::library_trash::confirm_purge(&locations, id)?,
+        None => crate::library_trash::preview_purge(&locations)?,
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else if preview_id.is_some() {
+        println!("清理完成。");
+    } else {
+        println!("清理预览：{}", outcome["previewId"].as_str().unwrap_or_default());
     }
     Ok(())
 }
