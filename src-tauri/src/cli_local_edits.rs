@@ -106,3 +106,22 @@ pub fn library_local_keep(args: &[String]) -> AppResult<()> {
     }
     Ok(())
 }
+
+pub fn library_local_save(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-local-save"));
+    let (skill, target, json) = parse_skill_target(
+        args,
+        "用法: skills-manager library-local-save <Skill> --target <目标> [--json]",
+    )?;
+    let locations = LegacyLocations::from_env()?;
+    let outcome = crate::local_edits::save_local_edit(&locations, &skill, &target)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!(
+            "已把 {} → {} 的本机内容存回草稿 {}；验证通过后可入库",
+            skill, target, outcome.draft.id
+        );
+    }
+    Ok(())
+}

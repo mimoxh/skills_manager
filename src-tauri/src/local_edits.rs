@@ -286,6 +286,59 @@ pub(crate) fn keep_local_edit(
     })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SaveLocalEditOutcome {
+    pub(crate) status: String,
+    pub(crate) draft: crate::library_drafts::DraftDetail,
+}
+
+/// 把本机修改或本机自管内容复制成待验证草稿；Harness 与资源库均不写。
+pub(crate) fn save_local_edit(
+    loc: &LegacyLocations,
+    skill: &str,
+    target: &str,
+) -> AppResult<SaveLocalEditOutcome> {
+    let target = crate::variant_verification::canonical_target(loc, target)?;
+    let record = crate::library_install::install_records(loc)?
+        .into_iter()
+        .find(|record| record.skill == skill && record.target == target)
+        .ok_or_else(|| AppError::Message(format!("没有 {skill} 在 {target} 的安装记录")))?;
+    let mut state = read_state(loc)?;
+    let Some(view) = classify_record(loc, &state, &record) else {
+        return Err(AppError::Message(format!(
+            "{skill} 在 {target} 没有本机修改，不能存回"
+        )));
+    };
+    if !matches!(view.state.as_str(), "localModified" | "kept") {
+        return Err(AppError::Message(format!(
+            "{skill} 在 {target} 没有可存回的本机修改（当前状态：{}）",
+            view.label
+        )));
+    }
+    let source = Path::new(&record.path);
+    let fingerprint = revision_fingerprint(source)?;
+    let draft =
+        crate::library_drafts::create_from_local_edit(loc, source, &fingerprint, &record.revision)?;
+    let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    state.saved.push(SavedLocalEdit {
+        skill: record.skill.clone(),
+        target: record.target.clone(),
+        agent_id: record.agent_id.clone(),
+        draft_id: draft.id.clone(),
+        fingerprint: fingerprint.clone(),
+        at,
+    });
+    state.saved.sort_by(|a, b| {
+        (&a.skill, &a.agent_id, &a.draft_id).cmp(&(&b.skill, &b.agent_id, &b.draft_id))
+    });
+    write_state(loc, &state)?;
+    Ok(SaveLocalEditOutcome {
+        status: "saved".to_string(),
+        draft,
+    })
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LocalContentDiff {

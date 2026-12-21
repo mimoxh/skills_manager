@@ -601,6 +601,33 @@ pub fn create_from_revision(loc: &LegacyLocations, revision: &str) -> AppResult<
     )
 }
 
+/// 把本机安装目录复制为草稿；来源优先记为原始资源库修订，修订不在索引时退化为文件夹来源。
+pub(crate) fn create_from_local_edit(
+    loc: &LegacyLocations,
+    source_content: &std::path::Path,
+    fingerprint: &str,
+    base_revision: &str,
+) -> AppResult<DraftDetail> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    source_within_isolation(source_content)?;
+    let index = read_library_index(loc)?;
+    let source = match find_revision(&index, base_revision) {
+        Some((skill, variant, version)) => DraftSource::Revision {
+            revision: base_revision.to_string(),
+            skill,
+            variant,
+            version,
+        },
+        None => DraftSource::Folder {
+            folder: std::path::absolute(source_content)?.to_string_lossy().to_string(),
+        },
+    };
+    create_draft_copy(loc, source_content, fingerprint, source)
+}
+
 /// 将隔离根目录内的外部文件夹复制为草稿；源文件夹只读。
 pub fn import_folder(loc: &LegacyLocations, folder: &std::path::Path) -> AppResult<DraftDetail> {
     check_isolation_containment(loc)?;
