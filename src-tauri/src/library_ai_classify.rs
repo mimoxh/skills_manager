@@ -531,13 +531,38 @@ fn resolve_model_categories(reply: &ModelReply, existing: &[String]) -> (Vec<Str
     (categories, proposed)
 }
 
-fn request_classification(
+struct ClassificationFailure {
+    reason: String,
+    attempts: u32,
+}
+
+struct SingleRequestFailure {
+    detail: String,
+    retryable: bool,
+    use_call_prefix: bool,
+}
+
+fn truncate_chars(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+fn scrub_failure_text(text: &str, config: &ActiveConfig) -> String {
+    let mut text = text.replace(['\r', '\n'], " ");
+    if let Some(api_key) = &config.api_key {
+        if !api_key.is_empty() {
+            text = text.replace(api_key, "[密钥]");
+        }
+    }
+    text
+}
+
+fn execute_classification_once(
     config: &ActiveConfig,
     skill_name: &str,
     description: &str,
     body_text: Option<&str>,
     existing: &[String],
-) -> AppResult<(ModelReply, u32)> {
+) -> Result<ModelReply, SingleRequestFailure> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
@@ -568,28 +593,71 @@ fn request_classification(
             request = request.set("Authorization", &format!("Bearer {api_key}"));
         }
     }
-    let response = request
-        .send_string(&body.to_string())
-        .map_err(|error| match error {
-            ureq::Error::Status(code, response) => AppError::Message(format!(
-                "AI 接口返回 {code}：{}",
-                response.into_string().unwrap_or_default()
-            )),
-            ureq::Error::Transport(error) => AppError::Message(format!("AI 接口传输错误：{error}")),
-        })?;
-    let text = response
-        .into_string()
-        .map_err(|error| AppError::Message(format!("AI 接口回复不可读：{error}")))?;
-    let outer: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| AppError::Message(format!("模型回复格式无效：{error}")))?;
-    let content = outer["choices"]
-        .as_array()
-        .and_then(|choices| choices.first())
-        .and_then(|choice| choice["message"]["content"].as_str())
-        .ok_or_else(|| AppError::Message("模型回复格式无效".to_string()))?;
-    let reply = parse_model_reply(content)
-        .ok_or_else(|| AppError::Message("模型回复格式无效".to_string()))?;
-    Ok((reply, 1))
+    let response = match request.send_string(&body.to_string()) {
+        Ok(response) => response,
+        Err(ureq::Error::Status(code, response)) => {
+            let summary = scrub_failure_text(
+                &truncate_chars(&response.into_string().unwrap_or_default(), 200),
+                config,
+            );
+            return Err(SingleRequestFailure {
+                detail: format!("HTTP {code} {summary}"),
+                retryable: code == 408 || code == 429 || (500..=599).contains(&code),
+                use_call_prefix: true,
+            });
+        }
+        Err(ureq::Error::Transport(error)) => {
+            return Err(SingleRequestFailure {
+                detail: scrub_failure_text(&error.to_string(), config),
+                retryable: true,
+                use_call_prefix: true,
+            });
+        }
+    };
+    let parsed = (|| {
+        let text = response.into_string().ok()?;
+        let outer: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let content = outer["choices"]
+            .as_array()
+            .and_then(|choices| choices.first())
+            .and_then(|choice| choice["message"]["content"].as_str())?;
+        parse_model_reply(content)
+    })();
+    parsed.ok_or(SingleRequestFailure {
+        detail: "模型回复格式无效".to_string(),
+        retryable: false,
+        use_call_prefix: false,
+    })
+}
+
+fn request_classification(
+    config: &ActiveConfig,
+    skill_name: &str,
+    description: &str,
+    body_text: Option<&str>,
+    existing: &[String],
+) -> Result<(ModelReply, u32), ClassificationFailure> {
+    for attempt in 1..=3u32 {
+        if attempt > 1 {
+            std::thread::sleep(Duration::from_millis(500 * 2u64.pow(attempt - 2)));
+        }
+        match execute_classification_once(config, skill_name, description, body_text, existing) {
+            Ok(reply) => return Ok((reply, attempt)),
+            Err(failure) if failure.retryable && attempt < 3 => continue,
+            Err(failure) => {
+                let reason = if failure.use_call_prefix {
+                    format!("接口调用失败（已尝试 {attempt} 次）：{}", failure.detail)
+                } else {
+                    failure.detail
+                };
+                return Err(ClassificationFailure {
+                    reason,
+                    attempts: attempt,
+                });
+            }
+        }
+    }
+    unreachable!("重试循环总会返回")
 }
 
 fn review_result(
@@ -687,8 +755,8 @@ fn classify_with_revision(
                     requests += count;
                     current
                 }
-                Err(error) => {
-                    let attempts = requests + 1;
+                Err(failure) => {
+                    requests += failure.attempts;
                     return Ok(review_result(
                         loc,
                         &skill.name,
@@ -697,8 +765,8 @@ fn classify_with_revision(
                         Vec::new(),
                         Vec::new(),
                         None,
-                        error.to_string(),
-                        attempts,
+                        failure.reason,
+                        requests,
                         revision,
                     ));
                 }
@@ -764,42 +832,166 @@ fn classify_with_revision(
     ))
 }
 
-/// 入库后的自动触发：未配置时返回 None，也不写 library-ai.json。
+fn internal_error_result(
+    loc: &LegacyLocations,
+    skill: &str,
+    revision: &str,
+    error: &crate::error::AppError,
+) -> ClassifyResult {
+    review_result(
+        loc,
+        skill,
+        "failed",
+        "internal",
+        Vec::new(),
+        Vec::new(),
+        None,
+        format!("AI 分类内部失败：{error}"),
+        0,
+        revision,
+    )
+}
+
+fn internal_error_report(
+    loc: &LegacyLocations,
+    skill: &str,
+    revision: &str,
+    error: crate::error::AppError,
+) -> AutoClassificationReport {
+    AutoClassificationReport {
+        results: vec![internal_error_result(loc, skill, revision, &error)],
+    }
+}
+
+/// 入库后的自动触发：未配置时返回 None，也不写 library-ai.json；任何内部错误都只进入报告，不让入库失败。
 pub fn classify_after_ingest(
     loc: &LegacyLocations,
     skill: &str,
     revision: &str,
 ) -> AppResult<Option<AutoClassificationReport>> {
+    let outcome = (|| -> AppResult<Option<AutoClassificationReport>> {
+        let Some(config) = active_config(loc)? else {
+            return Ok(None);
+        };
+        let index = read_index(loc)?;
+        let normalized = crate::util::normalize_title(skill);
+        let Some(entry) = index
+            .skills
+            .iter()
+            .find(|entry| crate::util::normalize_title(&entry.name) == normalized)
+        else {
+            return Ok(Some(AutoClassificationReport {
+                results: vec![ClassifyResult {
+                    skill: skill.to_string(),
+                    outcome: "skippedMissing".to_string(),
+                    categories: None,
+                    review_kind: None,
+                    reason: None,
+                    requests: 0,
+                }],
+            }));
+        };
+        if !entry.categories.is_empty() {
+            return Ok(Some(AutoClassificationReport {
+                results: Vec::new(),
+            }));
+        }
+        let result = classify_with_revision(loc, &config, &entry.name, revision)?;
+        Ok(Some(AutoClassificationReport {
+            results: vec![result],
+        }))
+    })();
+    match outcome {
+        Ok(report) => Ok(report),
+        Err(error) => Ok(Some(internal_error_report(loc, skill, revision, error))),
+    }
+}
+
+fn manual_revision(skill: &crate::library::LibrarySkill) -> Option<String> {
+    let variant = skill
+        .variants
+        .iter()
+        .find(|variant| variant.is_generic())
+        .or_else(|| skill.variants.first())?;
+    crate::library_recommend::effective_recommendation(variant).map(|entry| entry.revision)
+}
+
+fn skipped_result(skill: &str, outcome: &str) -> ClassifyResult {
+    ClassifyResult {
+        skill: skill.to_string(),
+        outcome: outcome.to_string(),
+        categories: None,
+        review_kind: None,
+        reason: None,
+        requests: 0,
+    }
+}
+
+/// 手动分类：无名称时处理未锁定、无分类、且没有 newCategory/lowConfidence 待审项的 Skill。
+pub fn run_classify(
+    loc: &LegacyLocations,
+    skills: &[String],
+) -> AppResult<AutoClassificationReport> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
     let Some(config) = active_config(loc)? else {
-        return Ok(None);
+        return Err(AppError::Message(
+            "未配置 AI 自动分类接口（library-ai-config --endpoint … --model …），未发送任何请求"
+                .to_string(),
+        ));
     };
     let index = read_index(loc)?;
-    let normalized = crate::util::normalize_title(skill);
-    let Some(entry) = index
-        .skills
-        .iter()
-        .find(|entry| crate::util::normalize_title(&entry.name) == normalized)
-    else {
-        return Ok(Some(AutoClassificationReport {
-            results: vec![ClassifyResult {
-                skill: skill.to_string(),
-                outcome: "skippedMissing".to_string(),
-                categories: None,
-                review_kind: None,
-                reason: None,
-                requests: 0,
-            }],
-        }));
+    let state = load_state(loc)?.unwrap_or_default();
+    let review_pending = |skill: &str| {
+        effective_reviews(&index, &state).iter().any(|entry| {
+            entry.skill == skill && (entry.kind == "newCategory" || entry.kind == "lowConfidence")
+        })
     };
-    if !entry.categories.is_empty() {
-        return Ok(Some(AutoClassificationReport {
-            results: Vec::new(),
-        }));
+    let mut targets = Vec::new();
+    if skills.is_empty() {
+        for skill in &index.skills {
+            if skill.categories.is_empty()
+                && !crate::library_categories::categories_locked(&skill.categories)
+                && !review_pending(&skill.name)
+            {
+                targets.push(skill.name.clone());
+            }
+        }
+    } else {
+        targets.extend(skills.iter().cloned());
     }
-    let result = classify_with_revision(loc, &config, &entry.name, revision)?;
-    Ok(Some(AutoClassificationReport {
-        results: vec![result],
-    }))
+
+    let mut results = Vec::new();
+    for target in targets {
+        let normalized = crate::util::normalize_title(&target);
+        let Some(skill) = index
+            .skills
+            .iter()
+            .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+        else {
+            results.push(skipped_result(&target, "skippedMissing"));
+            continue;
+        };
+        if crate::library_categories::categories_locked(&skill.categories) {
+            results.push(skipped_result(&skill.name, "skippedLocked"));
+            continue;
+        }
+        let Some(revision) = manual_revision(skill) else {
+            results.push(skipped_result(&skill.name, "skippedMissing"));
+            continue;
+        };
+        results.push(classify_with_revision(
+            loc,
+            &config,
+            &skill.name,
+            &revision,
+        )?);
+    }
+    Ok(AutoClassificationReport { results })
 }
 
 /// 批准一个有效待审项；用户确认视同手动设置，因此写入后锁定。

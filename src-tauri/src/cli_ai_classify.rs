@@ -1,4 +1,4 @@
-//! 工单 #21 CLI：AI 自动分类本机配置。
+//! 工单 #21 CLI：AI 自动分类。
 
 use crate::{
     cli::attach_console_if_needed,
@@ -144,6 +144,49 @@ pub fn library_ai_dismiss(args: &[String]) -> AppResult<()> {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
     } else {
         println!("已忽略 {} 的 AI 待审项", outcome["skill"]);
+    }
+    Ok(())
+}
+
+pub fn library_ai_classify(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-ai-classify"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut skills = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => skills.push(value.to_string()),
+        }
+    }
+    let locations = LegacyLocations::from_env()?;
+    let report = crate::library_ai_classify::run_classify(&locations, &skills)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        for result in &report.results {
+            match result.outcome.as_str() {
+                "classified" => println!(
+                    "AI 分类：{} → {}",
+                    result.skill,
+                    result
+                        .categories
+                        .as_ref()
+                        .map(|categories| categories.join("、"))
+                        .unwrap_or_default()
+                ),
+                "review" => println!(
+                    "AI 分类：{} 进入待审（{}）",
+                    result.skill,
+                    result.reason.as_deref().unwrap_or("未直接生效")
+                ),
+                "skippedLocked" => println!("AI 分类：{} 已锁定，跳过", result.skill),
+                "skippedMissing" => println!("AI 分类：{} 不存在，跳过", result.skill),
+                _ => println!("AI 分类：{} {}", result.skill, result.outcome),
+            }
+        }
     }
     Ok(())
 }
