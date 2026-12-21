@@ -3346,13 +3346,25 @@ fn history_syncs_between_instances_and_restores_remote_states() {
     let r1 = add_pdf_at(&iso_a, "1.0.0", "h1-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "h1-v2 正文", true);
     let output = run_at(
-        &["library-category-set", "pdf-tools", "--category", "开发", "--json"],
+        &[
+            "library-category-set",
+            "pdf-tools",
+            "--category",
+            "开发",
+            "--json",
+        ],
         &iso_a,
         1,
     );
     json_stdout(&output, "category-set 开发");
     let output = run_at(
-        &["library-recommend", "pdf-tools", "--revision", &r2[..20], "--json"],
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &r2[..20],
+            "--json",
+        ],
         &iso_a,
         2,
     );
@@ -3414,13 +3426,23 @@ fn history_syncs_between_instances_and_restores_remote_states() {
             entry["value"]["categories"]
                 .as_array()
                 .is_some_and(|cats| cats.iter().any(|c| c["name"] == category))
-            && entry["value"]["variants"]["general"]["recommended"]["revision"] == revision
+                && entry["value"]["variants"]["general"]["recommended"]["revision"] == revision
         })
     };
-    assert!(entry_has(a_entries, "开发", &r1), "A 对象应含 开发+r1：{}", a_object.1);
-    assert!(entry_has(a_entries, "开发", &r2), "A 对象应含 开发+r2：{}", a_object.1);
     assert!(
-        a_entries.iter().any(|entry| entry["kind"] == "mcpServer" && entry["name"] == "sm30-hist"),
+        entry_has(a_entries, "开发", &r1),
+        "A 对象应含 开发+r1：{}",
+        a_object.1
+    );
+    assert!(
+        entry_has(a_entries, "开发", &r2),
+        "A 对象应含 开发+r2：{}",
+        a_object.1
+    );
+    assert!(
+        a_entries
+            .iter()
+            .any(|entry| entry["kind"] == "mcpServer" && entry["name"] == "sm30-hist"),
         "A 对象应含 sm30-hist 条目：{}",
         a_object.1
     );
@@ -3434,7 +3456,11 @@ fn history_syncs_between_instances_and_restores_remote_states() {
     let home_a = iso_a.join("home").to_string_lossy().to_string();
     let home_b = iso_b.join("home").to_string_lossy().to_string();
     for (name, text) in &objects {
-        for forbidden in ["sm30-laptop-of-alice", "sm30-history-secret-value", token.as_str()] {
+        for forbidden in [
+            "sm30-laptop-of-alice",
+            "sm30-history-secret-value",
+            token.as_str(),
+        ] {
             assert!(!text.contains(forbidden), "{name} 不应含 {forbidden}");
         }
         assert!(!text.contains(&home_a), "{name} 不应含 A home 路径");
@@ -3442,7 +3468,10 @@ fn history_syncs_between_instances_and_restores_remote_states() {
     }
 
     // —— B 的视图：看到 A 的条目，标注 remote。
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_b);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_b,
+    );
     let history = json_stdout(&output, "B state-history skill");
     let entries = history["entries"].as_array().expect("entries");
     let dev_r1 = entries
@@ -3462,10 +3491,16 @@ fn history_syncs_between_instances_and_restores_remote_states() {
         !history_text.contains("sm30-laptop-of-alice"),
         "输出不应含设备名：{history_text}"
     );
-    let output = run(&["library-state-history", "--mcp", "sm30-hist", "--json"], &iso_b);
+    let output = run(
+        &["library-state-history", "--mcp", "sm30-hist", "--json"],
+        &iso_b,
+    );
     let mcp_history = json_stdout(&output, "B state-history mcp");
     assert!(
-        !mcp_history["entries"].as_array().expect("entries").is_empty(),
+        !mcp_history["entries"]
+            .as_array()
+            .expect("entries")
+            .is_empty(),
         "B 应看到 sm30-hist 条目：{mcp_history}"
     );
 
@@ -3503,7 +3538,10 @@ fn history_syncs_between_instances_and_restores_remote_states() {
         json!(r1),
         "A 推荐应收敛为 r1"
     );
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_a,
+    );
     let history_a = json_stdout(&output, "A state-history");
     assert!(
         history_a["entries"]
@@ -3522,7 +3560,10 @@ fn history_syncs_between_instances_and_restores_remote_states() {
             "{label} 不应有 metadataConflicts：{status}"
         );
     }
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_b);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_b,
+    );
     let history_b = json_stdout(&output, "B state-history 2");
     assert_eq!(
         history_a["current"], history_b["current"],
@@ -3531,7 +3572,10 @@ fn history_syncs_between_instances_and_restores_remote_states() {
     );
 
     // —— 清理：同步来的条目也计入；purgedBefore 挡住旧条目回灌。
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_a,
+    );
     let before = json_stdout(&output, "A 清理前 history");
     let local_count = before["entries"]
         .as_array()
@@ -3541,21 +3585,40 @@ fn history_syncs_between_instances_and_restores_remote_states() {
         .count();
     let output = run_at(&["library-purge", "--json"], &iso_a, 35);
     let preview = json_stdout(&output, "A +35 清理预览");
-    let expired = preview["history"]["expiredEntries"].as_u64().expect("expiredEntries") as usize;
+    let expired = preview["history"]["expiredEntries"]
+        .as_u64()
+        .expect("expiredEntries") as usize;
     assert!(
         expired > local_count,
         "expiredEntries {expired} 应大于本机条目数 {local_count}（含同步来的条目）"
     );
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
-    let output = run_at(&["library-purge", "--preview-id", &preview_id, "--json"], &iso_a, 35);
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
+    let output = run_at(
+        &["library-purge", "--preview-id", &preview_id, "--json"],
+        &iso_a,
+        35,
+    );
     json_stdout(&output, "A +35 清理确认");
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_a,
+    );
     let after = json_stdout(&output, "A 清理后 history");
-    assert_eq!(after["entries"], json!([]), "清理后 entries 应为空：{after}");
+    assert_eq!(
+        after["entries"],
+        json!([]),
+        "清理后 entries 应为空：{after}"
+    );
     assert!(after["current"].is_object(), "current 应仍为现状：{after}");
 
     sync_at(&iso_a, 35, "A 清理后同步");
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_a);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_a,
+    );
     let after_sync = json_stdout(&output, "A 同步后 history");
     assert_eq!(
         after_sync["entries"],
@@ -3565,8 +3628,15 @@ fn history_syncs_between_instances_and_restores_remote_states() {
 
     let output = run_at(&["library-purge", "--json"], &iso_b, 35);
     let preview_b = json_stdout(&output, "B +35 清理预览");
-    let preview_id = preview_b["previewId"].as_str().expect("previewId").to_string();
-    let output = run_at(&["library-purge", "--preview-id", &preview_id, "--json"], &iso_b, 35);
+    let preview_id = preview_b["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
+    let output = run_at(
+        &["library-purge", "--preview-id", &preview_id, "--json"],
+        &iso_b,
+        35,
+    );
     json_stdout(&output, "B +35 清理确认");
     sync_at(&iso_b, 35, "B 清理后同步");
     let objects = history_object_texts(&s3);
@@ -3601,7 +3671,13 @@ fn encrypted_history_hides_plaintext_and_peer_reads_it() {
     }
     let _r1 = add_pdf_at(&iso_a, "1.0.0", "h2-v1 正文", false);
     let output = run(
-        &["library-category-set", "pdf-tools", "--category", "开发", "--json"],
+        &[
+            "library-category-set",
+            "pdf-tools",
+            "--category",
+            "开发",
+            "--json",
+        ],
         &iso_a,
     );
     json_stdout(&output, "category-set 开发");
@@ -3615,7 +3691,10 @@ fn encrypted_history_hides_plaintext_and_peer_reads_it() {
         assert!(!text.contains("开发"), "{name} 不应含明文分类");
         assert!(!text.contains("pdf-tools"), "{name} 不应含明文 Skill 名");
     }
-    let output = run(&["library-state-history", "--skill", "pdf-tools", "--json"], &iso_b);
+    let output = run(
+        &["library-state-history", "--skill", "pdf-tools", "--json"],
+        &iso_b,
+    );
     let history = json_stdout(&output, "B state-history");
     let entry = history["entries"]
         .as_array()

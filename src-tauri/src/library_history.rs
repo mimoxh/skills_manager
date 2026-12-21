@@ -223,9 +223,7 @@ fn capture_inner(data_dir: &Path) -> AppResult<()> {
         let last = entries
             .iter()
             .rev()
-            .find(|entry| {
-                entry.kind == kind && entry.name == name && entry.origin != "remote"
-            })
+            .find(|entry| entry.kind == kind && entry.name == name && entry.origin != "remote")
             .map(|entry| entry.value.clone());
         if last.as_ref() == Some(&value) {
             continue;
@@ -777,9 +775,8 @@ pub(crate) fn publish_and_read_history(
         let Ok(object) = parsed else {
             continue;
         };
-        entries.retain(|entry| {
-            !(entry.origin == "remote" && entry.device.as_deref() == Some(device))
-        });
+        entries
+            .retain(|entry| !(entry.origin == "remote" && entry.device.as_deref() == Some(device)));
         for value in object.entries {
             let at = value
                 .get("at")
@@ -790,9 +787,7 @@ pub(crate) fn publish_and_read_history(
                 let expired = chrono::DateTime::parse_from_rfc3339(&at)
                     .map(|at| {
                         let cutoff = chrono::DateTime::parse_from_rfc3339(before);
-                        cutoff
-                            .map(|cutoff| at < cutoff)
-                            .unwrap_or(false)
+                        cutoff.map(|cutoff| at < cutoff).unwrap_or(false)
                     })
                     .unwrap_or(false);
                 if expired {
