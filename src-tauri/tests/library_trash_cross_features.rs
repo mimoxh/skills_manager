@@ -22,6 +22,8 @@ const MARKER: &str = ".skills-manager-isolation";
 const ACCESS_KEY: &str = "FAKEAKIDSMINT12X";
 const SECRET_KEY: &str = "fake-secret-sm-int12-cross-do-not-use";
 const BUCKET: &str = "nas-skills";
+/// 强制复制安装：Windows 上屏蔽符号链接后还会改建联接，两者都要屏蔽。
+const COPY_ONLY: &str = "distribution:link,distribution:junction";
 const AI_KEY: &str = "sk-FAKE-sm-int12-cross-ai-key";
 const AI_MODEL: &str = "fake-model-sm-int12-cross";
 
@@ -103,7 +105,6 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     command
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
-        .env("PATH", "/usr/bin:/bin")
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_NOW")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
@@ -112,6 +113,10 @@ fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
         .env_remove("SMINT12_AI_KEY")
         .env_remove("SMINT12_MCP_SECRET")
         .env_remove("SMINT12_MCP_SECRET_B");
+    // Windows 没有 /usr/bin，固定 PATH 会让程序找不到 git；那里沿用测试进程的 PATH。
+    if cfg!(unix) {
+        command.env("PATH", "/usr/bin:/bin");
+    }
     for (key, value) in envs {
         command.env(key, value);
     }
@@ -287,14 +292,13 @@ fn install_copy_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Value {
         args.push((*target).to_string());
     }
     args.push("--json".to_string());
-    let preview_output = run_owned_failpoint(&args, iso, "distribution:link");
+    let preview_output = run_owned_failpoint(&args, iso, COPY_ONLY);
     let preview = json_stdout(&preview_output, "library-install copy preview");
     let preview_id = preview["previewId"]
         .as_str()
         .expect("library-install previewId")
         .to_string();
-    let confirm_output =
-        run_owned_failpoint(&confirm_args(args, &preview_id), iso, "distribution:link");
+    let confirm_output = run_owned_failpoint(&confirm_args(args, &preview_id), iso, COPY_ONLY);
     let confirmed = json_stdout(&confirm_output, "library-install copy confirm");
     assert_eq!(confirmed["executed"], true);
     confirmed
@@ -1596,6 +1600,18 @@ fn s4_ai_classify_leaves_self_managed_installs_and_skips_locked_on_upstream() {
         request_count,
         "锁定分类的上游导入不得产生新的 AI 请求"
     );
+    // 上游换了内容后显式要求分类，锁定仍须生效。
+    server.push(local_openai::classify_reply(&["文档"], &[], 0.95));
+    let output = run(&["library-ai-classify", "ai-kit", "--json"], &iso);
+    assert_eq!(
+        json_stdout(&output, "锁定后 library-ai-classify")["results"][0]["outcome"],
+        "skippedLocked"
+    );
+    assert_eq!(
+        server.requests().len(),
+        request_count,
+        "锁定的 Skill 不得发起 AI 请求"
+    );
     let shown = show_json(&iso, "ai-kit");
     let categories = shown["categories"].as_array().expect("categories");
     assert_eq!(categories.len(), 1, "分类应仍只有开发：{shown}");
@@ -1874,4 +1890,100 @@ fn s5_local_only_data_stays_out_of_backup_and_sync() {
         second_preview["backup"]["reused"], true,
         "指纹未变必须复用第一份备份：{second_preview}"
     );
+}
+
+fn impact_entry<'a>(outcome: &'a Value, target: &str) -> &'a Value {
+    outcome["harnessImpact"]
+        .as_array()
+        .unwrap_or_else(|| panic!("应有 harnessImpact 数组：{outcome}"))
+        .iter()
+        .find(|entry| entry["target"] == target)
+        .unwrap_or_else(|| panic!("harnessImpact 应含 {target}：{outcome}"))
+}
+
+/// 本机已修改或自管的安装：影响列表要说明保护状态，并指向处理本机修改的命令，
+/// 不能像普通安装那样建议分发或更新；未修改的安装保持原建议。
+fn assert_guarded_impact(outcome: &Value, label: &str, normal_next: &str) {
+    for (target, state, state_label) in [
+        ("cursor", "localModified", "本机已修改"),
+        ("opencode", "kept", "本机自管"),
+    ] {
+        let entry = impact_entry(outcome, target);
+        assert_eq!(
+            entry["localEdit"]["state"], state,
+            "{label}：{target} 应带保护状态：{entry}"
+        );
+        assert!(
+            entry["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains(state_label)),
+            "{label}：{target} 应说明 {state_label}：{entry}"
+        );
+        assert_eq!(
+            entry["next"], "library-local-edits --skill notes-kit",
+            "{label}：{target} 应先处理本机修改：{entry}"
+        );
+    }
+    let normal = impact_entry(outcome, "trae");
+    assert_eq!(normal["next"], normal_next, "{label}：{normal}");
+    assert!(normal.get("localEdit").is_none(), "{label}：{normal}");
+    assert!(normal.get("reason").is_none(), "{label}：{normal}");
+}
+
+#[test]
+fn s6_restore_impact_reports_local_edit_guard() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = isolated_instance(temp.path(), "iso");
+    let targets = ["cursor", "trae", "opencode"];
+    fresh_library(&iso, &targets);
+    let r1 = add_skill(&iso, "notes-kit", "1.0.0", "s6-r1", false);
+    let r2 = add_skill(&iso, "notes-kit", "1.1.0", "s6-r2", true);
+    for target in targets {
+        verify_revision(&iso, &r1, target);
+        verify_revision(&iso, &r2, target);
+    }
+    // 先记下推荐 1.1.0 的历史，再退回 1.0.0 安装，恢复该历史即会推进推荐。
+    recommend_revision(&iso, "notes-kit", &r2);
+    recommend_revision(&iso, "notes-kit", &r1);
+    install_copy_confirmed(&iso, "notes-kit", &targets);
+
+    let x_dir = skill_dir(&iso, "cursor", "notes-kit");
+    let z_dir = skill_dir(&iso, "opencode", "notes-kit");
+    hand_edit(&x_dir, "X 本机修改");
+    hand_edit(&z_dir, "Z 本机自管");
+    json_stdout(
+        &run(
+            &[
+                "library-local-keep",
+                "notes-kit",
+                "--target",
+                "opencode",
+                "--json",
+            ],
+            &iso,
+        ),
+        "library-local-keep",
+    );
+    let x_before = full_snapshot(&x_dir, &[]);
+    let z_before = full_snapshot(&z_dir, &[]);
+
+    json_stdout(
+        &run(&["library-delete", "notes-kit", "--json"], &iso),
+        "library-delete notes-kit",
+    );
+    let restored = restore_trash(&iso, "skill:notes-kit");
+    assert_guarded_impact(&restored, "回收站恢复", "library-distribute notes-kit");
+
+    let history = skill_history(&iso, "notes-kit");
+    let entry = history["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|entry| !entry["value"].is_null() && history_recommended(entry) == "1.1.0")
+        .unwrap_or_else(|| panic!("应有推荐 1.1.0 的历史条目：{history}"));
+    let restored = restore_history(&iso, entry["id"].as_str().expect("entry id"));
+    assert_guarded_impact(&restored, "历史恢复", "library-update --skill notes-kit");
+
+    assert_eq!(full_snapshot(&x_dir, &[]), x_before, "恢复不得改 X");
+    assert_eq!(full_snapshot(&z_dir, &[]), z_before, "恢复不得改 Z");
 }

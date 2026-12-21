@@ -848,8 +848,9 @@ fn migration_failure_reason(error: &AppError) -> String {
         .to_string()
 }
 
+/// 注入值可用逗号列出多个名称，每个名称都须完全一致。
 pub(crate) fn fail_point_from(active: bool, value: Option<&str>, name: &str) -> bool {
-    active && value == Some(name)
+    active && value.is_some_and(|value| value.split(',').any(|item| item == name))
 }
 
 pub(crate) fn fail_point(name: &str) -> AppResult<()> {
@@ -1658,6 +1659,11 @@ mod tests {
             Some("confirm:commit"),
             "confirm:commit"
         ));
+        let listed = Some("distribution:link,distribution:junction");
+        assert!(fail_point_from(true, listed, "distribution:link"));
+        assert!(fail_point_from(true, listed, "distribution:junction"));
+        assert!(!fail_point_from(true, listed, "distribution:lin"));
+        assert!(!fail_point_from(false, listed, "distribution:link"));
     }
 
     fn gate_locations(temp: &tempfile::TempDir) -> crate::legacy_migration::LegacyLocations {
