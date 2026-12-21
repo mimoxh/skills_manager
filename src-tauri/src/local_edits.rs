@@ -1081,10 +1081,11 @@ fn execute_revision_restore(
         .join("library/.staging")
         .join(format!("restore-{staging_id}"));
     let staged_content = staging_root.join("content");
+    let mut source_content = staged_content.clone();
     let result = (|| -> AppResult<()> {
-        fs::create_dir_all(&staged_content)?;
         match source.kind.as_str() {
             "install" => {
+                fs::create_dir_all(&staged_content)?;
                 let path = source
                     .path
                     .as_deref()
@@ -1095,11 +1096,17 @@ fn execute_revision_restore(
                 )?;
             }
             "remote" => {
-                return Err(AppError::Message("远端恢复来源暂不可用".to_string()));
+                let staged_revision = staging_root.join("rev");
+                crate::library_sync::fetch_remote_revision(
+                    loc,
+                    &preview.revision,
+                    &staged_revision,
+                )?;
+                source_content = staged_revision.join("content");
             }
             other => return Err(AppError::Message(format!("未知恢复来源：{other}"))),
         }
-        let fingerprint = revision_fingerprint(&staged_content)?;
+        let fingerprint = revision_fingerprint(&source_content)?;
         if fingerprint != preview.revision {
             return Err(AppError::Message(format!(
                 "恢复来源指纹校验不一致：预期 {}，实际 {fingerprint}",
@@ -1125,7 +1132,7 @@ fn execute_revision_restore(
     let old = revision_dir.join(format!(".content-old-{staging_id}"));
     let swap = (|| -> AppResult<()> {
         fs::rename(&content, &old)?;
-        if let Err(error) = fs::rename(&staged_content, &content) {
+        if let Err(error) = fs::rename(&source_content, &content) {
             let _ = fs::rename(&old, &content);
             return Err(error.into());
         }
@@ -1134,7 +1141,7 @@ fn execute_revision_restore(
         Ok(())
     })();
     if swap.is_err() {
-        cleanup_dir_or_symlink(&staged_content);
+        cleanup_dir_or_symlink(&source_content);
         cleanup_restore_staging(&staging_root);
     }
     swap?;
