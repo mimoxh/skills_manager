@@ -528,15 +528,6 @@ fn build_install_item(
             ))
         }
     };
-    if format != "codex" {
-        return Ok(blocked_item(
-            pair,
-            target_name.clone(),
-            "install",
-            format!("新安装：向 {target_name} 写入 {}", stored.name),
-            format!("暂不支持写入 {target_name} 的 MCP 配置"),
-        ));
-    }
     let Some(config_path) = crate::mcp_service::mcp_config_path_for(agent) else {
         return Ok(blocked_item(
             pair,
@@ -596,7 +587,7 @@ fn build_install_item(
             return Ok(item);
         }
     };
-    let existing = match mcp_config_edit::read_codex_entry(&text, &stored.name) {
+    let existing = match mcp_config_edit::read_entry(&format, &text, &stored.name) {
         Ok(existing) => existing,
         Err(error) => {
             item.status = "blocked".to_string();
@@ -606,7 +597,7 @@ fn build_install_item(
             return Ok(item);
         }
     };
-    if stored.transport == "sse" {
+    if format == "codex" && stored.transport == "sse" {
         item.status = "blocked".to_string();
         item.reason = Some("Codex 只支持 stdio 与 streamable HTTP，不能写入 SSE 服务".to_string());
         item.selectable = false;
@@ -659,7 +650,8 @@ fn build_install_item(
     }
 
     let masked_config = config_from_stored(stored)?;
-    item.entry = Some(mcp_config_edit::render_codex_entry(
+    item.entry = Some(mcp_config_edit::render_entry(
+        &format,
         &stored.name,
         &masked_config,
     )?);
@@ -864,7 +856,7 @@ fn record_for_item(
     rendered_text: &str,
 ) -> AppResult<McpInstallRecord> {
     let format = item.format.clone().unwrap_or_default();
-    let entry = mcp_config_edit::read_codex_entry(rendered_text, &server.name)
+    let entry = mcp_config_edit::read_entry(&format, rendered_text, &server.name)
         .map_err(AppError::Message)?
         .ok_or_else(|| AppError::Message("写入后的 MCP 条目无法读取".to_string()))?;
     Ok(McpInstallRecord {
@@ -962,7 +954,8 @@ fn execute_preview(
             };
             let outcome = (|| -> AppResult<String> {
                 let resolved = mcp_library::resolve_server_for_write(service, &server.name)?;
-                mcp_config_edit::upsert_codex_entry(&text, &server.name, &resolved)
+                let format = item.format.clone().unwrap_or_default();
+                mcp_config_edit::upsert_entry(&format, &text, &server.name, &resolved)
                     .map_err(AppError::Message)
             })();
             match outcome {
