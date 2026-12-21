@@ -22,6 +22,10 @@ pub mod library_categories;
 pub mod library_revisions;
 pub mod library_drafts;
 pub mod library_sync;
+pub mod library_sync_conflicts;
+pub mod library_deletions;
+pub mod library_samename;
+pub mod library_sync_meta;
 pub mod library_auto_sync;
 pub mod library_sync_scan;
 pub mod library_install;
@@ -204,6 +208,7 @@ pub fn run() {
             sync_mcp_server,
             remove_mcp_server_from_agents,
             list_library_mcp_servers,
+            fill_library_mcp_server,
             scan_mcp_import_candidates,
             import_mcp_servers,
             add_library_mcp_servers,
@@ -260,6 +265,8 @@ pub fn run() {
             unkeep_library_install,
             preview_link_distribution,
             confirm_link_distribution,
+            list_library_sync_conflicts,
+            resolve_library_sync_conflict,
             request_migration_rollback
         ])
         .run(context)

@@ -409,6 +409,46 @@ pub(crate) fn scan_mcp_server(server: &serde_json::Value) -> Vec<ScanFinding> {
     findings
 }
 
+/// MCP 扫描拆分：硬规则（私钥 PEM 块，任何确认都不能放行）与软规则。
+/// scan_mcp_server 只覆盖软规则；硬规则单独检测 args/env/headers/url 字符串里的私钥块。
+pub(crate) fn scan_mcp_server_split(
+    server: &serde_json::Value,
+) -> (Vec<ScanFinding>, Vec<ScanFinding>) {
+    let soft = scan_mcp_server(server);
+    let mut hard = Vec::new();
+    let mut check = |text: &str, path: String| {
+        if contains_private_key(text.as_bytes()) {
+            hard.push(ScanFinding {
+                rule: "privateKey".to_string(),
+                path,
+                line: None,
+                reason: "配置含私钥块，任何情况下都不得上传".to_string(),
+                excerpt: mask_excerpt(text),
+            });
+        }
+    };
+    if let Some(args) = server.get("args").and_then(|value| value.as_array()) {
+        for (index, arg) in args.iter().enumerate() {
+            if let Some(arg) = arg.as_str() {
+                check(arg, format!("args[{index}]"));
+            }
+        }
+    }
+    for field in ["env", "headers"] {
+        if let Some(values) = server.get(field).and_then(|value| value.as_object()) {
+            for (name, value) in values {
+                if let Some(value) = value.as_str() {
+                    check(value, format!("{field}.{name}"));
+                }
+            }
+        }
+    }
+    if let Some(url) = server.get("url").and_then(|value| value.as_str()) {
+        check(url, "url".to_string());
+    }
+    (hard, soft)
+}
+
 #[cfg(test)]
 mod tests {
     use super::scan_revision_content;

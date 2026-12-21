@@ -595,6 +595,12 @@ fn read_store(loc: &LegacyLocations) -> AppResult<VerificationStore> {
     }
 }
 
+pub(crate) fn all_verification_records(
+    loc: &LegacyLocations,
+) -> AppResult<Vec<VerificationRecord>> {
+    Ok(read_store(loc)?.records)
+}
+
 struct StoreLock {
     path: PathBuf,
 }

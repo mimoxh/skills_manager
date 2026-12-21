@@ -20,6 +20,7 @@ import type {
   InstallResult,
   PendingHubSkill,
   LibraryMcpServer,
+  FillOutcome,
   McpImportOutcome,
   McpImportSelection,
   McpOperationResult,
@@ -64,6 +65,8 @@ import type {
   LibrarySyncConfigInput,
   LibrarySyncConfigView,
   LibrarySyncConnectionReport,
+  LibrarySyncConflictList,
+  LibrarySyncConflictResolved,
   LibrarySyncDecisionView,
   LibrarySyncReport,
   LibrarySyncStatusView,
@@ -351,6 +354,17 @@ export const api = {
   decideLibrarySyncRevision(revision: string, decision: "exclude" | "notSensitive") {
     return command<LibrarySyncDecisionView>("decide_library_sync_revision", { revision, decision }, () => {
       throw new Error("Library sync decisions are available in the desktop app");
+    });
+  },
+  listLibrarySyncConflicts() {
+    return command<LibrarySyncConflictList>("list_library_sync_conflicts", {}, () => ({
+      conflictCount: 0,
+      conflicts: [],
+    }));
+  },
+  resolveLibrarySyncConflict(id: string, resolution: string, device?: string, decide?: string) {
+    return command<LibrarySyncConflictResolved>("resolve_library_sync_conflict", { id, resolution, device, decide }, () => {
+      throw new Error("Resolving library sync conflicts is available in the desktop app");
     });
   },
   getInitialData() {
@@ -641,6 +655,15 @@ export const api = {
   // ── MCP 资源库 API（#24）──
   listLibraryMcpServers() {
     return command<LibraryMcpServer[]>("list_library_mcp_servers", {}, () => []);
+  },
+  fillLibraryMcpServer(name: string, secrets: Record<string, string>, localPaths: Record<string, string>) {
+    return command<FillOutcome>("fill_library_mcp_server", { name, secrets, localPaths }, () => ({
+      name,
+      filled: [],
+      missingSecrets: [],
+      missingLocalPaths: [],
+      writable: false,
+    }));
   },
   scanMcpImportCandidates() {
     return command<McpScanResult>("scan_mcp_import_candidates", {}, () => ({ candidates: [], warnings: [] }));

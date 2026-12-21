@@ -784,12 +784,113 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 for server in &servers {
                     println!(
                         "  {} [{}] 密钥字段 {} 个，本机路径字段 {} 个",
-                        server.name,
-                        server.transport,
-                        server.secrets.len(),
-                        server.local_paths.len()
+                        server.server.name,
+                        server.server.transport,
+                        server.server.secrets.len(),
+                        server.server.local_paths.len()
                     );
+                    let pending = server.missing_secrets.len() + server.missing_local_paths.len();
+                    if pending > 0 {
+                        println!("    待填写 {pending} 项");
+                    }
                 }
+            }
+        }
+        "library-mcp-fill" => {
+            let json_output = rest.iter().any(|arg| arg == "--json");
+            let Some(name) = rest.first().filter(|arg| !arg.starts_with("--")) else {
+                return Err(AppError::Message(
+                    "用法: skills-manager library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]... [--json]".into(),
+                ));
+            };
+            let mut secrets = std::collections::BTreeMap::new();
+            let mut local_paths = std::collections::BTreeMap::new();
+            let mut idx = 1;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--secret" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message(
+                                "--secret 需要提供 <字段>=<环境变量名>".into(),
+                            ));
+                        }
+                        let Some((field, env_name)) = rest[idx].split_once('=') else {
+                            return Err(AppError::Message(
+                                "--secret 需要 <字段>=<环境变量名> 形式".into(),
+                            ));
+                        };
+                        if field.is_empty() || env_name.is_empty() {
+                            return Err(AppError::Message(
+                                "--secret 的字段与环境变量名不能为空".into(),
+                            ));
+                        }
+                        let value = std::env::var(env_name)
+                            .ok()
+                            .filter(|value| !value.is_empty())
+                            .ok_or_else(|| {
+                                AppError::Message(format!("环境变量 {env_name} 不存在或为空"))
+                            })?;
+                        secrets.insert(field.to_string(), value);
+                    }
+                    "--local" => {
+                        idx += 1;
+                        if idx >= rest.len() {
+                            return Err(AppError::Message("--local 需要提供 <字段>=<值>".into()));
+                        }
+                        let Some((field, value)) = rest[idx].split_once('=') else {
+                            return Err(AppError::Message("--local 需要 <字段>=<值> 形式".into()));
+                        };
+                        if field.is_empty() {
+                            return Err(AppError::Message("--local 的字段不能为空".into()));
+                        }
+                        local_paths.insert(field.to_string(), value.to_string());
+                    }
+                    "--json" => {}
+                    other => return Err(AppError::Message(format!("未知参数: {other}"))),
+                }
+                idx += 1;
+            }
+            if secrets.is_empty() && local_paths.is_empty() {
+                return Err(AppError::Message(
+                    "至少需要提供一个 --secret 或 --local 填写项".into(),
+                ));
+            }
+            let outcome = service.fill_library_mcp_server(name, secrets, local_paths)?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!(
+                    "✓ 已填写 MCP 服务 '{}' 的 {} 项本机配置",
+                    outcome.name,
+                    outcome.filled.len()
+                );
+                let pending = outcome.missing_secrets.len() + outcome.missing_local_paths.len();
+                if pending > 0 {
+                    println!("  待填写 {pending} 项");
+                }
+            }
+        }
+        "remove-library-mcp" => {
+            let json_output = rest.iter().any(|arg| arg == "--json");
+            let Some(name) = rest.first().filter(|arg| !arg.starts_with("--")) else {
+                return Err(AppError::Message(
+                    "用法: skills-manager remove-library-mcp <服务> [--json]".into(),
+                ));
+            };
+            for arg in &rest[1..] {
+                if arg != "--json" {
+                    return Err(AppError::Message(format!("未知参数: {arg}")));
+                }
+            }
+            let removed = service.remove_library_mcp_server(name)?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&removed)?);
+            } else {
+                println!(
+                    "已从资源库删除 MCP 服务 {}（未改动任何 Harness 配置）",
+                    removed.name
+                );
             }
         }
         _ => {
@@ -902,6 +1003,7 @@ pub fn print_help() {
     println!("  skills-manager library-category-delete <名称> [--yes] 删除分类（不影响 Skill 本身，支持 --json）");
     println!("  skills-manager library-category-set <Skill> (--category <分类>... | --none) 手动设置分类并锁定（支持 --json）");
     println!("  skills-manager library-category-unlock <Skill> 解锁分类（支持 --json）");
+    println!("  skills-manager library-delete <Skill> 从资源库删除 Skill（不改动任何 Harness 安装，支持 --json）");
     println!("    library-list 可用 --category <分类> 或 --uncategorized 筛选");
     println!("  skills-manager draft-import <文件夹> 将外部文件夹导入为可编辑草稿");
     println!("    --json                        以 JSON 输出草稿");
@@ -952,10 +1054,15 @@ pub fn print_help() {
     println!(
         "    以上版本操作均先预览，加 --preview-id <编号> 确认，支持 --select/--deselect 与 --json"
     );
+    println!("  skills-manager library-sync-conflicts 列出同步冲突（支持 --json）");
+    println!("  skills-manager library-sync-conflict <id> 查看单个同步冲突详情（支持 --json）");
+    println!("  skills-manager library-sync-resolve <id> (--local | --remote [<设备>] | --keep | --delete | --decide <选择>) 解决同步冲突（支持 --json）");
     println!("  skills-manager scan-mcp         扫描各 Harness 已配置的 MCP 服务并列出合并候选（只读，支持 --json）");
     println!("  skills-manager import-mcp --select <候选>[=<新名称>]... 导入扫描候选到 MCP 资源库（支持 --json）");
     println!("  skills-manager add-library-mcp (--config <JSON> | --file <路径>) 手填 JSON 添加 MCP 服务到资源库（支持 --json）");
     println!("  skills-manager list-library-mcp 列出 MCP 资源库中的服务（支持 --json）");
+    println!("  skills-manager library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]... 填写 MCP 本机密钥与路径（支持 --json）");
+    println!("  skills-manager remove-library-mcp <服务> 从资源库删除 MCP 服务（不改动 Harness 配置，支持 --json）");
 }
 
 fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {
@@ -2158,6 +2265,43 @@ pub fn library_category_delete(args: &[String]) -> AppResult<()> {
 }
 
 /// 手动设置分类：非空即锁定；--none 清空为待分类且不锁定。
+pub fn library_delete(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-delete"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut skill: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if skill.is_some() {
+                    return Err(AppError::Message(format!("多余的 Skill 参数：{value}")));
+                }
+                skill = Some(value.to_string());
+            }
+        }
+    }
+    let Some(skill) = skill else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-delete <Skill> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_deletions::delete_skill(&locations, &skill)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!(
+            "已从资源库删除 Skill {}（修订 {} 个；未改动任何 Harness 安装，修订内容保留在本机）",
+            outcome.skill,
+            outcome.revisions.len()
+        );
+    }
+    Ok(())
+}
+
 pub fn library_category_set(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-category-set"));
     let json = args.iter().any(|arg| arg == "--json");
@@ -2772,6 +2916,15 @@ pub fn library_sync_status(args: &[String]) -> AppResult<()> {
                 );
             }
         }
+        if !view.metadata_conflicts.is_empty() {
+            println!(
+                "元数据冲突待处理 {} 项（处理方式见后续双端冲突处理）",
+                view.metadata_conflicts.len()
+            );
+            for conflict in &view.metadata_conflicts {
+                println!("  {}：{}", conflict.kind, conflict.key);
+            }
+        }
     }
     Ok(())
 }
@@ -2781,18 +2934,55 @@ pub fn library_sync_decide(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-sync-decide"));
     let json = args.iter().any(|arg| arg == "--json");
     let mut revision: Option<String> = None;
+    let mut mcp: Option<String> = None;
     let mut exclude = false;
     let mut not_sensitive = false;
-    for arg in args {
-        match arg.as_str() {
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
             "--json" => {}
             "--exclude" => exclude = true,
             "--not-sensitive" => not_sensitive = true,
+            "--mcp" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("--mcp 需要服务名".into()));
+                };
+                mcp = Some(value.clone());
+            }
             value if revision.is_none() && !value.starts_with('-') => {
                 revision = Some(value.to_string())
             }
             other => return Err(AppError::Message(format!("未知参数：{other}"))),
         }
+        index += 1;
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    if let Some(server) = mcp {
+        if exclude {
+            return Err(AppError::Message(
+                "MCP 服务只支持 --not-sensitive，不支持 --exclude".into(),
+            ));
+        }
+        if !not_sensitive {
+            return Err(AppError::Message(
+                "用法: skills-manager library-sync-decide --mcp <服务> --not-sensitive [--json]"
+                    .into(),
+            ));
+        }
+        if revision.is_some() {
+            return Err(AppError::Message("--mcp 与修订参数互斥".into()));
+        }
+        let decision = crate::library_sync::decide_mcp_not_sensitive(&locations, &server)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&decision)?);
+        } else {
+            println!(
+                "已记录新版同步决定：MCP {} → {}",
+                decision.server, decision.decision
+            );
+        }
+        return Ok(());
     }
     let Some(revision) = revision else {
         return Err(AppError::Message(
@@ -2800,7 +2990,6 @@ pub fn library_sync_decide(args: &[String]) -> AppResult<()> {
                 .into(),
         ));
     };
-    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let decision =
         crate::library_sync::decide_library_sync(&locations, &revision, exclude, not_sensitive)?;
     if json {
@@ -2810,6 +2999,131 @@ pub fn library_sync_decide(args: &[String]) -> AppResult<()> {
             "已记录新版同步决定：{} → {}",
             decision.revision, decision.decision
         );
+    }
+    Ok(())
+}
+
+/// 列出同步冲突；离线计算，不连接远端。
+pub fn library_sync_conflicts(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-conflicts"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let list = crate::library_sync_conflicts::list_conflicts(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+    } else {
+        println!("同步冲突 {} 项", list.conflict_count);
+        for conflict in &list.conflicts {
+            let remote_devices = conflict
+                .remote
+                .iter()
+                .map(|side| side.device.as_str())
+                .collect::<Vec<_>>()
+                .join("、");
+            println!(
+                "  {}（{}）：本机 {} vs 远端 {}",
+                conflict.id, conflict.kind, conflict.local.device, remote_devices
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 查看单个同步冲突详情；离线计算，不连接远端。
+pub fn library_sync_conflict(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-conflict"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut id: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            value if id.is_none() && !value.starts_with('-') => id = Some(value.to_string()),
+            other => return Err(AppError::Message(format!("未知参数：{other}"))),
+        }
+    }
+    let Some(id) = id else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-sync-conflict <id> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let view = crate::library_sync_conflicts::conflict_detail(&locations, &id)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+    } else {
+        println!(
+            "冲突 {}（{}，{}）：本机 {} vs 远端 {}，可选项 {}",
+            view.id,
+            view.category,
+            view.kind,
+            view.local.device,
+            view.remote
+                .iter()
+                .map(|side| side.device.as_str())
+                .collect::<Vec<_>>()
+                .join("、"),
+            view.resolutions.join(" / ")
+        );
+    }
+    Ok(())
+}
+
+/// 解决一个同步冲突：离线可用；选项与类别不符时整条拒绝、零写入。
+pub fn library_sync_resolve(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-sync-resolve"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut positionals: Vec<String> = Vec::new();
+    let mut local = false;
+    let mut remote = false;
+    let mut keep = false;
+    let mut delete = false;
+    let mut decide = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            "--local" => local = true,
+            "--remote" => remote = true,
+            "--keep" => keep = true,
+            "--delete" => delete = true,
+            "--decide" => decide = true,
+            value if !value.starts_with('-') => positionals.push(value.to_string()),
+            other => return Err(AppError::Message(format!("未知参数：{other}"))),
+        }
+    }
+    let usage = "用法: skills-manager library-sync-resolve <id> (--local | --remote [<设备>] | --keep | --delete | --decide <选择>) [--json]";
+    let option_count = [local, remote, keep, delete, decide]
+        .iter()
+        .filter(|flag| **flag)
+        .count();
+    if option_count != 1 || positionals.is_empty() {
+        return Err(AppError::Message(usage.into()));
+    }
+    let id = positionals[0].clone();
+    let resolution = if local {
+        crate::library_sync_conflicts::ConflictResolution::Local
+    } else if remote {
+        crate::library_sync_conflicts::ConflictResolution::Remote(positionals.get(1).cloned())
+    } else if keep {
+        crate::library_sync_conflicts::ConflictResolution::Keep
+    } else if delete {
+        crate::library_sync_conflicts::ConflictResolution::Delete
+    } else {
+        let Some(choice) = positionals.get(1) else {
+            return Err(AppError::Message(usage.into()));
+        };
+        crate::library_sync_conflicts::ConflictResolution::Decide(choice.clone())
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let resolved = crate::library_sync_conflicts::resolve_conflict(&locations, &id, resolution)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&resolved)?);
+    } else {
+        println!("已解决冲突 {}：采用 {}", resolved.id, resolved.resolution);
     }
     Ok(())
 }

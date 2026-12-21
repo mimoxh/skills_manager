@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api";
-import type { GroupedSkill, AgentProfile } from "../../types";
+import type { GroupedSkill, AgentProfile, LibrarySyncConflict } from "../../types";
+import { LibrarySyncConflictsPanel } from "./LibrarySyncConflictsPanel";
 
 interface OverviewViewProps {
   skills: GroupedSkill[];
@@ -15,6 +16,7 @@ export function OverviewView({ skills, agents, noFullCoverageTitles, onNavigate,
   const universalCount = skills.filter((s) => s.isUniversal).length;
   const missing = skills.filter((s) => s.missingAgentIds.length > 0 && !noFullCoverageTitles.has(s.title)).length;
   const [pendingUploadCount, setPendingUploadCount] = useState<number | null>(null);
+  const [syncConflicts, setSyncConflicts] = useState<LibrarySyncConflict[] | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -26,6 +28,13 @@ export function OverviewView({ skills, agents, noFullCoverageTitles, onNavigate,
         .catch(() => {
           if (!cancelled) setPendingUploadCount(null);
         });
+      api.listLibrarySyncConflicts()
+        .then((list) => {
+          if (!cancelled) setSyncConflicts(list.conflicts);
+        })
+        .catch(() => {
+          if (!cancelled) setSyncConflicts(null);
+        });
     };
     load();
     const timer = window.setInterval(load, 15_000);
@@ -35,10 +44,16 @@ export function OverviewView({ skills, agents, noFullCoverageTitles, onNavigate,
     };
   }, []);
 
+  const reloadConflicts = () => {
+    api.listLibrarySyncConflicts()
+      .then((list) => setSyncConflicts(list.conflicts))
+      .catch(() => setSyncConflicts(null));
+  };
+
   return (
     <>
       {/* Stats */}
-      <div style={{ display: "grid", gridTemplateColumns: `repeat(${pendingUploadCount === null ? 4 : 5}, 1fr)`, gap: 14, marginBottom: 24 }}>
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${4 + (pendingUploadCount === null ? 0 : 1) + (syncConflicts === null ? 0 : 1)}, 1fr)`, gap: 14, marginBottom: 24 }}>
         <div className="card" onClick={() => onNavigate("skills")} style={{ cursor: "pointer" }}>
           <div className="card-header">
             <div className="card-desc">总技能数</div>
@@ -71,7 +86,21 @@ export function OverviewView({ skills, agents, noFullCoverageTitles, onNavigate,
             </div>
           </div>
         )}
+        {syncConflicts !== null && (
+          <div className="card">
+            <div className="card-header">
+              <div className="card-desc">同步冲突</div>
+              <div className="card-title" style={{ fontSize: 28, marginTop: 4, color: syncConflicts.length > 0 ? "var(--warning)" : "var(--success)" }}>{syncConflicts.length}</div>
+            </div>
+          </div>
+        )}
       </div>
+
+      {syncConflicts !== null && syncConflicts.length > 0 && (
+        <div style={{ marginBottom: 24 }}>
+          <LibrarySyncConflictsPanel conflicts={syncConflicts} onResolved={reloadConflicts} />
+        </div>
+      )}
 
       {/* Quick Actions */}
       <div className="card">

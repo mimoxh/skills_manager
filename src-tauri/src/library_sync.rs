@@ -10,6 +10,7 @@ use crate::{
         LibraryVersion,
     },
     library_revisions::{revision_integrity, RevisionIntegrity},
+    library_sync_meta::{MetaItem, MetadataConflict, MetadataReportItem},
     sync::{Crypto, S3Transport, SyncTransport},
 };
 use serde::{Deserialize, Serialize};
@@ -53,7 +54,13 @@ pub(crate) struct LibrarySyncState {
     #[serde(default)]
     pub(crate) decisions: BTreeMap<String, SyncDecision>,
     #[serde(default)]
+    pub(crate) mcp_decisions: BTreeMap<String, McpDecision>,
+    #[serde(default)]
     pub(crate) same_name_conflicts: Vec<SameNameConflict>,
+    #[serde(default)]
+    pub(crate) meta_base: BTreeMap<String, MetaItem>,
+    #[serde(default)]
+    pub(crate) metadata_conflicts: Vec<MetadataConflict>,
 }
 
 fn default_interval_minutes() -> u32 {
@@ -75,9 +82,19 @@ impl Default for LibrarySyncState {
             last_result: None,
             remote_revisions: Vec::new(),
             decisions: BTreeMap::new(),
+            mcp_decisions: BTreeMap::new(),
             same_name_conflicts: Vec::new(),
+            meta_base: BTreeMap::new(),
+            metadata_conflicts: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct McpDecision {
+    pub(crate) decision: String,
+    pub(crate) value_hash: String,
+    pub(crate) decided_at: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -159,6 +176,13 @@ pub struct SyncBlockedItem {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SyncMcpBlockedItem {
+    pub server: String,
+    pub findings: Vec<SyncFinding>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncExcludedItem {
     pub revision: String,
     pub skill: String,
@@ -202,8 +226,12 @@ pub struct SyncReport {
     pub uploaded: Vec<SyncPlacement>,
     pub downloaded: Vec<SyncPlacement>,
     pub blocked: Vec<SyncBlockedItem>,
+    pub mcp_blocked: Vec<SyncMcpBlockedItem>,
     pub excluded: Vec<SyncExcludedItem>,
     pub skipped: Vec<SyncSkippedItem>,
+    pub metadata_applied: Vec<MetadataReportItem>,
+    pub metadata_deferred: Vec<MetadataReportItem>,
+    pub metadata_conflicts: Vec<MetadataConflict>,
 }
 
 #[derive(Clone, Serialize)]
@@ -234,10 +262,16 @@ pub struct SyncStatusView {
     pub pending_review: Vec<SyncBlockedItem>,
     pub excluded_revisions: Vec<SyncExcludedItem>,
     pub decisions: Vec<SyncDecisionView>,
+    #[serde(default)]
+    pub mcp_decisions: Vec<McpDecisionView>,
     pub pending_upload_count: usize,
     pub pending_uploads: Vec<PendingUploadItem>,
     pub same_name_conflict_count: usize,
     pub same_name_conflicts: Vec<SameNameConflict>,
+    pub metadata_conflict_count: usize,
+    pub metadata_conflicts: Vec<MetadataConflict>,
+    #[serde(default)]
+    pub library_deletions: Vec<crate::library_deletions::LibraryDeletionView>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -357,7 +391,7 @@ fn state_path(loc: &LegacyLocations) -> PathBuf {
     loc.data_dir.join("library-sync.json")
 }
 
-fn load_state(loc: &LegacyLocations) -> AppResult<Option<LibrarySyncState>> {
+pub(crate) fn load_state(loc: &LegacyLocations) -> AppResult<Option<LibrarySyncState>> {
     let path = state_path(loc);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -375,7 +409,7 @@ fn load_state(loc: &LegacyLocations) -> AppResult<Option<LibrarySyncState>> {
     Ok(Some(state))
 }
 
-fn save_state(loc: &LegacyLocations, state: &LibrarySyncState) -> AppResult<()> {
+pub(crate) fn save_state(loc: &LegacyLocations, state: &LibrarySyncState) -> AppResult<()> {
     fs::create_dir_all(&loc.data_dir)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let temporary = loc
@@ -1267,6 +1301,11 @@ fn pull_remote_entries(
     index: &mut LibraryIndex,
     report: &mut SyncReport,
     crypto: Option<&Crypto>,
+    meta_base: &BTreeMap<String, crate::library_sync_meta::MetaItem>,
+    remote_documents: &[crate::library_sync_meta::MetaDocument],
+    scratch: &mut crate::library_deletions::TombstoneScratch,
+    next_base: &BTreeMap<String, crate::library_sync_meta::MetaItem>,
+    decision_scratch: &mut crate::library_samename::DecisionScratch,
 ) -> AppResult<(bool, Vec<SameNameConflict>)> {
     let mut changed = false;
     let mut same_name_conflicts: Vec<SameNameConflict> = Vec::new();
@@ -1316,10 +1355,106 @@ fn pull_remote_entries(
                 }
             };
         let blocked_names = blocked_same_name_skills(index, &manifest.entries);
+        let actives = crate::library_deletions::active_tombstones(loc, meta_base, index);
+        // 同源判断：该设备的 X 条目里有修订与墓碑条目重合。
+        let doc = remote_documents
+            .iter()
+            .find(|doc| doc.device_id == manifest.device_id);
+        for tombstone in &actives {
+            let normalized = &tombstone.normalized;
+            let shares = manifest.entries.iter().any(|entry| {
+                crate::util::normalize_title(&entry.skill) == *normalized
+                    && tombstone.revisions.contains(&entry.revision)
+            });
+            if shares {
+                scratch.note_lineage(normalized, &manifest.device_id, &manifest.updated_at);
+            }
+        }
+        // 决定重新映射（DESIGN §4）：与决定 revisions 有交集的组整体映射到决定的位置。
+        let decisions = crate::library_samename::decisions_in_base(next_base);
+        let mut decision_coverage: Vec<(bool, BTreeSet<String>)> = Vec::new();
+        for decision in &decisions {
+            let mut skill_wide = false;
+            let mut variants_covered = BTreeSet::new();
+            for entry in &manifest.entries {
+                if crate::util::normalize_title(&entry.skill) != decision.normalized {
+                    continue;
+                }
+                if decision.revisions.contains(&entry.revision) {
+                    skill_wide = true;
+                    variants_covered.insert(entry.variant.clone());
+                    decision_scratch.note_intersect(
+                        &decision.normalized,
+                        &manifest.device_id,
+                        &decision.key,
+                    );
+                }
+            }
+            decision_coverage.push((skill_wide, variants_covered));
+        }
         for mut entry in manifest.entries {
             entry.origins = entry.origins.iter().filter_map(sanitize_origin).collect();
             let normalized = crate::util::normalize_title(&entry.skill);
-            if let Some(local_name) = blocked_names.get(&normalized) {
+            // 决定映射的条目不受同名阻挡，照常安装。
+            let mut remapped = false;
+            for (position, decision) in decisions.iter().enumerate() {
+                if decision.normalized != normalized {
+                    continue;
+                }
+                let (skill_wide, variants_covered) = &decision_coverage[position];
+                let covered = match decision.choice.as_str() {
+                    "separate" => *skill_wide,
+                    _ => variants_covered.contains(&entry.variant),
+                };
+                if !covered {
+                    continue;
+                }
+                match decision.choice.as_str() {
+                    "separate" => {
+                        entry.skill = decision.name.clone();
+                    }
+                    _ => {
+                        entry.variant = decision.name.clone();
+                    }
+                }
+                remapped = true;
+                break;
+            }
+            // 墓碑生效期间：已删除的修订静默跳过，不回灌；同源未确认设备的新增修订记入 addedEntries。
+            if let Some(tombstone) = actives
+                .iter()
+                .find(|tombstone| tombstone.normalized == normalized)
+            {
+                if tombstone.revisions.contains(&entry.revision) {
+                    continue;
+                }
+                let tkey = crate::library_deletions::tombstone_key(&normalized);
+                let acknowledged = doc
+                    .and_then(|doc| doc.items.get(&tkey))
+                    .is_some_and(|item| {
+                        crate::library_sync_meta::clock_covers(
+                            &crate::library_sync_meta::normalized_clock(item),
+                            &tombstone.base_clock,
+                        )
+                    });
+                if !acknowledged && scratch.lineage(&normalized, &manifest.device_id) {
+                    scratch.note_added(
+                        &normalized,
+                        &manifest.device_id,
+                        &entry.variant,
+                        &entry.version,
+                        &entry.revision,
+                        &manifest.updated_at,
+                    );
+                    continue;
+                }
+            }
+            let blocked_name = if remapped {
+                None
+            } else {
+                blocked_names.get(&normalized)
+            };
+            if let Some(local_name) = blocked_name {
                 report.skipped.push(SyncSkippedItem {
                     revision: entry.revision.clone(),
                     skill: entry.skill.clone(),
@@ -1370,10 +1505,18 @@ fn pull_remote_entries(
             }
         }
     }
+    for conflict in same_name_conflicts.iter_mut() {
+        conflict.revisions.sort_by(|a, b| {
+            (&a.revision, &a.variant, &a.version).cmp(&(&b.revision, &b.variant, &b.version))
+        });
+        conflict.revisions.dedup_by(|a, b| {
+            a.revision == b.revision && a.variant == b.variant && a.version == b.version
+        });
+    }
     Ok((changed, same_name_conflicts))
 }
 
-fn sync_finding(finding: &crate::library_sync_scan::ScanFinding) -> SyncFinding {
+pub(crate) fn sync_finding(finding: &crate::library_sync_scan::ScanFinding) -> SyncFinding {
     SyncFinding {
         rule: finding.rule.clone(),
         path: finding.path.clone(),
@@ -1422,7 +1565,7 @@ fn push_local_entries(
     index: &LibraryIndex,
     report: &mut SyncReport,
     crypto: Option<&Crypto>,
-) -> AppResult<BTreeSet<String>> {
+) -> AppResult<(BTreeSet<String>, Vec<DeviceManifestEntry>)> {
     let mut remote_keys = transport
         .list(REVISIONS_PREFIX)?
         .into_iter()
@@ -1554,11 +1697,20 @@ fn push_local_entries(
         });
     }
 
+    Ok((remote_revisions, manifest_entries))
+}
+
+fn write_device_manifest(
+    transport: &S3Transport,
+    state: &LibrarySyncState,
+    entries: Vec<DeviceManifestEntry>,
+    crypto: Option<&Crypto>,
+) -> AppResult<()> {
     let manifest = DeviceManifest {
         format_version: 1,
         device_id: state.device_id.clone(),
         updated_at: chrono::Utc::now().to_rfc3339(),
-        entries: manifest_entries,
+        entries,
     };
     let manifest_bytes = serde_json::to_string_pretty(&manifest)?.into_bytes();
     let (key, bytes) = match crypto {
@@ -1572,12 +1724,12 @@ fn push_local_entries(
         ),
     };
     transport.put(&key, &bytes)?;
-    Ok(remote_revisions)
+    Ok(())
 }
 
 fn sync_inner(
     loc: &LegacyLocations,
-    state: &LibrarySyncState,
+    state: &mut LibrarySyncState,
     resolved: &ResolvedConfig,
 ) -> AppResult<(SyncReport, BTreeSet<String>, Vec<SameNameConflict>)> {
     let transport = S3Transport::new(
@@ -1692,21 +1844,83 @@ fn sync_inner(
         uploaded: Vec::new(),
         downloaded: Vec::new(),
         blocked: Vec::new(),
+        mcp_blocked: Vec::new(),
         excluded: Vec::new(),
         skipped: Vec::new(),
+        metadata_applied: Vec::new(),
+        metadata_deferred: Vec::new(),
+        metadata_conflicts: Vec::new(),
     };
     let library = loc.data_dir.join("library");
     let mut index = crate::library_revisions::read_index(loc)?;
-    let (changed, same_name_conflicts) =
-        pull_remote_entries(loc, &transport, &mut index, &mut report, crypto.as_ref())?;
+    // DESIGN §5：先读全部远端 meta 文档，合并结构类条目（墓碑），再拉设备清单。
+    let remote_documents = crate::library_sync_meta::read_remote_documents(
+        &transport,
+        &state.device_id,
+        crypto.as_ref(),
+    )?;
+    let mut next_base = state.meta_base.clone();
+    let mut publish = std::collections::BTreeMap::new();
+    if crate::library_sync_meta::merge_structural_items(
+        loc,
+        &state.device_id,
+        &state.meta_base,
+        &mut index,
+        &remote_documents,
+        &mut next_base,
+        &mut publish,
+        &mut report,
+    )? {
+        crate::library_revisions::sort_index(&mut index);
+        crate::library_revisions::write_index_atomic(&library, &index)?;
+    }
+    let mut tombstone_scratch = crate::library_deletions::TombstoneScratch::default();
+    let mut decision_scratch = crate::library_samename::DecisionScratch::default();
+    let (changed, same_name_conflicts) = pull_remote_entries(
+        loc,
+        &transport,
+        &mut index,
+        &mut report,
+        crypto.as_ref(),
+        &state.meta_base,
+        &remote_documents,
+        &mut tombstone_scratch,
+        &next_base,
+        &mut decision_scratch,
+    )?;
     if changed {
         crate::library_revisions::sort_index(&mut index);
         crate::library_recommend::fill_missing_recommendations(&mut index);
         crate::library_revisions::write_index_atomic(&library, &index)?;
     }
-    let remote_revisions =
+    let (remote_revisions, manifest_entries) =
         push_local_entries(loc, &transport, state, &index, &mut report, crypto.as_ref())?;
-    if !report.blocked.is_empty() {
+    crate::library_sync_meta::sync_metadata(
+        loc,
+        &transport,
+        state,
+        &mut index,
+        &same_name_conflicts,
+        &mut report,
+        crypto.as_ref(),
+        &remote_documents,
+        &mut next_base,
+        &mut publish,
+        Some(&mut tombstone_scratch),
+        &decision_scratch,
+    )?;
+    crate::library_deletions::synthesize_deleter_conflicts(
+        loc,
+        &next_base,
+        &tombstone_scratch,
+        &mut report,
+    )?;
+    write_device_manifest(&transport, state, manifest_entries, crypto.as_ref())?;
+    state.meta_base = next_base
+        .into_iter()
+        .filter(|(key, _)| crate::library_sync_meta::metadata_kind(key).is_some())
+        .collect();
+    if !report.blocked.is_empty() || !report.mcp_blocked.is_empty() {
         report.status = "needsReview".to_string();
     }
     Ok((report, remote_revisions, same_name_conflicts))
@@ -1870,6 +2084,18 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
         pending_uploads,
         same_name_conflict_count: state.same_name_conflicts.len(),
         same_name_conflicts: state.same_name_conflicts.clone(),
+        metadata_conflict_count: state.metadata_conflicts.len(),
+        metadata_conflicts: state.metadata_conflicts.clone(),
+        library_deletions: crate::library_deletions::library_deletions_view(loc),
+        mcp_decisions: state
+            .mcp_decisions
+            .iter()
+            .map(|(server, decision)| McpDecisionView {
+                server: server.clone(),
+                decision: decision.decision.clone(),
+                decided_at: decision.decided_at.clone(),
+            })
+            .collect(),
     })
 }
 
@@ -1955,6 +2181,56 @@ pub(crate) fn decide_library_sync(
         decision: decision.to_string(),
         decided_at,
     })
+}
+
+/// library-sync-decide --mcp：仅支持 --not-sensitive；私钥硬规则不可确认；确认绑定配置内容哈希。
+pub(crate) fn decide_mcp_not_sensitive(
+    loc: &LegacyLocations,
+    server: &str,
+) -> AppResult<McpDecisionView> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let stored = crate::mcp_library::list_stored_servers(&loc.data_dir)?
+        .into_iter()
+        .find(|item| item.name.eq_ignore_ascii_case(server))
+        .ok_or_else(|| AppError::Message(format!("资源库中没有 MCP 服务 {server}")))?;
+    let value = crate::library_sync_meta::shareable_mcp_value(&stored);
+    let (hard, _soft) = crate::library_sync_scan::scan_mcp_server_split(&value);
+    if !hard.is_empty() {
+        return Err(AppError::Message(
+            "该服务配置含私钥块，不能确认为非敏感；请移除私钥后重新添加入库".to_string(),
+        ));
+    }
+    let hash =
+        crate::sync::sha256_hex(serde_json::to_string(&value).unwrap_or_default().as_bytes());
+    let mut state = load_state(loc)?.unwrap_or_default();
+    let decided_at = chrono::Utc::now().to_rfc3339();
+    state.mcp_decisions.insert(
+        stored.name.to_lowercase(),
+        McpDecision {
+            decision: "notSensitive".to_string(),
+            value_hash: hash,
+            decided_at: decided_at.clone(),
+        },
+    );
+    save_state(loc, &state)?;
+    Ok(McpDecisionView {
+        server: stored.name,
+        decision: "notSensitive".to_string(),
+        decided_at,
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDecisionView {
+    pub server: String,
+    pub decision: String,
+    pub decided_at: String,
 }
 
 pub(crate) struct PendingPlacement {
@@ -2089,20 +2365,6 @@ pub(crate) fn persisted_pending_upload_count(loc: &LegacyLocations) -> usize {
         .unwrap_or(0)
 }
 
-fn conflict_revision_set(conflict: &SameNameConflict) -> BTreeSet<(&str, &str, &str)> {
-    conflict
-        .revisions
-        .iter()
-        .map(|revision| {
-            (
-                revision.revision.as_str(),
-                revision.variant.as_str(),
-                revision.version.as_str(),
-            )
-        })
-        .collect()
-}
-
 fn merge_same_name_conflicts(
     previous: &[SameNameConflict],
     current: Vec<SameNameConflict>,
@@ -2111,10 +2373,27 @@ fn merge_same_name_conflicts(
         .into_iter()
         .map(|mut conflict| {
             if let Some(existing) = previous.iter().find(|existing| {
-                existing.device_id == conflict.device_id
-                    && existing.skill == conflict.skill
-                    && conflict_revision_set(existing) == conflict_revision_set(&conflict)
+                crate::library_samename::same_name_id_of(existing)
+                    == crate::library_samename::same_name_id_of(&conflict)
             }) {
+                conflict.detected_at = existing.detected_at.clone();
+            }
+            conflict
+        })
+        .collect()
+}
+
+fn merge_metadata_conflicts(
+    previous: &[MetadataConflict],
+    current: Vec<MetadataConflict>,
+) -> Vec<MetadataConflict> {
+    current
+        .into_iter()
+        .map(|mut conflict| {
+            if let Some(existing) = previous
+                .iter()
+                .find(|existing| existing.key == conflict.key)
+            {
                 conflict.detected_at = existing.detected_at.clone();
             }
             conflict
@@ -2130,6 +2409,18 @@ fn saved_secret_values() -> Vec<String> {
         .collect()
 }
 
+/// 跨进程互斥锁：手动同步与冲突解决等待进行中的同步结束后串行执行；进程退出由系统释放锁。
+pub(crate) fn lock_library_sync(loc: &LegacyLocations) -> AppResult<fs::File> {
+    fs::create_dir_all(&loc.data_dir)?;
+    let lock_file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(loc.data_dir.join("library-sync.lock"))?;
+    lock_file.lock()?;
+    Ok(lock_file)
+}
+
 pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {
@@ -2138,13 +2429,7 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
         ));
     }
     // 跨进程互斥：手动同步等待进行中的自动同步结束后串行执行；进程退出由系统释放锁。
-    fs::create_dir_all(&loc.data_dir)?;
-    let lock_file = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(loc.data_dir.join("library-sync.lock"))?;
-    lock_file.lock()?;
+    let _lock_file = lock_library_sync(loc)?;
     let mut state = load_state(loc)?.ok_or_else(|| {
         AppError::Message(
             "新版同步未配置：缺少 endpoint、bucket、访问密钥、私有访问密钥".to_string(),
@@ -2152,7 +2437,7 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
     })?;
     // 同步前刷新并保存队列：离线变更在此入队。
     refresh_and_save_queue(loc, &state)?;
-    let result = resolve_config(&state).and_then(|resolved| sync_inner(loc, &state, &resolved));
+    let result = resolve_config(&state).and_then(|resolved| sync_inner(loc, &mut state, &resolved));
     let secret_values = saved_secret_values();
     let secret_refs = secret_values.iter().map(String::as_str).collect::<Vec<_>>();
 
@@ -2163,8 +2448,12 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             }
             state.last_run_at = Some(chrono::Utc::now().to_rfc3339());
             state.last_error = None;
-            state.last_result = serde_json::to_value(&report).ok();
             state.remote_revisions = remote_revisions.into_iter().collect();
+            let previous_metadata_conflicts = std::mem::take(&mut state.metadata_conflicts);
+            state.metadata_conflicts =
+                merge_metadata_conflicts(&previous_metadata_conflicts, report.metadata_conflicts);
+            report.metadata_conflicts = state.metadata_conflicts.clone();
+            state.last_result = serde_json::to_value(&report).ok();
             let previous_conflicts = std::mem::take(&mut state.same_name_conflicts);
             state.same_name_conflicts =
                 merge_same_name_conflicts(&previous_conflicts, same_name_conflicts);

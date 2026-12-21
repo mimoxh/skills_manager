@@ -252,6 +252,17 @@ export interface LibraryMcpServer {
   localPaths: string[];
   origin: string;
   addedAt: string;
+  missingSecrets: string[];
+  missingLocalPaths: string[];
+  writable: boolean;
+}
+
+export interface FillOutcome {
+  name: string;
+  filled: string[];
+  missingSecrets: string[];
+  missingLocalPaths: string[];
+  writable: boolean;
 }
 
 export interface McpImportCandidateSource {
@@ -1101,6 +1112,31 @@ export interface LibrarySyncSkippedItem {
   reason: string;
 }
 
+export interface LibrarySyncMetadataReportItem {
+  kind: string;
+  key: string;
+  reason?: string;
+}
+
+export interface LibrarySyncMcpBlockedItem {
+  server: string;
+  findings: LibrarySyncFinding[];
+}
+
+export interface LibrarySyncMetadataConflict {
+  kind: string;
+  key: string;
+  localValue: unknown;
+  remoteValue: unknown;
+  remoteDevice: string;
+  remoteStampAt: string;
+  detectedAt: string;
+  id?: string;
+  category?: string;
+  localClock?: Record<string, number>;
+  candidates?: unknown[];
+}
+
 export interface LibrarySyncReport {
   status: string;
   prefix: string;
@@ -1110,6 +1146,10 @@ export interface LibrarySyncReport {
   blocked: LibrarySyncBlockedItem[];
   excluded: LibrarySyncExcludedItem[];
   skipped: LibrarySyncSkippedItem[];
+  metadataApplied?: LibrarySyncMetadataReportItem[];
+  metadataDeferred?: LibrarySyncMetadataReportItem[];
+  mcpBlocked?: LibrarySyncMcpBlockedItem[];
+  metadataConflicts?: LibrarySyncMetadataConflict[];
 }
 
 export interface LibrarySyncDecisionView {
@@ -1165,6 +1205,57 @@ export interface LibrarySyncStatusView {
   pendingUploads: LibrarySyncPendingUpload[];
   sameNameConflictCount: number;
   sameNameConflicts: LibrarySyncSameNameConflict[];
+  metadataConflictCount?: number;
+  metadataConflicts?: LibrarySyncMetadataConflict[];
+  libraryDeletions?: LibrarySyncDeletionView[];
+  mcpDecisions?: LibrarySyncMcpDecisionView[];
+}
+
+export interface LibrarySyncDeletionView {
+  kind: string;
+  skill: string;
+  revisions: string[];
+  deletedAt?: string;
+  source?: string;
+}
+
+export interface LibrarySyncMcpDecisionView {
+  server: string;
+  decision: string;
+  decidedAt: string;
+}
+
+export interface LibrarySyncConflictSide {
+  device: string;
+  value: unknown;
+  stampAt?: string | null;
+}
+
+export interface LibrarySyncConflict {
+  id: string;
+  category: string;
+  kind: string;
+  key?: string | null;
+  skill?: string | null;
+  local?: LibrarySyncConflictSide | null;
+  remote: LibrarySyncConflictSide[];
+  detectedAt: string;
+  resolutions: string[];
+}
+
+export interface LibrarySyncConflictList {
+  conflictCount: number;
+  conflicts: LibrarySyncConflict[];
+}
+
+export interface LibrarySyncConflictResolved {
+  id: string;
+  resolution: string;
+  value: unknown;
+  appliedAt?: string;
+  choice?: string;
+  name?: string;
+  effective?: string;
 }
 
 export interface LibrarySyncConnectionCheck {

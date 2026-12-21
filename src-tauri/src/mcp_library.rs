@@ -1287,8 +1287,420 @@ pub fn add_manual_servers(
     Ok(outcome)
 }
 
+// ── 本机填写与可写入判定 ──────────────────────────────────────────────
+
+fn secret_key(server_name: &str, field: &str) -> String {
+    format!("mcp:{server_name}:{field}")
+}
+
+fn missing_fields(
+    server: &StoredServer,
+    secrets: &dyn crate::sync::secrets::SecretStore,
+    local: &LocalFile,
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    let mut missing_secrets = Vec::new();
+    for field in &server.secrets {
+        if secrets.get(&secret_key(&server.name, field))?.is_none() {
+            missing_secrets.push(field.clone());
+        }
+    }
+    let local_values = local.servers.get(&server.name);
+    let mut missing_local_paths = Vec::new();
+    for field in &server.local_paths {
+        if local_values.and_then(|values| values.get(field)).is_none() {
+            missing_local_paths.push(field.clone());
+        }
+    }
+    Ok((missing_secrets, missing_local_paths))
+}
+
+/// 资源库列表视图：StoredServer 原字段在前，追加本机填写状态。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredServerView {
+    #[serde(flatten)]
+    pub server: StoredServer,
+    pub missing_secrets: Vec<String>,
+    pub missing_local_paths: Vec<String>,
+    pub writable: bool,
+}
+
+fn server_view(
+    server: StoredServer,
+    secrets: &dyn crate::sync::secrets::SecretStore,
+    local: &LocalFile,
+) -> AppResult<StoredServerView> {
+    let (missing_secrets, missing_local_paths) = missing_fields(&server, secrets, local)?;
+    let writable = missing_secrets.is_empty() && missing_local_paths.is_empty();
+    Ok(StoredServerView {
+        server,
+        missing_secrets,
+        missing_local_paths,
+        writable,
+    })
+}
+
 /// 列出资源库中的全部 MCP 服务（要求资源库已初始化；损坏的服务文件视为错误）。
-pub fn list_library_servers(service: &AppService) -> AppResult<Vec<StoredServer>> {
+pub fn list_library_servers(service: &AppService) -> AppResult<Vec<StoredServerView>> {
     require_library(service)?;
-    list_stored_servers(&service.data_dir())
+    let local = read_local_file(&service.data_dir())?;
+    list_stored_servers(&service.data_dir())?
+        .into_iter()
+        .map(|server| server_view(server, service.secrets.as_ref(), &local))
+        .collect()
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FillOutcome {
+    pub name: String,
+    pub filled: Vec<String>,
+    pub missing_secrets: Vec<String>,
+    pub missing_local_paths: Vec<String>,
+    pub writable: bool,
+}
+
+/// 填写本机密钥与本机路径。全部字段与值先校验，任一非法则零写入；不修改资源库服务文件。
+pub fn fill_library_server(
+    service: &AppService,
+    name: &str,
+    secrets: BTreeMap<String, String>,
+    local_paths: BTreeMap<String, String>,
+) -> AppResult<FillOutcome> {
+    if secrets.is_empty() && local_paths.is_empty() {
+        return Err(AppError::Message(
+            "至少需要提供一个 --secret 或 --local 填写项".into(),
+        ));
+    }
+    let stored = list_stored_servers(&service.data_dir())?;
+    let Some(server) = find_stored(&stored, name).cloned() else {
+        return Err(AppError::Message(format!(
+            "资源库中没有名为「{name}」的 MCP 服务"
+        )));
+    };
+    for (field, value) in &secrets {
+        if !server.secrets.contains(field) {
+            return Err(AppError::Message(format!(
+                "MCP 服务「{}」没有密钥字段「{field}」",
+                server.name
+            )));
+        }
+        if value.is_empty() {
+            return Err(AppError::Message(format!(
+                "密钥字段「{field}」的值不能为空"
+            )));
+        }
+    }
+    for (field, value) in &local_paths {
+        if !server.local_paths.contains(field) {
+            return Err(AppError::Message(format!(
+                "MCP 服务「{}」没有本机路径字段「{field}」",
+                server.name
+            )));
+        }
+        if value.is_empty() {
+            return Err(AppError::Message(format!(
+                "本机路径字段「{field}」的值不能为空"
+            )));
+        }
+    }
+
+    let mut previous = Vec::new();
+    for field in secrets.keys() {
+        let key = secret_key(&server.name, field);
+        previous.push((key.clone(), service.secrets.get(&key)?));
+    }
+    let write_result = (|| -> AppResult<()> {
+        for (field, value) in &secrets {
+            service
+                .secrets
+                .set(&secret_key(&server.name, field), value)?;
+        }
+        if !local_paths.is_empty() {
+            let mut local = read_local_file(&service.data_dir())?;
+            let entry = local.servers.entry(server.name.clone()).or_default();
+            for (field, value) in &local_paths {
+                entry.insert(field.clone(), value.clone());
+            }
+            write_local_file(&service.data_dir(), &local)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        for (key, value) in previous.into_iter().rev() {
+            match value {
+                Some(value) => {
+                    let _ = service.secrets.set(&key, &value);
+                }
+                None => {
+                    let _ = service.secrets.delete(&key);
+                }
+            }
+        }
+        return Err(error);
+    }
+
+    let local = read_local_file(&service.data_dir())?;
+    let (missing_secrets, missing_local_paths) =
+        missing_fields(&server, service.secrets.as_ref(), &local)?;
+    let mut filled: Vec<String> = secrets.keys().chain(local_paths.keys()).cloned().collect();
+    filled.sort();
+    Ok(FillOutcome {
+        name: server.name,
+        filled,
+        writable: missing_secrets.is_empty() && missing_local_paths.is_empty(),
+        missing_secrets,
+        missing_local_paths,
+    })
+}
+
+fn set_resolved_field(config: &mut McpServerConfig, field: &str, value: &str) -> AppResult<()> {
+    if field == "command" {
+        config.command = Some(value.to_string());
+        return Ok(());
+    }
+    if field == "url" {
+        config.url = Some(value.to_string());
+        return Ok(());
+    }
+    if let Some(key) = field.strip_prefix("env.") {
+        config.env.insert(key.to_string(), value.to_string());
+        return Ok(());
+    }
+    if let Some(key) = field.strip_prefix("headers.") {
+        config.headers.insert(key.to_string(), value.to_string());
+        return Ok(());
+    }
+    if let Some(index) = field
+        .strip_prefix("args[")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .and_then(|index| index.parse::<usize>().ok())
+    {
+        let Some(slot) = config.args.get_mut(index) else {
+            return Err(AppError::Message(format!(
+                "资源库 MCP 服务配置损坏：字段「{field}」超出 args 范围"
+            )));
+        };
+        *slot = value.to_string();
+        return Ok(());
+    }
+    Err(AppError::Message(format!(
+        "资源库 MCP 服务配置损坏：未知字段「{field}」"
+    )))
+}
+
+fn resolve_stored_server_for_write(
+    data_dir: &Path,
+    secrets: &dyn crate::sync::secrets::SecretStore,
+    name: &str,
+) -> AppResult<McpServerConfig> {
+    let stored = list_stored_servers(data_dir)?;
+    let Some(server) = find_stored(&stored, name).cloned() else {
+        return Err(AppError::Message(format!(
+            "资源库中没有名为「{name}」的 MCP 服务"
+        )));
+    };
+    let local = read_local_file(data_dir)?;
+    let (missing_secrets, missing_local_paths) = missing_fields(&server, secrets, &local)?;
+    if !missing_secrets.is_empty() || !missing_local_paths.is_empty() {
+        let missing = missing_secrets
+            .iter()
+            .chain(missing_local_paths.iter())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        return Err(AppError::Message(format!(
+            "MCP 服务「{}」还缺本机填写：{missing}",
+            server.name
+        )));
+    }
+
+    let transport = match server.transport.as_str() {
+        "stdio" => McpTransport::Stdio,
+        "http" => McpTransport::Http,
+        "sse" => McpTransport::Sse,
+        other => {
+            return Err(AppError::Message(format!(
+                "资源库 MCP 服务配置损坏：未知传输类型「{other}」"
+            )));
+        }
+    };
+    let mut config = McpServerConfig {
+        name: server.name.clone(),
+        transport,
+        command: server.command.clone(),
+        args: server.args.clone(),
+        env: server
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        url: server.url.clone(),
+        headers: server
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        disabled: false,
+        timeout_sec: None,
+    };
+    for field in &server.secrets {
+        let value = secrets
+            .get(&secret_key(&server.name, field))?
+            .expect("missingSecrets 已检查");
+        set_resolved_field(&mut config, field, &value)?;
+    }
+    if let Some(values) = local.servers.get(&server.name) {
+        for field in &server.local_paths {
+            let value = values.get(field).expect("missingLocalPaths 已检查");
+            set_resolved_field(&mut config, field, value)?;
+        }
+    }
+    Ok(config)
+}
+
+/// 写入 Harness 前的门禁：所有密钥与本机路径都填齐才返回替换真实值后的配置（#25 使用）。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedServer {
+    pub name: String,
+    pub removed: bool,
+}
+
+/// 从资源库删除 MCP 服务：只删除服务文件；不改动任何 Harness 配置、
+/// library-mcp-local.json 里的本机填写值与机密存储（留给后续清理工单）。
+pub fn remove_library_server(service: &AppService, name: &str) -> AppResult<RemovedServer> {
+    require_library(service)?;
+    let stored = list_stored_servers(&service.data_dir())?;
+    let Some(server) = find_stored(&stored, name) else {
+        return Err(AppError::Message(format!("资源库中没有 MCP 服务 {name}")));
+    };
+    let file =
+        servers_dir(&service.data_dir()).join(format!("{}.json", encode_filename(&server.name)));
+    match std::fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(RemovedServer {
+        name: server.name.clone(),
+        removed: true,
+    })
+}
+
+pub fn resolve_server_for_write(service: &AppService, name: &str) -> AppResult<McpServerConfig> {
+    require_library(service)?;
+    resolve_stored_server_for_write(&service.data_dir(), service.secrets.as_ref(), name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::secrets::SecretStore;
+
+    fn write_stored_server(data_dir: &Path, server: &StoredServer) {
+        let file = servers_dir(data_dir).join(format!("{}.json", encode_filename(&server.name)));
+        atomic_write_str(&file, &serde_json::to_string_pretty(server).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn resolve_for_write_refuses_until_local_values_are_filled() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_dir = temp.path().join("data");
+        std::fs::create_dir_all(data_dir.join("library")).unwrap();
+        let secrets = crate::sync::secrets::FileSecretStore::new(temp.path().join("secrets"));
+        let server = StoredServer {
+            format_version: 1,
+            name: "demo".into(),
+            transport: "stdio".into(),
+            command: Some("<local:command>".into()),
+            args: vec!["--token".into(), "<secret:args[1]>".into()],
+            env: BTreeMap::from([("API_KEY".into(), "<secret:env.API_KEY>".into())]),
+            url: None,
+            headers: BTreeMap::new(),
+            secrets: vec!["args[1]".into(), "env.API_KEY".into()],
+            local_paths: vec!["command".into()],
+            origin: "manual".into(),
+            added_at: "2026-01-01T00:00:00.000Z".into(),
+        };
+        write_stored_server(&data_dir, &server);
+
+        let error = resolve_stored_server_for_write(&data_dir, &secrets, "demo")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("还缺本机填写"), "{error}");
+        assert!(error.contains("args[1]"), "{error}");
+        assert!(error.contains("env.API_KEY"), "{error}");
+        assert!(error.contains("command"), "{error}");
+
+        secrets.set("mcp:demo:args[1]", "secret-arg").unwrap();
+        secrets.set("mcp:demo:env.API_KEY", "secret-env").unwrap();
+        let mut local = LocalFile::default();
+        local.servers.insert(
+            "demo".into(),
+            BTreeMap::from([("command".into(), "/opt/demo".into())]),
+        );
+        write_local_file(&data_dir, &local).unwrap();
+
+        let resolved = resolve_stored_server_for_write(&data_dir, &secrets, "DEMO").unwrap();
+        assert_eq!(resolved.command.as_deref(), Some("/opt/demo"));
+        assert_eq!(resolved.args[1], "secret-arg");
+        assert_eq!(
+            resolved.env.get("API_KEY").map(String::as_str),
+            Some("secret-env")
+        );
+        assert!(!resolved.command.as_deref().unwrap().contains("<local:"));
+    }
+
+    #[test]
+    fn stored_server_view_appends_fill_status_after_stored_fields() {
+        let server = StoredServer {
+            format_version: 1,
+            name: "demo".into(),
+            transport: "stdio".into(),
+            command: Some("demo".into()),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            url: None,
+            headers: BTreeMap::new(),
+            secrets: Vec::new(),
+            local_paths: Vec::new(),
+            origin: "manual".into(),
+            added_at: "2026-01-01T00:00:00.000Z".into(),
+        };
+        let text = serde_json::to_string(&StoredServerView {
+            server,
+            missing_secrets: Vec::new(),
+            missing_local_paths: Vec::new(),
+            writable: true,
+        })
+        .unwrap();
+        let positions: Vec<usize> = [
+            "\"formatVersion\"",
+            "\"name\"",
+            "\"transport\"",
+            "\"command\"",
+            "\"args\"",
+            "\"env\"",
+            "\"url\"",
+            "\"headers\"",
+            "\"secrets\"",
+            "\"localPaths\"",
+            "\"origin\"",
+            "\"addedAt\"",
+            "\"missingSecrets\"",
+            "\"missingLocalPaths\"",
+            "\"writable\"",
+        ]
+        .iter()
+        .map(|key| {
+            text.find(key)
+                .unwrap_or_else(|| panic!("缺少 {key}：{text}"))
+        })
+        .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "字段顺序不符：{text}"
+        );
+    }
 }

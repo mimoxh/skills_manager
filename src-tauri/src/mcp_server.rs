@@ -664,6 +664,28 @@ fn get_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "list_library_sync_conflicts",
+            "description": "列出新版同步冲突（只读，离线计算；解决请用 CLI library-sync-resolve 或桌面）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "get_library_sync_conflict",
+            "description": "查看单个新版同步冲突详情，包含本机与全部远端候选值（只读，离线计算；解决请用 CLI library-sync-resolve 或桌面）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "冲突 id"
+                    }
+                },
+                "required": ["id"]
+            }
+        }),
     ]
 }
 
@@ -1320,6 +1342,36 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             match crate::library_sync::library_sync_status(&locations) {
                 Ok(status) => Ok(tool_success(
                     serde_json::to_string_pretty(&status).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
+        }
+        "list_library_sync_conflicts" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::library_sync_conflicts::list_conflicts(&locations) {
+                Ok(list) => Ok(tool_success(
+                    serde_json::to_string_pretty(&list).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
+        }
+        "get_library_sync_conflict" => {
+            let id = args
+                .get("id")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| invalid_params("缺失必填参数 'id'"))?;
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::library_sync_conflicts::conflict_detail(&locations, id) {
+                Ok(conflict) => Ok(tool_success(
+                    serde_json::to_string_pretty(&conflict).unwrap_or_default(),
                 )),
                 Err(error) => Ok(json!({
                     "content": [{"type": "text", "text": error.to_string()}],

@@ -3043,3 +3043,109 @@ select.input:focus {
 .install-versions-repreview {
   margin-left: 8px;
 }
+
+.library-sync-metadata-list {
+  display: grid;
+  gap: 6px;
+}
+.library-sync-metadata-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 9px;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.library-sync-metadata-item code {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.library-sync-conflict-panel {
+  border-color: var(--warning);
+}
+
+.library-sync-conflict-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.library-sync-conflict-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.library-sync-conflict-heading code {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.library-sync-conflict-sides {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.library-sync-conflict-side {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.library-sync-conflict-device {
+  font-weight: 600;
+  min-width: 96px;
+  color: var(--text-secondary);
+}
+
+.library-sync-conflict-raw summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.library-sync-conflict-raw pre {
+  font-size: 11px;
+  max-height: 200px;
+  overflow: auto;
+  background: var(--color-surface);
+  padding: 8px;
+  border-radius: 6px;
+}
+
+.library-sync-conflict-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.library-sync-conflict-decide {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.library-sync-conflict-decide input {
+  width: 140px;
+}
+
+.library-sync-conflict-message {
+  font-size: 13px;
+  color: var(--success);
+}
+
+.library-sync-conflict-error {
+  font-size: 13px;
+  color: var(--danger);
+}
