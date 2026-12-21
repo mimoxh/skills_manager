@@ -21,6 +21,9 @@ use std::{
 };
 use walkdir::WalkDir;
 
+/// 加载检查的占位状态：预览时还没有启动 Harness 程序。
+pub(crate) const PLANNED: &str = "planned";
+
 pub struct VerifyRequest {
     pub revision: String,
     pub target: String,
@@ -304,7 +307,7 @@ fn sensitive_file(file_name: &str) -> bool {
         })
 }
 
-fn executable_extension(file_name: &str) -> bool {
+pub(crate) fn executable_extension(file_name: &str) -> bool {
     Path::new(&file_name.to_ascii_lowercase())
         .extension()
         .and_then(|extension| extension.to_str())
@@ -355,6 +358,66 @@ fn executable_content(path: &Path) -> bool {
         || bytes.starts_with(&[0xce, 0xfa, 0xed, 0xfe])
         || bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
         || bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe])
+}
+
+/// 内容目录里的可执行文件：路径与内容摘要；跳过 .git，不跟随链接。
+pub(crate) fn executable_files(
+    content_dir: &Path,
+) -> AppResult<std::collections::BTreeSet<(String, String)>> {
+    let content_dir = crate::hash::resolve_dir_source(content_dir);
+    Ok(scan_content_files(&content_dir)?
+        .into_iter()
+        .filter(|file| {
+            let full = content_dir.join(&file.path);
+            let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+            let link = fs::symlink_metadata(&full)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink());
+            executable_extension(name)
+                || (!link && (executable_content(&full) || executable_mode(&full)))
+        })
+        .map(|file| (file.path, file.sha256))
+        .collect())
+}
+
+#[cfg(unix)]
+fn executable_mode(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable_mode(_path: &Path) -> bool {
+    false
+}
+
+/// SKILL.md 元数据里影响 Harness 权限的声明；没有时为 null。
+pub(crate) fn permission_metadata(content_dir: &Path) -> serde_json::Value {
+    const KEYS: [&str; 7] = [
+        "allowed-tools",
+        "allowed_tools",
+        "disallowed-tools",
+        "tools",
+        "permissions",
+        "permission-mode",
+        "hooks",
+    ];
+    let found: serde_json::Map<String, serde_json::Value> =
+        fs::read_to_string(content_dir.join("SKILL.md"))
+            .ok()
+            .and_then(|text| parse_frontmatter(&text).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| {
+                let key = key.as_str()?.to_string();
+                KEYS.contains(&key.to_ascii_lowercase().as_str())
+                    .then(|| Some((key, serde_json::to_value(value).ok()?)))?
+            })
+            .collect();
+    if found.is_empty() {
+        serde_json::Value::Null
+    } else {
+        found.into()
+    }
 }
 
 fn imported_key(imported_at: &str) -> (i64, String) {
@@ -1441,7 +1504,12 @@ pub(crate) fn evaluate_content(
             Some(AgentType::ClaudeCode) => HarnessKind::ClaudeCode,
             _ => unreachable!("人工验收目标已在前面返回"),
         };
-        let load = harness_load(loc, &subject.fingerprint, &content_dir, &skill_name, kind);
+        // 预览只说明会启动真实程序，不真的启动。
+        let load = if crate::change_gate::in_shadow() {
+            base_load(PLANNED, None, None)
+        } else {
+            harness_load(loc, &subject.fingerprint, &content_dir, &skill_name, kind)
+        };
         let status = match load.status.as_str() {
             "recognized" => "passed",
             "notRecognized" => "failed",

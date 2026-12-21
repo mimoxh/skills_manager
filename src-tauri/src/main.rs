@@ -10,7 +10,8 @@ fn main() {
         std::process::exit(2);
     }
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // 确认码只交给写命令；其他命令带上它会当作未知参数。
+    let args = cli::take_confirm_code(std::env::args().skip(1).collect());
     let command = args.first().map(|s| s.as_str());
 
     // help 不产生任何文件：先于隔离入场处理，任何状态下都不构造 AppService。
@@ -79,6 +80,22 @@ fn main() {
         if let Some(code) = cli::enforce_migration_gate(command) {
             std::process::exit(code);
         }
+    }
+
+    if command == Some("change-requests") {
+        if let Err(e) = cli::change_requests(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("change-request") {
+        if let Err(e) = cli::change_request(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
     }
 
     if command == Some("library-list") {

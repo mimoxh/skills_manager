@@ -198,7 +198,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Promotion can create a general or dedicated variant: the `general` variant is target-independent and cannot carry targets; a dedicated variant uses `--variant <name>` and repeatable `--target` values for one or more Harnesses. Targets are stored as sorted, deduplicated canonical keys: preset ids for presets, and always `custom:<id>` for custom Harnesses. Adding `--target` to a variant with no targets is rejected with a message that it is treated as a general variant; remove `--target` to use that general variant, or use a new variant name with `--target` to create a dedicated variant.
 - Drafts expire seven days after creation. A later draft command shows a notice during the final 24 hours, and a still-later draft command cleans expired drafts. Promoted revisions are unaffected by draft cleanup.
 - `library-show` revision details show "pending supplementary verification" (`pendingTargets`) and "distributable to" (`distributableTo`). Use `library-verify` to supplement verification for other targets or on another computer; results are written to `<data directory>\library\verifications.json`, which lives inside the library; verification results for preset Harnesses travel to other devices through new-version sync, while verification for custom Harnesses stays local. A revision that failed a target is not distributable to that target.
-- MCP exposes only the read-only `list_drafts` tool; creating, importing, verifying, and promoting drafts remain CLI or desktop operations.
+- MCP can create, import, read, write and verify drafts, and only touches the isolated draft. `promote_draft` adds a draft to the library after a preview and confirmation (see "Confirming changes from the CLI and MCP"). Manual verification results can only be recorded by you in the CLI or desktop app.
 
 ### Variant matching and per-machine install
 
@@ -217,7 +217,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Copies pending takeover confirmation (see "Discover and take over existing skills") are listed in the same skill's distribution preview as registration items (action `register`, id `<Skill>@<target>#<directory name>`), unchecked by default. Only after selecting one with `--select` and confirming is the copy registered as managed by this program; no install record is written. Left unchecked, the copy stays pending. If the copy changed after takeover, the item is blocked and cannot be selected.
 - Confirmation must pass the preview's `--preview-id`. The id binds the request, library revisions, and observed target-directory state. If either changes after the preview, the program recomputes the preview, refuses execution, and reports the new preview id; a forged id is refused with zero writes as well.
 - Distribution prefers a symlink, tries a junction only on Windows, and falls back to a copy. Links, junctions, and copies are first created in temporary staging and verified against the revision fingerprint. The record's `method` is the actual `link`/`junction`/`copy`, `fingerprint` is the content fingerprint verified at install time, and `linkTarget` stores the exact target string used to create the link or junction. A link or junction install points at the library revision itself, and revisions are read-only: editing those files inside the Harness fails. Create a draft or import a new revision instead (see the local-edit protection section).
-- MCP is read-only: `list_library_installs` queries local install records, `preview_distribution` returns exactly the same preview as CLI `library-distribute --json`, and `match_library_variants` remains a read-only install/update preview entry point. Execution still requires CLI or desktop confirmation.
+- MCP is read-only: `list_library_installs` queries local install records, `preview_distribution` returns exactly the same preview as CLI `library-distribute --json`, and `match_library_variants` remains a read-only install/update preview entry point. The CLI preview additionally carries `status` and confirmation details. Run the change with `distribute_library_skill`; see "Confirming changes from the CLI and MCP".
 
 ### Harness category links
 
@@ -278,7 +278,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - A scanned skill whose name already exists in the library is never merged automatically: without confirmation it stays pending and is not imported; use `library-compare` to inspect the difference, then confirm the merge mode with `--decide`. Unknown selected paths or normalized name collisions among selected non-same-name entries still reject the whole import with zero writes.
 - A ZIP is checked completely before any file is written; if it contains path traversal or absolute-path entries, the whole ZIP is refused without writing files. Git clone failures, missing repository subdirectories, or sources with no skills leave the library unchanged and explain why.
 - Import writes only the new library and never modifies any Harness, `state.json`, or the legacy hub. In isolated mode, local folder, ZIP, and `file://` Git sources must be inside the isolation root.
-- MCP only exposes `scan_library_import` and the read-only `compare_library_import`; no import tool is exposed. Use the CLI or desktop app to import. `library-add` remains the low-level command for adding one folder to the library (optionally with `--skill` to place it under an existing Skill).
+- MCP offers the read-only `scan_library_import` and `compare_library_import`, plus `import_library_skills` for importing after confirmation. `library-add` remains the low-level command for adding one folder to the library (optionally with `--skill` to place it under an existing Skill).
 
 ### Same-name skill comparison and merge
 
@@ -286,7 +286,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - `library-import … --decide <path>=<history|variant|separate>[:<name>]` confirms each same-name item: `history` adds it to an existing variant (the optional name is the variant name, default `general`), `variant` creates a new variant, and `separate` creates an independent Skill. Without an explicit name the candidate directory name is used, with `-2`, `-3`, and so on appended after normalized-name collisions.
 - If the candidate fingerprint matches an existing revision exactly, the import result is duplicate: only the origin is appended, no new revision is created, and no `--decide` is needed.
 - In a batch import, undecided same-name items enter pending, are not imported, and make the CLI exit 1, while confirmed or non-same-name items still import; invalid `--decide` arguments reject the whole batch before anything is written.
-- `history` never advances the recommendation; only the first version of a new variant or new independent Skill becomes recommended automatically. MCP exposes only the read-only `compare_library_import` tool (same JSON as the CLI), never an import or confirmation tool.
+- `history` never advances the recommendation; only the first version of a new variant or new independent Skill becomes recommended automatically. MCP compares with the read-only `compare_library_import` tool (same JSON as the CLI) and imports with `import_library_skills`; same-name items without a chosen resolution are returned as pending and nothing is written.
 
 ### Discover and take over existing skills
 
@@ -302,7 +302,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - `library-categories` lists the effective categories with per-category Skill counts; `library-list --category <name>` and `library-list --uncategorized` filter the list by category or uncategorized (mutually exclusive); the desktop Skills page offers the same filtering through the left category column, plus add, rename, and delete operations.
 - Adding requires a non-duplicate name; renaming updates every Skill entry without changing lock state, and is refused when the target collides with another category (case-only renames are allowed). `library-category-set` only accepts existing categories — unknown ones are refused with the available categories listed.
 - `library-category-delete <name>` first shows the impact when the category is still used by Skills or linked to Harnesses (which Skills use it and their lock state, which Skills would become uncategorized, linked Harnesses); without `--yes` the exit code is still 0 and nothing is written — pass `--yes` to confirm.
-- MCP is read-only: `list_library_categories` queries the category listing, `list_library_skills` supports the `category` / `uncategorized` filter parameters (mutually exclusive), and no category mutation tools are exposed.
+- MCP is read-only: `list_library_categories` queries the category listing, `list_library_skills` supports the `category` / `uncategorized` filter parameters (mutually exclusive). `propose_skill_categories` only adds a suggestion to the AI review queue; it cannot change categories directly, create one, or touch a locked skill.
 
 ### AI auto-classification
 
@@ -357,7 +357,27 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Real formats and paths: Codex is written to `[mcp_servers.<name>]` in `~\.codex\config.toml` (stdio as command/args/[env]; streamable HTTP as url + http_headers, with a library `Authorization: Bearer ${X}` header written as `bearer_token_env_var = "X"`; SSE is not supported by Codex and is blocked); Claude Code is written to the top-level `mcpServers` of `~\.claude.json` (type stdio/http/sse); OpenCode is written to `mcp` in `opencode.json(c)` (local/remote, with `enabled`); Trae is written to `mcpServers` in `<app config directory>\Trae\User\mcp.json` (command/args/env or url/headers); a custom Harness whose MCP format is generic/claude/codex/opencode/trae uses that format at its configured MCP path.
 - Protection model: only entries written by this program are ever changed - write records live in `<data directory>\library-mcp-installs.json` (local only, never synced, no real secret values); untouched regions keep their bytes, comments, ordering, indentation and line endings exactly. Same-name entries not written by this program, and entries modified externally after writing, are blocked; entries missing local secrets or paths become "pending fill" - fill them with `library-mcp-fill` and re-preview. One paused or failed item never affects the others; a failed write restores the configuration file as it was; external changes after the preview invalidate the preview id so you preview again; real secrets are read from the secret store only at write time; no backup copies are kept.
 - After a written server is re-filled locally with `library-mcp-fill`, the preview shows it needs rewriting (`action` is `update` and `cause` starts with "重写：" (rewrite)) instead of "up to date": every fill records the server's fill time `filledAt` in `library-mcp-local.json` (never the secret value or any hash of it), and a fill time later than the last write means the entry needs rewriting; confirming writes the new values.
-- The MCP tool `preview_mcp_distribution` offers the same read-only preview (output identical to the CLI `--json` preview) with no execution tool; the desktop MCP view's "Write to harnesses" area in the MCP library section offers the same per-server target selection, preview and confirmation.
+- The MCP tool `preview_mcp_distribution` offers the same read-only preview ; `distribute_library_mcp` can only submit a request that you approve in the desktop app. The desktop MCP view's "Write to harnesses" area in the MCP library section offers the same per-server target selection, preview and confirmation.
+
+### Confirming changes from the CLI and MCP
+
+The desktop app, CLI and MCP share the same checks, so the same invalid input is refused for the same reason. A write from the CLI or MCP takes two steps:
+
+1. The first call only returns a preview and changes nothing. An ordinary change also comes with a one-time confirmation code (`status` is `needsConfirmation`, the code is in `confirmation.code`).
+2. Repeat the call from the same entry point with the same arguments and the code: append `--confirm-code <code>` in the CLI, or pass `confirm_code` in MCP.
+
+```powershell
+.\SkillsManager.exe library-distribute pdf-tools --target cursor
+.\SkillsManager.exe library-distribute pdf-tools --target cursor --confirm-code ABCD-EFGH-JKLM
+```
+
+- A code is valid for 10 minutes, works once, and only at the entry point that issued it (for MCP, also only in the same session). It becomes invalid when the arguments, content or target change, and you need a new preview. Unrelated changes, such as background sync recording its progress, do not affect it.
+- The code is shown only to the caller. Only a digest is stored on disk, and it never appears in logs, synced content or migration backups. `--yes`, `-y` and `--preview-id` do not replace it.
+- Changes that involve executable files, MCP launch commands or connection details, or permission declarations in `SKILL.md` never get a code. The CLI and MCP can only file a request (`pendingApproval`), and you must approve it under **待批准** (pending approval) at the top of the desktop overview page, which shows the reasons, the list of changes and the launch command. A request whose content changed afterwards becomes invalid and is not executed.
+- For CLI commands that use preview ids, the first run of such a change only shows the preview (`needsApproval`); run it again with `--preview-id` to file the request.
+- To look up requests, use `change-requests` and `change-request <id>` in the CLI, or `list_change_requests` and `get_change_request` in MCP. Neither can approve.
+- Writes that need no code: creating, importing and verifying drafts, saving a local edit or a modified revision as a draft, running a sync manually, and category suggestions (which only enter the review queue).
+- When a tool, source or the library is unavailable, the operation stops with a reason and leaves no partial writes. Only one change runs at a time, including changes made in the desktop app.
 
 ## External Agent Integration (MCP Server & CLI)
 
@@ -385,12 +405,12 @@ Add to your agent's MCP configuration file:
 - `list_harness_presets`: list detection, addition, and abnormal states for the 8 preset Harnesses.
 - `list_skills`: list installed skills and their agent coverage.
 - `inspect_source`: inspect a GitHub/Git URL or local folder for skills and MCP servers.
-- `install_skill`: install a skill (pass `target_agent_ids: []` for hub only; omitting the field returns candidate agents for confirmation).
-- `uninstall_skill`: uninstall a skill from specified agents. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
+- `install_skill`: install a skill; returns a preview and a confirmation code first (pass `target_agent_ids: []` for hub only; omitting the field returns candidate agents for confirmation).
+- `uninstall_skill`: uninstall a skill from specified agents; returns a preview and a confirmation code first. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
 - `list_mcp_servers`: list configured MCP servers across agents.
 - `list_library_mcp_servers`: list servers in the MCP library (same as `list-library-mcp --json`).
-- `install_mcp_server`: install an MCP server to target agents.
-- `remove_mcp_server`: remove an MCP server from specified agents. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
+- `install_mcp_server`: request writing an MCP server to target agents; you approve it in the desktop app.
+- `remove_mcp_server`: request removing an MCP server from specified agents; you approve it in the desktop app. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
 - `sync_skills`: trigger multi-device skills sync.
 - `list_library_skills`: list Skills, variants, versions, revisions, origins, and integrity in the new library; the result matches CLI `library-list --json`. Optional parameters `category` (only that category) and `uncategorized` (only uncategorized; the two are mutually exclusive).
 - `list_library_categories`: list the categories of the new library with per-category Skill and locked counts; the result matches CLI `library-categories --json`.
@@ -400,14 +420,14 @@ Add to your agent's MCP configuration file:
 - `list_library_installs`: read-only list of local Harnesses and library install records; the result matches CLI `library-installs --json`.
 - `match_library_variants`: read-only variant-match install/update distribution preview; the result matches CLI `library-install ... --json`, and installation is never executed.
 - `preview_distribution`: read-only unified distribution preview (installs, updates, and `--remove` removals); the result matches CLI `library-distribute --json` and never writes.
-- `preview_mcp_distribution`: read-only MCP write-to-harness preview; the result matches the CLI `library-mcp-distribute --json` preview, never writes, and there is no execution tool.
+- `preview_mcp_distribution`: read-only MCP write-to-harness preview; the result matches the CLI `library-mcp-distribute --json` preview and never writes.
 - `list_harness_links`: read-only list of persistent Harness category links; the result matches CLI `harness-category-links --json`.
 - `preview_link_distribution`: read-only link distribution preview; the result matches CLI `library-link-distribute --json` and never executes or writes.
 - `preview_library_update`: read-only batch-update preview; the result matches CLI `library-update --json`, and it never executes or writes.
 - `list_local_edits`: read-only list of local edits, locally managed items, directly modified library revisions, and backups; the result matches CLI `library-local-edits --json`.
-- `check_library_upstream`: read-only upstream-update check; the result matches CLI `library-upstream-check --json`, and no confirmation tool is exposed.
+- `check_library_upstream`: read-only upstream-update check; the result matches CLI `library-upstream-check --json`.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
-- `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
+- `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`.
 - `compare_library_import`: read-only comparison of same-name candidates with the latest revision of each variant, including file-level differences and both sources; the result matches CLI `library-compare <source> --json`.
 - `scan_harness_skills`: read-only scan of harnesses for unmanaged skills (merged by revision fingerprint); the result matches CLI `harness-scan --json`, and no takeover tool is exposed.
 - `get_library_sync_status`: read-only view of new-version S3 sync status, pending sensitive-content review, and user decisions; the result matches CLI `library-sync-status --json`.
@@ -418,6 +438,13 @@ Add to your agent's MCP configuration file:
 - `list_library_trash`: read-only list of recycle-bin items and protection state; the result matches CLI `library-trash --json`.
 - `get_library_state_history`: read-only state history for `skill` or `mcp` (exactly one); the result matches CLI `library-state-history --json`.
 - `list_library_devices`: read-only list of anonymous syncing devices; the result matches CLI `library-devices --json`.
+- `distribute_library_skill`, `distribute_library_links`, `distribute_library_mcp`: install library content into harnesses or remove it.
+- `update_library_installs`, `pin_library_install`, `unpin_library_install`, `rollback_library_install`: update, pin, unpin and roll back; batch updates skip pinned installs.
+- `apply_library_upstream`, `add_library_skill`, `import_library_skills`: adopt upstream updates, add a folder, and import selected skills.
+- `create_draft`, `import_draft`, `get_draft`, `read_draft_file`, `write_draft_file`, `delete_draft_file`, `verify_draft`, `promote_draft`: edit content in an isolated draft, verify it, and add it to the library. Only the last step needs confirmation.
+- `propose_skill_categories`: submit category suggestions for review.
+- `import_library_mcp_servers`, `add_library_mcp_servers`, `fill_library_mcp_server`, `remove_library_mcp_server`: maintain the MCP library; changes to launch commands need your approval in the desktop app.
+- `list_change_requests`, `get_change_request`: read-only view of approval requests and their results.
 
 ### 2. CLI Usage
 

@@ -12,6 +12,8 @@ use serde_json::json;
 use std::{fs, path::PathBuf, time::Duration};
 
 pub const API_KEY_SECRET: &str = "library-ai:api-key";
+/// 预览里的占位结果：确认后才会请求 AI 接口。
+pub(crate) const PLANNED: &str = "planned";
 const CONFIDENCE_THRESHOLD: f64 = 0.7;
 
 const SYSTEM_PROMPT: &str = "你是 Skills Manager 的分类助手。只能从 existingCategories 中选择分类；确实都不合适时才可在 newCategories 中提议新分类（新分类不会被直接创建）。只回复一个 JSON 对象，格式为 {\"categories\":[…],\"newCategories\":[…],\"confidence\":0到1的小数}，不要回复其他文字。";
@@ -64,7 +66,7 @@ pub struct AiConfigView {
     pub review_count: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct AiConfigOptions {
     pub endpoint: Option<String>,
     pub model: Option<String>,
@@ -953,6 +955,33 @@ fn skipped_result(skill: &str, outcome: &str) -> ClassifyResult {
     }
 }
 
+/// 这次会处理哪些 Skill：没有指定时取全部未分类、未锁定且不在待审队列里的。
+fn classify_targets(
+    index: &crate::library::LibraryIndex,
+    state: &AiState,
+    skills: &[String],
+) -> Vec<String> {
+    let review_pending = |skill: &str| {
+        effective_reviews(index, state).iter().any(|entry| {
+            entry.skill == skill && (entry.kind == "newCategory" || entry.kind == "lowConfidence")
+        })
+    };
+    let mut targets = Vec::new();
+    if skills.is_empty() {
+        for skill in &index.skills {
+            if skill.categories.is_empty()
+                && !crate::library_categories::categories_locked(&skill.categories)
+                && !review_pending(&skill.name)
+            {
+                targets.push(skill.name.clone());
+            }
+        }
+    } else {
+        targets.extend(skills.iter().cloned());
+    }
+    targets
+}
+
 /// 手动分类：无名称时处理未锁定、无分类、且没有 newCategory/lowConfidence 待审项的 Skill。
 pub fn run_classify(
     loc: &LegacyLocations,
@@ -972,24 +1001,7 @@ pub fn run_classify(
     };
     let index = read_index(loc)?;
     let state = load_state(loc)?.unwrap_or_default();
-    let review_pending = |skill: &str| {
-        effective_reviews(&index, &state).iter().any(|entry| {
-            entry.skill == skill && (entry.kind == "newCategory" || entry.kind == "lowConfidence")
-        })
-    };
-    let mut targets = Vec::new();
-    if skills.is_empty() {
-        for skill in &index.skills {
-            if skill.categories.is_empty()
-                && !crate::library_categories::categories_locked(&skill.categories)
-                && !review_pending(&skill.name)
-            {
-                targets.push(skill.name.clone());
-            }
-        }
-    } else {
-        targets.extend(skills.iter().cloned());
-    }
+    let targets = classify_targets(&index, &state, skills);
 
     let mut results = Vec::new();
     for target in targets {
@@ -1014,6 +1026,13 @@ pub fn run_classify(
             results.push(skipped_result(&skill.name, "skippedMissing"));
             continue;
         };
+        if crate::change_gate::in_shadow() {
+            // 预览只列出会处理的 Skill 与修订，不发送任何请求。
+            let mut planned = skipped_result(&skill.name, PLANNED);
+            planned.reason = Some(format!("将把修订 {revision} 的内容发给 AI 接口"));
+            results.push(planned);
+            continue;
+        }
         results.push(classify_with_revision(
             loc,
             &config,
@@ -1025,6 +1044,94 @@ pub fn run_classify(
 }
 
 /// 批准一个有效待审项；用户确认视同手动设置，因此写入后锁定。
+pub(crate) fn propose_categories(
+    loc: &LegacyLocations,
+    skill: &str,
+    categories: &[String],
+    reason: &str,
+) -> AppResult<serde_json::Value> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let index = read_index(loc)?;
+    let wanted = crate::util::normalize_title(skill);
+    let Some(found) = index
+        .skills
+        .iter()
+        .find(|item| crate::util::normalize_title(&item.name) == wanted)
+    else {
+        return Err(AppError::Message(format!("资源库中没有 Skill：{skill}")));
+    };
+    if crate::library_categories::categories_locked(&found.categories) {
+        return Err(AppError::Message(format!(
+            "Skill「{}」的分类已锁定，不能提议修改，未做任何改动",
+            found.name
+        )));
+    }
+    if !found.categories.is_empty() {
+        return Err(AppError::Message(format!(
+            "Skill「{}」已有分类，不能提议修改，未做任何改动",
+            found.name
+        )));
+    }
+    let known = crate::library_categories::list_categories(loc)?.categories;
+    let mut suggested: Vec<String> = Vec::new();
+    let mut proposed: Vec<String> = Vec::new();
+    for name in categories {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AppError::Message(
+                "分类名称不能为空，未做任何改动".to_string(),
+            ));
+        }
+        let key = crate::util::normalize_title(name);
+        let same = |item: &String| crate::util::normalize_title(item) == key;
+        let existing = known.iter().find(|category| same(&category.name));
+        if suggested.iter().any(same) || proposed.iter().any(same) {
+            continue;
+        }
+        match existing {
+            Some(category) => suggested.push(category.name.clone()),
+            None => proposed.push(name.to_string()),
+        }
+    }
+    if suggested.is_empty() && proposed.is_empty() {
+        return Err(AppError::Message(
+            "至少提议一个分类，未做任何改动".to_string(),
+        ));
+    }
+    let revision = manual_revision(found).unwrap_or_default();
+    let kind = if proposed.is_empty() {
+        "lowConfidence"
+    } else {
+        "newCategory"
+    };
+    let entry = review_entry(
+        &found.name,
+        kind,
+        "proposed",
+        suggested,
+        proposed,
+        None,
+        if reason.trim().is_empty() {
+            "外部 Agent 提议".to_string()
+        } else {
+            format!("外部 Agent 提议：{}", reason.trim())
+        },
+        0,
+        &revision,
+    );
+    upsert_review(loc, entry.clone())?;
+    Ok(json!({
+        "status": "proposed",
+        "review": entry,
+        "note": "只登记了提议；分类没有改动，需要用户在待审里采用或忽略",
+    }))
+}
+
 pub fn approve_review(loc: &LegacyLocations, skill: &str) -> AppResult<serde_json::Value> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {

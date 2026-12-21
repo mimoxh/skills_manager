@@ -57,7 +57,7 @@ pub struct SyncConflictResolved {
     pub effective: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub enum ConflictResolution {
     Local,
     Remote(Option<String>),

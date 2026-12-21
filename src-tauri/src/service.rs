@@ -149,6 +149,18 @@ pub struct AppService {
     demo_hub_path: Option<PathBuf>,
 }
 
+/// 旧版安装入口解析出的一项来源。
+pub(crate) struct RemoteSkillSource {
+    pub(crate) title: String,
+    pub(crate) dir: PathBuf,
+    info: crate::models::DetectedSkillInfo,
+}
+
+pub(crate) struct RemoteSkillSources {
+    pub(crate) skills: Vec<RemoteSkillSource>,
+    pub(crate) fingerprint: String,
+}
+
 impl AppService {
     pub fn new() -> AppResult<Self> {
         let store = Arc::new(AppStore::new()?);
@@ -177,7 +189,10 @@ impl AppService {
         };
         // 已启用同步则随启动拉起后台轮询线程与文件监听；资源库初始化后旧版同步整体停用。
         if let Ok(config) = service.store.sync_config() {
-            if config.enabled && !service.legacy_sync_retired() {
+            if config.enabled
+                && !service.legacy_sync_retired()
+                && !crate::change_gate::in_shadow()
+            {
                 service
                     .sync_manager
                     .start(service.clone(), config.poll_secs);
@@ -210,6 +225,14 @@ impl AppService {
 
     pub fn data_dir(&self) -> PathBuf {
         self.store.data_dir()
+    }
+
+    /// 本服务实际使用的数据目录对应的各位置。
+    pub(crate) fn locations(&self) -> AppResult<crate::legacy_migration::LegacyLocations> {
+        Ok(crate::legacy_migration::LegacyLocations {
+            data_dir: self.data_dir(),
+            ..crate::legacy_migration::LegacyLocations::from_env()?
+        })
     }
 
     fn legacy_sync_retired(&self) -> bool {
@@ -1542,33 +1565,8 @@ impl AppService {
     }
 
     pub fn uninstall_skill(&self, skill_id: &str, agent_id: &str) -> AppResult<()> {
-        let agent = self
-            .list_agents()?
-            .into_iter()
-            .find(|agent| agent.id == agent_id)
-            .ok_or_else(|| AppError::Message(format!("找不到 Agent: {}", agent_id)))?;
-
+        let (agent, target_path) = self.uninstall_target(skill_id, agent_id)?;
         let norm_key = normalize_title(skill_id);
-        let matched_path = scan_agent_skill_copies(&agent)?
-            .into_iter()
-            .find(|copy| normalize_title(&copy.title) == norm_key)
-            .map(|copy| PathBuf::from(copy.skill_path))
-            .or_else(|| {
-                self.store
-                    .list_managed_targets()
-                    .ok()?
-                    .into_iter()
-                    .find(|record| record.agent_id == agent_id && record.skill_key == norm_key)
-                    .map(|record| PathBuf::from(record.target_path))
-            });
-        let target_path = match matched_path {
-            Some(path) => path,
-            None => {
-                // 回退路径：skill_id 可能来自用户输入，先用 safe_relative_path 校验，防止 .. / 绝对路径逃逸出 skills_path
-                let safe = safe_relative_path(skill_id)?;
-                Path::new(&agent.skills_path).join(safe)
-            }
-        };
         let target_name = target_path
             .file_name()
             .and_then(|value| value.to_str())
@@ -1598,6 +1596,42 @@ impl AppService {
         }
         self.invalidate_installed_cache();
         Ok(())
+    }
+
+    /// 卸载会动到的 Harness 与目录；只读。
+    pub(crate) fn uninstall_target(
+        &self,
+        skill_id: &str,
+        agent_id: &str,
+    ) -> AppResult<(AgentProfile, PathBuf)> {
+        let agent = self
+            .list_agents()?
+            .into_iter()
+            .find(|agent| agent.id == agent_id)
+            .ok_or_else(|| AppError::Message(format!("找不到 Agent: {}", agent_id)))?;
+
+        let norm_key = normalize_title(skill_id);
+        let matched_path = scan_agent_skill_copies(&agent)?
+            .into_iter()
+            .find(|copy| normalize_title(&copy.title) == norm_key)
+            .map(|copy| PathBuf::from(copy.skill_path))
+            .or_else(|| {
+                self.store
+                    .list_managed_targets()
+                    .ok()?
+                    .into_iter()
+                    .find(|record| record.agent_id == agent_id && record.skill_key == norm_key)
+                    .map(|record| PathBuf::from(record.target_path))
+            });
+        let target_path = match matched_path {
+            Some(path) => path,
+            None => {
+                // 回退路径：skill_id 可能来自用户输入，先用 safe_relative_path 校验，防止 .. / 绝对路径逃逸出 skills_path
+                let safe = safe_relative_path(skill_id)?;
+                Path::new(&agent.skills_path).join(safe)
+            }
+        };
+        Ok((agent, target_path))
     }
 
     pub fn uninstall_skill_from_agents(
@@ -2440,6 +2474,22 @@ impl AppService {
         &self,
         options: crate::models::RemoteInstallOptions,
     ) -> AppResult<crate::models::RemoteInstallResult> {
+        self.install_remote_source_checked(options, None)
+    }
+
+    /// 中枢技能目录的位置；只算路径，不创建也不登记。
+    pub(crate) fn hub_skills_dir(&self) -> AppResult<PathBuf> {
+        match &self.demo_hub_path {
+            Some(path) => Ok(path.clone()),
+            None => crate::util::program_skills_path(),
+        }
+    }
+
+    /// 解析来源并列出这次会安装的 Skill 及其内容指纹；只写来源缓存。
+    pub(crate) fn remote_skill_sources(
+        &self,
+        options: &crate::models::RemoteInstallOptions,
+    ) -> AppResult<RemoteSkillSources> {
         if options.to_hub == Some(false) { return Err(AppError::Message("Skills Manager 添加的 Skill 必须先保存到中枢；已取消仅本机安装。".into())); }
 
         let trimmed = options.url.trim();
@@ -2463,16 +2513,15 @@ impl AppService {
             ));
         }
 
-        let mut results = Vec::new();
-        let mut installed_count = 0;
-
         let base_dir = if let Some(sub) = &subpath {
             target_dir.join(sub)
         } else {
             target_dir.clone()
         };
 
-        for skill_info in &detected_skills {
+        let mut skills = Vec::new();
+        let mut content = Vec::new();
+        for skill_info in detected_skills {
             if !options.selected_skills.is_empty()
                 && !options.selected_skills.contains(&skill_info.name)
                 && !options.selected_skills.contains(&skill_info.title)
@@ -2486,7 +2535,42 @@ impl AppService {
             } else {
                 base_dir.join(&skill_info.relative_path)
             };
+            content.push(serde_json::json!([
+                skill_info.relative_path,
+                crate::legacy_migration::revision_fingerprint(&skill_source_dir)?
+            ]));
+            skills.push(RemoteSkillSource {
+                title: skill_info.title.clone(),
+                dir: skill_source_dir,
+                info: skill_info,
+            });
+        }
+        Ok(RemoteSkillSources {
+            fingerprint: crate::hash::stable_fingerprint(&serde_json::json!(content))?,
+            skills,
+        })
+    }
 
+    /// 同上，但来源内容必须与预览时一致（`expected` 为预览给出的指纹）。
+    pub(crate) fn install_remote_source_checked(
+        &self,
+        options: crate::models::RemoteInstallOptions,
+        expected: Option<&str>,
+    ) -> AppResult<crate::models::RemoteInstallResult> {
+        let sources = self.remote_skill_sources(&options)?;
+        if expected.is_some_and(|expected| expected != sources.fingerprint) {
+            return Err(AppError::Message(
+                "来源内容在预览之后发生了变化，未安装；请重新预览".to_string(),
+            ));
+        }
+        let mut results = Vec::new();
+        let mut installed_count = 0;
+        for source in sources.skills {
+            let RemoteSkillSource {
+                info: skill_info,
+                dir: skill_source_dir,
+                ..
+            } = source;
             let skill_dir_name = skill_source_dir
                 .file_name()
                 .and_then(|v| v.to_str())

@@ -774,6 +774,102 @@ fn existing_variant_targets(
 }
 
 /// 将通过验证的草稿作为通用或专用变体入库；草稿本身保留。
+/// 草稿里一个文件的位置：只接受草稿内容目录里的普通相对路径，沿途不得经过链接。
+fn draft_file_path(loc: &LegacyLocations, id: &str, relative: &str) -> AppResult<PathBuf> {
+    check_isolation_containment(loc)?;
+    let (dir, _) = read_draft(loc, id)?;
+    let bad = || AppError::Message(format!("草稿文件路径不安全：{relative}，未做任何改动"));
+    let unified = relative.replace('\\', "/");
+    // Windows 会把冒号当作备用数据流，结尾的点和空格会被去掉。
+    let plain = !unified.starts_with('/')
+        && !unified.contains(':')
+        && !unified.chars().any(char::is_control)
+        && unified.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && !part.eq_ignore_ascii_case(".git")
+                && !part.ends_with(['.', ' '])
+        });
+    if !plain {
+        return Err(bad());
+    }
+    let mut path = dir.join("content");
+    for part in unified.split('/') {
+        path.push(part);
+        if crate::hash::is_symlink_path(&path) {
+            return Err(bad());
+        }
+    }
+    Ok(path)
+}
+
+/// 外部 Agent 修改内容的唯一写入位置：只写指定草稿，资源库与 Harness 不变。
+pub(crate) fn write_draft_file(
+    loc: &LegacyLocations,
+    id: &str,
+    relative: &str,
+    content: &str,
+) -> AppResult<serde_json::Value> {
+    const MAX_BYTES: usize = 1024 * 1024;
+    if content.len() > MAX_BYTES {
+        return Err(AppError::Message(format!(
+            "单个草稿文件不能超过 1 MB：{relative}，未做任何改动"
+        )));
+    }
+    let path = draft_file_path(loc, id, relative)?;
+    if path.is_dir() {
+        return Err(AppError::Message(format!(
+            "{relative} 是目录，不能写成文件，未做任何改动"
+        )));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&path, content)?;
+    draft_file_result(loc, id, "written", relative)
+}
+
+pub(crate) fn delete_draft_file(
+    loc: &LegacyLocations,
+    id: &str,
+    relative: &str,
+) -> AppResult<serde_json::Value> {
+    let path = draft_file_path(loc, id, relative)?;
+    if !path.is_file() {
+        return Err(AppError::Message(format!("草稿里没有文件：{relative}")));
+    }
+    fs::remove_file(&path)?;
+    draft_file_result(loc, id, "deleted", relative)
+}
+
+pub(crate) fn read_draft_file(
+    loc: &LegacyLocations,
+    id: &str,
+    relative: &str,
+) -> AppResult<serde_json::Value> {
+    let path = draft_file_path(loc, id, relative)?;
+    let bytes = fs::read(&path)
+        .map_err(|error| AppError::Message(format!("无法读取草稿文件 {relative}：{error}")))?;
+    let content = String::from_utf8(bytes)
+        .map_err(|_| AppError::Message(format!("草稿文件 {relative} 不是文本，不能显示")))?;
+    Ok(serde_json::json!({"id": id, "path": relative, "content": content}))
+}
+
+fn draft_file_result(
+    loc: &LegacyLocations,
+    id: &str,
+    status: &str,
+    relative: &str,
+) -> AppResult<serde_json::Value> {
+    let content = draft_dir(loc, id)?.join("content");
+    Ok(serde_json::json!({
+        "id": id,
+        "status": status,
+        "path": relative,
+        "fingerprint": revision_fingerprint(&content)?,
+        "note": "只改了草稿；入库前需要重新验证，再用 promote_draft 提交",
+    }))
+}
+
 pub fn promote_draft(loc: &LegacyLocations, request: &PromoteRequest) -> AppResult<PromoteOutcome> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {

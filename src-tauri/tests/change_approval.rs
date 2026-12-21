@@ -1,0 +1,1261 @@
+//! 工单 28：CLI、stdio MCP 与桌面共用同一套维护操作（确认码、待批准申请、隔离草稿）。
+//!
+//! 只通过真实程序调用；全部使用临时隔离根里的合成数据。
+
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
+const COPY_ONLY: &str = "distribution:link,distribution:junction";
+const PLAIN: &str =
+    "---\nname: pdf-tools\ndescription: PDF 工具\nversion: \"1.2.0\"\n---\n\n正文。\n";
+
+struct Iso {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Iso {
+    /// Cursor 与 Trae 两个 Harness；资源库里有一个没有可执行文件的 pdf-tools。
+    fn new() -> Self {
+        let iso = Self::empty();
+        iso.add_skill("pdf-tools", PLAIN, &[]);
+        iso
+    }
+
+    fn empty() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("iso");
+        for dir in [
+            "data",
+            "hub",
+            "src",
+            "home/.cursor",
+            "home/.trae",
+            "home/.codex",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join(".skills-manager-isolation"), "").unwrap();
+        let agent = |kind: &str, name: &str| {
+            let skills = root.join(format!("home/.{kind}/skills"));
+            json!({
+                "id": format!("{kind}:{}", skills.display()),
+                "name": name,
+                "type": kind,
+                "skillsPath": skills.to_string_lossy(),
+            })
+        };
+        fs::write(
+            root.join("data/state.json"),
+            json!({"agents": [agent("cursor", "Cursor"), agent("trae", "Trae"), agent("codex", "Codex")]}).to_string(),
+        )
+        .unwrap();
+        let iso = Self { _temp: temp, root };
+        let preview = iso.json(&["migration-preview", "--json"]);
+        let id = preview["previewId"].as_str().unwrap().to_string();
+        iso.confirmed(&["migration-confirm", "--preview-id", &id, "--json"]);
+        iso
+    }
+
+    fn source(&self, name: &str, skill_md: &str, extra: &[(&str, &str)]) -> PathBuf {
+        let dir = self.root.join("src").join(name);
+        write_files(&dir, skill_md, extra);
+        dir
+    }
+
+    /// 入库并标记两个目标已人工验收；含可执行文件时代替本人在桌面批准。
+    fn add_skill(&self, name: &str, skill_md: &str, extra: &[(&str, &str)]) -> String {
+        let source = self.source(name, skill_md, extra);
+        let list = self.json(&["library-list", "--json"]);
+        let known = list["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|skill| skill["name"] == name);
+        let mut args = vec!["library-add", source.to_str().unwrap(), "--json"];
+        if known {
+            args.extend(["--skill", name]);
+        }
+        let added = self.settled(&args);
+        let revision = added["revision"].as_str().expect("revision").to_string();
+        for target in ["cursor", "trae"] {
+            self.confirmed(&[
+                "library-verify",
+                &revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ]);
+        }
+        revision
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", &self.root)
+            .env("SKILLS_MANAGER_TEST_FAIL_POINT", COPY_ONLY)
+            .env_remove("SKILLS_MANAGER_TEST_NOW")
+            .env_remove("SKILLS_MANAGER_DATA_DIR");
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command().args(args).output().expect("启动程序失败")
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let output = self.run(args);
+        assert!(
+            output.status.success(),
+            "{args:?} 应成功：{}",
+            stderr(&output)
+        );
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{args:?} 应输出 JSON：{error}"))
+    }
+
+    /// 普通变更：先取确认码，再在 CLI 回传执行。
+    fn confirmed(&self, args: &[&str]) -> Value {
+        let first = self.json(args);
+        let Some(code) = first["confirmation"]["code"].as_str() else {
+            return first;
+        };
+        let mut again = args.to_vec();
+        again.extend(["--confirm-code", code]);
+        self.json(&again)
+    }
+
+    /// 普通变更回传确认码；需要批准的变更由本人在桌面批准。
+    fn settled(&self, args: &[&str]) -> Value {
+        let first = self.confirmed(args);
+        match first["approval"]["id"].as_str() {
+            Some(id) => self.desktop("approve", id)["result"].clone(),
+            None => first,
+        }
+    }
+
+    /// 本人在桌面批准或拒绝：子进程里调用桌面命令所用的同一个函数，隔离环境与程序一致。
+    fn desktop(&self, action: &str, id: &str) -> Value {
+        let output = self.desktop_output(action, id);
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        let line = text
+            .lines()
+            .find_map(|line| line.split_once("DESKTOP-RESULT:").map(|(_, rest)| rest))
+            .unwrap_or_else(|| panic!("桌面 {action} 没有结果：{text}{}", stderr(&output)));
+        serde_json::from_str(line).unwrap()
+    }
+
+    fn desktop_output(&self, action: &str, id: &str) -> Output {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "desktop_decision_process", "--nocapture"])
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", &self.root)
+            .env("SKILLS_MANAGER_TEST_FAIL_POINT", COPY_ONLY)
+            .env("TEST_DESKTOP_ACTION", action)
+            .env("TEST_DESKTOP_ID", id)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .output()
+            .expect("启动桌面代理进程失败")
+    }
+
+    /// 除确认码与申请的登记目录外，整个隔离根的内容。
+    fn snapshot(&self) -> Snapshot {
+        let mut out = Snapshot::default();
+        let mut dirs = vec![self.root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let rel = path
+                    .strip_prefix(&self.root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if ["data/change-gate", "secrets", "tmp", "data/catalog-index"]
+                    .iter()
+                    .any(|skip| rel.starts_with(skip))
+                {
+                    continue;
+                }
+                let meta = fs::symlink_metadata(&path).unwrap();
+                if meta.is_dir() {
+                    out.0.insert(format!("{rel}/"), Vec::new());
+                    dirs.push(path);
+                } else {
+                    out.0.insert(rel, fs::read(&path).unwrap_or_default());
+                }
+            }
+        }
+        out
+    }
+
+    fn snapshot_without_drafts(&self) -> Snapshot {
+        let mut all = self.snapshot();
+        all.0.retain(|path, _| {
+            !path.starts_with("data/drafts") && !path.starts_with("data/verification")
+        });
+        all
+    }
+
+    /// 隔离根里的全部文件，包括登记目录与机密目录。
+    fn everything(&self) -> Snapshot {
+        walkdir::WalkDir::new(&self.root)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| {
+                let path = entry.path().to_string_lossy().replace('\\', "/");
+                (path, fs::read(entry.path()).unwrap_or_default())
+            })
+            .collect()
+    }
+
+    fn gate_files(&self) -> String {
+        self.everything()
+            .iter()
+            .filter(|(path, _)| path.contains("change-gate"))
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes).to_string())
+            .collect()
+    }
+
+    fn agent(&self, kind: &str) -> String {
+        let skills = self.root.join(format!("home/.{kind}/skills"));
+        format!("{kind}:{}", skills.display())
+    }
+
+    fn installed(&self, harness: &str, skill: &str) -> bool {
+        self.root
+            .join(format!("home/.{harness}/skills/{skill}/SKILL.md"))
+            .is_file()
+    }
+}
+
+fn write_files(dir: &Path, skill_md: &str, extra: &[(&str, &str)]) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("SKILL.md"), skill_md).unwrap();
+    for (rel, text) in extra {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).to_string()
+}
+
+/// 文件快照；断言失败时只显示变化的路径。
+#[derive(Default, Clone)]
+struct Snapshot(BTreeMap<String, Vec<u8>>);
+
+impl std::ops::Deref for Snapshot {
+    type Target = BTreeMap<String, Vec<u8>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl FromIterator<(String, Vec<u8>)> for Snapshot {
+    fn from_iter<T: IntoIterator<Item = (String, Vec<u8>)>>(items: T) -> Self {
+        Self(items.into_iter().collect())
+    }
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        let changed: Vec<&String> = self
+            .0
+            .keys()
+            .chain(other.0.keys())
+            .filter(|path| self.0.get(*path) != other.0.get(*path))
+            .collect();
+        if !changed.is_empty() {
+            eprintln!("发生变化的路径：{changed:?}");
+        }
+        changed.is_empty()
+    }
+}
+
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} 个路径", self.0.len())
+    }
+}
+
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(iso: &Iso) -> Self {
+        let mut child = iso
+            .command()
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut session = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        // 首次列出 Harness 时，现有逻辑会把中枢登记进 state.json；先做掉，不算进后面的比较。
+        session.ok("list_agents", json!({}));
+        session
+    }
+
+    fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.request("tools/call", json!({"name": tool, "arguments": arguments}))
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        writeln!(
+            self.stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+        )
+        .unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|error| panic!("{error}：{line}"))
+    }
+
+    fn ok(&mut self, tool: &str, arguments: Value) -> Value {
+        let response = self.call(tool, arguments);
+        assert_eq!(response["result"]["isError"], false, "{tool}：{response}");
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap_or_else(|_| json!(text))
+    }
+
+    /// 拒绝原因：工具错误结果或 JSON-RPC 错误里的文字。
+    fn refused(&mut self, tool: &str, arguments: Value) -> String {
+        let response = self.call(tool, arguments);
+        if let Some(message) = response["error"]["message"].as_str() {
+            return message.to_string();
+        }
+        assert_eq!(
+            response["result"]["isError"], true,
+            "{tool} 应被拒绝：{response}"
+        );
+        response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn code(response: &Value) -> String {
+    response["confirmation"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("应返回确认码：{response}"))
+        .to_string()
+}
+
+#[test]
+fn mcp_install_previews_first_then_runs_once_with_the_returned_code() {
+    let iso = Iso::new();
+    let mut mcp = McpSession::start(&iso);
+    let request = json!({"name": "pdf-tools", "targets": ["cursor"]});
+    let before = iso.snapshot();
+
+    let preview = mcp.ok("distribute_library_skill", request.clone());
+    assert_eq!(preview["status"], "needsConfirmation");
+    assert_eq!(preview["executed"], false);
+    let code = code(&preview);
+    assert_eq!(iso.snapshot(), before, "只预览，不改动 Harness 与资源库");
+
+    let confirm = json!({"name": "pdf-tools", "targets": ["cursor"], "confirm_code": code});
+    let done = mcp.ok("distribute_library_skill", confirm.clone());
+    assert_eq!(done["executed"], true);
+    assert_eq!(
+        done["previewId"], preview["previewId"],
+        "执行的就是预览过的内容"
+    );
+    assert_eq!(done["summary"]["succeeded"], 1);
+    assert!(iso.installed("cursor", "pdf-tools"));
+    assert!(!iso.installed("trae", "pdf-tools"));
+
+    let after = iso.snapshot();
+    let reason = mcp.refused("distribute_library_skill", confirm);
+    assert!(reason.contains("已使用"), "{reason}");
+    assert_eq!(iso.snapshot(), after, "重放不得产生任何改动");
+}
+
+/// 桌面本人的操作：由测试另起本程序调用；平时没有环境变量，直接返回。
+#[test]
+fn desktop_decision_process() {
+    let Ok(action) = std::env::var("TEST_DESKTOP_ACTION") else {
+        return;
+    };
+    let id = std::env::var("TEST_DESKTOP_ID").unwrap();
+    skill_sync_manager_lib::isolation::enter_from_env().unwrap();
+    let loc = skill_sync_manager_lib::legacy_migration::LegacyLocations::from_env().unwrap();
+    use skill_sync_manager_lib::change_gate;
+    let result = match action.as_str() {
+        "approve" => change_gate::approve(&change_gate::Ctx::new(&loc, None), &id),
+        "reject" => change_gate::reject(&loc, &id),
+        "distribute" => skill_sync_manager_lib::distribution::preview_distribution(
+            &loc,
+            &skill_sync_manager_lib::distribution::DistributionRequest {
+                skill: id,
+                targets: vec!["cursor".into()],
+                removes: vec![],
+                replaces: vec![],
+                choices: vec![],
+                preview_id: None,
+                select: vec![],
+                deselect: vec![],
+            },
+        )
+        .map(|preview| serde_json::to_value(preview).unwrap()),
+        other => panic!("未知桌面操作：{other}"),
+    };
+    let value = result.unwrap_or_else(|error| json!({"error": error.to_string()}));
+    println!("DESKTOP-RESULT:{value}");
+}
+
+const SCRIPT: &[(&str, &str)] = &[("run.sh", "#!/bin/sh\necho hi\n")];
+
+impl Iso {
+    fn refused(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        assert!(
+            !output.status.success(),
+            "{args:?} 应被拒绝：{}",
+            stdout(&output)
+        );
+        stderr(&output)
+    }
+
+    /// 只预览或只登记申请：不改动任何内容，返回未执行的结果。
+    fn untouched(&self, args: &[&str]) -> Value {
+        let before = self.snapshot();
+        let value = self.json(args);
+        assert_eq!(self.snapshot(), before, "{args:?} 未确认前不得改动任何内容");
+        value
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+fn with_code<'a>(args: &[&'a str], code: &'a str) -> Vec<&'a str> {
+    let mut all = args.to_vec();
+    all.extend(["--confirm-code", code]);
+    all
+}
+
+#[test]
+fn cli_install_runs_only_with_its_code_and_only_once() {
+    let iso = Iso::new();
+    let args = [
+        "library-install",
+        "pdf-tools",
+        "--target",
+        "cursor",
+        "--json",
+    ];
+    let first = iso.untouched(&args);
+    assert_eq!(first["status"], "needsConfirmation");
+    assert_eq!(first["executed"], false);
+
+    // 旧流程只回传预览编号：仍然只是预览。
+    let id = first["previewId"].as_str().unwrap();
+    let mut old = args.to_vec();
+    old.extend(["--preview-id", id]);
+    let second = iso.untouched(&old);
+    assert_eq!(second["executed"], false);
+    assert_eq!(second["status"], "needsConfirmation");
+
+    let code = code(&second);
+    let done = iso.json(&with_code(&old, &code));
+    assert_eq!(done["executed"], true);
+    assert_eq!(done["previewId"], second["previewId"]);
+    assert!(iso.installed("cursor", "pdf-tools"));
+
+    let after = iso.snapshot();
+    let reason = iso.refused(&with_code(&old, &code));
+    assert!(reason.contains("已使用"), "{reason}");
+    assert_eq!(iso.snapshot(), after);
+}
+
+#[test]
+fn text_mode_shows_the_code_and_how_to_use_it() {
+    let iso = Iso::new();
+    let output = iso.run(&["library-category-add", "写作"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("--confirm-code"), "{text}");
+    assert!(!text.contains("已添加分类"), "{text}");
+}
+
+#[test]
+fn code_is_void_once_parameters_or_content_differ() {
+    let iso = Iso::new();
+    let cursor = [
+        "library-install",
+        "pdf-tools",
+        "--target",
+        "cursor",
+        "--json",
+    ];
+    let trae = ["library-install", "pdf-tools", "--target", "trae", "--json"];
+
+    let first = code(&iso.json(&cursor));
+    let before = iso.snapshot();
+    let reason = iso.refused(&with_code(&trae, &first));
+    assert!(reason.contains("参数"), "{reason}");
+    assert_eq!(iso.snapshot(), before, "换了目标不得执行");
+
+    // 目标位置在预览之后被放了别的内容：确认码失效，改回去也不能再用。
+    let place = iso.root.join("home/.cursor/skills/pdf-tools");
+    write_files(&place, "---\nname: other\n---\n", &[]);
+    let changed = iso.snapshot();
+    let reason = iso.refused(&with_code(&cursor, &first));
+    assert!(reason.contains("变化"), "{reason}");
+    assert_eq!(iso.snapshot(), changed, "失效后不得执行");
+    fs::remove_dir_all(&place).unwrap();
+    let reason = iso.refused(&with_code(&cursor, &first));
+    assert!(reason.contains("失效"), "{reason}");
+    assert!(!iso.installed("cursor", "pdf-tools"));
+
+    // 重新预览后可以执行。
+    let again = code(&iso.json(&cursor));
+    assert_eq!(iso.json(&with_code(&cursor, &again))["executed"], true);
+}
+
+#[test]
+fn source_changed_after_preview_is_not_ingested() {
+    let iso = Iso::empty();
+    let source = iso.source("notes", PLAIN, &[]);
+    let args = ["library-add", source.to_str().unwrap(), "--json"];
+    let code = code(&iso.untouched(&args));
+    fs::write(source.join("SKILL.md"), format!("{PLAIN}\n后来加的内容\n")).unwrap();
+    let before = iso.snapshot();
+    let reason = iso.refused(&with_code(&args, &code));
+    assert!(reason.contains("变化"), "{reason}");
+    assert_eq!(iso.snapshot(), before);
+}
+
+#[test]
+fn expired_code_is_refused() {
+    let iso = Iso::new();
+    let args = [
+        "library-install",
+        "pdf-tools",
+        "--target",
+        "cursor",
+        "--json",
+    ];
+    let at = |time: &str, args: &[&str]| {
+        iso.command()
+            .env("SKILLS_MANAGER_TEST_NOW", time)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let first = at("2026-12-21T08:00:00Z", &args);
+    let preview: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(preview["confirmation"]["expiresAt"], "2026-12-21T08:10:00Z");
+    let code = code(&preview);
+    let before = iso.snapshot();
+    let late = at("2026-12-21T08:10:01Z", &with_code(&args, &code));
+    assert!(!late.status.success());
+    assert!(stderr(&late).contains("过期"), "{}", stderr(&late));
+    assert_eq!(iso.snapshot(), before);
+    let missing = iso.refused(&with_code(&args, "AAAA-BBBB-CCCC"));
+    assert!(missing.contains("无效"), "{missing}");
+}
+
+#[test]
+fn code_only_works_at_the_entry_that_asked_for_it() {
+    let iso = Iso::new();
+    let args = [
+        "library-install",
+        "pdf-tools",
+        "--target",
+        "cursor",
+        "--json",
+    ];
+    let request =
+        |code: &str| json!({"name": "pdf-tools", "targets": ["cursor"], "confirm_code": code});
+    let mut mcp = McpSession::start(&iso);
+    let mut other = McpSession::start(&iso);
+
+    let from_cli = code(&iso.json(&args));
+    let from_mcp = code(&mcp.ok(
+        "distribute_library_skill",
+        json!({"name": "pdf-tools", "targets": ["cursor"]}),
+    ));
+    let before = iso.snapshot();
+    let reason = mcp.refused("distribute_library_skill", request(&from_cli));
+    assert!(reason.contains("只能在 CLI"), "{reason}");
+    let reason = iso.refused(&with_code(&args, &from_mcp));
+    assert!(reason.contains("只能在 MCP"), "{reason}");
+    let reason = other.refused("distribute_library_skill", request(&from_mcp));
+    assert!(reason.contains("另一个 MCP 会话"), "{reason}");
+    assert_eq!(iso.snapshot(), before);
+
+    // 被别处误用不影响原入口。
+    assert_eq!(
+        mcp.ok("distribute_library_skill", request(&from_mcp))["executed"],
+        true
+    );
+}
+
+#[test]
+fn concurrent_replays_execute_exactly_once() {
+    let iso = Iso::empty();
+    let source = iso.source("notes", PLAIN, &[]);
+    let args = ["library-add", source.to_str().unwrap(), "--json"];
+    let code = code(&iso.json(&args));
+    let all = with_code(&args, &code);
+    let children: Vec<_> = (0..6)
+        .map(|_| {
+            iso.command()
+                .args(&all)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let outputs: Vec<Output> = children
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap())
+        .collect();
+    assert_eq!(
+        outputs
+            .iter()
+            .filter(|output| output.status.success())
+            .count(),
+        1
+    );
+    for output in outputs.iter().filter(|output| !output.status.success()) {
+        assert!(stderr(output).contains("已使用"), "{}", stderr(output));
+    }
+    assert_eq!(
+        iso.json(&["library-list", "--json"])["skills"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// 每个 CLI 写命令（含旧的 --yes、-y）都先停在预览：不改动、不执行。
+#[test]
+fn every_cli_write_command_stops_for_confirmation() {
+    let iso = Iso::new();
+    let custom = iso.root.join("home/mine/skills");
+    fs::create_dir_all(&custom).unwrap();
+    let added = iso.confirmed(&[
+        "add-agent",
+        "custom",
+        "--name",
+        "我的",
+        "--path",
+        custom.to_str().unwrap(),
+        "--json",
+    ]);
+    let custom_id = added["id"].as_str().unwrap().to_string();
+    iso.confirmed(&["library-category-add", "写作", "--json"]);
+    iso.confirmed(&[
+        "library-category-set",
+        "pdf-tools",
+        "--category",
+        "写作",
+        "--json",
+    ]);
+    let second = iso.add_skill("pdf-tools", &PLAIN.replace("1.2.0", "1.3.0"), &[]);
+    let plain_source = iso.source("notes", &PLAIN.replace("pdf-tools", "notes"), &[]);
+    let source = plain_source.to_str().unwrap();
+    let hub = iso.root.join("hub");
+    let install = ["install", source, "--target", &iso.agent("cursor")];
+    let asked = stdout(&iso.run(&install));
+    assert!(!hub.join("notes").exists(), "未确认前不写入中枢");
+    let code = asked
+        .split_whitespace()
+        .find(|word| word.len() == 14 && word.matches('-').count() == 2 && !word.starts_with('-'))
+        .expect("确认码")
+        .to_string();
+    let done = iso.run(&[&install[..], &["--confirm-code", &code]].concat());
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert!(
+        hub.join("notes/SKILL.md").is_file(),
+        "旧版安装确认后应写入中枢"
+    );
+
+    write_files(
+        &iso.root.join("home/.trae/skills/loose"),
+        &PLAIN.replace("pdf-tools", "loose"),
+        &[],
+    );
+    let scan = iso.json(&["harness-scan", "--json"]);
+    let loose = scan["skills"][0]["id"]
+        .as_str()
+        .expect("可接管项")
+        .to_string();
+
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["library-add", source],
+        vec!["library-import", source, "--select", "."],
+        vec![
+            "library-verify",
+            &second,
+            "--target",
+            "cursor",
+            "--manual",
+            "failed",
+        ],
+        vec!["library-recommend", "pdf-tools", "--version", "1.3.0"],
+        vec!["harness-takeover", "--select", &loose],
+        vec!["library-category-add", "新的"],
+        vec!["library-category-rename", "写作", "写文章"],
+        vec!["library-category-delete", "写作", "--yes"],
+        vec!["library-category-set", "pdf-tools", "--none"],
+        vec!["library-category-unlock", "pdf-tools"],
+        vec!["library-delete", "pdf-tools"],
+        vec![
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.3.0",
+        ],
+        vec!["library-sync-config", "--interval", "30"],
+        vec!["library-sync-decide", &second, "--exclude"],
+        vec![
+            "library-ai-config",
+            "--endpoint",
+            "http://127.0.0.1:9/v1",
+            "--model",
+            "m",
+        ],
+        vec!["harness-category-link", "cursor", "写作"],
+        vec!["library-install", "pdf-tools", "--target", "cursor"],
+        vec!["library-distribute", "pdf-tools", "--target", "cursor"],
+        vec!["add-agent", "opencode"],
+        vec!["edit-agent", &custom_id, "--name", "改名"],
+        vec!["remove-agent", &custom_id, "--yes"],
+        vec!["remove-agent", &custom_id, "-y"],
+        vec!["uninstall", "notes"],
+        vec!["uninstall", "notes", "--all"],
+        vec!["install", source, "-y", "--conflict", "rename"],
+        vec!["migration-rollback", "--yes"],
+    ];
+    for case in &cases {
+        let before = iso.snapshot();
+        let output = iso.run(case);
+        assert!(output.status.success(), "{case:?}：{}", stderr(&output));
+        let text = stdout(&output);
+        assert!(
+            text.contains("--confirm-code"),
+            "{case:?} 应给出确认码：{text}"
+        );
+        assert_eq!(iso.snapshot(), before, "{case:?} 未确认前不得改动");
+    }
+}
+
+#[test]
+fn confirm_code_is_an_unknown_argument_for_read_commands() {
+    let iso = Iso::new();
+    let reason = iso.refused(&["library-list", "--confirm-code", "AAAA-BBBB-CCCC"]);
+    assert!(reason.contains("未知参数"), "{reason}");
+}
+
+#[test]
+fn executable_content_only_creates_a_request_that_the_desktop_must_approve() {
+    let iso = Iso::empty();
+    iso.add_skill("runner", &PLAIN.replace("pdf-tools", "runner"), SCRIPT);
+    let args = [
+        "library-distribute",
+        "runner",
+        "--target",
+        "cursor",
+        "--json",
+    ];
+
+    // 只看预览：说明需要批准，但不登记申请。
+    let preview = iso.untouched(&args);
+    assert_eq!(preview["status"], "needsApproval");
+    assert!(preview.get("confirmation").is_none());
+    let waiting = |iso: &Iso| {
+        iso.json(&["change-requests", "--json"])["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|request| request["status"] == "pending")
+            .count()
+    };
+    assert_eq!(waiting(&iso), 0);
+
+    let mut submit = args.to_vec();
+    submit.extend(["--preview-id", preview["previewId"].as_str().unwrap()]);
+    let pending = iso.untouched(&submit);
+    assert_eq!(pending["status"], "pendingApproval");
+    assert!(pending.get("confirmation").is_none(), "不发确认码");
+    assert!(pending["approval"]["reasons"][0]
+        .as_str()
+        .unwrap()
+        .contains("run.sh"));
+    let id = pending["approval"]["id"].as_str().unwrap().to_string();
+
+    // MCP 只能发起同样的申请，也不能批准。
+    let mut mcp = McpSession::start(&iso);
+    let request = json!({"name": "runner", "targets": ["cursor"]});
+    let same = mcp.ok("distribute_library_skill", request);
+    assert_eq!(same["status"], "pendingApproval");
+    assert_eq!(same["approval"]["id"], json!(id), "相同申请不重复登记");
+    assert_eq!(waiting(&iso), 1);
+    let tools = mcp.request("tools/list", json!({}));
+    assert!(
+        !tools.to_string().contains("approve_change"),
+        "MCP 没有批准工具"
+    );
+    assert!(!iso.run(&["approve-change-request", &id]).status.success());
+    assert!(!iso.installed("cursor", "runner"));
+
+    let done = iso.desktop("approve", &id);
+    assert_eq!(done["status"], "approved");
+    assert_eq!(done["result"]["summary"]["succeeded"], 1);
+    assert!(iso.installed("cursor", "runner"));
+    let after = iso.snapshot();
+    let again = iso.desktop("approve", &id);
+    assert!(
+        again["error"].as_str().unwrap().contains("已经处理过"),
+        "{again}"
+    );
+    assert_eq!(iso.snapshot(), after);
+    assert_eq!(
+        mcp.ok("get_change_request", json!({"id": id}))["status"],
+        "approved"
+    );
+}
+
+#[test]
+fn rejected_or_outdated_requests_never_execute() {
+    let iso = Iso::empty();
+    iso.add_skill("runner", &PLAIN.replace("pdf-tools", "runner"), SCRIPT);
+    let mut mcp = McpSession::start(&iso);
+    let mut ask = |target: &str| {
+        mcp.ok(
+            "distribute_library_skill",
+            json!({"name": "runner", "targets": [target]}),
+        )["approval"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let refused = ask("cursor");
+    let outdated = ask("trae");
+    let before = iso.snapshot();
+    assert_eq!(iso.desktop("reject", &refused)["status"], "rejected");
+    assert!(iso.desktop("approve", &refused)["error"].is_string());
+    assert_eq!(iso.snapshot(), before);
+
+    write_files(&iso.root.join("home/.trae/skills/runner"), "别的内容", &[]);
+    let before = iso.snapshot();
+    let result = iso.desktop("approve", &outdated);
+    assert!(
+        result["error"].as_str().unwrap().contains("变化"),
+        "{result}"
+    );
+    assert_eq!(iso.snapshot(), before);
+    assert_eq!(
+        iso.json(&["change-request", &outdated, "--json"])["status"],
+        "invalid"
+    );
+}
+
+#[test]
+fn permission_declarations_need_desktop_approval() {
+    let iso = Iso::new();
+    let source = iso.source(
+        "pdf-tools",
+        &PLAIN
+            .replace("1.2.0", "1.3.0")
+            .replace("description:", "allowed-tools: Bash\ndescription:"),
+        &[],
+    );
+    let source = source.to_str().unwrap();
+    let pending = iso.untouched(&["library-add", source, "--skill", "pdf-tools", "--json"]);
+    assert_eq!(pending["status"], "pendingApproval");
+    assert!(pending["approval"]["reasons"][0]
+        .as_str()
+        .unwrap()
+        .contains("权限"));
+}
+
+#[test]
+fn mcp_launch_commands_need_desktop_approval_from_every_entry() {
+    let iso = Iso::new();
+    let secret = "sk-synthetic-1234567890abcdef";
+    let config = json!({"mcpServers": {"demo": {
+        "command": "npx", "args": ["-y", "demo-server"], "env": {"API_KEY": secret}
+    }}})
+    .to_string();
+    let pending = iso.untouched(&["add-library-mcp", "--config", &config, "--json"]);
+    assert_eq!(pending["status"], "pendingApproval");
+    assert!(!pending.to_string().contains(secret), "预览不带密钥");
+    let id = pending["approval"]["id"].as_str().unwrap();
+    assert!(!iso.gate_files().contains(secret), "申请文件不带明文密钥");
+    let view = iso.json(&["change-request", id, "--json"]);
+    assert!(
+        view.to_string().contains("demo-server"),
+        "本人能看到启动命令：{view}"
+    );
+    assert!(!view.to_string().contains(secret));
+    assert_eq!(iso.desktop("approve", id)["status"], "approved");
+    assert_eq!(iso.json(&["list-library-mcp", "--json"])[0]["name"], "demo");
+
+    let mut mcp = McpSession::start(&iso);
+    let codex = iso.agent("codex");
+    let before = iso.snapshot();
+    for (tool, arguments) in [
+        ("distribute_library_mcp", json!({"targets": ["demo=codex"]})),
+        ("remove_library_mcp_server", json!({"name": "demo"})),
+        (
+            "install_mcp_server",
+            json!({"name": "x", "command": "node", "args": ["a.js"], "agent_ids": [codex]}),
+        ),
+    ] {
+        let pending = mcp.ok(tool, arguments);
+        assert_eq!(pending["status"], "pendingApproval", "{tool}：{pending}");
+        assert_eq!(iso.snapshot(), before, "{tool} 待批准时不得改动");
+    }
+    let preview = iso.json(&["library-mcp-distribute", "--target", "demo=codex", "--json"]);
+    assert_eq!(preview["status"], "needsApproval");
+    assert_eq!(iso.snapshot(), before);
+
+    let pending = mcp.ok("distribute_library_mcp", json!({"targets": ["demo=codex"]}));
+    let id = pending["approval"]["id"].as_str().unwrap();
+    let view = iso.json(&["change-request", id, "--json"]).to_string();
+    assert!(
+        view.contains("demo-server"),
+        "分发申请也要给出启动命令：{view}"
+    );
+    assert!(!view.contains(secret));
+    iso.desktop("approve", id);
+    let written = fs::read_to_string(iso.root.join("home/.codex/config.toml")).unwrap();
+    assert!(written.contains("demo-server"));
+    // 已写入后移除同样要批准。
+    let pending = mcp.ok(
+        "remove_mcp_server",
+        json!({"name": "demo", "agent_ids": [codex]}),
+    );
+    assert_eq!(pending["status"], "pendingApproval");
+    assert_eq!(
+        fs::read_to_string(iso.root.join("home/.codex/config.toml")).unwrap(),
+        written
+    );
+}
+
+#[test]
+fn invalid_input_is_refused_with_the_same_reason_everywhere() {
+    let iso = Iso::new();
+    let mut mcp = McpSession::start(&iso);
+    let before = iso.snapshot();
+    let cli = iso.refused(&["library-distribute", "没有的", "--target", "cursor"]);
+    let from_mcp = mcp.refused(
+        "distribute_library_skill",
+        json!({"name": "没有的", "targets": ["cursor"]}),
+    );
+    let desktop = iso.desktop("distribute", "没有的")["error"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(from_mcp, desktop);
+    assert!(cli.contains(&desktop), "{cli} / {desktop}");
+
+    let empty = iso.root.join("src/empty");
+    fs::create_dir_all(&empty).unwrap();
+    let before_add = iso.snapshot();
+    let cli = iso.refused(&["library-add", empty.to_str().unwrap()]);
+    let from_mcp = mcp.refused("add_library_skill", json!({"source": empty}));
+    assert!(cli.contains(&from_mcp), "{cli} / {from_mcp}");
+    assert!(before.len() < before_add.len());
+    assert_eq!(iso.snapshot(), before_add);
+    assert!(
+        !iso.root.join("data/change-gate/codes.json").exists()
+            || !iso.gate_files().contains("\"issued\"")
+    );
+}
+
+#[test]
+fn codes_never_reach_disk_logs_or_backups() {
+    let iso = Iso::new();
+    let output = iso.run(&["library-category-add", "写作", "--json"]);
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let code = code(&value);
+    assert!(!stderr(&output).contains(&code), "确认码不进日志");
+    let bare = code.replace('-', "");
+    for (path, bytes) in iso.everything().0 {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains(&code) && !text.contains(&bare),
+            "{path} 含有确认码"
+        );
+    }
+    // 迁移备份与同步内容都不带登记目录。
+    assert!(!iso
+        .everything()
+        .keys()
+        .any(|path| path.contains("backup") && path.contains("change-gate")));
+}
+
+#[test]
+fn unreadable_gate_records_stop_all_writes() {
+    let iso = Iso::new();
+    let args = ["library-category-add", "写作", "--json"];
+    let code = code(&iso.json(&args));
+    fs::write(iso.root.join("data/change-gate/codes.json"), "{坏的").unwrap();
+    let before = iso.snapshot();
+    let reason = iso.refused(&with_code(&args, &code));
+    assert!(reason.contains("已停止写入"), "{reason}");
+    let reason = iso.refused(&args);
+    assert!(reason.contains("已停止写入"), "{reason}");
+    assert_eq!(iso.snapshot(), before);
+}
+
+#[test]
+fn agent_edits_stay_in_drafts_until_confirmed() {
+    let iso = Iso::new();
+    let mut mcp = McpSession::start(&iso);
+    let skill = mcp.ok("get_library_skill", json!({"name": "pdf-tools"}));
+    let revision = find_revision(&skill);
+    let draft = mcp.ok("create_draft", json!({"revision": revision}));
+    let id = draft["id"].as_str().unwrap().to_string();
+
+    let outside = iso.snapshot_without_drafts();
+    mcp.ok(
+        "write_draft_file",
+        json!({"id": id, "path": "SKILL.md", "content": PLAIN.replace("1.2.0", "2.0.0")}),
+    );
+    mcp.ok(
+        "write_draft_file",
+        json!({"id": id, "path": "docs/说明.md", "content": "说明"}),
+    );
+    mcp.ok(
+        "delete_draft_file",
+        json!({"id": id, "path": "docs/说明.md"}),
+    );
+    let text = mcp.ok("read_draft_file", json!({"id": id, "path": "SKILL.md"}));
+    assert!(text["content"].as_str().unwrap().contains("2.0.0"));
+    for path in [
+        "../evil.md",
+        "/evil.md",
+        "C:/evil.md",
+        "a/../../evil.md",
+        ".git/config",
+    ] {
+        mcp.refused(
+            "write_draft_file",
+            json!({"id": id, "path": path, "content": "x"}),
+        );
+    }
+    assert_eq!(iso.snapshot_without_drafts(), outside, "只写入草稿");
+
+    let request = json!({"id": id, "variant": "cursor-only", "targets": ["cursor"]});
+    let steps = mcp.ok("verify_draft", json!({"id": id, "target": "cursor"}));
+    assert_eq!(steps["status"], "pending", "人工验收目标只返回步骤");
+    let blocked = mcp.refused("promote_draft", request.clone());
+    assert!(!blocked.is_empty());
+    // 本人验收后才能入库。
+    iso.json(&[
+        "draft-verify",
+        &id,
+        "--target",
+        "cursor",
+        "--manual",
+        "passed",
+        "--json",
+    ]);
+    let preview = mcp.ok("promote_draft", request.clone());
+    assert_eq!(preview["status"], "needsConfirmation", "{preview}");
+    assert_eq!(iso.snapshot_without_drafts(), outside);
+    let mut confirm = request;
+    confirm["confirm_code"] = json!(code(&preview));
+    let done = mcp.ok("promote_draft", confirm);
+    assert_eq!(done["newVariant"], true);
+}
+
+#[test]
+fn same_name_import_waits_for_a_choice() {
+    let iso = Iso::new();
+    let source = iso.source("pdf-tools", &PLAIN.replace("正文", "另一份正文"), &[]);
+    let mut mcp = McpSession::start(&iso);
+    let request = json!({"source": source, "select": ["."]});
+    let before = iso.snapshot();
+    let pending = mcp.ok("import_library_skills", request.clone());
+    assert_eq!(
+        pending["pending"][0]["existingSkill"], "pdf-tools",
+        "{pending}"
+    );
+    assert_eq!(pending["imported"], json!([]));
+    assert_eq!(iso.snapshot(), before);
+
+    let mut decided = request;
+    decided["decisions"] = json!([{"path": ".", "choice": "history"}]);
+    let preview = mcp.ok("import_library_skills", decided.clone());
+    decided["confirm_code"] = json!(code(&preview));
+    let done = mcp.ok("import_library_skills", decided);
+    assert_eq!(done["imported"][0]["skill"], "pdf-tools", "{done}");
+}
+
+#[test]
+fn batch_update_skips_pinned_installs() {
+    let iso = Iso::new();
+    for target in ["cursor", "trae"] {
+        iso.confirmed(&["library-install", "pdf-tools", "--target", target, "--json"]);
+    }
+    iso.confirmed(&["library-pin", "pdf-tools", "--target", "trae", "--json"]);
+    iso.add_skill("pdf-tools", &PLAIN.replace("1.2.0", "1.3.0"), &[]);
+    iso.confirmed(&[
+        "library-recommend",
+        "pdf-tools",
+        "--version",
+        "1.3.0",
+        "--json",
+    ]);
+    let mut mcp = McpSession::start(&iso);
+    let before = iso.snapshot();
+    let preview = mcp.ok("update_library_installs", json!({}));
+    assert_eq!(preview["status"], "needsConfirmation", "{preview}");
+    assert_eq!(iso.snapshot(), before);
+    let done = mcp.ok(
+        "update_library_installs",
+        json!({"confirm_code": code(&preview)}),
+    );
+    assert_eq!(done["summary"]["succeeded"], 1, "{done}");
+    let version = |harness: &str| {
+        fs::read_to_string(
+            iso.root
+                .join(format!("home/.{harness}/skills/pdf-tools/SKILL.md")),
+        )
+        .unwrap()
+    };
+    assert!(version("cursor").contains("1.3.0"));
+    assert!(version("trae").contains("1.2.0"), "固定的安装不动");
+}
+
+#[test]
+fn unrelated_changes_do_not_invalidate_a_code() {
+    let iso = Iso::empty();
+    let source = iso.source("pdf-tools", PLAIN, &[]);
+    iso.confirmed(&["library-add", source.to_str().unwrap(), "--json"]);
+    iso.confirmed(&[
+        "library-sync-config",
+        "--endpoint",
+        "http://127.0.0.1:9",
+        "--bucket",
+        "demo",
+        "--json",
+    ]);
+    let interval = ["library-sync-config", "--interval", "30", "--json"];
+    let revision = find_revision(&iso.json(&["library-show", "pdf-tools", "--json"]));
+    let verify = |target: &'static str| {
+        [
+            "library-verify",
+            revision.as_str(),
+            "--target",
+            target,
+            "--manual",
+            "failed",
+            "--json",
+        ]
+    };
+    let (cursor, trae) = (verify("cursor"), verify("trae"));
+    let codes = [
+        code(&iso.json(&interval)),
+        code(&iso.json(&cursor)),
+        code(&iso.json(&trae)),
+    ];
+
+    // 后台同步写了自己的进度，另一条变更也先执行了：与这几条预览无关。
+    let state = iso.root.join("data/library-sync.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    value["lastRunAt"] = json!("2026-12-21T00:00:00Z");
+    value["lastError"] = json!("合成的同步失败");
+    fs::write(&state, value.to_string()).unwrap();
+    assert_eq!(
+        iso.json(&with_code(&interval, &codes[0]))["intervalMinutes"],
+        30
+    );
+    for (args, code) in [(&cursor, &codes[1]), (&trae, &codes[2])] {
+        assert_eq!(iso.json(&with_code(args, code))["status"], "failed");
+    }
+
+    // 同一个设置被改过：确认码失效。
+    let first = code(&iso.json(&["library-sync-config", "--interval", "45", "--json"]));
+    iso.confirmed(&["library-sync-config", "--interval", "60", "--json"]);
+    let reason = iso.refused(&with_code(
+        &["library-sync-config", "--interval", "45", "--json"],
+        &first,
+    ));
+    assert!(reason.contains("失效"), "{reason}");
+}
+
+#[test]
+fn agents_can_only_propose_categories() {
+    let iso = Iso::new();
+    iso.add_skill("notes", &PLAIN.replace("pdf-tools", "notes"), &[]);
+    iso.confirmed(&["library-category-add", "写作", "--json"]);
+    iso.confirmed(&[
+        "library-category-set",
+        "notes",
+        "--category",
+        "写作",
+        "--json",
+    ]);
+    let mut mcp = McpSession::start(&iso);
+    let locked = mcp.refused(
+        "propose_skill_categories",
+        json!({"skill": "notes", "categories": ["新的"], "reason": "试试"}),
+    );
+    assert!(locked.contains("锁定"), "{locked}");
+    mcp.ok(
+        "propose_skill_categories",
+        json!({"skill": "pdf-tools", "categories": ["写作", "办公"], "reason": "处理文档"}),
+    );
+    let categories = iso.json(&["library-categories", "--json"]);
+    assert!(!categories.to_string().contains("办公"), "不直接建分类");
+    let reviews = iso.json(&["library-ai-review", "--json"]);
+    assert_eq!(reviews["items"][0]["skill"], "pdf-tools");
+    let done = iso.confirmed(&["library-ai-approve", "pdf-tools", "--json"]);
+    assert_eq!(done["categories"].as_array().unwrap().len(), 2, "{done}");
+}
+
+fn find_revision(skill: &Value) -> String {
+    let text = skill.to_string();
+    let start = text.find("sha256:").expect("修订");
+    text[start..start + 71].to_string()
+}

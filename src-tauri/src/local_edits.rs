@@ -1215,12 +1215,8 @@ fn execute_revision_restore(
 }
 
 /// 重新生成恢复预览并确认执行；编号不符或不可恢复时零写入。
-pub(crate) fn confirm_revision_restore(
-    loc: &LegacyLocations,
-    revision: &str,
-    preview_id: &str,
-) -> AppResult<RevisionRestorePreview> {
-    let mut preview = preview_revision_restore(loc, revision)?;
+/// 执行恢复前的全部校验：预览编号与可用来源。
+pub(crate) fn check_restore(preview: &RevisionRestorePreview, preview_id: &str) -> AppResult<()> {
     if preview.preview_id != preview_id {
         return Err(AppError::Message(format!(
             "预览生成后修订内容或恢复来源发生了变化，预览编号已失效，需要重新确认；新的预览编号：{}",
@@ -1230,6 +1226,16 @@ pub(crate) fn confirm_revision_restore(
     if !preview.restorable {
         return Err(AppError::Message(revision_reason(&preview.revision, false)));
     }
+    Ok(())
+}
+
+pub(crate) fn confirm_revision_restore(
+    loc: &LegacyLocations,
+    revision: &str,
+    preview_id: &str,
+) -> AppResult<RevisionRestorePreview> {
+    let mut preview = preview_revision_restore(loc, revision)?;
+    check_restore(&preview, preview_id)?;
     let backup = execute_revision_restore(loc, &preview)
         .map_err(|error| AppError::Message(format!("恢复失败：{error}")))?;
     preview.executed = true;

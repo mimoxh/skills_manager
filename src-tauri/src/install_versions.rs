@@ -729,21 +729,19 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
     finish_preview(req, skills, targets, items, item_skills)
 }
 
+/// 执行前的全部校验：预览编号与勾选项；返回要执行的项。
+pub(crate) fn check_confirmation(
+    preview: &VersionPreview,
+    req: &VersionRequest,
+) -> AppResult<BTreeSet<String>> {
+    crate::distribution::check_preview_id(req.preview_id.as_ref(), &preview.preview_id)?;
+    resolve_selection(&preview.items, &req.select, &req.deselect)
+}
+
 /// 用同一组参数重新生成预览，编号一致后只执行勾选项。
 pub fn confirm_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResult<VersionPreview> {
     let mut preview = preview_versions(loc, req)?;
-    let expected = req
-        .preview_id
-        .as_ref()
-        .ok_or_else(|| AppError::Message("缺少 --preview-id".to_string()))?;
-    if expected != &preview.preview_id {
-        return Err(AppError::Message(format!(
-            "预览生成后目标目录或资源库发生了变化，预览编号已失效，需要重新确认；新的预览编号：{}",
-            preview.preview_id
-        )));
-    }
-
-    let selected = resolve_selection(&preview.items, &req.select, &req.deselect)?;
+    let selected = check_confirmation(&preview, req)?;
 
     preview.executed = true;
     let item_skills = std::mem::take(&mut preview.item_skills);

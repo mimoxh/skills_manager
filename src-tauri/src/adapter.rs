@@ -73,7 +73,10 @@ impl AgentAdapter for DirectoryAdapter {
                 "Agent skillsPath is required".to_string(),
             ));
         }
-        fs::create_dir_all(&profile.skills_path)?;
+        // 预览不建目录。
+        if !crate::change_gate::in_shadow() {
+            fs::create_dir_all(&profile.skills_path)?;
+        }
         Ok(())
     }
 

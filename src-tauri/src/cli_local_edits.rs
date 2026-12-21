@@ -1,7 +1,7 @@
 //! 工单 #19 CLI：本机修改查看、保留与存回。
 
 use crate::{
-    cli::attach_console_if_needed,
+    cli::{attach_console_if_needed, submit},
     error::{AppError, AppResult},
     legacy_migration::LegacyLocations,
 };
@@ -95,7 +95,10 @@ pub fn library_local_keep(args: &[String]) -> AppResult<()> {
         "用法: skills-manager library-local-keep <Skill> --target <目标> [--json]",
     )?;
     let locations = LegacyLocations::from_env()?;
-    let outcome = crate::local_edits::keep_local_edit(&locations, &skill, &target)?;
+    let op = crate::maintenance::LocalKeep { skill, target };
+    let Some(outcome) = submit(&locations, &op, json)? else {
+        return Ok(());
+    };
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
     } else {
@@ -198,25 +201,32 @@ pub fn library_revision_restore(args: &[String]) -> AppResult<()> {
         true,
     )?;
     let locations = LegacyLocations::from_env()?;
-    let outcome = if let Some(preview_id) = preview_id {
-        crate::local_edits::confirm_revision_restore(&locations, &revision, &preview_id)?
-    } else {
-        crate::local_edits::preview_revision_restore(&locations, &revision)?
+    let op = crate::maintenance::RevisionRestore {
+        revision,
+        looking: preview_id.is_none(),
+        preview_id,
+    };
+    let ctx = crate::change_gate::Ctx::new(&locations, None);
+    let show = || {
+        let preview = crate::local_edits::preview_revision_restore(&locations, &op.revision)?;
+        println!("修订 {} 恢复预览（未写入）：", preview.revision);
+        println!("  可恢复：{}", preview.restorable);
+        if let Some(reason) = &preview.reason {
+            println!("  原因：{reason}");
+        }
+        println!("  确认：--preview-id {}", preview.preview_id);
+        Ok(())
+    };
+    let Some(outcome) = crate::cli::submit_with(&ctx, &op, json, show)? else {
+        return Ok(());
     };
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
-    } else if outcome.executed {
+    } else {
         println!("已恢复修订 {}", outcome.revision);
         if let Some(backup) = &outcome.backup {
             println!("备份：{}", backup.path);
         }
-    } else {
-        println!("修订 {} 恢复预览（未写入）：", outcome.revision);
-        println!("  可恢复：{}", outcome.restorable);
-        if let Some(reason) = &outcome.reason {
-            println!("  原因：{reason}");
-        }
-        println!("  确认：--preview-id {}", outcome.preview_id);
     }
     Ok(())
 }

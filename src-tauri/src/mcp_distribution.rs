@@ -977,17 +977,26 @@ fn generate_preview(
     finish_preview(&targets, &removes, items)
 }
 
-fn validate_selection(
+/// 执行前的全部校验：预览编号与勾选项；返回要执行的项。
+pub(crate) fn check_confirmation(
     preview: &McpDistributionOutput,
-    request: &CliRequest,
+    preview_id: &str,
+    select: &[String],
+    deselect: &[String],
 ) -> AppResult<BTreeSet<String>> {
+    if preview_id != preview.preview_id {
+        return Err(AppError::Message(format!(
+            "预览编号已失效，需要重新确认；新的预览编号：{}",
+            preview.preview_id
+        )));
+    }
     let mut selected = preview
         .items
         .iter()
         .filter(|item| item.default_selected)
         .map(|item| item.id.clone())
         .collect::<BTreeSet<_>>();
-    for id in request.select.iter().chain(request.deselect.iter()) {
+    for id in select.iter().chain(deselect.iter()) {
         let Some(item) = preview.items.iter().find(|item| &item.id == id) else {
             return Err(AppError::Message(format!("预览中没有勾选项：{id}")));
         };
@@ -995,10 +1004,10 @@ fn validate_selection(
             return Err(AppError::Message(format!("预览项不可勾选：{id}")));
         }
     }
-    for id in &request.select {
+    for id in select {
         selected.insert(id.clone());
     }
-    for id in &request.deselect {
+    for id in deselect {
         selected.remove(id);
     }
     Ok(selected)
@@ -1372,21 +1381,7 @@ pub fn confirm_mcp_distribution(
     }
     let locations = LegacyLocations::from_env()?;
     let preview = generate_preview(service, &locations, &target_pairs, &remove_pairs)?;
-    if preview_id != preview.preview_id {
-        return Err(AppError::Message(format!(
-            "预览编号已失效，需要重新确认；新的预览编号：{}",
-            preview.preview_id
-        )));
-    }
-    let selection_request = CliRequest {
-        targets: target_pairs,
-        removes: remove_pairs,
-        preview_id: Some(preview_id.to_string()),
-        select: select.to_vec(),
-        deselect: deselect.to_vec(),
-        json: false,
-    };
-    let selected = validate_selection(&preview, &selection_request)?;
+    let selected = check_confirmation(&preview, preview_id, select, deselect)?;
     execute_preview(service, preview, &selected)
 }
 
@@ -1400,19 +1395,19 @@ fn pair_arguments(pairs: &[PairRequest]) -> Vec<String> {
 pub fn cli_library_mcp_distribute(args: &[String]) -> AppResult<()> {
     let request = parse_cli(args)?;
     let service = AppService::new()?;
-    let targets = pair_arguments(&request.targets);
-    let removes = pair_arguments(&request.removes);
-    let output = if let Some(preview_id) = &request.preview_id {
-        confirm_mcp_distribution(
-            &service,
-            &targets,
-            &removes,
-            preview_id,
-            &request.select,
-            &request.deselect,
-        )?
-    } else {
-        preview_mcp_distribution(&service, &targets, &removes)?
+    let locations = LegacyLocations::from_env()?;
+    let op = crate::maintenance::McpDistribute {
+        targets: pair_arguments(&request.targets),
+        removes: pair_arguments(&request.removes),
+        choice: crate::cli::cli_choice(request.preview_id, request.select, request.deselect),
+    };
+    let ctx = crate::change_gate::Ctx::new(&locations, Some(&service));
+    let show = || {
+        print_human(&op.preview(&ctx)?);
+        Ok(())
+    };
+    let Some(output) = crate::cli::submit_with(&ctx, &op, request.json, show)? else {
+        return Ok(());
     };
     if request.json {
         println!("{}", serde_json::to_string_pretty(&output)?);

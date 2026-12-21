@@ -3068,6 +3068,48 @@ select.input:focus {
   border-color: var(--warning);
 }
 
+/* 内容区是纵向 flex：卡片多时不能被压扁叠在一起 */
+.change-requests,
+.change-requests ~ .card {
+  flex-shrink: 0;
+}
+
+.change-requests {
+  margin-bottom: 24px;
+}
+
+.change-request-reasons {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--warning);
+}
+
+.change-request-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.change-request-preview ul {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.change-request-decided {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
 .library-sync-conflict-item {
   border: 1px solid var(--border);
   border-radius: 8px;

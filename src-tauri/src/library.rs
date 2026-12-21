@@ -854,6 +854,10 @@ pub(crate) fn fail_point_from(active: bool, value: Option<&str>, name: &str) -> 
 }
 
 pub(crate) fn fail_point(name: &str) -> AppResult<()> {
+    // 预览在影子副本上跑同一段代码：失败只注入真正的执行。
+    if crate::change_gate::in_shadow() {
+        return Ok(());
+    }
     let value = std::env::var("SKILLS_MANAGER_TEST_FAIL_POINT").ok();
     if fail_point_from(crate::isolation::is_active(), value.as_deref(), name) {
         return Err(AppError::Message(format!("测试注入的失败：{name}")));
@@ -929,18 +933,11 @@ fn init_empty_library(loc: &LegacyLocations) -> AppResult<()> {
 }
 
 /// 确认迁移：所有拒绝都发生在第一次写入前；写入先进入 staging，最后原子 rename 提交。
-pub fn confirm_migration(
+/// 确认迁移前的全部校验；返回备份目录、预览与指纹，不写任何东西。
+pub(crate) fn check_migration(
     loc: &LegacyLocations,
     request: &ConfirmRequest,
-) -> AppResult<ConfirmOutcome> {
-    check_isolation_containment(loc)?;
-    let library_target = loc.data_dir.join("library");
-    if library_initialized(loc) {
-        return Ok(ConfirmOutcome::AlreadyInitialized {
-            library: library_target.to_string_lossy().to_string(),
-        });
-    }
-
+) -> AppResult<(PathBuf, MigrationPreview, String)> {
     let (backup_name, fingerprint_hex) = parse_preview_id(&request.preview_id)?;
     let expected_fingerprint = format!("sha256:{fingerprint_hex}");
     let scan = scan_legacy(loc)?;
@@ -953,6 +950,22 @@ pub fn confirm_migration(
     let backup = validate_backup(loc, &backup_name, &expected_fingerprint)?;
     let preview = preview_from_backup(loc, &backup, true)?;
     validate_decisions(&preview, &request.decisions)?;
+    Ok((backup, preview, expected_fingerprint))
+}
+
+pub fn confirm_migration(
+    loc: &LegacyLocations,
+    request: &ConfirmRequest,
+) -> AppResult<ConfirmOutcome> {
+    check_isolation_containment(loc)?;
+    let library_target = loc.data_dir.join("library");
+    if library_initialized(loc) {
+        return Ok(ConfirmOutcome::AlreadyInitialized {
+            library: library_target.to_string_lossy().to_string(),
+        });
+    }
+    let (backup, preview, expected_fingerprint) = check_migration(loc, request)?;
+    let (backup_name, _) = parse_preview_id(&request.preview_id)?;
 
     let id = uuid::Uuid::new_v4().simple().to_string();
     let staging_root = loc
@@ -1674,7 +1687,12 @@ pub fn rollback(loc: &LegacyLocations) -> AppResult<RollbackOutcome> {
             &loc.data_dir,
             &staging.join("data"),
             &replaced.join("data"),
-            &["migration", "webview", "catalog-repositories"],
+            &[
+                "migration",
+                "webview",
+                "catalog-repositories",
+                crate::change_gate::DIR,
+            ],
             &mut journal,
         )?;
         fail_point("rollback:data").map_err(rollback_failure)?;

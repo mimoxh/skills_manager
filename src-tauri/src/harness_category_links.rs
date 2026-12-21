@@ -692,7 +692,7 @@ pub fn preview_link_distribution(
     }))
 }
 
-fn validate_confirmation(
+pub(crate) fn validate_confirmation(
     preview: &serde_json::Value,
     req: &LinkDistributionRequest,
 ) -> AppResult<BTreeSet<String>> {

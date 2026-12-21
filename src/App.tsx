@@ -215,6 +215,7 @@ export default function App() {
               onNavigate={navigateTo}
               onFolder={() => folderInputRef.current?.click()}
               onArchive={() => archiveInputRef.current?.click()}
+              onRefresh={state.refreshAll}
             />
           </Suspense>
         );

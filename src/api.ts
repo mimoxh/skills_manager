@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { hasTauriRuntime } from "./lib/env";
 import { normalizeAgentType } from "./lib/agentType";
 import type {
+  ChangeRequest,
   AgentProfile,
   CatalogFilters,
   CatalogRefreshResult,
@@ -422,6 +423,19 @@ export const api = {
   decideLibrarySyncRevision(revision: string, decision: "exclude" | "notSensitive") {
     return command<LibrarySyncDecisionView>("decide_library_sync_revision", { revision, decision }, () => {
       throw new Error("Library sync decisions are available in the desktop app");
+    });
+  },
+  listChangeRequests() {
+    return command<{ requests: ChangeRequest[] }>("list_change_requests", {}, () => ({ requests: [] }));
+  },
+  approveChangeRequest(id: string) {
+    return command<ChangeRequest>("approve_change_request", { id }, () => {
+      throw new Error("只能在桌面应用中批准申请");
+    });
+  },
+  rejectChangeRequest(id: string) {
+    return command<ChangeRequest>("reject_change_request", { id }, () => {
+      throw new Error("只能在桌面应用中拒绝申请");
     });
   },
   listLibrarySyncConflicts() {

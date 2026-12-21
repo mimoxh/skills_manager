@@ -1267,6 +1267,41 @@ export interface LibrarySyncConflictList {
   conflicts: LibrarySyncConflict[];
 }
 
+export interface ChangeRequestMcpDefinition {
+  command?: string | null;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string | null;
+}
+
+export interface ChangeRequestPreview {
+  items?: { id: string; cause?: string }[];
+  selected?: string[];
+  command?: string | null;
+  args?: string[];
+  mcpServers?: {
+    name: string;
+    before: ChangeRequestMcpDefinition | null;
+    after: ChangeRequestMcpDefinition | null;
+  }[];
+  changes?: { path: string; change: string }[];
+  [key: string]: unknown;
+}
+
+/** CLI 或 MCP 发起、只能由本人在桌面决定的变更。 */
+export interface ChangeRequest {
+  id: string;
+  operation: string;
+  title: string;
+  reasons: string[];
+  entry: string;
+  createdAt: string;
+  status: string;
+  preview: ChangeRequestPreview;
+  decidedAt?: string;
+  error?: string;
+}
+
 export interface LibrarySyncConflictResolved {
   id: string;
   resolution: string;

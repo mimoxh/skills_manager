@@ -1,4 +1,5 @@
 use crate::{
+    change_gate::exclusive,
     error::{AppError, AppResult},
     custom_harness::HarnessVerification,
     distribution::DistributionPreview,
@@ -36,6 +37,18 @@ where
         .map_err(|error| AppError::Message(format!("后台任务失败: {}", error)))?
 }
 
+/// 桌面本人的写入：不需要确认码，但与 CLI、MCP 的维护操作互斥。
+async fn run_change<T, F>(
+    locations: crate::legacy_migration::LegacyLocations,
+    task: F,
+) -> AppResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> AppResult<T> + Send + 'static,
+{
+    run_blocking(move || exclusive(&locations, task)).await
+}
+
 #[tauri::command]
 pub async fn get_initial_data(service: State<'_, AppService>) -> AppResult<InitialData> {
     let service = service.inner().clone();
@@ -52,7 +65,7 @@ pub async fn import_skill_upload(
     service: State<'_, AppService>,
 ) -> AppResult<ImportSkillResult> {
     let service = service.inner().clone();
-    run_blocking(move || {
+    run_change(service.locations()?, move || {
         service.import_uploaded_files(
             &file_name,
             &files,
@@ -79,14 +92,18 @@ pub fn list_harness_presets(service: State<AppService>) -> AppResult<Vec<Harness
     service.list_harness_presets()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_agent(profile: AgentProfile, service: State<AppService>) -> AppResult<AgentProfile> {
-    service.add_agent(profile)
+    exclusive(&service.locations()?, || {
+        service.add_agent(profile)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_agent(agent_id: String, service: State<AppService>) -> AppResult<()> {
-    service.remove_agent(&agent_id)
+    exclusive(&service.locations()?, || {
+        service.remove_agent(&agent_id)
+    })
 }
 
 #[tauri::command]
@@ -108,7 +125,7 @@ pub async fn record_harness_verification(
     service: State<'_, AppService>,
 ) -> AppResult<HarnessVerification> {
     let service = service.inner().clone();
-    run_blocking(move || {
+    run_change(service.locations()?, move || {
         service.record_harness_verification(&agent_id, skill.as_deref(), &result, note)
     })
     .await
@@ -138,7 +155,7 @@ pub async fn sync_grouped_skill(
     service: State<'_, AppService>,
 ) -> AppResult<Vec<InstallResult>> {
     let service = service.inner().clone();
-    run_blocking(move || {
+    run_change(service.locations()?, move || {
         service.sync_grouped_skill(
             &title,
             source_agent_id.as_deref(),
@@ -155,7 +172,7 @@ pub async fn set_hub_skill_targets(
     title: String, target_agent_ids: Vec<String>, service: State<'_, AppService>,
 ) -> AppResult<Vec<InstallResult>> {
     let service = service.inner().clone();
-    run_blocking(move || service.set_hub_skill_targets(&title, &target_agent_ids)).await
+    run_change(service.locations()?, move || service.set_hub_skill_targets(&title, &target_agent_ids)).await
 }
 
 #[tauri::command]
@@ -168,39 +185,47 @@ pub fn acknowledge_pending_hub_skills(keys: Vec<String>, service: State<AppServi
     service.acknowledge_pending_hub_skills(&keys)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn uninstall_skill(
     skill_id: String,
     agent_id: String,
     service: State<AppService>,
 ) -> AppResult<()> {
-    service.uninstall_skill(&skill_id, &agent_id)
+    exclusive(&service.locations()?, || {
+        service.uninstall_skill(&skill_id, &agent_id)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn uninstall_skill_from_agents(
     skill_id: String,
     agent_ids: Vec<String>,
     service: State<AppService>,
 ) -> AppResult<()> {
-    service.uninstall_skill_from_agents(&skill_id, &agent_ids)
+    exclusive(&service.locations()?, || {
+        service.uninstall_skill_from_agents(&skill_id, &agent_ids)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rollback_last(
     agent_id: String,
     skill_id: String,
     service: State<AppService>,
 ) -> AppResult<()> {
-    service.rollback_last(&agent_id, &skill_id)
+    exclusive(&service.locations()?, || {
+        service.rollback_last(&agent_id, &skill_id)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn repair_claude_cowork_manifest(
     agent_id: String,
     service: State<AppService>,
 ) -> AppResult<ImportSkillResult> {
-    service.repair_claude_cowork_manifest(&agent_id)
+    exclusive(&service.locations()?, || {
+        service.repair_claude_cowork_manifest(&agent_id)
+    })
 }
 
 #[tauri::command]
@@ -213,22 +238,26 @@ pub fn toggle_no_full_coverage_mcp(title: String, service: State<AppService>) ->
     service.toggle_no_full_coverage_mcp(&title)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_skill_tags(
     title: String,
     tags: Vec<String>,
     service: State<AppService>,
 ) -> AppResult<Vec<String>> {
-    service.set_skill_tags(&title, tags)
+    exclusive(&service.locations()?, || {
+        service.set_skill_tags(&title, tags)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_agent_tags(
     agent_id: String,
     tags: Vec<String>,
     service: State<AppService>,
 ) -> AppResult<Vec<String>> {
-    service.set_agent_tags(&agent_id, tags)
+    exclusive(&service.locations()?, || {
+        service.set_agent_tags(&agent_id, tags)
+    })
 }
 
 #[tauri::command]
@@ -306,7 +335,7 @@ pub async fn install_catalog_skill(
     service: State<'_, AppService>,
 ) -> AppResult<Vec<InstallResult>> {
     let service = service.inner().clone();
-    run_blocking(move || {
+    run_change(service.locations()?, move || {
         service.install_catalog_skill(
             &catalog_skill_id,
             target_agent_ids,
@@ -383,56 +412,64 @@ pub fn scan_mcp_servers(
     service.mcp().scan_mcp_servers(&agents)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_mcp_server(
     agent_ids: Vec<String>,
     config: McpServerConfig,
     conflict_policy: ConflictPolicy,
     service: State<AppService>,
 ) -> AppResult<Vec<McpOperationResult>> {
-    let agents = service.list_agents()?;
-    service
-        .mcp()
-        .add_mcp_server(&agents, &agent_ids, &config, conflict_policy)
+    exclusive(&service.locations()?, || {
+        let agents = service.list_agents()?;
+        service
+            .mcp()
+            .add_mcp_server(&agents, &agent_ids, &config, conflict_policy)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_mcp_server(
     agent_id: String,
     original_name: String,
     config: McpServerConfig,
     service: State<AppService>,
 ) -> AppResult<McpOperationResult> {
-    let agents = service.list_agents()?;
-    service
-        .mcp()
-        .update_mcp_server(&agents, &agent_id, &original_name, &config)
+    exclusive(&service.locations()?, || {
+        let agents = service.list_agents()?;
+        service
+            .mcp()
+            .update_mcp_server(&agents, &agent_id, &original_name, &config)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_mcp_server(
     agent_id: String,
     name: String,
     service: State<AppService>,
 ) -> AppResult<McpOperationResult> {
-    let agents = service.list_agents()?;
-    service.mcp().remove_mcp_server(&agents, &agent_id, &name)
+    exclusive(&service.locations()?, || {
+        let agents = service.list_agents()?;
+        service.mcp().remove_mcp_server(&agents, &agent_id, &name)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn toggle_mcp_server(
     agent_id: String,
     name: String,
     disabled: bool,
     service: State<AppService>,
 ) -> AppResult<McpOperationResult> {
-    let agents = service.list_agents()?;
-    service
-        .mcp()
-        .toggle_mcp_server(&agents, &agent_id, &name, disabled)
+    exclusive(&service.locations()?, || {
+        let agents = service.list_agents()?;
+        service
+            .mcp()
+            .toggle_mcp_server(&agents, &agent_id, &name, disabled)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_mcp_server(
     server_name: String,
     source_agent_id: String,
@@ -440,26 +477,30 @@ pub fn sync_mcp_server(
     conflict_policy: ConflictPolicy,
     service: State<AppService>,
 ) -> AppResult<Vec<McpOperationResult>> {
-    let agents = service.list_agents()?;
-    service.mcp().sync_mcp_server(
-        &agents,
-        &server_name,
-        &source_agent_id,
-        &target_agent_ids,
-        conflict_policy,
-    )
+    exclusive(&service.locations()?, || {
+        let agents = service.list_agents()?;
+        service.mcp().sync_mcp_server(
+            &agents,
+            &server_name,
+            &source_agent_id,
+            &target_agent_ids,
+            conflict_policy,
+        )
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_mcp_server_from_agents(
     server_name: String,
     agent_ids: Vec<String>,
     service: State<AppService>,
 ) -> AppResult<Vec<McpOperationResult>> {
-    let agents = service.list_agents()?;
-    service
-        .mcp()
-        .remove_mcp_server_from_agents(&agents, &server_name, &agent_ids)
+    exclusive(&service.locations()?, || {
+        let agents = service.list_agents()?;
+        service
+            .mcp()
+            .remove_mcp_server_from_agents(&agents, &server_name, &agent_ids)
+    })
 }
 
 #[tauri::command]
@@ -469,14 +510,16 @@ pub fn list_library_mcp_servers(
     service.list_library_mcp_servers()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn fill_library_mcp_server(
     name: String,
     secrets: std::collections::BTreeMap<String, String>,
     local_paths: std::collections::BTreeMap<String, String>,
     service: State<AppService>,
 ) -> AppResult<crate::mcp_library::FillOutcome> {
-    service.fill_library_mcp_server(&name, secrets, local_paths)
+    exclusive(&service.locations()?, || {
+        service.fill_library_mcp_server(&name, secrets, local_paths)
+    })
 }
 
 #[tauri::command]
@@ -490,24 +533,28 @@ pub fn scan_mcp_import_candidates(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_mcp_servers(
     selections: Vec<crate::mcp_library::McpImportSelection>,
     service: State<AppService>,
 ) -> AppResult<crate::mcp_library::ImportOutcome> {
-    let selections: Vec<(String, Option<String>)> = selections
-        .into_iter()
-        .map(|selection| (selection.id, selection.rename))
-        .collect();
-    service.import_mcp_servers(&selections)
+    exclusive(&service.locations()?, || {
+        let selections: Vec<(String, Option<String>)> = selections
+            .into_iter()
+            .map(|selection| (selection.id, selection.rename))
+            .collect();
+        service.import_mcp_servers(&selections)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_library_mcp_servers(
     text: String,
     service: State<AppService>,
 ) -> AppResult<crate::mcp_library::ImportOutcome> {
-    service.add_library_mcp_servers(&text)
+    exclusive(&service.locations()?, || {
+        service.add_library_mcp_servers(&text)
+    })
 }
 
 // ── 远程源码与外部 Agent 集成 Commands ─────────────────────────────────────
@@ -527,15 +574,17 @@ pub async fn install_remote_source(
     service: State<'_, AppService>,
 ) -> AppResult<RemoteInstallResult> {
     let service = service.inner().clone();
-    run_blocking(move || service.install_remote_source(options)).await
+    run_change(service.locations()?, move || service.install_remote_source(options)).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_remote_mcp(
     options: RemoteMcpInstallOptions,
     service: State<AppService>,
 ) -> AppResult<Vec<McpOperationResult>> {
-    service.install_remote_mcp(options)
+    exclusive(&service.locations()?, || {
+        service.install_remote_mcp(options)
+    })
 }
 
 #[tauri::command]
@@ -559,7 +608,7 @@ pub async fn update_skills_from_source(
     service: State<'_, AppService>,
 ) -> AppResult<Vec<SkillUpdateResult>> {
     let service = service.inner().clone();
-    run_blocking(move || service.update_skills_from_source(&dir_names)).await
+    run_change(service.locations()?, move || service.update_skills_from_source(&dir_names)).await
 }
 
 #[tauri::command]
@@ -582,12 +631,14 @@ pub fn restart_app(app: tauri::AppHandle) {
     app.restart();
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn register_self_as_mcp(
     target_agent_ids: Vec<String>,
     service: State<AppService>,
 ) -> AppResult<Vec<McpOperationResult>> {
-    service.register_self_as_mcp(&target_agent_ids)
+    exclusive(&service.locations()?, || {
+        service.register_self_as_mcp(&target_agent_ids)
+    })
 }
 
 /// 迁移预览模式：只提供 `get_migration_preview`，绝不构造 AppService。
@@ -643,13 +694,13 @@ pub mod migration_mode {
                 };
                 parsed.insert(group, choice);
             }
-            confirm_library_migration(
-                &state.locations,
-                &ConfirmRequest {
-                    preview_id,
-                    decisions: parsed,
-                },
-            )
+            let request = ConfirmRequest {
+                preview_id,
+                decisions: parsed,
+            };
+            crate::change_gate::exclusive(&state.locations, || {
+                confirm_library_migration(&state.locations, &request)
+            })
         })
         .await
     }
@@ -769,7 +820,7 @@ pub async fn verify_library_revision(
         }
         MigrationStartupMode::Normal { locations, .. } => locations.clone(),
     };
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::variant_verification::verify_revision(
             &locations,
             &VerifyRequest {
@@ -827,7 +878,7 @@ pub async fn create_draft(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<DraftDetail> {
     let locations = draft_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         let _ = sweep_drafts_or_default(&locations);
         crate::library_drafts::create_from_revision(&locations, &revision)
     })
@@ -841,7 +892,7 @@ pub async fn import_draft(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<DraftDetail> {
     let locations = draft_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         let _ = sweep_drafts_or_default(&locations);
         crate::library_drafts::import_folder(&locations, std::path::Path::new(&folder))
     })
@@ -858,7 +909,7 @@ pub async fn verify_draft(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<VerificationOutcome> {
     let locations = draft_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         let _ = sweep_drafts_or_default(&locations);
         crate::library_drafts::verify_draft(
             &locations,
@@ -882,15 +933,15 @@ pub async fn promote_draft(
     let locations = draft_locations(mode.inner())?;
     run_blocking(move || {
         let _ = sweep_drafts_or_default(&locations);
-        let outcome = crate::library_drafts::promote_draft(
-            &locations,
-            &PromoteRequest {
-                id,
-                skill,
-                variant,
-                targets,
-            },
-        )?;
+        let request = PromoteRequest {
+            id,
+            skill,
+            variant,
+            targets,
+        };
+        let outcome = exclusive(&locations, || {
+            crate::library_drafts::promote_draft(&locations, &request)
+        })?;
         let _ = crate::library_ai_classify::classify_after_ingest(
             &locations,
             &outcome.skill,
@@ -954,7 +1005,7 @@ pub async fn confirm_distribution(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<DistributionPreview> {
     let locations = draft_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::distribution::confirm_distribution(
             &locations,
             &crate::distribution::DistributionRequest {
@@ -997,7 +1048,7 @@ pub async fn confirm_mcp_distribution(
     service: State<'_, AppService>,
 ) -> AppResult<crate::mcp_distribution::McpDistributionOutput> {
     let service = service.inner().clone();
-    run_blocking(move || {
+    run_change(service.locations()?, move || {
         crate::mcp_distribution::confirm_mcp_distribution(
             &service,
             &targets,
@@ -1031,7 +1082,7 @@ pub async fn link_harness_categories(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::harness_category_links::link_categories(&locations, &target, &categories)
     })
     .await
@@ -1045,7 +1096,7 @@ pub async fn unlink_harness_categories(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::harness_category_links::unlink_categories(&locations, &target, &categories)
     })
     .await
@@ -1059,7 +1110,7 @@ pub async fn keep_library_install(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::harness_category_links::keep_install(&locations, &skill, &target)
     })
     .await
@@ -1073,7 +1124,7 @@ pub async fn unkeep_library_install(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::harness_category_links::unkeep_install(&locations, &skill, &target)
     })
     .await
@@ -1110,7 +1161,7 @@ pub async fn confirm_link_distribution(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::harness_category_links::confirm_link_distribution(
             &locations,
             &crate::harness_category_links::LinkDistributionRequest {
@@ -1146,7 +1197,7 @@ pub async fn keep_local_edit(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         let outcome = crate::local_edits::keep_local_edit(&locations, &skill, &target)?;
         Ok(serde_json::to_value(outcome)?)
     })
@@ -1161,7 +1212,7 @@ pub async fn save_local_edit(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         let outcome = crate::local_edits::save_local_edit(&locations, &skill, &target)?;
         Ok(serde_json::to_value(outcome)?)
     })
@@ -1175,7 +1226,7 @@ pub async fn import_modified_revision(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         let outcome = crate::local_edits::import_modified_revision(&locations, &revision)?;
         Ok(serde_json::to_value(outcome)?)
     })
@@ -1204,7 +1255,7 @@ pub async fn confirm_revision_restore(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         let outcome =
             crate::local_edits::confirm_revision_restore(&locations, &revision, &preview_id)?;
         Ok(serde_json::to_value(outcome)?)
@@ -1258,7 +1309,7 @@ pub async fn confirm_install_versions(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<VersionPreview> {
     let locations = draft_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::install_versions::confirm_versions(
             &locations,
             &crate::install_versions::VersionRequest {
@@ -1307,7 +1358,7 @@ pub async fn confirm_library_upstream(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<crate::library_upstream::UpstreamPreview> {
     let locations = draft_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::library_upstream::confirm_upstream(
             &locations,
             &crate::library_upstream::UpstreamRequest {
@@ -1372,7 +1423,7 @@ pub async fn set_library_recommended(
         }
         MigrationStartupMode::Normal { locations, .. } => locations.clone(),
     };
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::library_recommend::set_recommended(
             &locations,
             &crate::library_recommend::RecommendRequest {
@@ -1429,7 +1480,7 @@ pub async fn take_over_harness_skills(
         MigrationStartupMode::Normal { locations, .. } => locations.clone(),
     };
     let decisions = decisions.unwrap_or_default();
-    run_blocking(move || crate::harness_takeover::take_over(&locations, &ids, &decisions)).await
+    run_change(locations.clone(), move || crate::harness_takeover::take_over(&locations, &ids, &decisions)).await
 }
 
 /// 正常模式下导入统一来源中勾选的技能。
@@ -1448,8 +1499,9 @@ pub async fn import_library_skills(
     };
     let decisions = decisions.unwrap_or_default();
     run_blocking(move || {
-        let outcome =
-            crate::library_import::import_selected(&locations, &source, &paths, &decisions)?;
+        let outcome = exclusive(&locations, || {
+            crate::library_import::import_selected(&locations, &source, &paths, &decisions)
+        })?;
         for item in &outcome.imported {
             let _ = crate::library_ai_classify::classify_after_ingest(
                 &locations,
@@ -1508,7 +1560,7 @@ pub async fn add_library_category(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || crate::library_categories::add_category(&locations, &name)).await
+    run_change(locations.clone(), move || crate::library_categories::add_category(&locations, &name)).await
 }
 
 /// 正常模式下重命名分类。
@@ -1519,7 +1571,7 @@ pub async fn rename_library_category(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || crate::library_categories::rename_category(&locations, &from, &to)).await
+    run_change(locations.clone(), move || crate::library_categories::rename_category(&locations, &from, &to)).await
 }
 
 /// 正常模式下删除分类；仍被使用或有关联 Harness 且未确认时返回 confirmationRequired。
@@ -1530,7 +1582,7 @@ pub async fn delete_library_category(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || crate::library_categories::delete_category(&locations, &name, confirmed))
+    run_change(locations.clone(), move || crate::library_categories::delete_category(&locations, &name, confirmed))
         .await
 }
 
@@ -1542,7 +1594,7 @@ pub async fn set_library_skill_categories(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::library_categories::set_skill_categories(&locations, &skill, &categories)
     })
     .await
@@ -1555,7 +1607,7 @@ pub async fn unlock_library_skill_categories(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || crate::library_categories::unlock_skill_categories(&locations, &skill))
+    run_change(locations.clone(), move || crate::library_categories::unlock_skill_categories(&locations, &skill))
         .await
 }
 
@@ -1579,7 +1631,7 @@ pub async fn save_ai_classify_config(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<crate::library_ai_classify::AiConfigView> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         crate::library_ai_classify::configure_ai(
             &locations,
             &crate::library_ai_classify::AiConfigOptions {
@@ -1611,7 +1663,7 @@ pub async fn approve_ai_classify_review(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || crate::library_ai_classify::approve_review(&locations, &skill)).await
+    run_change(locations.clone(), move || crate::library_ai_classify::approve_review(&locations, &skill)).await
 }
 
 /// 正常模式下忽略 AI 自动分类待审项。
@@ -1621,7 +1673,7 @@ pub async fn dismiss_ai_classify_review(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
-    run_blocking(move || crate::library_ai_classify::dismiss_review(&locations, &skill)).await
+    run_change(locations.clone(), move || crate::library_ai_classify::dismiss_review(&locations, &skill)).await
 }
 
 /// 正常模式下手动运行 AI 自动分类。
@@ -1650,7 +1702,7 @@ pub async fn save_library_sync_config(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<crate::library_sync::SyncConfigView> {
     let locations = normal_library_sync_locations(mode.inner())?;
-    run_blocking(move || crate::library_sync::save_library_sync_config(&locations, input)).await
+    run_change(locations.clone(), move || crate::library_sync::save_library_sync_config(&locations, input)).await
 }
 
 /// 正常模式下用桌面表单值测试新版 S3 连接，不保存任何输入。
@@ -1690,7 +1742,7 @@ pub async fn decide_library_sync_revision(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<crate::library_sync::SyncDecisionView> {
     let locations = normal_library_sync_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         let (exclude, not_sensitive) = match decision.as_str() {
             "exclude" => (true, false),
             "notSensitive" => (false, true),
@@ -1724,7 +1776,7 @@ pub async fn resolve_library_sync_conflict(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = normal_library_sync_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         let parsed = match resolution.as_str() {
             "local" => crate::library_sync_conflicts::ConflictResolution::Local,
             "remote" => crate::library_sync_conflicts::ConflictResolution::Remote(device),
@@ -1809,7 +1861,7 @@ pub async fn delete_library_item(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = normal_library_sync_locations(mode.inner())?;
-    run_blocking(move || {
+    run_change(locations.clone(), move || {
         if let Some(variant) = variant {
             if let Some(version) = version {
                 let outcome =
@@ -1835,7 +1887,7 @@ pub async fn restore_library_trash_item(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = normal_library_sync_locations(mode.inner())?;
-    run_blocking(move || crate::library_trash::restore_trash_item(&locations, &id)).await
+    run_change(locations.clone(), move || crate::library_trash::restore_trash_item(&locations, &id)).await
 }
 
 /// 正常模式下查看状态历史。
@@ -1859,7 +1911,7 @@ pub async fn restore_library_state(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = normal_library_sync_locations(mode.inner())?;
-    run_blocking(move || crate::library_history::state_restore(&locations, &entry_id)).await
+    run_change(locations.clone(), move || crate::library_history::state_restore(&locations, &entry_id)).await
 }
 
 /// 正常模式下清理预览。
@@ -1878,7 +1930,7 @@ pub async fn confirm_library_purge(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = normal_library_sync_locations(mode.inner())?;
-    run_blocking(move || crate::library_trash::confirm_purge(&locations, &preview_id)).await
+    run_change(locations.clone(), move || crate::library_trash::confirm_purge(&locations, &preview_id)).await
 }
 
 /// 正常模式下列出同步设备。
@@ -1897,5 +1949,42 @@ pub async fn retire_library_device(
     mode: State<'_, MigrationStartupMode>,
 ) -> AppResult<serde_json::Value> {
     let locations = normal_library_sync_locations(mode.inner())?;
-    run_blocking(move || crate::library_usage::retire_device(&locations, &device_id)).await
+    run_change(locations.clone(), move || crate::library_usage::retire_device(&locations, &device_id)).await
+}
+
+/// 正常模式下列出 CLI 与 MCP 发起的待批准申请。
+#[tauri::command]
+pub async fn list_change_requests(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::change_gate::list_requests(&locations, false)).await
+}
+
+/// 本人在桌面工作台批准申请；内容或目标变化过的申请会失效且不执行。
+#[tauri::command]
+pub async fn approve_change_request(
+    id: String,
+    mode: State<'_, MigrationStartupMode>,
+    service: State<'_, AppService>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    let service = service.inner().clone();
+    run_blocking(move || {
+        crate::change_gate::approve(
+            &crate::change_gate::Ctx::new(&locations, Some(&service)),
+            &id,
+        )
+    })
+    .await
+}
+
+/// 本人在桌面工作台拒绝申请；不执行任何改动。
+#[tauri::command]
+pub async fn reject_change_request(
+    id: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::change_gate::reject(&locations, &id)).await
 }

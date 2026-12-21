@@ -867,6 +867,7 @@ pub(crate) fn add_prepared_to_library_at(
         });
     }
 
+    crate::change_gate::check_new_revision(&revision)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let staging_root = staging_base.join(&id[..8]);
     let staging_revision = staging_root.join("rev");

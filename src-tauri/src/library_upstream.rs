@@ -520,6 +520,58 @@ fn resolve_selection(
         .collect())
 }
 
+fn check_confirmation(
+    preview: &UpstreamPreview,
+    req: &UpstreamRequest,
+) -> AppResult<BTreeSet<String>> {
+    let expected = req
+        .preview_id
+        .as_ref()
+        .ok_or_else(|| AppError::Message("缺少 --preview-id".to_string()))?;
+    if expected != &preview.preview_id {
+        return Err(AppError::Message(format!(
+            "预览生成后来源或资源库发生了变化，预览编号已失效，需要重新确认；新的预览编号：{}",
+            preview.preview_id
+        )));
+    }
+    resolve_selection(&preview.items, &req.select, &req.deselect)
+}
+
+/// 统一维护入口用的计划：预览、将执行的项，以及新内容带来的可执行文件与权限变化。
+/// 没给预览编号时按本次预览核对勾选。
+pub(crate) fn plan_upstream(
+    loc: &LegacyLocations,
+    mut req: UpstreamRequest,
+) -> AppResult<(UpstreamPreview, BTreeSet<String>, Vec<String>)> {
+    let evaluation = evaluate(loc, &req)?;
+    let preview = finish_preview(&evaluation)?;
+    req.preview_id
+        .get_or_insert_with(|| preview.preview_id.clone());
+    let selected = check_confirmation(&preview, &req)?;
+    let mut risks = Vec::new();
+    for (item, directory) in preview.items.iter().zip(&evaluation.upstream_dirs) {
+        let new_content = item
+            .upstream
+            .as_ref()
+            .is_some_and(|upstream| !upstream.in_library);
+        if !selected.contains(&item.id) || !new_content {
+            continue;
+        }
+        let current: Vec<PathBuf> = item
+            .current
+            .iter()
+            .filter_map(|current| revision_content_dir(loc, &current.revision))
+            .collect();
+        risks.extend(crate::change_gate::content_risks(
+            &format!("Skill「{}」的上游更新", item.skill),
+            &current,
+            directory.as_deref(),
+            false,
+        )?);
+    }
+    Ok((preview, selected, risks))
+}
+
 fn execute_item(loc: &LegacyLocations, item: &mut UpstreamItem, upstream_dir: Option<&Path>) {
     let result = (|| -> AppResult<UpstreamResult> {
         let upstream = item
@@ -616,17 +668,7 @@ pub fn confirm_upstream(
 ) -> AppResult<UpstreamPreview> {
     let evaluation = evaluate(loc, req)?;
     let mut preview = finish_preview(&evaluation)?;
-    let expected = req
-        .preview_id
-        .as_ref()
-        .ok_or_else(|| AppError::Message("缺少 --preview-id".to_string()))?;
-    if expected != &preview.preview_id {
-        return Err(AppError::Message(format!(
-            "预览生成后来源或资源库发生了变化，预览编号已失效，需要重新确认；新的预览编号：{}",
-            preview.preview_id
-        )));
-    }
-    let selected = resolve_selection(&preview.items, &req.select, &req.deselect)?;
+    let selected = check_confirmation(&preview, req)?;
     for (index, item) in preview.items.iter_mut().enumerate() {
         if !item.selectable || !selected.contains(&item.id) {
             item.result = Some(UpstreamResult {

@@ -1,7 +1,7 @@
 //! 工单 #22 CLI：Harness ↔ 分类关联与关联分发建议。
 
 use crate::{
-    cli::attach_console_if_needed,
+    cli::{attach_console_if_needed, submit},
     error::{AppError, AppResult},
     legacy_migration::LegacyLocations,
 };
@@ -64,7 +64,10 @@ pub fn harness_category_link(args: &[String]) -> AppResult<()> {
         "用法: skills-manager harness-category-link <目标> <分类>... [--json]",
     )?;
     let locations = LegacyLocations::from_env()?;
-    let entry = crate::harness_category_links::link_categories(&locations, &target, &categories)?;
+    let op = crate::maintenance::CategoryLink { target, categories };
+    let Some(entry) = submit(&locations, &op, json)? else {
+        return Ok(());
+    };
     print_json_or(&entry, json, print_link_entry)
 }
 
@@ -75,7 +78,10 @@ pub fn harness_category_unlink(args: &[String]) -> AppResult<()> {
         "用法: skills-manager harness-category-unlink <目标> <分类>... [--json]",
     )?;
     let locations = LegacyLocations::from_env()?;
-    let entry = crate::harness_category_links::unlink_categories(&locations, &target, &categories)?;
+    let op = crate::maintenance::CategoryUnlink { target, categories };
+    let Some(entry) = submit(&locations, &op, json)? else {
+        return Ok(());
+    };
     print_json_or(&entry, json, print_link_entry)
 }
 
@@ -303,10 +309,21 @@ fn run_keep(args: &[String], keep: bool) -> AppResult<()> {
     }));
     let (skill, target, json) = parse_keep_args(args)?;
     let locations = LegacyLocations::from_env()?;
-    let entry = if keep {
-        crate::harness_category_links::keep_install(&locations, &skill, &target)?
+    let saved = if keep {
+        let op = crate::maintenance::InstallKeep {
+            skill: skill.clone(),
+            target,
+        };
+        submit(&locations, &op, json)?
     } else {
-        crate::harness_category_links::unkeep_install(&locations, &skill, &target)?
+        let op = crate::maintenance::InstallUnkeep {
+            skill: skill.clone(),
+            target,
+        };
+        submit(&locations, &op, json)?
+    };
+    let Some(entry) = saved else {
+        return Ok(());
     };
     print_json_or(&entry, json, |entry| print_keep_human(entry, &skill, keep))
 }
@@ -324,10 +341,17 @@ pub fn library_link_distribute(args: &[String]) -> AppResult<()> {
     let json = args.iter().any(|arg| arg == "--json");
     let request = parse_distribution_args(args)?;
     let locations = LegacyLocations::from_env()?;
-    let preview = if request.preview_id.is_some() {
-        crate::harness_category_links::confirm_link_distribution(&locations, &request)?
-    } else {
-        crate::harness_category_links::preview_link_distribution(&locations, &request)?
+    let op = crate::maintenance::LinkDistribute {
+        targets: request.targets,
+        choice: crate::cli::cli_choice(request.preview_id, request.select, request.deselect),
+    };
+    let ctx = crate::change_gate::Ctx::new(&locations, None);
+    let show = || {
+        print_distribution_human(&op.preview(&ctx)?);
+        Ok(())
+    };
+    let Some(preview) = crate::cli::submit_with(&ctx, &op, json, show)? else {
+        return Ok(());
     };
     print_json_or(&preview, json, print_distribution_human)
 }

@@ -201,7 +201,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 入库可选择通用变体或专用变体：通用变体 `general` 不限目标且不能带目标；专用变体用 `--variant <名称>`，`--target` 可重复指定一个或多个 Harness。目标保存为排序去重后的规范键：预设为预设 id，自定义 Harness 一律为 `custom:<id>`。对没有目标的变体加 `--target` 会被拒绝并提示它按通用变体对待；应去掉 `--target` 归入该通用变体，或用新的变体名加 `--target` 新建专用变体。
 - 草稿创建 7 天过期；最后 24 小时会在后续草稿命令中提醒，过期后在后续草稿命令中清理。已入库的修订不受草稿清理影响。
 - `library-show` 的修订详情显示「待补验」（`pendingTargets`）和「可分发到」（`distributableTo`）。可用 `library-verify` 在其他目标或电脑上补充验证；结果写入 `<数据目录>\library\verifications.json`，该文件位于资源库内；预设 Harness 的验证结果随新版同步传到其他设备，自定义 Harness 的验证只留在本机。未通过某目标的修订不会列入该目标的可分发集合。
-- MCP 只暴露只读工具 `list_drafts`；草稿创建、导入、验证与入库仍由 CLI 或桌面执行。
+- MCP 可以新建、导入、读写和验证草稿，只会改动隔离草稿；入库用 `promote_draft`，须先预览再确认（见「CLI 与 MCP 的变更确认」）。人工验收结果只能由本人在 CLI 或桌面记录。
 
 ### 变体匹配与本机安装
 
@@ -220,7 +220,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 接管后待确认的副本（见「发现并接管已有技能」）会在同一 Skill 的分发预览里列为接管登记项（action 为 `register`，id 为 `<Skill>@<目标>#<目录名>`），默认不勾选；用 `--select` 勾选并确认后才登记为本程序管理，不写安装记录；不勾选就保持待确认。副本内容在接管后有变化时，该项为 blocked、不可勾选。
 - 确认必须带预览中的 `--preview-id`；该编号绑定请求、资源库修订与目标目录观测状态。预览生成后目标或资源库变化会使编号失效，程序重新计算预览、拒绝执行并报告新的预览编号；伪造编号同样拒绝且零写入。
 - 分发优先创建符号链接，仅在 Windows 上尝试 Junction，最后回退复制；链接/联接和复制都先放入临时 staging 并校验修订指纹。记录中的 `method` 是实际使用的 `link`/`junction`/`copy`，`fingerprint` 是安装时校验过的内容指纹，`linkTarget` 保存创建链接/联接时的原始目标字符串。链接/联接安装指向资源库修订本身，而修订是只读的：在 Harness 里修改这些文件会失败，要改请新建草稿或导入新修订（见「本机修改与目录冲突保护」）。
-- MCP 只读：`list_library_installs` 查询本机安装记录，`preview_distribution` 返回与 CLI `library-distribute --json` 完全相同的预览，`match_library_variants` 保留为只读安装/更新预览入口；执行仍由 CLI 或桌面确认进行。
+- MCP 只读：`list_library_installs` 查询本机安装记录，`preview_distribution` 返回与 CLI `library-distribute --json` 完全相同的预览，`match_library_variants` 保留为只读安装/更新预览入口。CLI 预览另外附带 `status` 与确认码等确认信息。执行用 `distribute_library_skill`，规则见「CLI 与 MCP 的变更确认」。
 
 ### Harness 分类关联
 
@@ -281,7 +281,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 与资源库已有 Skill 同名时不自动合并：未确认的项目保持等待且不入库；先用 `library-compare` 查看差异，再用 `--decide` 确认归并方式。勾选路径未知或勾选的非同名项之间规范化同名仍整体拒绝、零写入。
 - ZIP 在写出任何文件前先检查全部条目；含路径穿越或绝对路径条目时整个 ZIP 拒绝且不写出文件。Git 拉取失败、仓库子目录不存在或扫描不到技能时资源库不变并说明原因。
 - 导入只写新版资源库，不改动任何 Harness、`state.json` 或旧中枢。隔离模式下，文件夹、ZIP 与 `file://` Git 的本地来源都必须位于隔离根目录内。
-- MCP 只提供 `scan_library_import` 与只读的 `compare_library_import`，不提供导入工具；导入请用 CLI 或桌面。`library-add` 保留为把单个文件夹加入资源库（可用 `--skill` 归入已有 Skill）的底层命令。
+- MCP 提供只读的 `scan_library_import`、`compare_library_import`，以及须确认的 `import_library_skills`。`library-add` 保留为把单个文件夹加入资源库（可用 `--skill` 归入已有 Skill）的底层命令。
 
 ### 同名技能比较与归并
 
@@ -289,7 +289,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - `library-import … --decide <路径>=<history|variant|separate>[:<名称>]` 逐项确认：`history` 加入既有变体（可选名称是变体名，默认 `general`）；`variant` 创建新变体；`separate` 创建独立 Skill。未给名称时按候选目录名命名，规范化重名则依次使用 `-2`、`-3`。
 - 候选指纹与既有修订完全相同 → 导入结果为 duplicate，只追加来源，不产生新修订，也不需要 `--decide`。
 - 批量导入时未确认的同名项进入 pending、退出码为 1 且自身不入库，但其他已确认或非同名项照常导入；无效的 `--decide` 在写入前整体拒绝。
-- 推荐版本不会因 `history` 推进；只有新变体或新独立 Skill 的首个版本自动成为推荐。MCP 只提供只读工具 `compare_library_import`（结果与 CLI JSON 相同），不提供导入或确认工具。
+- 推荐版本不会因 `history` 推进；只有新变体或新独立 Skill 的首个版本自动成为推荐。MCP 用只读工具 `compare_library_import` 比较（结果与 CLI JSON 相同），用 `import_library_skills` 导入；同名项没给归并方式时只返回等待项，不写入。
 
 ### 发现并接管已有技能
 
@@ -305,7 +305,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - `library-categories` 列出有效分类与各分类的 Skill 计数；`library-list --category <分类>` 与 `library-list --uncategorized` 按分类或待分类筛选（两者互斥）；桌面 Skills 页左侧的分类列提供同样的筛选，并提供新增、重命名、删除操作。
 - 新增只允许不重名的名称；重命名会同步更新所有 Skill 的条目且不改变锁定状态，目标与另一分类重名时拒绝（仅大小写变化允许）。`library-category-set` 只能使用已有分类，未知分类拒绝并列出可用分类。
 - `library-category-delete <名称>` 在分类仍被 Skill 使用或有 Harness 关联时先提示影响（使用该分类的 Skill 及锁定状态、删除后变为待分类的 Skill、关联的 Harness），不加 `--yes` 时退出码仍为 0 且不写任何文件；确认删除请加 `--yes`。
-- MCP 只读：`list_library_categories` 查询分类清单，`list_library_skills` 支持 `category` / `uncategorized` 筛选参数（互斥），不提供任何分类变更工具。
+- MCP 只读：`list_library_categories` 查询分类清单，`list_library_skills` 支持 `category` / `uncategorized` 筛选参数（互斥）。`propose_skill_categories` 只把建议放进「AI 待审」，不能直接改分类、新建分类或改动已锁定的 Skill。
 
 ### AI 自动分类
 
@@ -360,7 +360,27 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 真实格式与路径：Codex 写入 `~\.codex\config.toml` 的 `[mcp_servers.<名>]`（stdio 为 command/args/[env]；streamable HTTP 为 url + http_headers，库中 `Authorization: Bearer ${X}` 头写成 `bearer_token_env_var = "X"`；SSE 不受 Codex 支持，直接阻止）；Claude Code 写入 `~\.claude.json` 顶层 `mcpServers`（type stdio/http/sse）；OpenCode 写入 `opencode.json(c)` 的 `mcp`（local/remote，带 `enabled`）；Trae 写入 `<应用配置目录>\Trae\User\mcp.json` 的 `mcpServers`（command/args/env 或 url/headers）；MCP 格式为 generic/claude/codex/opencode/trae 的自定义 Harness 按对应格式写入其配置的 MCP 路径。
 - 保护模型：本程序只改动自己写入过的条目——写入记录保存在 `<数据目录>\library-mcp-installs.json`（仅本机、不同步、不含密钥真实值）；未改动区域的字节、注释、顺序、缩进与换行全部原样保留。非本程序写入的同名条目、写入后被外部修改的条目一律阻止；缺失本机密钥或路径的条目为「待补填」，先用 `library-mcp-fill` 填写后重新预览。单个条目暂停或失败不影响其他条目；写入失败会把配置文件恢复原样；预览后外部改动会使预览编号失效，需重新预览；真实密钥只在写入时从机密存储读取；不保留备份副本。
 - 已写入的服务在本机重新 `library-mcp-fill` 后，预览显示需要重写（`action` 为 `update`，`cause` 以「重写：」开头），而不是「已是最新」：每次填写在 `library-mcp-local.json` 中记录该服务的填写时间 `filledAt`（不记录密钥的值或任何哈希），填写时间晚于上次写入时就需要重写，确认后配置使用新值。
-- MCP 工具 `preview_mcp_distribution` 提供同样的只读预览（输出与 CLI `--json` 预览一致），不提供执行工具；桌面端「MCP」页「MCP 资源库」区的「写入 Harness」提供相同的逐服务选目标、预览与确认能力。
+- MCP 工具 `preview_mcp_distribution` 提供同样的只读预览；`distribute_library_mcp` 只能提交申请，须本人在桌面批准。桌面端「MCP」页「MCP 资源库」区的「写入 Harness」提供相同的逐服务选目标、预览与确认能力。
+
+### CLI 与 MCP 的变更确认
+
+桌面、CLI 与 MCP 使用同一套校验，同样的错误输入得到同样的拒绝原因。CLI 与 MCP 的写操作分两步：
+
+1. 第一次调用只返回预览，不做任何改动。普通变更同时给出一次性确认码（`status` 为 `needsConfirmation`，码在 `confirmation.code`）。
+2. 在同一个入口用相同参数再调用一次并带上确认码：CLI 在原命令末尾加 `--confirm-code <码>`，MCP 传 `confirm_code`。
+
+```powershell
+.\SkillsManager.exe library-distribute pdf-tools --target cursor
+.\SkillsManager.exe library-distribute pdf-tools --target cursor --confirm-code ABCD-EFGH-JKLM
+```
+
+- 确认码 10 分钟内有效、只能用一次，只在取得它的入口有效（MCP 还限同一会话）。参数、内容或目标变化后失效，必须重新预览；与这次变更无关的改动（例如后台同步写进度）不影响它。
+- 确认码只显示给调用方；磁盘上只存它的摘要，不进入日志、同步内容或迁移备份。`--yes`、`-y` 与 `--preview-id` 都不能代替确认码。
+- 涉及可执行文件、MCP 启动命令或连接信息、`SKILL.md` 权限声明变化的操作没有确认码：CLI 与 MCP 只登记申请（`pendingApproval`），必须由本人在桌面「概览」页顶部的「待批准」里批准。那里会显示原因、改动清单与启动命令。申请之后内容变过就会失效，不执行。
+- CLI 带预览编号的命令遇到这类变更时，第一次只显示预览（`needsApproval`），加 `--preview-id` 再运行才登记申请。
+- 查看申请：CLI `change-requests`、`change-request <编号>`；MCP `list_change_requests`、`get_change_request`。两者都不能批准。
+- 不需要确认码的写操作：新建、导入与验证草稿，把本机修改或被改动的修订存成草稿，手动运行同步，以及分类建议（只进入待审）。
+- 工具、来源或资源库不可用时停止并说明原因，不留下部分写入。同一时间只执行一个变更，桌面操作也遵守。
 
 ## 外部 Agent 接入 (MCP Server & CLI)
 
@@ -388,12 +408,12 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_harness_presets`: 查询 8 个预设 Harness 的检测、添加与异常状态。
 - `list_skills`: 查询已安装的 Skills 及其在各 Agent 的覆盖分布。
 - `inspect_source`: 解析 GitHub / Git URL 或本地路径，预检其中的 Skills 与 MCP。
-- `install_skill`: 安装技能（显式传 `target_agent_ids: []` 表示只保存到中枢；省略该字段时返回候选 Agent 供确认）。
-- `uninstall_skill`: 从指定 Agent 卸载技能。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
+- `install_skill`: 安装技能，先返回预览和确认码（显式传 `target_agent_ids: []` 表示只保存到中枢；省略该字段时返回候选 Agent 供确认）。
+- `uninstall_skill`: 从指定 Agent 卸载技能，先返回预览和确认码。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
 - `list_mcp_servers`: 查看所有 Agent 已配置的 MCP 服务器。
 - `list_library_mcp_servers`: 列出 MCP 资源库中的服务（与 `list-library-mcp --json` 相同）。
-- `install_mcp_server`: 安装 MCP 服务器至目标 Agent。
-- `remove_mcp_server`: 从指定 Agent 移除 MCP 服务器。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
+- `install_mcp_server`: 申请把 MCP 服务器写入目标 Agent，须本人在桌面批准。
+- `remove_mcp_server`: 申请从指定 Agent 移除 MCP 服务器，须本人在桌面批准。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
 - `sync_skills`: 触发多设备云同步。
 - `list_library_skills`: 查询新版资源库中的 Skill、变体、版本、修订、来源与完整性；结果与 CLI `library-list --json` 一致。可选参数 `category`（只列出该分类）与 `uncategorized`（只列出待分类，两者互斥）。
 - `list_library_categories`: 列出新版资源库的分类与各分类的 Skill 计数、锁定计数；结果与 CLI `library-categories --json` 一致。
@@ -403,14 +423,14 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_library_installs`: 只读列出本机 Harness 与资源库安装记录；结果与 CLI `library-installs --json` 一致。
 - `match_library_variants`: 只读计算变体匹配的安装/更新分发预览；结果与 CLI `library-install ... --json` 一致，绝不执行安装。
 - `preview_distribution`: 只读生成统一分发预览（安装、更新与 `--remove` 移除）；结果与 CLI `library-distribute --json` 一致，绝不写入。
-- `preview_mcp_distribution`: 只读生成 MCP 写入 Harness 预览；结果与 CLI `library-mcp-distribute --json` 预览一致，绝不写入，不提供执行工具。
+- `preview_mcp_distribution`: 只读生成 MCP 写入 Harness 预览；结果与 CLI `library-mcp-distribute --json` 预览一致，绝不写入。
 - `list_harness_links`: 只读列出 Harness 分类持续关联；结果与 CLI `harness-category-links --json` 一致。
 - `preview_link_distribution`: 只读生成关联分类分发预览；结果与 CLI `library-link-distribute --json` 一致，绝不执行或写入。
 - `preview_library_update`: 只读生成批量更新预览；结果与 CLI `library-update --json` 一致，绝不执行或写入。
 - `list_local_edits`: 只读列出本机修改、自管项、资源库直改修订与备份；结果与 CLI `library-local-edits --json` 一致。
-- `check_library_upstream`: 只读检查上游更新；结果与 CLI `library-upstream-check --json` 一致，不提供确认工具。
+- `check_library_upstream`: 只读检查上游更新；结果与 CLI `library-upstream-check --json` 一致。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
-- `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
+- `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致。
 - `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
 - `scan_harness_skills`: 只读扫描各 Harness 中尚未管理的技能（按修订指纹合并）；结果与 CLI `harness-scan --json` 一致，不提供接管工具。
 - `get_library_sync_status`: 只读查看新版 S3 同步状态、待确认敏感内容与用户决定；结果与 CLI `library-sync-status --json` 一致。
@@ -421,6 +441,13 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_library_trash`: 只读列出回收站项与保护状态；结果与 CLI `library-trash --json` 一致。
 - `get_library_state_history`: 按参数 `skill` 或 `mcp`（恰传其一）只读查看状态历史；结果与 CLI `library-state-history --json` 一致。
 - `list_library_devices`: 只读列出参与同步的匿名设备；结果与 CLI `library-devices --json` 一致。
+- `distribute_library_skill`、`distribute_library_links`、`distribute_library_mcp`: 把资源库内容装到或移出 Harness。
+- `update_library_installs`、`pin_library_install`、`unpin_library_install`、`rollback_library_install`: 更新、固定、取消固定与回退；批量更新会跳过固定的安装。
+- `apply_library_upstream`、`add_library_skill`、`import_library_skills`: 采用上游更新、入库文件夹与勾选导入。
+- `create_draft`、`import_draft`、`get_draft`、`read_draft_file`、`write_draft_file`、`delete_draft_file`、`verify_draft`、`promote_draft`: 在隔离草稿里修改内容，验证后入库。只有入库需要确认。
+- `propose_skill_categories`: 提交分类建议，等待审核。
+- `import_library_mcp_servers`、`add_library_mcp_servers`、`fill_library_mcp_server`、`remove_library_mcp_server`: 维护 MCP 资源库；涉及启动命令时须本人在桌面批准。
+- `list_change_requests`、`get_change_request`: 只读查看待批准申请与结果。
 
 ### 2. 命令行 CLI 用法
 

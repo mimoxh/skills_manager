@@ -3,6 +3,7 @@ pub mod app_update;
 pub mod catalog;
 pub mod catalog_index;
 pub mod catalog_refresh;
+pub mod change_gate;
 pub mod cherry_db;
 pub mod cherry_studio;
 #[cfg(not(test))]
@@ -39,6 +40,7 @@ pub mod install_versions;
 pub mod library_recommend;
 pub mod local_edits;
 pub mod library_upstream;
+mod maintenance;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_library;
@@ -294,6 +296,9 @@ pub fn run() {
             confirm_library_purge,
             list_library_devices,
             retire_library_device,
+            list_change_requests,
+            approve_change_request,
+            reject_change_request,
             resolve_library_sync_conflict,
             list_local_edits,
             keep_local_edit,

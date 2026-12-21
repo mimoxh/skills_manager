@@ -124,7 +124,7 @@ pub(crate) struct SyncConfigView {
     pub(crate) has_password: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct SyncConfigOptions {
     pub(crate) endpoint: Option<String>,
     pub(crate) bucket: Option<String>,

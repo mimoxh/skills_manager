@@ -1779,23 +1779,22 @@ pub(crate) fn resolve_selection(
         .collect())
 }
 
-/// 用同一组参数重新生成预览，编号一致后只执行勾选项。
-pub fn confirm_distribution(
-    loc: &LegacyLocations,
-    req: &DistributionRequest,
-) -> AppResult<DistributionPreview> {
-    let mut preview = preview_distribution(loc, req)?;
-    let expected = req
-        .preview_id
-        .as_ref()
-        .ok_or_else(|| AppError::Message("缺少 --preview-id".to_string()))?;
-    if expected != &preview.preview_id {
+pub(crate) fn check_preview_id(expected: Option<&String>, actual: &str) -> AppResult<()> {
+    let expected = expected.ok_or_else(|| AppError::Message("缺少 --preview-id".to_string()))?;
+    if expected != actual {
         return Err(AppError::Message(format!(
-            "预览生成后目标目录或资源库发生了变化，预览编号已失效，需要重新确认；新的预览编号：{}",
-            preview.preview_id
+            "预览生成后目标目录或资源库发生了变化，预览编号已失效，需要重新确认；新的预览编号：{actual}"
         )));
     }
+    Ok(())
+}
 
+/// 执行前的全部校验：预览编号、勾选项与目录冲突；返回要执行的项。
+pub(crate) fn check_confirmation(
+    preview: &DistributionPreview,
+    req: &DistributionRequest,
+) -> AppResult<BTreeSet<String>> {
+    check_preview_id(req.preview_id.as_ref(), &preview.preview_id)?;
     let selected = resolve_selection(&preview.items, &req.select, &req.deselect)?;
     for conflict in &preview.conflicts {
         let chosen: Vec<&String> = conflict
@@ -1816,6 +1815,16 @@ pub fn confirm_distribution(
             )));
         }
     }
+    Ok(selected)
+}
+
+/// 用同一组参数重新生成预览，编号一致后只执行勾选项。
+pub fn confirm_distribution(
+    loc: &LegacyLocations,
+    req: &DistributionRequest,
+) -> AppResult<DistributionPreview> {
+    let mut preview = preview_distribution(loc, req)?;
+    let selected = check_confirmation(&preview, req)?;
 
     preview.executed = true;
     let skill = preview.skill.clone();

@@ -20,9 +20,69 @@ pub trait SecretStore: Send + Sync {
 
 /// 正式运行用系统钥匙串；隔离运行用隔离根目录内的文件存储，绝不触碰系统钥匙串。
 pub fn default_secret_store() -> Arc<dyn SecretStore> {
+    if let Some(shadow) = crate::change_gate::shadow_secret_store() {
+        return shadow;
+    }
     match crate::isolation::root() {
         Some(root) => Arc::new(FileSecretStore::new(root.join("secrets"))),
         None => Arc::new(KeyringSecretStore::new("skill-sync-manager")),
+    }
+}
+
+/// 预览用的覆盖层：读取落到真实存储，写入只留在内存里，绝不触碰真实机密。
+pub struct OverlaySecretStore {
+    base: Arc<dyn SecretStore>,
+    changes: Mutex<std::collections::BTreeMap<String, Option<String>>>,
+}
+
+impl OverlaySecretStore {
+    pub fn new(base: Arc<dyn SecretStore>) -> Self {
+        Self {
+            base,
+            changes: Mutex::default(),
+        }
+    }
+
+    fn guard(
+        &self,
+    ) -> AppResult<std::sync::MutexGuard<'_, std::collections::BTreeMap<String, Option<String>>>>
+    {
+        self.changes
+            .lock()
+            .map_err(|_| AppError::Message("Secret lock poisoned".to_string()))
+    }
+
+    /// 与真实存储不同的键；`None` 表示会被删除。
+    pub fn changes(&self) -> std::collections::BTreeMap<String, Option<String>> {
+        let changes = self.guard().map(|map| map.clone()).unwrap_or_default();
+        changes
+            .into_iter()
+            .filter(|(key, value)| self.base.get(key).ok().as_ref() != Some(value))
+            .collect()
+    }
+}
+
+impl SecretStore for OverlaySecretStore {
+    fn get(&self, key: &str) -> AppResult<Option<String>> {
+        if let Some(value) = self.guard()?.get(key) {
+            return Ok(value.clone());
+        }
+        self.base.get(key)
+    }
+
+    fn set(&self, key: &str, value: &str) -> AppResult<()> {
+        self.guard()?
+            .insert(key.to_string(), Some(value.to_string()));
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> AppResult<()> {
+        self.guard()?.insert(key.to_string(), None);
+        Ok(())
+    }
+
+    fn location(&self) -> Option<PathBuf> {
+        self.base.location()
     }
 }
 

@@ -10,6 +10,8 @@ use std::{
     io::{self, BufRead, Write},
 };
 
+mod write_tools;
+
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
 struct JsonRpcRequest {
@@ -212,7 +214,7 @@ fn respond(
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({
-            "tools": get_tool_definitions()
+            "tools": all_tool_definitions()
         })),
         "tools/call" => {
             let params = req.params.unwrap_or_else(|| json!({}));
@@ -784,6 +786,15 @@ fn get_tool_definitions() -> Vec<Value> {
     ]
 }
 
+fn all_tool_definitions() -> Vec<Value> {
+    let mut tools = get_tool_definitions();
+    for tool in &mut tools {
+        write_tools::mark_existing(tool);
+    }
+    tools.extend(write_tools::definitions());
+    tools
+}
+
 // Only omission may select a tool's default scope. Reject the whole list on any bad ID.
 fn parse_targets(args: &Value, field: &str) -> Result<Option<Vec<String>>, JsonRpcError> {
     args.get(field)
@@ -924,21 +935,22 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .map(|s| vec![s.to_string()])
                 .unwrap_or_default();
 
-            let res = service
-                .install_remote_source(RemoteInstallOptions {
+            let op = crate::maintenance::SkillInstall {
+                options: RemoteInstallOptions {
                     url: source.to_string(),
                     target_agent_ids,
                     conflict_policy,
                     to_hub: Some(to_hub),
                     selected_skills,
-                })
-                .map_err(to_jsonrpc_err)?;
-
-            Ok(tool_success(format!(
-                "安装完成！{}\n详细结果: {}",
-                res.message,
-                serde_json::to_string_pretty(&res.results).unwrap_or_default()
-            )))
+                },
+            };
+            write_tools::change_text(service, args, &op, |res| {
+                format!(
+                    "安装完成！{}\n详细结果: {}",
+                    res.message,
+                    serde_json::to_string_pretty(&res.results).unwrap_or_default()
+                )
+            })
         }
         "uninstall_skill" => {
             let skill_id = args
@@ -947,14 +959,14 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .ok_or_else(|| invalid_params("缺失必填参数 'skill_id'"))?;
 
             if let Some(ids) = parse_targets(args, "agent_ids")? {
-                service
-                    .uninstall_skill_from_agents(skill_id, &ids)
-                    .map_err(to_jsonrpc_err)?;
-                Ok(tool_success(format!(
-                    "已从指定的 {} 个 Agent 中卸载技能 '{}'",
-                    ids.len(),
-                    skill_id
-                )))
+                let count = ids.len();
+                let op = crate::maintenance::SkillUninstall {
+                    skill: skill_id.to_string(),
+                    targets: ids,
+                };
+                write_tools::change_text(service, args, &op, |_| {
+                    format!("已从指定的 {count} 个 Agent 中卸载技能 '{skill_id}'")
+                })
             } else {
                 let skills = service.scan_agent_skills().map_err(to_jsonrpc_err)?;
                 let target_norm = crate::util::normalize_title(skill_id);
@@ -1092,18 +1104,19 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             };
 
             let conflict_policy = parse_conflict_policy(args.get("conflict_policy"));
-            let results = service
-                .install_remote_mcp(RemoteMcpInstallOptions {
+            let op = crate::maintenance::McpInstall {
+                options: RemoteMcpInstallOptions {
                     config,
                     target_agent_ids,
                     conflict_policy,
-                })
-                .map_err(to_jsonrpc_err)?;
-
-            Ok(tool_success(format!(
-                "MCP 服务配置完成！结果:\n{}",
-                serde_json::to_string_pretty(&results).unwrap_or_default()
-            )))
+                },
+            };
+            write_tools::change_text(service, args, &op, |results| {
+                format!(
+                    "MCP 服务配置完成！结果:\n{}",
+                    serde_json::to_string_pretty(&results).unwrap_or_default()
+                )
+            })
         }
         "remove_mcp_server" => {
             let name = args
@@ -1113,8 +1126,18 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
 
             let target_agent_ids = parse_targets(args, "agent_ids")?;
             let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-            let results = if let Some(ids) = target_agent_ids {
-                service.mcp().remove_mcp_server_from_agents(&agents, name, &ids)
+            if let Some(ids) = target_agent_ids {
+                let op = crate::maintenance::McpUninstall {
+                    name: name.to_string(),
+                    targets: ids,
+                };
+                write_tools::change_text(service, args, &op, |results| {
+                    format!(
+                        "已移除 MCP 服务 '{}'。结果:\n{}",
+                        name,
+                        serde_json::to_string_pretty(&results).unwrap_or_default()
+                    )
+                })
             } else {
                 let (servers, _) = service.mcp().scan_mcp_servers(&agents).map_err(to_jsonrpc_err)?;
                 let matching = servers.into_iter().find(|s| s.name == name);
@@ -1130,22 +1153,15 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                         "以下 Agent 配置了 MCP 服务 '{name}'：\n{}\n请向用户确认移除位置后，带上 agent_ids 再调用 remove_mcp_server。",
                         locations.join("\n")
                     );
-                    return Ok(tool_confirmation(prompt, json!({
+                    Ok(tool_confirmation(prompt, json!({
                         "status": "needs_confirmation",
                         "mcpName": name,
                         "configuredAgents": configured
-                    })));
+                    })))
                 } else {
-                    return Ok(tool_success(format!("未找到名为 '{}' 的 MCP 服务", name)));
+                    Ok(tool_success(format!("未找到名为 '{}' 的 MCP 服务", name)))
                 }
             }
-            .map_err(to_jsonrpc_err)?;
-
-            Ok(tool_success(format!(
-                "已移除 MCP 服务 '{}'。结果:\n{}",
-                name,
-                serde_json::to_string_pretty(&results).unwrap_or_default()
-            )))
         }
         "sync_skills" => {
             if service.ensure_legacy_sync_active().is_err() {
@@ -1398,20 +1414,16 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .get("target")
                 .and_then(|value| value.as_str())
                 .ok_or_else(|| invalid_params("缺失必填参数 'target'"))?;
-            let locations =
-                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
-            let outcome = crate::variant_verification::verify_revision(
-                &locations,
-                &crate::variant_verification::VerifyRequest {
+            write_tools::change(
+                service,
+                args,
+                &crate::maintenance::LibraryVerify {
                     revision: revision.to_string(),
                     target: target.to_string(),
                     manual: None,
+                    note: None,
                 },
             )
-            .map_err(to_jsonrpc_err)?;
-            Ok(tool_success(
-                serde_json::to_string_pretty(&outcome).unwrap_or_default(),
-            ))
         }
         "get_library_skill_history" => {
             let name = args
@@ -1584,10 +1596,12 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 serde_json::to_string_pretty(&reviews).unwrap_or_default(),
             ))
         }
-        _ => Err(JsonRpcError {
-            code: -32601,
-            message: format!("未知工具: {}", name),
-            data: None,
+        _ => write_tools::call(service, name, args).unwrap_or_else(|| {
+            Err(JsonRpcError {
+                code: -32601,
+                message: format!("未知工具: {}", name),
+                data: None,
+            })
         }),
     }
 }

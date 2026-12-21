@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import type { GroupedSkill, AgentProfile, LibrarySyncConflict } from "../../types";
+import { ChangeRequestsPanel } from "./ChangeRequestsPanel";
 import { LibrarySyncConflictsPanel } from "./LibrarySyncConflictsPanel";
 import { LibraryTrashPanel } from "./LibraryTrashPanel";
 
@@ -11,9 +12,10 @@ interface OverviewViewProps {
   onNavigate: (view: "skills" | "agents", filter?: "all" | "covered" | "partial" | "needed") => void;
   onFolder: () => void;
   onArchive: () => void;
+  onRefresh: () => Promise<void> | void;
 }
 
-export function OverviewView({ skills, agents, noFullCoverageTitles, onNavigate, onFolder, onArchive }: OverviewViewProps) {
+export function OverviewView({ skills, agents, noFullCoverageTitles, onNavigate, onFolder, onArchive, onRefresh }: OverviewViewProps) {
   const universalCount = skills.filter((s) => s.isUniversal).length;
   const missing = skills.filter((s) => s.missingAgentIds.length > 0 && !noFullCoverageTitles.has(s.title)).length;
   const [pendingUploadCount, setPendingUploadCount] = useState<number | null>(null);
@@ -53,6 +55,8 @@ export function OverviewView({ skills, agents, noFullCoverageTitles, onNavigate,
 
   return (
     <>
+      <ChangeRequestsPanel onExecuted={onRefresh} />
+
       {/* Stats */}
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${4 + (pendingUploadCount === null ? 0 : 1) + (syncConflicts === null ? 0 : 1)}, 1fr)`, gap: 14, marginBottom: 24 }}>
         <div className="card" onClick={() => onNavigate("skills")} style={{ cursor: "pointer" }}>

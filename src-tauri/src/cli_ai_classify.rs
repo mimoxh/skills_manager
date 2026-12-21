@@ -1,7 +1,7 @@
 //! 工单 #21 CLI：AI 自动分类。
 
 use crate::{
-    cli::attach_console_if_needed,
+    cli::{attach_console_if_needed, submit},
     error::{AppError, AppResult},
     legacy_migration::LegacyLocations,
 };
@@ -30,7 +30,10 @@ pub fn library_ai_config(args: &[String]) -> AppResult<()> {
         index += 1;
     }
     let locations = LegacyLocations::from_env()?;
-    let view = crate::library_ai_classify::configure_ai(&locations, &options)?;
+    let op = crate::maintenance::AiConfig { options };
+    let Some(view) = submit(&locations, &op, json)? else {
+        return Ok(());
+    };
     if json {
         println!("{}", serde_json::to_string_pretty(&view)?);
     } else {
@@ -116,7 +119,10 @@ pub fn library_ai_approve(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-ai-approve"));
     let (skill, json) = one_skill_arg(args, "library-ai-approve")?;
     let locations = LegacyLocations::from_env()?;
-    let outcome = crate::library_ai_classify::approve_review(&locations, &skill)?;
+    let op = crate::maintenance::AiApprove { skill };
+    let Some(outcome) = submit(&locations, &op, json)? else {
+        return Ok(());
+    };
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
     } else {
@@ -139,7 +145,10 @@ pub fn library_ai_dismiss(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-ai-dismiss"));
     let (skill, json) = one_skill_arg(args, "library-ai-dismiss")?;
     let locations = LegacyLocations::from_env()?;
-    let outcome = crate::library_ai_classify::dismiss_review(&locations, &skill)?;
+    let op = crate::maintenance::AiDismiss { skill };
+    let Some(outcome) = submit(&locations, &op, json)? else {
+        return Ok(());
+    };
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
     } else {
@@ -162,7 +171,10 @@ pub fn library_ai_classify(args: &[String]) -> AppResult<()> {
         }
     }
     let locations = LegacyLocations::from_env()?;
-    let report = crate::library_ai_classify::run_classify(&locations, &skills)?;
+    let op = crate::maintenance::AiClassify { skills };
+    let Some(report) = submit(&locations, &op, json)? else {
+        return Ok(());
+    };
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
