@@ -1235,3 +1235,34 @@ fn unavailable_tools_fail_with_a_reason_and_write_nothing() {
     assert!(!reason.is_empty());
     assert_same(&before, &iso.snapshot(), "未知工具不得写入");
 }
+
+/// 安装记录是新版自己的本机文件：不进旧版备份，也不影响迁移预览的编号。
+#[test]
+fn install_records_stay_out_of_the_legacy_backup() {
+    let iso = Iso::unmigrated();
+    fs::write(iso.root.join("hub/old.txt"), "旧版数据").unwrap();
+    let id = |iso: &Iso| {
+        iso.json(&["migration-preview", "--json"])["previewId"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let before = id(&iso);
+    let record = r#"{"formatVersion":1,"installs":[]}"#;
+    fs::write(iso.root.join("data/maintenance-skills.json"), record).unwrap();
+    assert_eq!(id(&iso), before, "安装记录不应计入旧版数据指纹");
+    iso.write(&["migration-confirm", "--preview-id", &before, "--json"]);
+    let backups = iso.root.join("data/migration/backups");
+    let names: Vec<String> = walkdir::WalkDir::new(backups)
+        .into_iter()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "old.txt"),
+        "应有备份：{names:?}"
+    );
+    assert!(
+        !names.iter().any(|name| name == "maintenance-skills.json"),
+        "{names:?}"
+    );
+}
