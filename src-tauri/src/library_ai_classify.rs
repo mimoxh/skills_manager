@@ -69,6 +69,7 @@ pub struct AiConfigOptions {
     pub endpoint: Option<String>,
     pub model: Option<String>,
     pub api_key_env: Option<String>,
+    pub api_key: Option<String>,
     pub clear_api_key: bool,
     pub clear: bool,
 }
@@ -78,6 +79,7 @@ impl AiConfigOptions {
         self.endpoint.is_some()
             || self.model.is_some()
             || self.api_key_env.is_some()
+            || self.api_key.is_some()
             || self.clear_api_key
             || self.clear
     }
@@ -278,6 +280,7 @@ pub fn configure_ai(loc: &LegacyLocations, options: &AiConfigOptions) -> AppResu
         && (options.endpoint.is_some()
             || options.model.is_some()
             || options.api_key_env.is_some()
+            || options.api_key.is_some()
             || options.clear_api_key)
     {
         return Err(AppError::Message(
@@ -303,7 +306,18 @@ pub fn configure_ai(loc: &LegacyLocations, options: &AiConfigOptions) -> AppResu
             ));
         }
     }
-    let api_key = options.api_key_env.as_deref().map(env_value).transpose()?;
+    if options.api_key_env.is_some() && options.api_key.is_some() {
+        return Err(AppError::Message(
+            "API 密钥只能指定一种来源，未做任何改动".to_string(),
+        ));
+    }
+    let api_key = match (&options.api_key, &options.api_key_env) {
+        (Some(value), None) => Some(Ok(value.clone())),
+        (None, Some(name)) => Some(env_value(name)),
+        (None, None) => None,
+        (Some(_), Some(_)) => unreachable!(),
+    }
+    .transpose()?;
 
     let store = crate::sync::secrets::default_secret_store();
     let mut state = load_state(loc)?.unwrap_or_default();

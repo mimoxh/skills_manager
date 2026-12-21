@@ -73,6 +73,9 @@ import type {
   InstallListing,
   HarnessCategoryLinkListing,
   LinkDistributionPreview,
+  AiClassifyConfigView,
+  AiClassifyReviewListing,
+  AiClassifyReport,
   VersionOperation,
   VersionPreview,
 } from "./types";
@@ -768,5 +771,42 @@ export const api = {
         throw new Error("Link distribution confirmation is available in the desktop app");
       },
     );
+  },
+  // ── AI 自动分类 API ──
+  getAiClassifyConfig() {
+    return command<AiClassifyConfigView>("get_ai_classify_config", {}, () => ({
+      configured: false,
+      endpoint: null,
+      model: null,
+      hasApiKey: false,
+      reviewCount: 0,
+    }));
+  },
+  saveAiClassifyConfig(options: {
+    endpoint?: string | null;
+    model?: string | null;
+    apiKey?: string | null;
+    clearApiKey?: boolean;
+    clear?: boolean;
+  }) {
+    return command<AiClassifyConfigView>("save_ai_classify_config", options, () => {
+      throw new Error("AI classification settings are available in the desktop app");
+    });
+  },
+  listAiClassifyReviews() {
+    return command<AiClassifyReviewListing>("list_ai_classify_reviews", {}, () => ({ items: [] }));
+  },
+  approveAiClassifyReview(skill: string) {
+    return command<Record<string, unknown>>("approve_ai_classify_review", { skill }, () => {
+      throw new Error("AI review approval is available in the desktop app");
+    });
+  },
+  dismissAiClassifyReview(skill: string) {
+    return command<Record<string, unknown>>("dismiss_ai_classify_review", { skill }, () => {
+      throw new Error("AI review dismissal is available in the desktop app");
+    });
+  },
+  runAiClassify(skills: string[]) {
+    return command<AiClassifyReport>("run_ai_classify", { skills }, () => ({ results: [] }));
   },
 };

@@ -5,6 +5,7 @@ import { verificationTargetOptions } from "../../lib/verificationTargets";
 import { LibraryDraftsPanel } from "./LibraryDraftsPanel";
 import { LibraryInstallPanel } from "./LibraryInstallPanel";
 import { HarnessCategoryLinksPanel } from "./HarnessCategoryLinksPanel";
+import { AiClassifyReviewPanel } from "./AiClassifyReviewPanel";
 import type { LibraryDraftsHandle } from "./LibraryDraftsPanel";
 import type {
   AgentProfile,
@@ -381,6 +382,8 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
   const [detailReloadToken, setDetailReloadToken] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
   const [linksOpen, setLinksOpen] = useState(false);
+  const [aiReviewOpen, setAiReviewOpen] = useState(false);
+  const [aiReviewCount, setAiReviewCount] = useState(0);
   const [importSource, setImportSource] = useState("");
   const [importScan, setImportScan] = useState<ImportScan | null>(null);
   const [selectedImportPaths, setSelectedImportPaths] = useState<string[]>([]);
@@ -420,8 +423,15 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
       .catch(() => setCategoryListing(null));
   }
 
+  function reloadAiReviewCount() {
+    return api.listAiClassifyReviews()
+      .then((result) => setAiReviewCount(result.items.length))
+      .catch(() => setAiReviewCount(0));
+  }
+
   useEffect(() => {
     void reloadCategories();
+    void reloadAiReviewCount();
   }, []);
 
   useEffect(() => {
@@ -879,6 +889,9 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
         <button className="btn btn-secondary" onClick={() => setLinksOpen((open) => !open)} type="button">
           分类关联
         </button>
+        <button className="btn btn-secondary" onClick={() => setAiReviewOpen((open) => !open)} type="button">
+          AI 待审（{aiReviewCount}）
+        </button>
         <input
           aria-label="搜索资源库 Skill"
           className="library-search"
@@ -1097,6 +1110,17 @@ export function LibrarySkillsPanel({ listing, onImported }: { listing: LibraryLi
       {linksOpen && (
         <section className="library-import" aria-label="Harness 分类关联">
           <HarnessCategoryLinksPanel />
+        </section>
+      )}
+      {aiReviewOpen && (
+        <section className="library-import" aria-label="AI 自动分类待审">
+          <AiClassifyReviewPanel
+            onLibraryChanged={async () => {
+              await refreshLibraryData();
+              await reloadAiReviewCount();
+              await Promise.resolve(onImported());
+            }}
+          />
         </section>
       )}
       <LibraryDraftsPanel

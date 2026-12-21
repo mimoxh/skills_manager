@@ -3149,3 +3149,59 @@ select.input:focus {
   font-size: 13px;
   color: var(--danger);
 }
+
+.ai-classify-settings .settings-action-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-classify-review-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ai-classify-review-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ai-classify-review-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-classify-review-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-classify-review-detail {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.ai-classify-review-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-classify-message {
+  font-size: 13px;
+  color: var(--success);
+}
+
+.ai-classify-error {
+  font-size: 13px;
+  color: var(--danger);
+}
