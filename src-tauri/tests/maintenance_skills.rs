@@ -1451,7 +1451,7 @@ fn requests_show_the_launch_command_and_expire_when_it_changes() {
     );
     assert_eq!(shown(&request), (new, Value::Null));
 
-    // 直接安装的旧工具同样要写明本机程序路径。
+    // 直接安装的旧工具同样写明本机程序；用途不明的参数只有本人看得到原值。
     let agents = mcp.ok("list_agents", json!({}));
     let trae = find(&agents, "type", "trae")["id"].clone();
     let request = only_requested(
@@ -1463,7 +1463,10 @@ fn requests_show_the_launch_command_and_expire_when_it_changes() {
     let text = request["content"][0]["text"].as_str().unwrap();
     let pending: Value = serde_json::from_str(text).unwrap();
     assert_eq!(pending["preview"]["command"], "C:/tools/direct.exe");
-    assert_eq!(pending["preview"]["args"][0], "C:/data/x");
+    assert_eq!(pending["preview"]["args"][0], "<local:args[0]>");
+    let id = pending["approval"]["id"].as_str().unwrap();
+    let own = iso.json(&["change-request", id, "--json"]).to_string();
+    assert!(own.contains("C:/data/x"), "本人看不到真实参数：{own}");
 }
 
 /// 同名不同配置不覆盖；直接改写已入库的定义会被拒绝，只能换新名称。
@@ -2022,4 +2025,423 @@ fn listing_harness_mcp_servers_over_mcp_masks_secrets() {
         assert!(text.contains(kept), "应保留 {kept}：{text}");
     }
     assert_eq!(fs::read_to_string(&path).unwrap(), config.to_string());
+}
+
+// ── 未确认安全的启动参数默认遮盖 ──────────────────────────────────────
+
+/// 形状各异、程序无法确认安全的合成敏感值。
+const BARE: &str = "hunter2-bare-9fQx";
+const PAIRED: &str = "kv-4Zp9-workspace";
+const FOLLOWING: &str = "acct-77Xy-value";
+const NUMBER: &str = "829104";
+const IN_PATH: &str = "/9j/slash-token-3Lm";
+const IN_URL: &str = "path-88Tk-capability";
+const ENV_STYLE: &str = "team-55Qz-value";
+const IN_SCRIPT: &str = "inline-61Wd-code";
+const HIDDEN: [&str; 8] = [
+    BARE, PAIRED, FOLLOWING, NUMBER, IN_PATH, IN_URL, ENV_STYLE, IN_SCRIPT,
+];
+
+fn unclear_args() -> Vec<String> {
+    [
+        "-y",
+        "@demo/notes-server@1.2.0",
+        "--stdio",
+        "--port",
+        "8080",
+        "--log-level=debug",
+        BARE,
+        &format!("--workspace={PAIRED}"),
+        "--account",
+        FOLLOWING,
+        NUMBER,
+        IN_PATH,
+        &format!("--endpoint=https://mcp.example.invalid/s/{IN_URL}/mcp"),
+        &format!("TEAM={ENV_STYLE}"),
+        &format!("-c{IN_SCRIPT}"),
+    ]
+    .map(ToString::to_string)
+    .to_vec()
+}
+
+/// 参数里仍然能看到的安全项。
+const VISIBLE: [&str; 9] = [
+    "npx",
+    "-y",
+    "@demo/notes-server@1.2.0",
+    "--stdio",
+    "--port",
+    "8080",
+    "--log-level=debug",
+    "--workspace=<hidden:args[7]>",
+    "<hidden:args[6]>",
+];
+
+fn unclear_service() -> Value {
+    json!({
+        "type": "stdio", "command": "npx", "args": unclear_args(),
+        "env": {"LOG_LEVEL": "info", "HOOK_URL": format!("https://hooks.example.invalid/services/{IN_URL}")},
+    })
+}
+
+fn claude_config(iso: &Iso, servers: Value) -> (PathBuf, String) {
+    let path = iso.root.join("home/.claude.json");
+    let text = json!({ "mcpServers": servers }).to_string();
+    fs::write(&path, &text).unwrap();
+    (path, text)
+}
+
+fn assert_hidden(value: &impl ToString, place: &str) {
+    let text = value.to_string();
+    for secret in HIDDEN {
+        assert!(!text.contains(secret), "{place} 交出了 {secret}：{text}");
+    }
+}
+
+/// 外部 Agent 列出 Harness 里的 MCP 服务：看不懂的参数一律遮盖，只留明确安全的；配置文件不变。
+#[test]
+fn listing_mcp_servers_hides_every_argument_not_known_to_be_safe() {
+    let iso = Iso::new();
+    let http =
+        json!({"type": "http", "url": format!("https://mcp.example.invalid/s/{IN_URL}/mcp")});
+    let plain = json!({"type": "http", "url": "https://mcp.example.invalid/mcp"});
+    let (path, original) = claude_config(
+        &iso,
+        json!({"notes": unclear_service(), "remote": http, "open": plain}),
+    );
+    let mut mcp = McpSession::start(&iso);
+    let text = mcp.ok("list_mcp_servers", json!({}));
+    let text = text.as_str().unwrap();
+    assert_hidden(&text, "list_mcp_servers");
+    for kept in VISIBLE.into_iter().chain([
+        "LOG_LEVEL",
+        "https://mcp.example.invalid/<hidden:url>",
+        "\"https://mcp.example.invalid/mcp\"",
+    ]) {
+        assert!(text.contains(kept), "应保留 {kept}：{text}");
+    }
+    assert!(
+        !text.contains("fingerprint"),
+        "含原值的指纹也不外发：{text}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+/// 只有位置或写法能确定含义的参数才给出；拿不准时宁可遮盖。
+#[test]
+fn only_arguments_with_a_certain_meaning_are_listed() {
+    let cases = json!({
+        "cmd /c npx -y pkg --stdio": "cmd /c npx -y pkg --stdio",
+        "npx hunter": "npx hunter",
+        "npx -y pkg hunter": "npx -y pkg <hidden:args[2]>",
+        "npx --registry hunter pkg": "npx --registry <hidden:args[1]> <hidden:args[2]>",
+        "npx --token hunter pkg": "npx --token <secret:args[1]> <hidden:args[2]>",
+        "npx --api-key=hunter": "npx <secret:args[0]>",
+        "python -u -m notes.server hunter": "python -u -m notes.server <hidden:args[3]>",
+        "python hunter": "python <hidden:args[0]>",
+        "uvx mcp-server-time==1.2 --timeout 30": "uvx mcp-server-time==1.2 --timeout 30",
+        "docker run -i --rm mcp/notes:1.0 hunter": "docker run -i --rm mcp/notes:1.0 <hidden:args[4]>",
+        "docker run -i -e KEY=hunter mcp/notes": "docker run -i -e <hidden:args[3]> <hidden:args[4]>",
+        "npm exec -y pkg": "npm exec -y pkg",
+        "npm hunter": "npm <hidden:args[0]>",
+        "node hunter.js -- hunter": "node <hidden:args[0]> -- <hidden:args[2]>",
+        "node ./hunter.js": "node <local:args[0]>",
+        "node -phunter -hunter --hunter42": "node <hidden:args[0]> <hidden:args[1]> <hidden:args[2]>",
+        "node --pin 4242 --port 4242 4242": "node --pin <hidden:args[1]> --port 4242 <hidden:args[4]>",
+        "node --verbose=true --mode hunter": "node --verbose=true --mode <hidden:args[2]>",
+        "node ${API_TOKEN_REF} $hunter": "node ${API_TOKEN_REF} <hidden:args[1]>",
+        "node http://localhost:3000/mcp": "node http://localhost:3000/mcp",
+        "node https://u:hunter@x.invalid/mcp": "node <hidden:args[0]>",
+        "node https://x.invalid/mcp?k=hunter": "node <hidden:args[0]>",
+        "node --url https://x.invalid/hunter": "node --url https://x.invalid/<hidden:args[1]>",
+    });
+    let iso = Iso::new();
+    let mut servers = json!({"packed": {"command": "node server.js --key hunter"}});
+    for line in cases.as_object().unwrap().keys() {
+        let mut words = line.split(' ');
+        servers[line] = json!({"command": words.next(), "args": words.collect::<Vec<_>>()});
+    }
+    claude_config(&iso, servers);
+    let mut mcp = McpSession::start(&iso);
+    let text = mcp.ok("list_mcp_servers", json!({}));
+    let text = text.as_str().unwrap();
+    let list: Value =
+        serde_json::from_str(&text[text.find('[').unwrap()..=text.rfind(']').unwrap()]).unwrap();
+    let shown = |name: &str| -> String {
+        let config = &find(&list, "name", name)["copies"][0]["config"];
+        [&config["command"]]
+            .into_iter()
+            .chain(config["args"].as_array().unwrap())
+            .map(|word| word.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for (line, wanted) in cases.as_object().unwrap() {
+        assert_eq!(shown(line), wanted.as_str().unwrap(), "{line}");
+    }
+    assert_eq!(shown("packed"), "<hidden:command>");
+}
+
+/// 扫描、入库、预览、申请、历史这些等价出口同样遮盖；本人仍能看到完整命令，写入 Harness 的参数一字不差。
+#[test]
+fn every_external_mcp_preview_hides_unclear_arguments_but_launches_the_real_ones() {
+    let iso = Iso::new();
+    let (claude, original) = claude_config(&iso, json!({"notes": unclear_service()}));
+    let mut mcp = McpSession::start(&iso);
+    let show = |place: &str, value: &Value| {
+        assert_hidden(value, place);
+        assert!(
+            value.to_string().contains("@demo/notes-server@1.2.0"),
+            "{place} 应保留安全的包名：{value}"
+        );
+    };
+    let id_of = |request: &Value| -> String {
+        let text = request["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str::<Value>(text).unwrap()["approval"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let scan = mcp.ok("scan_mcp_import", json!({}));
+    show("scan_mcp_import", &scan);
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "import_library_mcp_servers",
+        json!({"select": ["notes"]}),
+    );
+    show("入库申请", &request);
+    let id = id_of(&request);
+    show(
+        "get_change_request",
+        &mcp.ok("get_change_request", json!({"id": id})),
+    );
+    assert_hidden(
+        &mcp.ok("list_change_requests", json!({})),
+        "list_change_requests",
+    );
+    let own = iso.json(&["change-request", &id, "--json"]).to_string();
+    for value in HIDDEN {
+        assert!(own.contains(value), "本人核对时应看到 {value}：{own}");
+    }
+    approve(&iso, &request);
+
+    show(
+        "list_library_mcp_servers",
+        &mcp.ok("list_library_mcp_servers", json!({})),
+    );
+    show(
+        "get_library_state_history",
+        &mcp.ok("get_library_state_history", json!({"mcp": "notes"})),
+    );
+    let targets = json!({"targets": ["notes=trae"]});
+    show(
+        "preview_mcp_distribution",
+        &mcp.ok("preview_mcp_distribution", targets.clone()),
+    );
+    let request = only_requested(&iso, &mut mcp, "distribute_library_mcp", targets.clone());
+    show("分发申请", &request);
+    approve(&iso, &request);
+
+    // 本机真正启动的命令与原来一字不差。
+    let written: Value = serde_json::from_str(&trae_mcp_config(&iso)).unwrap();
+    assert_eq!(written["mcpServers"]["notes"]["command"], "npx");
+    assert_eq!(
+        written["mcpServers"]["notes"]["args"],
+        json!(unclear_args())
+    );
+    assert_eq!(fs::read_to_string(&claude).unwrap(), original);
+
+    show(
+        "已写入后的预览",
+        &mcp.ok("preview_mcp_distribution", targets),
+    );
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "distribute_library_mcp",
+        json!({"removes": ["notes=trae"], "select": ["notes@trae"]}),
+    );
+    show("移出申请", &request);
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "remove_library_mcp_server",
+        json!({"name": "notes"}),
+    );
+    show("删除申请", &request);
+    approve(&iso, &request);
+    assert_hidden(
+        &mcp.ok("list_library_trash", json!({})),
+        "list_library_trash",
+    );
+
+    // 直接安装的旧工具也一样。
+    let agents = mcp.ok("list_agents", json!({}));
+    let trae = find(&agents, "type", "trae")["id"].clone();
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "install_mcp_server",
+        json!({"name": "direct", "command": "npx", "args": unclear_args(), "agent_ids": [trae]}),
+    );
+    show("直接安装申请", &request);
+    approve(&iso, &request);
+    let written: Value = serde_json::from_str(&trae_mcp_config(&iso)).unwrap();
+    assert_eq!(
+        written["mcpServers"]["direct"]["args"],
+        json!(unclear_args())
+    );
+
+    // 探测来源里的 MCP 定义同样按这套规则给出。
+    let source = iso.root.join("src/with-mcp");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("mcp.json"), unclear_service().to_string()).unwrap();
+    fs::write(source.join("SKILL.md"), skill_md("with-mcp", "1.0.0", "x")).unwrap();
+    show(
+        "inspect_source",
+        &mcp.ok("inspect_source", json!({ "source": source })),
+    );
+}
+
+/// 遮盖后的占位不是真实值：从任何入口交回来都拒绝，且什么都不写。
+#[test]
+fn masked_values_cannot_be_written_back() {
+    let iso = Iso::new();
+    claude_config(
+        &iso,
+        json!({"notes": {
+            "type": "stdio", "command": "C:/tools/notes.exe",
+            "args": ["--root", "C:/data/notes", BARE], "env": {"API_KEY": SECRET},
+        }}),
+    );
+    let mut mcp = McpSession::start(&iso);
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "import_library_mcp_servers",
+        json!({"select": ["notes"]}),
+    );
+    approve(&iso, &request);
+    let agents = mcp.ok("list_agents", json!({}));
+    let trae = find(&agents, "type", "trae")["id"].clone();
+    let before = iso.snapshot();
+    for masked in [
+        "<hidden:args[2]>",
+        "--workspace=<hidden:args[2]>",
+        "<secret:env.API_KEY>",
+        "<local:args[1]>",
+    ] {
+        let config =
+            json!({"mcpServers": {"copy": {"command": "npx", "args": ["-y", "pkg", masked]}}});
+        for (tool, arguments) in [
+            ("add_library_mcp_servers", json!({"config": config.clone()})),
+            (
+                "install_mcp_server",
+                json!({"name": "copy", "command": "npx", "args": ["-y", "pkg", masked], "agent_ids": [trae.clone()]}),
+            ),
+            (
+                "install_mcp_server",
+                json!({"name": "copy", "command": "npx", "env": {"API_KEY": masked}, "agent_ids": [trae.clone()]}),
+            ),
+            (
+                "fill_library_mcp_server",
+                json!({"name": "notes", "local_paths": {"args[1]": masked}}),
+            ),
+        ] {
+            let reason = mcp.refused(tool, arguments);
+            assert!(reason.contains("遮盖"), "{tool} {masked}：{reason}");
+        }
+        let reason = iso.refused(&["add-library-mcp", "--config", &config.to_string(), "--json"]);
+        assert!(reason.contains("遮盖"), "命令行 {masked}：{reason}");
+    }
+    // Harness 里混进了占位的条目也不能入库。
+    let mut service = unclear_service();
+    service["args"] = json!(["-y", "pkg", "<hidden:args[2]>"]);
+    fs::write(
+        iso.root.join("home/.claude.json"),
+        json!({"mcpServers": {"pasted": service}}).to_string(),
+    )
+    .unwrap();
+    let reason = mcp.refused("import_library_mcp_servers", json!({"select": ["pasted"]}));
+    assert!(reason.contains("遮盖"), "{reason}");
+    assert_eq!(trae_mcp_config(&iso), "");
+    let ignore = |mut files: BTreeMap<String, Vec<u8>>| {
+        files.remove("home/.claude.json");
+        files
+    };
+    assert_same(&ignore(before), &ignore(iso.snapshot()), "占位不得写入");
+}
+
+/// 出错信息只说位置和原因，不把读到或收到的内容带出来。
+#[test]
+fn errors_reported_over_mcp_do_not_echo_configuration_values() {
+    let iso = Iso::new();
+    iso.write(&["add-agent", "codex", "--json"]);
+    let codex = iso.root.join("home/.codex/config.toml");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    let broken =
+        format!("[mcp_servers.notes]\ncommand = \"npx\"\nargs = [\"{BARE}\" \"{PAIRED}\"]\n");
+    fs::write(&codex, &broken).unwrap();
+    let mut mcp = McpSession::start(&iso);
+
+    for tool in ["list_mcp_servers", "scan_mcp_import"] {
+        let text = mcp.ok(tool, json!({})).to_string();
+        assert!(
+            text.contains("Codex") && text.contains("line 3"),
+            "{tool} 应说明哪里坏了：{text}"
+        );
+        assert_hidden(&text, tool);
+    }
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "add_library_mcp_servers",
+        json!({"config": {"mcpServers": {"plain": {"command": "npx", "args": ["-y", "pkg"]}}}}),
+    );
+    approve(&iso, &request);
+    let preview = mcp.ok(
+        "preview_mcp_distribution",
+        json!({"targets": ["plain=codex"]}),
+    );
+    assert!(
+        preview["items"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("无法解析"),
+        "{preview}"
+    );
+    assert_hidden(&preview, "预览原因");
+
+    // 参数写错形状时。
+    for (tool, arguments) in [
+        (
+            "fill_library_mcp_server",
+            json!({"name": "plain", "local_paths": BARE}),
+        ),
+        (
+            "fill_library_mcp_server",
+            json!({"name": "plain", "secret_envs": {"env.KEY": BARE}}),
+        ),
+        ("import_library_mcp_servers", json!({"select": BARE})),
+        (
+            "add_library_mcp_servers",
+            json!({"config": {"mcpServers": {"x": {"command": "npx", "type": BARE}}}}),
+        ),
+        ("add_library_mcp_servers", json!({"config": BARE})),
+    ] {
+        let reason = mcp.refused(tool, arguments);
+        assert!(!reason.is_empty());
+        assert_hidden(&reason, tool);
+    }
+    // 资源库文件损坏时。
+    let file = iso.root.join("data/library/mcp/servers/plain.json");
+    let mut stored: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    stored["args"] = json!(BARE);
+    fs::write(&file, stored.to_string()).unwrap();
+    let reason = mcp.refused("list_library_mcp_servers", json!({}));
+    assert_hidden(&reason, "list_library_mcp_servers");
+    assert!(reason.contains("plain.json"), "应指出是哪个文件：{reason}");
+    assert_eq!(fs::read_to_string(&codex).unwrap(), broken);
 }

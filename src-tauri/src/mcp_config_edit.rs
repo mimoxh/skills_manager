@@ -1147,6 +1147,19 @@ pub fn read_entry(
     }
 }
 
+/// 读回 [`render_entry`] 写出的条目文本。
+pub(crate) fn read_rendered_entry(
+    format: &str,
+    entry: &str,
+    name: &str,
+) -> Result<Option<NormalizedMcpEntry>, String> {
+    if format == "codex" {
+        return read_entry(format, entry, name);
+    }
+    let section = json_section_key(format)?;
+    read_entry(format, &format!("{{\"{section}\":{{{entry}}}}}"), name)
+}
+
 /// 按格式插入或替换一个 MCP 条目，保留文件其他内容。
 pub fn upsert_entry(
     format: &str,

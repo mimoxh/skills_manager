@@ -455,7 +455,15 @@ fn fill_mcp(service: &AppService, args: &Value) -> Reply {
                 .ok()
                 .filter(|value| !value.is_empty())
                 .map(|value| (field.clone(), value))
-                .ok_or_else(|| AppError::Message(format!("环境变量 {env} 不存在或为空")))
+                .ok_or_else(|| {
+                    // 有人会误把密钥本身当成变量名传进来：只复述像变量名的内容。
+                    let name = env
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                        .then_some(env.as_str())
+                        .unwrap_or("（名称无效）");
+                    AppError::Message(format!("环境变量 {name} 不存在或为空"))
+                })
         })
         .collect::<AppResult<BTreeMap<_, _>>>();
     match secrets {

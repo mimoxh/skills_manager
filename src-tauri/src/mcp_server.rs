@@ -10,6 +10,7 @@ use std::{
     io::{self, BufRead, Write},
 };
 
+mod external_view;
 mod write_tools;
 
 #[derive(Debug, Deserialize)]
@@ -149,7 +150,7 @@ fn serve(mut handle: impl FnMut(JsonRpcRequest) -> Option<JsonRpcResponse>) -> A
                     result: None,
                     error: Some(JsonRpcError {
                         code: -32700,
-                        message: format!("Parse error: {}", err),
+                        message: external_view::error_text(&format!("Parse error: {}", err)),
                         data: None,
                     }),
                 };
@@ -246,7 +247,15 @@ fn respond(
 }
 
 fn handle_request(service: &AppService, req: JsonRpcRequest) -> Option<JsonRpcResponse> {
-    respond(req, |name, args| handle_tool_call(service, name, args))
+    // 外部 Agent 只能从这里拿到结果：参数默认遮盖，报错不带配置内容。
+    respond(req, |name, args| {
+        handle_tool_call(service, name, args)
+            .map(external_view::result)
+            .map_err(|error| JsonRpcError {
+                message: external_view::error_text(&error.message),
+                ..error
+            })
+    })
 }
 
 fn get_tool_definitions() -> Vec<Value> {
@@ -342,7 +351,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "list_mcp_servers",
-            "description": "列出当前系统中各 Agent 配置的 MCP 服务器列表（密钥已换成占位）",
+            "description": "列出当前系统中各 Agent 配置的 MCP 服务器列表；密钥和未确认安全的启动参数只给占位，占位不能写回",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -358,7 +367,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "scan_mcp_import",
-            "description": "扫描各 Harness 已配置的 MCP 服务，列出可导入资源库的候选（只读，密钥已换成占位），结果与 CLI scan-mcp --json 相同；导入用 import_library_mcp_servers",
+            "description": "扫描各 Harness 已配置的 MCP 服务，列出可导入资源库的候选（只读；密钥、本机路径和未确认安全的参数只给占位），候选与 CLI scan-mcp --json 相同；导入用 import_library_mcp_servers",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
@@ -1032,18 +1041,21 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
         }
         "list_mcp_servers" => {
             let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-            let (mut servers, warnings) = service.mcp().scan_mcp_servers(&agents).map_err(to_jsonrpc_err)?;
-            for copy in servers.iter_mut().flat_map(|server| &mut server.copies) {
-                crate::mcp_library::mask_secrets(copy).map_err(to_jsonrpc_err)?;
-            }
+            let (servers, warnings) = service.mcp().scan_mcp_servers(&agents).map_err(to_jsonrpc_err)?;
+            // 正文里夹着说明文字，统一出口认不出里面的定义，在拼接前先换好。
+            let mut shown = json!(servers);
+            external_view::value(&mut shown);
             let text = format!(
                 "MCP 服务列表 (共 {} 项):\n{}\n{}",
                 servers.len(),
-                serde_json::to_string_pretty(&servers).unwrap_or_default(),
+                serde_json::to_string_pretty(&shown).unwrap_or_default(),
                 if warnings.is_empty() {
                     String::new()
                 } else {
-                    format!("警告信息:\n{}", warnings.join("\n"))
+                    format!(
+                        "警告信息:\n{}",
+                        external_view::error_text(&warnings.join("\n"))
+                    )
                 }
             );
             Ok(tool_success(text))

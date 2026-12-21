@@ -384,6 +384,42 @@ pub struct PreparedServer {
     pub local_values: BTreeMap<String, String>,
 }
 
+impl PreparedServer {
+    /// 写入前检查原始值：混有遮盖后的占位就拒绝。
+    pub(crate) fn refuse_masked(&self) -> AppResult<()> {
+        let table = |name: &'static str,
+                     values: &BTreeMap<String, String>|
+         -> Vec<(String, String)> {
+            let field = |(key, value): (&String, &String)| (format!("{name}.{key}"), value.clone());
+            values.iter().map(field).collect()
+        };
+        let mut fields = table("env", &self.env);
+        fields.extend(table("headers", &self.headers));
+        fields.extend(
+            self.command
+                .iter()
+                .map(|value| ("command".into(), value.clone())),
+        );
+        fields.extend(self.url.iter().map(|value| ("url".into(), value.clone())));
+        let args = self.args.iter().enumerate();
+        fields.extend(args.map(|(index, value)| (format!("args[{index}]"), value.clone())));
+        // 分类后密钥与本机路径已换成本程序自己的占位，要看的是换之前的值。
+        for (field, value) in &mut fields {
+            let raw = self
+                .secret_values
+                .get(field)
+                .or(self.local_values.get(field));
+            if let Some(raw) = raw {
+                value.clone_from(raw);
+            }
+        }
+        refuse_masked(
+            &self.name,
+            fields.iter().map(|(field, value)| (field, value)),
+        )
+    }
+}
+
 fn render(class: Class, path: &str, raw: &str, prepared: &mut PreparedServer) -> String {
     match class {
         Class::Plain => raw.to_string(),
@@ -1014,6 +1050,7 @@ pub fn import_candidates(
         let Some(candidate) = candidates.iter().find(|c| &c.id == id) else {
             return Err(AppError::Message(format!("候选 id 不存在：{id}")));
         };
+        candidate.prepared.refuse_masked()?;
         let target_name = rename.clone().unwrap_or_else(|| candidate.name.clone());
         if target_name.trim().is_empty() {
             return Err(AppError::Message("目标名称不能为空".into()));
@@ -1298,6 +1335,7 @@ pub fn add_manual_servers(
             input.url.as_deref(),
             &input.headers,
         );
+        prepared.refuse_masked()?;
         if find_stored(&stored, &input.name).is_some()
             && library_status(&stored, &prepared, &secrets, &local) == LibraryStatus::Conflict
         {
@@ -1444,6 +1482,8 @@ pub fn fill_library_server(
         }
     }
 
+    refuse_masked(&server.name, secrets.iter().chain(&local_paths))?;
+
     let mut previous = Vec::new();
     for field in secrets.keys() {
         let key = secret_key(&server.name, field);
@@ -1549,23 +1589,21 @@ pub(crate) fn show_local_values(definition: &mut serde_json::Value, values: &ser
     }
 }
 
-/// 给外部 Agent 看的 Harness 配置：密钥换成占位，不附配置原文。
-pub(crate) fn mask_secrets(server: &mut crate::models::AgentMcpServer) -> AppResult<()> {
-    server.raw_config = None;
-    let config = &mut server.config;
-    let prepared = prepare_server(
-        &config.name,
-        transport_name(&config.transport),
-        config.command.as_deref(),
-        &config.args,
-        &config.env,
-        config.url.as_deref(),
-        &config.headers,
-    );
-    for field in &prepared.secrets {
-        set_resolved_field(config, field, &format!("<secret:{field}>"))?;
+/// 遮盖后的占位不是真实值：外部 Agent 把看到的内容交回来时拒绝，不写进资源库或 Harness。
+fn refuse_masked<'a>(
+    server: &str,
+    fields: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> AppResult<()> {
+    static MARK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let mark = MARK.get_or_init(|| {
+        regex::Regex::new(r"<(?:secret|local|hidden):[^<>]+>").expect("内置正则应可编译")
+    });
+    match fields.into_iter().find(|(_, value)| mark.is_match(value)) {
+        Some((field, _)) => Err(AppError::Message(format!(
+            "MCP 服务「{server}」的「{field}」是遮盖后的占位，不是真实值，不能写回；请改用原始内容"
+        ))),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn resolve_stored_server_for_write(

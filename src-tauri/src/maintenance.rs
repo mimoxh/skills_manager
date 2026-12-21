@@ -1324,6 +1324,7 @@ impl ChangeOp for McpInstall {
                 config.url.as_deref(),
                 &config.headers,
             );
+            safe.refuse_masked()?;
             let mut preview = json!({
                 "server": config.name,
                 "command": safe.command,
