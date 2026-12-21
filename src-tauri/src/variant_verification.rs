@@ -1107,6 +1107,9 @@ impl HarnessKind {
                 "--tools",
                 "",
                 "--strict-mcp-config",
+                // 只看隔离用户目录：否则会从工作目录逐级向上读到本人真实的技能
+                "--setting-sources",
+                "user",
                 "--no-session-persistence",
                 "noop",
             ],

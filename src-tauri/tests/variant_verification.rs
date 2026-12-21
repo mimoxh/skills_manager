@@ -259,6 +259,43 @@ fn codex_verification_runs_the_windows_launcher_and_records_only_the_isolated_sk
     assert!(stored.is_empty(), "本人其他技能的名称不应留在数据目录：{stored:?}");
 }
 
+/// Claude Code 会从工作目录逐级向上找项目技能，而验证目录就在用户主目录下面：
+/// 不限定来源时，本人已有的同名技能会让没被加载的修订误判为通过。
+/// 假 Claude 照这个规则行事：只有限定为用户来源时才不看上级目录。
+#[cfg(windows)]
+#[test]
+fn claude_verification_ignores_skills_found_above_the_isolated_run() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let bin = fix.iso.join("claude-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let line = |skills: &str| {
+        format!(r#"echo {{"type":"system","subtype":"init","claude_code_version":"0.0.0-fake","skills":[{skills}]}}"#)
+    };
+    let script = format!(
+        "@echo off\r\nif \"%~1\"==\"--version\" (echo 0.0.0-fake& exit /b 0)\r\necho %* | \"%SystemRoot%\\System32\\findstr.exe\" /c:\"--setting-sources user\" >nul && ({}) || ({})\r\n",
+        line(""),
+        line("\"lonely-skill\""),
+    );
+    fs::write(bin.join("claude.cmd"), script).unwrap();
+    let dir = fix.iso.join("inbox/lonely-skill");
+    write_skill(
+        &dir,
+        "---\nname: lonely-skill\ndescription: Lonely.\n---\n\nL\n",
+        &[],
+    );
+    let revision = add_skill(&fix.iso, &dir, None)["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string();
+
+    let path = bin.to_string_lossy().to_string();
+    let out = verify_revision_with_env(&fix.iso, &revision, "claudeCode", &[("PATH", &path)]);
+
+    assert_eq!(out["load"]["status"], "notRecognized", "{out}");
+    assert_eq!(out["status"], "failed", "{out}");
+}
+
 /// 只检查 PATH 项中是否存在这个文件，绝不执行它。
 fn on_path(name: &str) -> bool {
     env::var_os("PATH")
