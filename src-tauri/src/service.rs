@@ -4011,6 +4011,177 @@ mod tests {
         assert!(message.contains("本地目录可用"));
     }
 
+    /// 两台设备首次同时启用加密同步的受控顺序：双方都读到「没有盐」；
+    /// A 先写并回读，B 随后才写。`wait_for_a` 是 B 写之前要等 A 做到的事。
+    struct FirstInitRace {
+        seen: std::sync::Mutex<RaceProgress>,
+        changed: std::sync::Condvar,
+        wait_for_a: fn(&RaceProgress) -> bool,
+        patience: std::time::Duration,
+    }
+
+    #[derive(Default)]
+    struct RaceProgress {
+        devices_without_salt: usize,
+        a_reads: usize,
+        a_done: bool,
+    }
+
+    impl FirstInitRace {
+        fn update(&self, change: impl FnOnce(&mut RaceProgress)) {
+            change(&mut self.seen.lock().unwrap());
+            self.changed.notify_all();
+        }
+
+        fn wait(&self, patience: std::time::Duration, ready: impl Fn(&RaceProgress) -> bool) {
+            let guard = self.seen.lock().unwrap();
+            let _ = self
+                .changed
+                .wait_timeout_while(guard, patience, |seen| !ready(seen))
+                .unwrap();
+        }
+    }
+
+    struct RacingTransport<'a> {
+        inner: LocalDirTransport,
+        race: &'a FirstInitRace,
+        is_a: bool,
+        first_read: std::sync::atomic::AtomicBool,
+    }
+
+    impl RacingTransport<'_> {
+        fn before_salt_write(&self, key: &str) {
+            if key == "_format.json" && !self.is_a {
+                self.race.wait(self.race.patience, self.race.wait_for_a);
+            }
+        }
+    }
+
+    impl SyncTransport for RacingTransport<'_> {
+        fn put(&self, key: &str, bytes: &[u8]) -> AppResult<()> {
+            self.before_salt_write(key);
+            self.inner.put(key, bytes)
+        }
+
+        fn get(&self, key: &str) -> AppResult<Option<Vec<u8>>> {
+            let value = self.inner.get(key)?;
+            if key == "_format.json" {
+                if self.is_a {
+                    self.race.update(|seen| seen.a_reads += 1);
+                }
+                if self.first_read.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    assert!(value.is_none(), "首次读取时还没有任何设备写过盐");
+                    self.race.update(|seen| seen.devices_without_salt += 1);
+                    self.race.wait(std::time::Duration::from_secs(20), |seen| {
+                        seen.devices_without_salt == 2
+                    });
+                }
+            }
+            Ok(value)
+        }
+
+        fn list(&self, prefix: &str) -> AppResult<Vec<String>> {
+            self.inner.list(prefix)
+        }
+
+        fn delete(&self, key: &str) -> AppResult<()> {
+            self.inner.delete(key)
+        }
+    }
+
+    /// 两台设备按受控顺序首次同步，之后各再同步一次；双方和新加入的第三台都要读到全部技能。
+    fn assert_first_init_converges(
+        wait_for_a: fn(&RaceProgress) -> bool,
+        patience: std::time::Duration,
+    ) {
+        let bucket = tempfile::tempdir().unwrap();
+        let homes: Vec<_> = (0..3)
+            .map(|_| (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()))
+            .collect();
+        // 不启用后台同步，顺序只由传输层控制。
+        let devices: Vec<AppService> = homes
+            .iter()
+            .map(|(data, hub)| {
+                let secrets = Arc::new(crate::sync::MemorySecretStore::new());
+                secrets
+                    .set(crate::sync::ENCRYPT_PASSWORD, "same-password")
+                    .unwrap();
+                let store = AppStore::with_data_dir(data.path().to_path_buf()).unwrap();
+                let service = AppService::from_store(Arc::new(store), secrets).unwrap();
+                register_hub(&service, hub.path());
+                service
+            })
+            .collect();
+        for (index, name) in ["from-a", "from-b"].iter().enumerate() {
+            write_agent_skill(
+                homes[index].1.path(),
+                name,
+                Some(name),
+                Some("1.0.0"),
+                &format!("# {name}"),
+            );
+        }
+        let config = local_sync_config(bucket.path());
+        let race = FirstInitRace {
+            seen: Default::default(),
+            changed: Default::default(),
+            wait_for_a,
+            patience,
+        };
+        std::thread::scope(|scope| {
+            for (index, device) in devices.iter().take(2).enumerate() {
+                let transport = RacingTransport {
+                    inner: LocalDirTransport::new(bucket.path()).unwrap(),
+                    race: &race,
+                    is_a: index == 0,
+                    first_read: true.into(),
+                };
+                let (race, config) = (&race, &config);
+                scope.spawn(move || {
+                    // 首轮里先完成的一方可能还读不到对方，结果由之后的状态判断。
+                    let _ = device.sync_run_with(&transport, config);
+                    if index == 0 {
+                        race.update(|seen| seen.a_done = true);
+                    }
+                });
+            }
+        });
+        assert_eq!(race.seen.lock().unwrap().devices_without_salt, 2);
+
+        let salt = fs::read(bucket.path().join("_format.json")).unwrap();
+        let transport = LocalDirTransport::new(bucket.path()).unwrap();
+        for index in [0, 1, 0, 2] {
+            devices[index]
+                .sync_run_with(&transport, &config)
+                .unwrap_or_else(|error| panic!("设备 {index} 再次同步应成功：{error}"));
+        }
+        for (index, (_, hub)) in homes.iter().enumerate() {
+            for name in ["from-a", "from-b"] {
+                assert_eq!(
+                    fs::read_to_string(hub.path().join(name).join("SKILL.md"))
+                        .unwrap_or_else(|error| panic!("设备 {index} 缺少 {name}：{error}")),
+                    format!("# {name}")
+                );
+            }
+        }
+        assert_eq!(
+            fs::read(bucket.path().join("_format.json")).unwrap(),
+            salt,
+            "盐确定后不得再变"
+        );
+    }
+
+    #[test]
+    fn simultaneous_first_encrypted_sync_converges_on_one_salt() {
+        assert_first_init_converges(|seen| seen.a_done, std::time::Duration::from_secs(20));
+    }
+
+    /// 后端不支持条件写入：A 回读之后（最多等 1 秒）B 仍会真的盖掉 A 的盐。
+    #[test]
+    fn simultaneous_first_encrypted_sync_converges_without_conditional_writes() {
+        assert_first_init_converges(|seen| seen.a_reads >= 2, std::time::Duration::from_secs(1));
+    }
+
     #[test]
     fn sync_now_local_dir_round_trip_between_two_devices() {
         let bucket = tempfile::tempdir().unwrap();

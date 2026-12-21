@@ -1073,6 +1073,25 @@ mod tests {
         assert_eq!(first, other);
     }
 
+    /// 旧版本写下的盐与密文（按公开格式独立算出）：升级后原样保留、仍能解密。
+    #[test]
+    fn existing_salt_and_ciphertext_stay_readable() {
+        const FORMAT: &[u8] =
+            br#"{"kdfSalt":"000102030405060708090a0b0c0d0e0f","schemaVersion":1}"#;
+        const OBJECT: &str = "534b423101bf9aea45907fce830ea3c60c4c3b83a00539f4a66b3414f06ee385a079ef200fdda655fc";
+        let bucket_dir = tempfile::tempdir().unwrap();
+        let transport = LocalDirTransport::new(bucket_dir.path()).unwrap();
+        transport.put(FORMAT_KEY, FORMAT).unwrap();
+
+        let salt = ensure_kdf_salt(&transport).unwrap();
+        let crypto = Crypto::from_password("legacy-password", &salt).unwrap();
+        let plain = crypto
+            .decrypt(&hex_decode(OBJECT).unwrap(), "legacy-object")
+            .unwrap();
+        assert_eq!(plain, b"old data");
+        assert_eq!(transport.get(FORMAT_KEY).unwrap().unwrap(), FORMAT);
+    }
+
     #[test]
     fn portable_agent_key_uses_name_for_custom() {
         let custom = AgentProfile {

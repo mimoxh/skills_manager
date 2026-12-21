@@ -45,12 +45,22 @@ pub struct LocalS3 {
     read_only: Arc<Mutex<HashSet<String>>>,
     delay_ms: Arc<AtomicU64>,
     records: Arc<Mutex<Vec<RecordedRequest>>>,
+    holds: Arc<Mutex<Vec<Arc<Hold>>>>,
+    ignore_conditions: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
     address: std::net::SocketAddr,
     join: Option<JoinHandle<()>>,
 }
 
+/// 受控并发：命中 `when` 的请求停在处理之前，直到已收到的请求满足 `until` 或等待超时。
+struct Hold {
+    when: Box<dyn Fn(&RecordedRequest) -> bool + Send + Sync>,
+    until: Box<dyn Fn(&[RecordedRequest]) -> bool + Send + Sync>,
+    patience: Duration,
+}
+
 struct RecordingAccess {
+    holds: Arc<Mutex<Vec<Arc<Hold>>>>,
     records: Arc<Mutex<Vec<RecordedRequest>>>,
     deny_all: HashSet<String>,
     read_only: Arc<Mutex<HashSet<String>>>,
@@ -58,7 +68,7 @@ struct RecordingAccess {
 }
 
 impl RecordingAccess {
-    fn record_and_decide(&self, cx: &S3AccessContext<'_>) -> S3Result<()> {
+    fn record_and_decide(&self, cx: &S3AccessContext<'_>) -> (RecordedRequest, S3Result<()>) {
         let delay = self.delay_ms.load(Ordering::SeqCst);
         if delay > 0 {
             std::thread::sleep(Duration::from_millis(delay));
@@ -69,17 +79,44 @@ impl RecordingAccess {
         };
         let access_key = cx.credentials().map(|value| value.access_key.clone());
         let op = cx.s3_op().name().to_string();
+        let request = RecordedRequest {
+            op: op.clone(),
+            bucket: bucket.clone(),
+            key,
+            query: cx.uri().query().unwrap_or_default().to_string(),
+            access_key: access_key.clone(),
+        };
         self.records
             .lock()
             .expect("request recorder poisoned")
-            .push(RecordedRequest {
-                op: op.clone(),
-                bucket: bucket.clone(),
-                key,
-                query: cx.uri().query().unwrap_or_default().to_string(),
-                access_key: access_key.clone(),
-            });
+            .push(request.clone());
+        (request, self.decide(access_key, bucket, &op))
+    }
 
+    async fn wait_for_holds(&self, request: &RecordedRequest) {
+        let matching: Vec<Arc<Hold>> = self
+            .holds
+            .lock()
+            .expect("holds poisoned")
+            .iter()
+            .filter(|hold| (hold.when)(request))
+            .cloned()
+            .collect();
+        for hold in matching {
+            let deadline = std::time::Instant::now() + hold.patience;
+            while std::time::Instant::now() < deadline
+                && !(hold.until)(&self.records.lock().expect("request recorder poisoned"))
+            {
+                // 服务只有一个线程，等待必须让出，否则其他请求进不来。
+                let _ = tokio::task::spawn_blocking(|| {
+                    std::thread::sleep(Duration::from_millis(5));
+                })
+                .await;
+            }
+        }
+    }
+
+    fn decide(&self, access_key: Option<String>, bucket: Option<String>, op: &str) -> S3Result<()> {
         if access_key.is_none() {
             return Err(s3s::s3_error!(AccessDenied, "Signature is required"));
         }
@@ -91,7 +128,7 @@ impl RecordingAccess {
                 ));
             }
             let read_only = self.read_only.lock().expect("read-only policy poisoned");
-            if read_only.contains(&bucket) && matches!(op.as_str(), "PutObject" | "DeleteObject") {
+            if read_only.contains(&bucket) && matches!(op, "PutObject" | "DeleteObject") {
                 return Err(s3s::s3_error!(
                     AccessDenied,
                     "Bucket is read-only by test policy"
@@ -113,7 +150,11 @@ impl S3Access for RecordingAccess {
         'life2: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async move { self.record_and_decide(cx) })
+        Box::pin(async move {
+            let (request, decision) = self.record_and_decide(cx);
+            self.wait_for_holds(&request).await;
+            decision
+        })
     }
 }
 
@@ -124,6 +165,8 @@ struct ServerConfig {
     read_only: Arc<Mutex<HashSet<String>>>,
     delay_ms: Arc<AtomicU64>,
     records: Arc<Mutex<Vec<RecordedRequest>>>,
+    holds: Arc<Mutex<Vec<Arc<Hold>>>>,
+    ignore_conditions: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -166,6 +209,7 @@ fn spawn_server(
                 auth.register(access.clone(), secret.clone().into());
             }
             let access = RecordingAccess {
+                holds: config.holds,
                 records: config.records,
                 deny_all: config.deny_all,
                 read_only: config.read_only,
@@ -189,6 +233,13 @@ fn spawn_server(
                 }
                 let io = hyper_util::rt::TokioIo::new(socket);
                 let service = service.clone();
+                let ignore_conditions = Arc::clone(&config.ignore_conditions);
+                let service = hyper::service::service_fn(move |mut request: hyper::Request<_>| {
+                    if ignore_conditions.load(Ordering::SeqCst) {
+                        request.headers_mut().remove("if-none-match");
+                    }
+                    hyper::service::Service::call(&service, request)
+                });
                 tokio::spawn(async move {
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(io, service)
@@ -217,6 +268,8 @@ impl LocalS3 {
             policy.read_only.iter().cloned().collect::<HashSet<_>>(),
         ));
         let delay_ms = Arc::new(AtomicU64::new(0));
+        let holds = Arc::new(Mutex::new(Vec::new()));
+        let ignore_conditions = Arc::new(AtomicBool::new(false));
         let credentials: Vec<(String, String)> = credentials
             .iter()
             .map(|(access, secret)| ((*access).to_string(), (*secret).to_string()))
@@ -231,6 +284,8 @@ impl LocalS3 {
             read_only: Arc::clone(&read_only),
             delay_ms: Arc::clone(&delay_ms),
             records: Arc::clone(&records),
+            holds: Arc::clone(&holds),
+            ignore_conditions: Arc::clone(&ignore_conditions),
             shutdown: Arc::clone(&shutdown),
         };
         let join = spawn_server(
@@ -252,6 +307,8 @@ impl LocalS3 {
             read_only,
             delay_ms,
             records,
+            holds,
+            ignore_conditions,
             shutdown,
             address,
             join: Some(join),
@@ -292,6 +349,8 @@ impl LocalS3 {
             read_only: Arc::clone(&self.read_only),
             delay_ms: Arc::clone(&self.delay_ms),
             records: Arc::clone(&self.records),
+            holds: Arc::clone(&self.holds),
+            ignore_conditions: Arc::clone(&self.ignore_conditions),
             shutdown: Arc::clone(&self.shutdown),
         };
         let join = spawn_server(config, self.address, true, ready_tx);
@@ -302,6 +361,32 @@ impl LocalS3 {
             Ok(Err(error)) => panic!("{error}"),
             Err(_) => panic!("本地 S3 恢复线程异常退出"),
         }
+    }
+
+    /// 让命中 `when` 的请求等到 `until` 成立（或超时）再处理，用来固定多台设备的先后顺序。
+    pub fn hold(
+        &self,
+        when: impl Fn(&RecordedRequest) -> bool + Send + Sync + 'static,
+        until: impl Fn(&[RecordedRequest]) -> bool + Send + Sync + 'static,
+        patience: Duration,
+    ) {
+        self.holds
+            .lock()
+            .expect("holds poisoned")
+            .push(Arc::new(Hold {
+                when: Box::new(when),
+                until: Box::new(until),
+                patience,
+            }));
+    }
+
+    pub fn clear_holds(&self) {
+        self.holds.lock().expect("holds poisoned").clear();
+    }
+
+    /// 模拟不认识条件写入的网关：忽略 If-None-Match，一律覆盖。
+    pub fn ignore_conditional_writes(&self) {
+        self.ignore_conditions.store(true, Ordering::SeqCst);
     }
 
     /// 设置每个请求的额外延迟（毫秒），模拟慢网络。
