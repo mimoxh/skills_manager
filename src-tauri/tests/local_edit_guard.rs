@@ -2572,3 +2572,143 @@ fn replace_on_occupied_path_with_unverified_revision_explains_verification() {
         "不可替换时不应出现 keepLocal 竞争项：{preview}"
     );
 }
+
+#[test]
+fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae", "cursor"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    let installed = install_copy_confirmed(&fix.iso, &["opencode", "trae", "cursor"]);
+    assert_eq!(installed["executed"], true);
+
+    let modified_opencode = fix.iso.join("home/.config/opencode/skills/pdf-tools/SKILL.md");
+    let mut opencode_text = fs::read_to_string(&modified_opencode).unwrap();
+    opencode_text.push_str("X 本机修改\n");
+    fs::write(&modified_opencode, opencode_text).unwrap();
+
+    let modified_cursor = fix.iso.join("home/.cursor/skills/pdf-tools/SKILL.md");
+    let mut cursor_text = fs::read_to_string(&modified_cursor).unwrap();
+    cursor_text.push_str("Z 本机修改\n");
+    fs::write(&modified_cursor, cursor_text).unwrap();
+    let keep = run(
+        &[
+            "library-local-keep",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
+
+    let opencode_dir = fix.iso.join("home/.config/opencode/skills/pdf-tools");
+    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let cursor_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let opencode_before = full_snapshot(&opencode_dir, &[]);
+    let cursor_before = full_snapshot(&cursor_dir, &[]);
+
+    let delete = run(&["library-delete", "pdf-tools", "--json"], &fix.iso);
+    json_stdout(&delete, "library-delete");
+
+    let args = vec![
+        "library-distribute".to_string(),
+        "pdf-tools".to_string(),
+        "--json".to_string(),
+    ];
+    let preview_output = run_owned(&args, &fix.iso);
+    let preview = json_stdout(&preview_output, "deleted distribution preview");
+
+    let opencode = item(&preview, "pdf-tools@opencode");
+    assert_eq!(opencode["action"], "remove", "{opencode}");
+    assert_eq!(opencode["status"], "blocked", "{opencode}");
+    assert_eq!(opencode["selectable"], false, "{opencode}");
+    assert_eq!(opencode["defaultSelected"], false, "{opencode}");
+    assert!(
+        opencode["reason"]
+            .as_str()
+            .expect("opencode reason")
+            .contains("本机已修改"),
+        "opencode reason 应说明本机已修改：{opencode}"
+    );
+
+    let cursor = item(&preview, "pdf-tools@cursor");
+    assert_eq!(cursor["action"], "remove", "{cursor}");
+    assert_eq!(cursor["status"], "blocked", "{cursor}");
+    assert_eq!(cursor["selectable"], false, "{cursor}");
+    assert_eq!(cursor["defaultSelected"], false, "{cursor}");
+    assert!(
+        cursor["reason"]
+            .as_str()
+            .expect("cursor reason")
+            .contains("本机自管的内容不会被移除"),
+        "cursor reason 应说明本机自管不会被移除：{cursor}"
+    );
+
+    let trae = item(&preview, "pdf-tools@trae");
+    assert_eq!(trae["action"], "remove", "{trae}");
+    assert_eq!(trae["status"], "ready", "{trae}");
+    assert_eq!(trae["selectable"], true, "{trae}");
+    assert_eq!(trae["defaultSelected"], false, "{trae}");
+    assert!(
+        trae["cause"]
+            .as_str()
+            .expect("trae cause")
+            .contains("卸载建议"),
+        "trae cause 应说明卸载建议：{trae}"
+    );
+
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let before_reject = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let rejected = run_owned(
+        &confirm_args(args.clone(), preview_id, &["--select", "pdf-tools@opencode"]),
+        &fix.iso,
+    );
+    assert!(
+        !rejected.status.success(),
+        "选择被保护项应失败：{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("不可执行"),
+        "stderr 应说明不可执行：{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_reject,
+        "拒绝选择被保护项必须零写入"
+    );
+
+    let second_preview_output = run_owned(&args, &fix.iso);
+    let second_preview = json_stdout(&second_preview_output, "second deleted distribution preview");
+    let second_preview_id = second_preview["previewId"].as_str().expect("previewId");
+    let confirmed_output = run_owned(
+        &confirm_args(
+            args,
+            second_preview_id,
+            &["--select", "pdf-tools@trae"],
+        ),
+        &fix.iso,
+    );
+    let confirmed = json_stdout(&confirmed_output, "deleted distribution confirm");
+    assert_eq!(
+        item(&confirmed, "pdf-tools@trae")["result"],
+        "succeeded",
+        "{confirmed}"
+    );
+    assert!(!trae_dir.exists(), "勾选的 trae 卸载建议应移除目录");
+    assert_eq!(
+        full_snapshot(&opencode_dir, &[]),
+        opencode_before,
+        "本机修改的 opencode 目录必须逐字节不变"
+    );
+    assert_eq!(
+        full_snapshot(&cursor_dir, &[]),
+        cursor_before,
+        "本机自管的 cursor 目录必须逐字节不变"
+    );
+}
