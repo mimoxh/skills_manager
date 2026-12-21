@@ -326,6 +326,13 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - `library-mcp-fill <server> [--secret <field>=<environment variable>]... [--local <field>=<value>]...` fills only local secrets and local paths: secret values are read only from the named environment variables (missing or empty variables are errors), while local paths are given directly. Any unknown field or empty value rejects the whole command with zero writes. Real secret values never appear in output, the library, or synced content.
 - Scanning and importing never modify any Harness configuration file (including failed imports); the desktop MCP view's "MCP library" section offers the same list, manual entry and scan-and-pick import.
 
+#### Writing to harnesses (MCP distribution)
+
+- `library-mcp-distribute --target <server>=<target> ... [--remove <server>=<target> ...] [--preview-id <id> [--select <item>]... [--deselect <item>]...] [--json]`: first a read-only preview (no Harness configuration is written), then confirm execution with the same arguments plus `--preview-id`. A target is a preset Harness type (`codex`, `claudeCode`, `opencode`, `trae`) or `custom:<id>` for a custom Harness; each server picks its own write or remove targets, and remove items are unchecked by default so they need an explicit `--select`.
+- Real formats and paths: Codex is written to `[mcp_servers.<name>]` in `~\.codex\config.toml` (stdio as command/args/[env]; streamable HTTP as url + http_headers, with a library `Authorization: Bearer ${X}` header written as `bearer_token_env_var = "X"`; SSE is not supported by Codex and is blocked); Claude Code is written to the top-level `mcpServers` of `~\.claude.json` (type stdio/http/sse); OpenCode is written to `mcp` in `opencode.json(c)` (local/remote, with `enabled`); Trae is written to `mcpServers` in `<app config directory>\Trae\User\mcp.json` (command/args/env or url/headers); a custom Harness whose MCP format is generic/claude/codex/opencode/trae uses that format at its configured MCP path.
+- Protection model: only entries written by this program are ever changed - write records live in `<data directory>\library-mcp-installs.json` (local only, never synced, no real secret values); untouched regions keep their bytes, comments, ordering, indentation and line endings exactly. Same-name entries not written by this program, and entries modified externally after writing, are blocked; entries missing local secrets or paths become "pending fill" - fill them with `library-mcp-fill` and re-preview. One paused or failed item never affects the others; a failed write restores the configuration file as it was; external changes after the preview invalidate the preview id so you preview again; real secrets are read from the secret store only at write time; no backup copies are kept.
+- The MCP tool `preview_mcp_distribution` offers the same read-only preview (output identical to the CLI `--json` preview) with no execution tool; the desktop MCP view's "Write to harnesses" area in the MCP library section offers the same per-server target selection, preview and confirmation.
+
 ## External Agent Integration (MCP Server & CLI)
 
 SkillsManager comes with a built-in standard stdio JSON-RPC 2.0 MCP server and Windows console CLI for AI coding agents (such as Claude Code, Claude Desktop, Cursor, Windsurf, etc.) to manage skills and MCP servers programmatically.
@@ -367,6 +374,7 @@ Add to your agent's MCP configuration file:
 - `list_library_installs`: read-only list of local Harnesses and library install records; the result matches CLI `library-installs --json`.
 - `match_library_variants`: read-only variant-match install/update distribution preview; the result matches CLI `library-install ... --json`, and installation is never executed.
 - `preview_distribution`: read-only unified distribution preview (installs, updates, and `--remove` removals); the result matches CLI `library-distribute --json` and never writes.
+- `preview_mcp_distribution`: read-only MCP write-to-harness preview; the result matches the CLI `library-mcp-distribute --json` preview, never writes, and there is no execution tool.
 - `list_harness_links`: read-only list of persistent Harness category links; the result matches CLI `harness-category-links --json`.
 - `preview_link_distribution`: read-only link distribution preview; the result matches CLI `library-link-distribute --json` and never executes or writes.
 - `preview_library_update`: read-only batch-update preview; the result matches CLI `library-update --json`, and it never executes or writes.
@@ -545,6 +553,10 @@ Add to your agent's MCP configuration file:
 
 # Fill local secrets and paths for a synced MCP server (secrets are read only from environment variables)
 .\SkillsManager.exe library-mcp-fill github --secret env.GITHUB_TOKEN=SM_EXAMPLE_GITHUB_TOKEN --local command=C:\tools\github-mcp.exe
+
+# Preview writing library MCP servers into harnesses (writes nothing), then confirm with the preview id; removals are unchecked by default and need an explicit --select
+.\SkillsManager.exe library-mcp-distribute --target github=codex --target github=claudeCode --remove notes=trae --json
+.\SkillsManager.exe library-mcp-distribute --target github=codex --target github=claudeCode --remove notes=trae --preview-id <preview id> --select notes@trae --json
 ```
 
 Library command notes: a same-named folder without `--skill` is refused instead of being merged automatically; before the library is initialized, these commands refuse and ask you to complete migration first.

@@ -36,6 +36,8 @@ pub mod library_upstream;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_library;
+pub mod mcp_config_edit;
+pub mod mcp_distribution;
 pub mod mcp_claude;
 pub mod mcp_codex;
 pub mod mcp_opencode;
@@ -240,6 +242,8 @@ pub fn run() {
             list_library_installs,
             preview_distribution,
             confirm_distribution,
+            preview_mcp_distribution,
+            confirm_mcp_distribution,
             preview_install_versions,
             confirm_install_versions,
             preview_library_upstream,

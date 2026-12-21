@@ -500,6 +500,16 @@ fn main() {
         return;
     }
 
+    if command == Some("library-mcp-distribute") {
+        if let Err(e) =
+            skill_sync_manager_lib::mcp_distribution::cli_library_mcp_distribute(&args[1..])
+        {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if !args.is_empty() {
         let service = match skill_sync_manager_lib::service::AppService::new() {
             Ok(s) => s,

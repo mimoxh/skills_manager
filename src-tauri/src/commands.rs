@@ -966,6 +966,44 @@ pub async fn confirm_distribution(
     .await
 }
 
+/// 正常模式下只读预览 MCP 分发。
+#[tauri::command]
+pub async fn preview_mcp_distribution(
+    targets: Vec<String>,
+    removes: Vec<String>,
+    service: State<'_, AppService>,
+) -> AppResult<crate::mcp_distribution::McpDistributionOutput> {
+    let service = service.inner().clone();
+    run_blocking(move || {
+        crate::mcp_distribution::preview_mcp_distribution(&service, &targets, &removes)
+    })
+    .await
+}
+
+/// 正常模式下按预览编号确认 MCP 分发。
+#[tauri::command]
+pub async fn confirm_mcp_distribution(
+    targets: Vec<String>,
+    removes: Vec<String>,
+    preview_id: String,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    service: State<'_, AppService>,
+) -> AppResult<crate::mcp_distribution::McpDistributionOutput> {
+    let service = service.inner().clone();
+    run_blocking(move || {
+        crate::mcp_distribution::confirm_mcp_distribution(
+            &service,
+            &targets,
+            &removes,
+            &preview_id,
+            &select,
+            &deselect,
+        )
+    })
+    .await
+}
+
 /// 正常模式下列出 Harness 分类持续关联。
 #[tauri::command]
 pub async fn list_harness_category_links(

@@ -1407,6 +1407,51 @@ export interface DistributionPreview {
   summary?: DistributionSummary;
 }
 
+export interface McpDistributionGroup {
+  target: string;
+  targetName: string;
+  agentId?: string;
+  configPath?: string;
+  format?: string;
+  items: string[];
+}
+
+export interface McpDistributionItem {
+  id: string;
+  server: string;
+  target: string;
+  targetName: string;
+  agentId?: string;
+  configPath?: string;
+  format?: string;
+  action: "install" | "update" | "keep" | "remove" | string;
+  status: "ready" | "pendingFill" | "blocked" | "unchanged" | string;
+  cause: string;
+  reason?: string;
+  missingSecrets: string[];
+  missingLocalPaths: string[];
+  entry?: string;
+  observed: string;
+  selectable: boolean;
+  defaultSelected: boolean;
+  result?: "succeeded" | "skipped" | "failed" | string;
+  resultReason?: string;
+}
+
+export interface McpDistributionSummary {
+  succeeded: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface McpDistributionOutput {
+  executed: boolean;
+  previewId: string;
+  groups: McpDistributionGroup[];
+  items: McpDistributionItem[];
+  summary?: McpDistributionSummary;
+}
+
 export interface HarnessLinkedCategory {
   name: string;
   exists: boolean;

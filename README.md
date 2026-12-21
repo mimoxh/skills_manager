@@ -329,6 +329,13 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - `library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]...` 只填写本机密钥与本机路径：密钥值只从指定环境变量读取（变量不存在或为空时报错），本机路径直接给出；任一字段不属于该服务或值为空时整条拒绝、零写入。真实密钥不出现在输出中，也不会进入资源库或同步。
 - 扫描和导入绝不修改任何 Harness 配置文件（包括失败的导入）；桌面端「MCP」页的「MCP 资源库」区提供相同的列表、手填与扫描勾选导入能力。
 
+#### 写入 Harness（MCP 分发）
+
+- `library-mcp-distribute --target <服务>=<目标> ... [--remove <服务>=<目标> ...] [--preview-id <编号> [--select <条目>]... [--deselect <条目>]...] [--json]`：先只读预览（不写任何 Harness 配置），再用相同参数加 `--preview-id` 确认执行。目标为预设 Harness 类型（`codex`、`claudeCode`、`opencode`、`trae`）或自定义 Harness 的 `custom:<id>`；每个服务各自选择写入或移除目标，移除项默认不勾选，需显式 `--select`。
+- 真实格式与路径：Codex 写入 `~\.codex\config.toml` 的 `[mcp_servers.<名>]`（stdio 为 command/args/[env]；streamable HTTP 为 url + http_headers，库中 `Authorization: Bearer ${X}` 头写成 `bearer_token_env_var = "X"`；SSE 不受 Codex 支持，直接阻止）；Claude Code 写入 `~\.claude.json` 顶层 `mcpServers`（type stdio/http/sse）；OpenCode 写入 `opencode.json(c)` 的 `mcp`（local/remote，带 `enabled`）；Trae 写入 `<应用配置目录>\Trae\User\mcp.json` 的 `mcpServers`（command/args/env 或 url/headers）；MCP 格式为 generic/claude/codex/opencode/trae 的自定义 Harness 按对应格式写入其配置的 MCP 路径。
+- 保护模型：本程序只改动自己写入过的条目——写入记录保存在 `<数据目录>\library-mcp-installs.json`（仅本机、不同步、不含密钥真实值）；未改动区域的字节、注释、顺序、缩进与换行全部原样保留。非本程序写入的同名条目、写入后被外部修改的条目一律阻止；缺失本机密钥或路径的条目为「待补填」，先用 `library-mcp-fill` 填写后重新预览。单个条目暂停或失败不影响其他条目；写入失败会把配置文件恢复原样；预览后外部改动会使预览编号失效，需重新预览；真实密钥只在写入时从机密存储读取；不保留备份副本。
+- MCP 工具 `preview_mcp_distribution` 提供同样的只读预览（输出与 CLI `--json` 预览一致），不提供执行工具；桌面端「MCP」页「MCP 资源库」区的「写入 Harness」提供相同的逐服务选目标、预览与确认能力。
+
 ## 外部 Agent 接入 (MCP Server & CLI)
 
 SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台 CLI 接口，方便外部 Coding Agent（如 Claude Code, Claude Desktop, Cursor, Windsurf 等）自动化管理技能和 MCP 服务。
@@ -370,6 +377,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_library_installs`: 只读列出本机 Harness 与资源库安装记录；结果与 CLI `library-installs --json` 一致。
 - `match_library_variants`: 只读计算变体匹配的安装/更新分发预览；结果与 CLI `library-install ... --json` 一致，绝不执行安装。
 - `preview_distribution`: 只读生成统一分发预览（安装、更新与 `--remove` 移除）；结果与 CLI `library-distribute --json` 一致，绝不写入。
+- `preview_mcp_distribution`: 只读生成 MCP 写入 Harness 预览；结果与 CLI `library-mcp-distribute --json` 预览一致，绝不写入，不提供执行工具。
 - `list_harness_links`: 只读列出 Harness 分类持续关联；结果与 CLI `harness-category-links --json` 一致。
 - `preview_link_distribution`: 只读生成关联分类分发预览；结果与 CLI `library-link-distribute --json` 一致，绝不执行或写入。
 - `preview_library_update`: 只读生成批量更新预览；结果与 CLI `library-update --json` 一致，绝不执行或写入。
@@ -548,6 +556,10 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 
 # 填写同步来的 MCP 服务在本机的密钥与路径（密钥只从环境变量读取）
 .\SkillsManager.exe library-mcp-fill github --secret env.GITHUB_TOKEN=SM_EXAMPLE_GITHUB_TOKEN --local command=C:\tools\github-mcp.exe
+
+# 预览把资源库 MCP 服务写入 Harness（不写任何配置），再用预览编号确认执行；移除默认不勾选，需显式 --select
+.\SkillsManager.exe library-mcp-distribute --target github=codex --target github=claudeCode --remove notes=trae --json
+.\SkillsManager.exe library-mcp-distribute --target github=codex --target github=claudeCode --remove notes=trae --preview-id <预览编号> --select notes@trae --json
 ```
 
 资源库命令说明：同名文件夹不带 `--skill` 会被拒绝，不会自动合并同名 Skill；资源库未初始化时这些命令拒绝并提示先完成迁移。

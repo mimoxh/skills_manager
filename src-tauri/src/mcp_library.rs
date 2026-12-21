@@ -7,7 +7,7 @@
 
 use crate::{
     error::{AppError, AppResult},
-    models::{McpServerConfig, McpTransport},
+    models::{AgentType, McpServerConfig, McpTransport},
     service::AppService,
 };
 use std::{
@@ -590,7 +590,7 @@ pub fn list_stored_servers(data_dir: &Path) -> AppResult<Vec<StoredServer>> {
     Ok(out)
 }
 
-fn find_stored<'a>(stored: &'a [StoredServer], name: &str) -> Option<&'a StoredServer> {
+pub(crate) fn find_stored<'a>(stored: &'a [StoredServer], name: &str) -> Option<&'a StoredServer> {
     stored
         .iter()
         .find(|s| s.name.to_lowercase() == name.to_lowercase())
@@ -758,7 +758,7 @@ fn config_identity_eq(a: &McpServerConfig, b: &McpServerConfig) -> bool {
 
 pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, Vec<String>)> {
     let agents = service.list_agents()?;
-    let (grouped, warnings) = service.mcp().scan_mcp_servers(&agents)?;
+    let (grouped, mut warnings) = service.mcp().scan_mcp_servers(&agents)?;
     // 按名称（区分大小写）收集全部副本
     let mut by_name: BTreeMap<String, Vec<crate::models::AgentMcpServer>> = BTreeMap::new();
     for group in grouped {
@@ -767,6 +767,25 @@ pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, V
                 .entry(copy.config.name.clone())
                 .or_default()
                 .push(copy);
+        }
+    }
+    for agent in agents
+        .iter()
+        .filter(|agent| agent.agent_type == AgentType::ClaudeCode)
+    {
+        match crate::mcp_claude::scan_project_mcp_servers(agent) {
+            Ok(copies) => {
+                for copy in copies {
+                    by_name
+                        .entry(copy.config.name.clone())
+                        .or_default()
+                        .push(copy);
+                }
+            }
+            Err(error) => warnings.push(format!(
+                "扫描 {} 的 Claude Code 项目 MCP 配置失败: {}",
+                agent.name, error
+            )),
         }
     }
     let stored = list_stored_servers(&service.data_dir())?;
@@ -1293,7 +1312,7 @@ fn secret_key(server_name: &str, field: &str) -> String {
     format!("mcp:{server_name}:{field}")
 }
 
-fn missing_fields(
+pub(crate) fn missing_fields(
     server: &StoredServer,
     secrets: &dyn crate::sync::secrets::SecretStore,
     local: &LocalFile,

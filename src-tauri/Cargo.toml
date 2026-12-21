@@ -36,6 +36,7 @@ ureq = { version = "2", features = ["tls"] }
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
 toml = "0.8"
+toml_edit = "=0.20.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
