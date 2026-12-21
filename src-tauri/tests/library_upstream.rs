@@ -1040,3 +1040,111 @@ fn one_failing_source_does_not_block_other_sources() {
         assert!(!revision.is_empty());
     }
 }
+
+#[test]
+fn unverified_new_version_does_not_advance_and_old_version_keeps_serving() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let repo = fix.iso.join("inbox/unverified-repo");
+    init_git_repo(&repo, &fix.git_home);
+    write_repo_file(
+        &repo,
+        "skills/notes-kit/SKILL.md",
+        &notes_skill_md("1.0.0", "V1"),
+    );
+    commit_git_repo(&repo, &fix.git_home);
+    let url = file_url(&repo);
+    let r1 = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "notes-kit");
+    verify_manual(&fix.iso, &r1, "opencode", "passed");
+    let installed = install_skill_confirmed(&fix.iso, "notes-kit", &["opencode"]);
+    assert_eq!(installed["executed"], true);
+    let install_path = fix.iso.join("home/.config/opencode/skills/notes-kit");
+    assert_points_to_revision(&fix.iso, &install_path, &r1);
+
+    write_repo_file(
+        &repo,
+        "skills/notes-kit/SKILL.md",
+        &notes_skill_md("1.1.0", "V2"),
+    );
+    commit_git_repo(&repo, &fix.git_home);
+    let first = check(&fix.iso, &[]);
+    let first_item = preview_item(&first, "notes-kit/general");
+    let r2 = first_item["upstream"]["revision"]
+        .as_str()
+        .expect("r2")
+        .to_string();
+    let first_id = first["previewId"].as_str().expect("previewId").to_string();
+    let confirmed = confirm(&fix.iso, &first_id, &[]);
+    assert_eq!(
+        preview_item(&confirmed, "notes-kit/general")["result"]["status"],
+        "imported"
+    );
+
+    assert_eq!(recommended(&fix.iso, "notes-kit")["revision"], json!(r1));
+    let listing = list_installs(&fix.iso);
+    assert_eq!(
+        listing["updateSuggestions"],
+        json!([]),
+        "未验证的新版本不应产生更新建议：{listing}"
+    );
+    let output = run(&["library-update", "--json"], &fix.iso);
+    let update = json_stdout(&output, "library-update preview");
+    assert_eq!(
+        preview_item(&update, "notes-kit@opencode")["action"],
+        "keep"
+    );
+    assert_points_to_revision(&fix.iso, &install_path, &r1);
+
+    let second = check(&fix.iso, &[]);
+    let second_item = preview_item(&second, "notes-kit/general");
+    assert_eq!(second_item["status"], "updateAvailable");
+    assert_eq!(second_item["upstream"]["inLibrary"], true);
+    assert_eq!(second_item["upstream"]["passedTargets"], json!([]));
+    assert_eq!(second_item["selectable"], false);
+    assert_eq!(second_item["defaultSelected"], false);
+    assert!(
+        second_item["reason"]
+            .as_str()
+            .expect("unverified reason")
+            .contains("尚未通过任何目标验证"),
+        "reason：{second_item}"
+    );
+    let second_id = second["previewId"].as_str().expect("previewId").to_string();
+    let before = full_snapshot(&fix.iso, &[]);
+    let output = run(
+        &[
+            "library-upstream-check",
+            "--preview-id",
+            &second_id,
+            "--select",
+            "notes-kit/general",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("不可执行"),
+        "stderr：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before,
+        "拒绝选择不可执行项不应写入任何文件"
+    );
+
+    verify_manual(&fix.iso, &r2, "opencode", "failed");
+    let third = check(&fix.iso, &[]);
+    let third_item = preview_item(&third, "notes-kit/general");
+    assert_eq!(third_item["selectable"], false);
+    assert_eq!(third_item["defaultSelected"], false);
+    let third_id = third["previewId"].as_str().expect("previewId").to_string();
+    let confirmed = confirm(&fix.iso, &third_id, &[]);
+    assert_eq!(
+        preview_item(&confirmed, "notes-kit/general")["result"]["status"],
+        "skipped"
+    );
+    assert_eq!(recommended(&fix.iso, "notes-kit")["revision"], json!(r1));
+    assert_points_to_revision(&fix.iso, &install_path, &r1);
+}
