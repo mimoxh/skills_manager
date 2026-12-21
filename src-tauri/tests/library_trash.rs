@@ -1378,10 +1378,20 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
     assert!(!output.status.success(), "恢复 null 条目应失败");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("回收站"), "null 条目提示应含回收站：{stderr}");
+    assert_eq!(
+        full_snapshot(&iso.join("data"), &[]),
+        data_before,
+        "null 条目拒绝不得改动 data"
+    );
 
     // 拒绝：未知 entryId。
     let output = run_at(&["library-state-restore", "h-000000000000", "--json"], &iso, 29);
     assert!(!output.status.success(), "未知 entryId 应失败");
+    assert_eq!(
+        full_snapshot(&iso.join("data"), &[]),
+        data_before,
+        "未知条目拒绝不得改动 data"
+    );
 
     // 拒绝：推荐修订在回收站。先删 1.1.0（推荐已是 r1）。
     let output = run_at(
@@ -1399,15 +1409,15 @@ fn state_history_keeps_every_change_and_restores_any_earlier_state() {
         "开发+r2",
     );
     let dev_r2_id = dev_r2["id"].as_str().expect("id").to_string();
+    let data_before = full_snapshot(&iso.join("data"), &[]);
     let output = run_at(&["library-state-restore", &dev_r2_id, "--json"], &iso, 29);
     assert!(!output.status.success(), "推荐修订在回收站应拒绝");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("回收站"), "提示应含回收站：{stderr}");
-
     assert_eq!(
         full_snapshot(&iso.join("data"), &[]),
         data_before,
-        "拒绝操作不得改动 data"
+        "回收站推荐拒绝不得改动 data"
     );
     assert_eq!(
         full_snapshot(&iso.join("home"), &[]),

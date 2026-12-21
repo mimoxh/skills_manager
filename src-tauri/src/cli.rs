@@ -1057,6 +1057,8 @@ pub fn print_help() {
     println!("  skills-manager library-trash     列出回收站项与保护状态（支持 --json）");
     println!("  skills-manager library-purge     预览到期回收站清理；--preview-id <编号> 确认（支持 --json）");
     println!("  skills-manager library-trash-restore <id> 恢复回收站项（支持 --json）");
+    println!("  skills-manager library-state-history (--skill <Skill> | --mcp <服务>) 查看状态历史（支持 --json）");
+    println!("  skills-manager library-state-restore <条目id> 恢复到任一早期状态（支持 --json）");
     println!("  skills-manager library-sync-conflicts 列出同步冲突（支持 --json）");
     println!("  skills-manager library-sync-conflict <id> 查看单个同步冲突详情（支持 --json）");
     println!("  skills-manager library-sync-resolve <id> (--local | --remote [<设备>] | --keep | --delete | --decide <选择>) 解决同步冲突（支持 --json）");
@@ -2421,6 +2423,72 @@ pub fn library_purge(args: &[String]) -> AppResult<()> {
 }
 
 /// 按回收站 id 恢复（显式 id 即确认）。
+pub fn library_state_history(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-state-history"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut skill: Option<String> = None;
+    let mut mcp: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {}
+            "--skill" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --skill 的值".into()));
+                };
+                skill = Some(value.clone());
+            }
+            "--mcp" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(AppError::Message("缺少 --mcp 的值".into()));
+                };
+                mcp = Some(value.clone());
+            }
+            value => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+        }
+        index += 1;
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let view = crate::library_history::state_history(&locations, skill.as_deref(), mcp.as_deref())?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+    } else {
+        let empty = Vec::new();
+        let entries = view["entries"].as_array().unwrap_or(&empty);
+        println!("{} 的状态历史（共 {} 条）：", view["display"].as_str().unwrap_or(""), entries.len());
+        for entry in entries {
+            let marker = if entry["current"] == true { "（当前）" } else { "" };
+            println!("  {} {}{}", entry["id"].as_str().unwrap_or(""), entry["at"].as_str().unwrap_or(""), marker);
+        }
+    }
+    Ok(())
+}
+
+pub fn library_state_restore(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-state-restore"));
+    let json = args.iter().any(|arg| arg == "--json");
+    let positional: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
+    let [entry_id] = positional.as_slice() else {
+        return Err(AppError::Message(
+            "用法: skills-manager library-state-restore <条目id> [--json]".into(),
+        ));
+    };
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let outcome = crate::library_history::state_restore(&locations, entry_id)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else if outcome["changed"] == true {
+        println!("已恢复到历史状态");
+    } else {
+        println!("当前状态与历史条目一致，未变化");
+    }
+    Ok(())
+}
+
 pub fn library_trash_restore(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-trash-restore"));
     let json = args.iter().any(|arg| arg == "--json");

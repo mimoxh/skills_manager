@@ -797,6 +797,7 @@ fn apply_mcp_server(loc: &LegacyLocations, key: &str, value: &Value) -> Result<b
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return Err("writeFailed".to_string()),
             }
+            crate::library_history::capture(&loc.data_dir);
         }
         return Ok(false);
     }
@@ -839,6 +840,7 @@ fn apply_mcp_server(loc: &LegacyLocations, key: &str, value: &Value) -> Result<b
     );
     crate::mcp_library::atomic_write_str(&path, &text).map_err(|_| "writeFailed".to_string())?;
     crate::library_trash::clear_mcp_trash_in(&loc.data_dir, &shareable.name);
+    crate::library_history::capture(&loc.data_dir);
     Ok(false)
 }
 

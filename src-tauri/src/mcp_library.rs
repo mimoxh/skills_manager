@@ -715,6 +715,7 @@ pub fn write_server(
         }
         return Err(err);
     }
+    crate::library_history::capture(&data_dir);
     Ok(())
 }
 
@@ -1583,6 +1584,7 @@ pub fn remove_library_server(service: &AppService, name: &str) -> AppResult<Remo
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
+    crate::library_history::capture(&service.data_dir());
     Ok(RemovedServer {
         name: server.name.clone(),
         removed: true,

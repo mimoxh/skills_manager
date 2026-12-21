@@ -724,6 +724,7 @@ pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
         ));
         let text = format!("{}\n", serde_json::to_string_pretty(&server)?);
         crate::mcp_library::atomic_write_str(&file, &text)?;
+        crate::library_history::capture(&loc.data_dir);
     } else {
         let mut index = crate::library_revisions::read_index(loc)?;
         let mut state = crate::library_sync::load_state(loc)?;
