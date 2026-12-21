@@ -46,6 +46,7 @@ function ImpactList({ impact }: { impact: HarnessImpactEntry[] }) {
             ) : (
               <>
                 {entry.skill} @ {entry.targetName ?? entry.target}：{shortRevision(entry.fromRevision)} → {shortRevision(entry.toRevision)}
+                {entry.localEdit ? <span title={entry.reason}>（{entry.localEdit.label}，不会被直接改动）</span> : null}
                 {entry.next ? <code> {entry.next}</code> : null}
               </>
             )}

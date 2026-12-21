@@ -317,6 +317,30 @@ pub(crate) fn guarded_reason(
     }
 }
 
+/// 回收站与历史恢复的影响项：安装处于本机修改保护中时，标明状态与原因，
+/// 并把下一步改为处理本机修改；这类项不会被直接分发或更新。
+pub(crate) fn annotate_guarded_impact(
+    loc: &LegacyLocations,
+    record: &InstallRecord,
+    impact: &mut serde_json::Value,
+) {
+    let Ok(state) = read_state(loc) else {
+        return;
+    };
+    let Some(local_edit) = classify_record(loc, &state, record) else {
+        return;
+    };
+    impact["reason"] = serde_json::json!(guarded_reason(
+        &local_edit.state,
+        &record.skill,
+        &record.target,
+        local_edit.revision.as_deref(),
+        local_edit.options.iter().any(|option| option == "restore"),
+    ));
+    impact["next"] = serde_json::json!(format!("library-local-edits --skill {}", record.skill));
+    impact["localEdit"] = serde_json::json!(local_edit);
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct KeepLocalEditOutcome {

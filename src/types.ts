@@ -1567,6 +1567,8 @@ export interface HarnessImpactEntry {
   configPath?: string;
   fromRevision?: string | null;
   toRevision?: string | null;
+  localEdit?: LocalEditView;
+  reason?: string;
   next?: string;
 }
 

@@ -476,7 +476,7 @@ fn restore_skill(loc: &LegacyLocations, entry: &HistoryEntry) -> AppResult<(bool
                             && record.mode != "pinned"
                             && record.revision != revision
                         {
-                            harness_impact.push(json!({
+                            let mut impact = json!({
                                 "skill": record.skill,
                                 "variant": record.variant,
                                 "target": record.target,
@@ -484,7 +484,9 @@ fn restore_skill(loc: &LegacyLocations, entry: &HistoryEntry) -> AppResult<(bool
                                 "fromRevision": record.revision,
                                 "toRevision": revision,
                                 "next": format!("library-update --skill {}", record.skill),
-                            }));
+                            });
+                            crate::local_edits::annotate_guarded_impact(loc, record, &mut impact);
+                            harness_impact.push(impact);
                         }
                     }
                     variant.recommended = Some(LibraryRecommendation {

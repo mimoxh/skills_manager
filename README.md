@@ -338,7 +338,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 版本保护：清理不会动受保护的修订。保护原因包括：本机安装使用中（区分「链接安装指向此修订」与「复制安装使用中」）、其他设备使用中（匿名设备 id 前 8 位）。`library-pin` 固定或跟随安装都计入保护。
 - 匿名设备：`library-devices [--json]` 列出参与同步的设备，只有匿名 deviceId 与「设备 <前 8 位>」标签——设备名、路径、Harness 名称与安装方式不会进入使用记录；`library-device-retire <设备 id 或唯一前缀>` 退役设备（不能退役本机），退役后其使用记录不再保护修订。
 - 使用记录不可读时不清理：任一端的使用记录或本机安装记录损坏时，清理预览显示 `usage.readable=false`，确认一律拒绝且零写入。
-- 恢复不直接改动 Harness：历史恢复与回收站恢复的 `harnessImpact` 列出受影响的本机安装；Harness 内容只在之后的分发/更新预览确认后才变化。
+- 恢复不直接改动 Harness：历史恢复与回收站恢复的 `harnessImpact` 列出受影响的本机安装；Harness 内容只在之后的分发/更新预览确认后才变化。「本机已修改」或「本机自管」的安装附带 `localEdit` 与 `reason`，下一步指向 `library-local-edits`，不建议直接分发或更新。删除或恢复 MCP 服务时，`harnessImpact` 列出本程序写过该服务的 Harness 与配置路径，下一步是 `library-mcp-distribute --remove`（删除后）或 `--target`（恢复后），配置本身不变。
 
 ### MCP 资源库
 

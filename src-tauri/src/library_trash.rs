@@ -841,7 +841,7 @@ fn trash_harness_impact(loc: &LegacyLocations, skill_display: &str) -> Vec<Value
                 .and_then(|variant| variant.recommended.clone())
                 .map(|recommended| recommended.revision)
         });
-        impact.push(json!({
+        let mut entry = json!({
             "skill": record.skill,
             "variant": record.variant,
             "target": record.target,
@@ -849,7 +849,9 @@ fn trash_harness_impact(loc: &LegacyLocations, skill_display: &str) -> Vec<Value
             "fromRevision": record.revision,
             "toRevision": to_revision,
             "next": format!("library-distribute {}", record.skill),
-        }));
+        });
+        crate::local_edits::annotate_guarded_impact(loc, record, &mut entry);
+        impact.push(entry);
     }
     impact
 }
