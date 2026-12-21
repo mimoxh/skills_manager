@@ -587,3 +587,170 @@ fn each_server_chooses_its_own_targets_and_is_written_in_each_real_format() {
         "被阻止的 events@codex 不得创建 Codex 配置"
     );
 }
+
+/// 写入后的文件必须等于「原文件在某一处插入一段文本」：原有字节（条目、注释、顺序、缩进、换行）
+/// 一个不改。返回插入的文本。
+fn single_insertion(original: &str, written: &str, label: &str) -> String {
+    let o = original.as_bytes();
+    let w = written.as_bytes();
+    assert!(w.len() >= o.len(), "{label}：写入后不应变短\n{written}");
+    let prefix = o.iter().zip(w).take_while(|(a, b)| a == b).count();
+    let max_suffix = o.len() - prefix;
+    let suffix = o
+        .iter()
+        .rev()
+        .zip(w.iter().rev())
+        .take(max_suffix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    assert_eq!(
+        prefix + suffix,
+        o.len(),
+        "{label}：原内容必须逐字节保留，只允许一处插入\n原文件：\n{original}\n写入后：\n{written}"
+    );
+    String::from_utf8(w[prefix..w.len() - suffix].to_vec()).unwrap()
+}
+
+const CLAUDE_USER_JSON: &str = "{\n  \"numStartups\": 7,\n  \"zetaSetting\": true,\n  \"mcpServers\": {\n    \"mine\": {\n      \"type\": \"stdio\",\n      \"command\": \"my-own-mcp\",\n      \"args\": []\n    }\n  },\n  \"alphaSetting\": \"keep-order\"\n}\n";
+
+const OPENCODE_USER_JSONC: &str = "{\r\n\t// 用户注释：主题\r\n\t\"theme\": \"system\",\r\n\t\"mcp\": {\r\n\t\t/* 用户自己的服务 */\r\n\t\t\"mine\": {\r\n\t\t\t\"type\": \"local\",\r\n\t\t\t\"command\": [\"my-own-mcp\"],\r\n\t\t\t\"enabled\": true\r\n\t\t},\r\n\t},\r\n\t\"autoupdate\": false\r\n}\r\n";
+
+const TRAE_USER_JSON: &str = "{\"zeta\":1,\"mcpServers\":{\"mine\":{\"url\":\"https://mine.example.invalid/mcp\"}},\"alpha\":2}";
+
+const CODEX_USER_TOML: &str = "# 顶部注释\nmodel = \"o3\"\n\n[mcp_servers.mine]\n# 用户服务内的注释\ncommand = \"my-own-mcp\"\n\n[profiles.late]\nmodel = \"o4-mini\" # 行尾注释\n";
+
+/// 写入与更新都只动本程序的条目：无关条目、注释、顺序、缩进与换行风格逐字节不变，结果仍是合法配置。
+#[test]
+fn writes_and_updates_leave_unrelated_bytes_comments_order_and_style_untouched() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = single_instance(temp.path());
+    let home = iso.join("home");
+
+    let files_v1 = json!({"mcpServers": {"files": {
+        "command": "npx",
+        "args": ["-y", "files-mcp@1"],
+        "env": {"LOG_LEVEL": "info"}
+    }}});
+    add_library_mcp(&iso, &files_v1);
+
+    let claude_config = home.join(".claude.json");
+    write_file(&claude_config, CLAUDE_USER_JSON);
+    let opencode_config = home.join(".config/opencode/opencode.jsonc");
+    write_file(&opencode_config, OPENCODE_USER_JSONC);
+    let trae_config = app_config_dir(&iso).join("Trae/User/mcp.json");
+    write_file(&trae_config, TRAE_USER_JSON);
+    let codex_config = home.join(".codex/config.toml");
+    write_file(&codex_config, CODEX_USER_TOML);
+    for agent in ["claudeCode", "opencode", "trae", "codex"] {
+        add_agent(&iso, &[agent]);
+    }
+
+    let args = [
+        "--target",
+        "files=claudeCode",
+        "--target",
+        "files=opencode",
+        "--target",
+        "files=trae",
+        "--target",
+        "files=codex",
+    ];
+    let planned = preview(&iso, &args);
+    assert_eq!(
+        item(&planned, "files@opencode")["configPath"],
+        opencode_config.to_string_lossy().as_ref()
+    );
+    let done = confirm(&iso, &args, &planned, &[]);
+    assert_eq!(done["summary"]["succeeded"], 4, "{done}");
+
+    let check = |path: &Path, original: &str, label: &str, needle: &str| -> String {
+        let written = fs::read_to_string(path).unwrap();
+        let inserted = single_insertion(original, &written, label);
+        assert!(
+            inserted.contains(needle),
+            "{label}：插入的文本应是 files 条目：{inserted:?}"
+        );
+        assert!(
+            !inserted.contains("mine") && !inserted.contains("theme"),
+            "{label}：插入的文本只能有本程序的条目：{inserted:?}"
+        );
+        inserted
+    };
+
+    let claude_inserted = check(&claude_config, CLAUDE_USER_JSON, "Claude Code", "files-mcp@1");
+    assert!(!claude_inserted.contains('\t') && !claude_inserted.contains('\r'));
+    assert!(
+        fs::read_to_string(&claude_config)
+            .unwrap()
+            .contains("\n    \"files\": {\n      \"type\": \"stdio\""),
+        "Claude Code 条目应沿用两空格缩进：{claude_inserted:?}"
+    );
+    let claude = read_json(&claude_config);
+    assert_eq!(claude["mcpServers"]["mine"]["command"], "my-own-mcp");
+
+    let opencode_inserted = check(&opencode_config, OPENCODE_USER_JSONC, "OpenCode", "files-mcp@1");
+    assert!(
+        fs::read_to_string(&opencode_config)
+            .unwrap()
+            .contains("\r\n\t\t\"files\": {\r\n\t\t\t\"type\": \"local\""),
+        "OpenCode 条目应沿用制表符缩进与 CRLF：{opencode_inserted:?}"
+    );
+    assert!(
+        !opencode_inserted.replace("\r\n", "").contains('\n'),
+        "OpenCode 插入的文本不得混入 LF 换行：{opencode_inserted:?}"
+    );
+
+    let trae_inserted = check(&trae_config, TRAE_USER_JSON, "Trae", "files-mcp@1");
+    assert!(
+        !trae_inserted.contains('\n'),
+        "Trae 单行文件应保持单行：{trae_inserted:?}"
+    );
+    let trae = read_json(&trae_config);
+    assert_eq!(trae["zeta"], 1);
+    assert_eq!(trae["alpha"], 2);
+    assert_eq!(trae["mcpServers"]["files"]["args"], json!(["-y", "files-mcp@1"]));
+
+    check(&codex_config, CODEX_USER_TOML, "Codex", "files-mcp@1");
+    assert_eq!(
+        read_toml(&codex_config)["mcp_servers"]["files"]["args"],
+        toml::Value::Array(vec!["-y".into(), "files-mcp@1".into()])
+    );
+
+    // 资源库里的 files 改了参数：重新预览为更新，确认后只替换本程序的条目。
+    let removed = run(&["remove-library-mcp", "files", "--json"], &iso);
+    json_stdout(&removed, "remove-library-mcp");
+    add_library_mcp(
+        &iso,
+        &json!({"mcpServers": {"files": {
+            "command": "npx",
+            "args": ["-y", "files-mcp@2"],
+            "env": {"LOG_LEVEL": "info"}
+        }}}),
+    );
+    let planned = preview(&iso, &args);
+    for target in ["claudeCode", "opencode", "trae", "codex"] {
+        let entry = item(&planned, &format!("files@{target}"));
+        assert_eq!(entry["action"], "update", "{entry}");
+        assert_eq!(entry["status"], "ready", "{entry}");
+    }
+    let done = confirm(&iso, &args, &planned, &[]);
+    assert_eq!(done["summary"]["succeeded"], 4, "{done}");
+    for (path, original, label) in [
+        (&claude_config, CLAUDE_USER_JSON, "Claude Code 更新"),
+        (&opencode_config, OPENCODE_USER_JSONC, "OpenCode 更新"),
+        (&trae_config, TRAE_USER_JSON, "Trae 更新"),
+        (&codex_config, CODEX_USER_TOML, "Codex 更新"),
+    ] {
+        let inserted = check(path, original, label, "files-mcp@2");
+        assert!(!inserted.contains("files-mcp@1"), "{label}：旧条目应被替换：{inserted:?}");
+    }
+
+    // 再次预览：已是最新，不可勾选。
+    let planned = preview(&iso, &args);
+    for target in ["claudeCode", "opencode", "trae", "codex"] {
+        let entry = item(&planned, &format!("files@{target}"));
+        assert_eq!(entry["action"], "keep", "{entry}");
+        assert_eq!(entry["status"], "unchanged", "{entry}");
+        assert_eq!(entry["selectable"], false, "{entry}");
+    }
+}
