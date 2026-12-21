@@ -1299,15 +1299,22 @@ fn stage_backup_contents(
         if let Some(parent) = staging_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&link.target, &staging_path)?;
-        #[cfg(not(unix))]
-        return Err(AppError::Message(format!(
-            "暂不支持在此平台重建符号链接：{}",
-            link.path
-        )));
+        restore_backup_link(&link.target, &staging_path, &link.path)?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn restore_backup_link(target: &str, destination: &Path, _label: &str) -> AppResult<()> {
+    std::os::unix::fs::symlink(target, destination)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restore_backup_link(_target: &str, _destination: &Path, label: &str) -> AppResult<()> {
+    Err(AppError::Message(format!(
+        "暂不支持在此平台重建符号链接：{label}"
+    )))
 }
 
 #[derive(Debug)]
