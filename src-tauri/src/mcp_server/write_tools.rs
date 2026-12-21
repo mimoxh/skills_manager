@@ -733,7 +733,7 @@ pub(super) fn definitions() -> Vec<Value> {
         write_tool(
             "import_library_mcp_servers",
             "把 Harness 中已有的 MCP 服务导入资源库",
-            json!({"select": strings("候选 id"), "renames": map("候选 id 到新名称")}),
+            json!({"select": strings("scan_mcp_import 给出的候选 id"), "renames": map("候选 id 到新名称")}),
             &["select"],
         ),
         write_tool(

@@ -357,6 +357,11 @@ fn get_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "scan_mcp_import",
+            "description": "扫描各 Harness 已配置的 MCP 服务，列出可导入资源库的候选（只读，密钥已换成占位），结果与 CLI scan-mcp --json 相同；导入用 import_library_mcp_servers",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
             "name": "install_mcp_server",
             "description": "配置或安装 MCP 服务到支持 MCP 的 Agent。如果未指定 agent_ids，将返回可用 MCP Agent 列表并提示向用户确认。",
             "inputSchema": {
@@ -776,7 +781,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "check_library_upstream",
-            "description": "只读检查资源库 Skill 的上游更新，结果与 CLI library-upstream-check --json 相同；绝不执行、确认或写入，不提供确认工具",
+            "description": "只读检查资源库 Skill 的上游更新，结果与 CLI library-upstream-check --json 相同；绝不执行、确认或写入；采用更新用 apply_library_upstream",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -848,6 +853,17 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     "isError": true
                 })),
             }
+        }
+        "scan_mcp_import" => {
+            let (candidates, warnings) =
+                service.scan_mcp_import_candidates().map_err(to_jsonrpc_err)?;
+            let result = crate::mcp_library::McpScanResult {
+                candidates: candidates.iter().map(Into::into).collect(),
+                warnings,
+            };
+            Ok(tool_success(
+                serde_json::to_string_pretty(&result).unwrap_or_default(),
+            ))
         }
         "list_skills" => {
             let skills = service.scan_agent_skills().map_err(to_jsonrpc_err)?;

@@ -263,7 +263,7 @@ fn chosen_skill_is_installed_recognized_and_stays_out_of_the_library_and_sync() 
         .iter()
         .map(|skill| skill["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, [VARIANT, IMPORT]);
+    assert_eq!(names, [VARIANT, IMPORT, MCP]);
     assert_eq!(iso.status(VARIANT, "claudeCode")["status"], "notInstalled");
 
     let pair = format!("{VARIANT}=claudeCode");
@@ -756,8 +756,11 @@ impl McpSession {
     }
 
     fn raw(iso: &Iso) -> Self {
-        let mut child = iso
-            .command(&["mcp"])
+        Self::spawn(iso.command(&["mcp"]))
+    }
+
+    fn spawn(mut command: Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -909,8 +912,10 @@ fn maintenance_skills_cannot_enter_the_library_or_the_old_hub_list() {
 
 // ── 按维护 Skill 的正文操作 ───────────────────────────────────────────
 
-/// 外部 Agent 实际读到的正文：装在 Harness 里的那一份，返回「先检查工具」列出的工具。
-fn required_tools(iso: &Iso, skill: &str, target: &str) -> Vec<String> {
+/// 外部 Agent 实际读到的正文（装在 Harness 里的那一份）：用到的工具都在「先检查工具」里，
+/// 而且真实的 tools/list 全部提供。
+fn required_tools(iso: &Iso, mcp: &mut McpSession, skill: &str, target: &str) {
+    let available = mcp.tools();
     let text = installed_text(iso, skill, target);
     let section = text
         .split("\n## ")
@@ -930,11 +935,15 @@ fn required_tools(iso: &Iso, skill: &str, target: &str) -> Vec<String> {
             .iter()
             .any(|part| name.contains(part))
     });
+    let used = text.split('`').skip(1).step_by(2);
+    names.extend(used.filter(|name| available.iter().any(|tool| tool == name)));
     for name in names {
         assert!(listed.iter().any(|tool| tool == name), "清单缺少 {name}");
     }
     assert!(listed.len() > 3);
-    listed
+    for tool in listed {
+        assert!(available.contains(&tool), "MCP 没有 {tool}");
+    }
 }
 
 fn revision_of(skill: &Value, variant: &str) -> String {
@@ -972,10 +981,7 @@ fn variant_skill_flow_edits_only_drafts_and_confirms_library_and_install_separat
     let iso = Iso::new();
     iso.install(&[(VARIANT, "cursor")]);
     let mut mcp = McpSession::start(&iso);
-    let available = mcp.tools();
-    for tool in required_tools(&iso, VARIANT, "cursor") {
-        assert!(available.contains(&tool), "MCP 没有 {tool}");
-    }
+    required_tools(&iso, &mut mcp, VARIANT, "cursor");
 
     // 选原版、建草稿、只在草稿里改。
     assert!(mcp
@@ -1093,10 +1099,7 @@ fn import_skill_flow_returns_differences_and_waits_for_a_choice_per_same_name_it
     iso.add("notes", "1.0.0", "笔记");
     iso.install(&[(IMPORT, "claudeCode")]);
     let mut mcp = McpSession::start(&iso);
-    let available = mcp.tools();
-    for tool in required_tools(&iso, IMPORT, "claudeCode") {
-        assert!(available.contains(&tool), "MCP 没有 {tool}");
-    }
+    required_tools(&iso, &mut mcp, IMPORT, "claudeCode");
     for (name, version) in [
         ("pdf-tools", "1.4.0"),
         ("notes", "2.0.0"),
@@ -1265,4 +1268,231 @@ fn install_records_stay_out_of_the_legacy_backup() {
         !names.iter().any(|name| name == "maintenance-skills.json"),
         "{names:?}"
     );
+}
+
+// ── MCP 配置维护 ──────────────────────────────────────────────────────
+
+const MCP: &str = "skills-manager-mcp";
+const SECRET: &str = "sk-synthetic-1234567890abcdef";
+
+/// 隔离根里 Claude Code 已配置的一个服务：命令是本机路径，带一个密钥。
+fn claude_mcp_config(iso: &Iso) -> PathBuf {
+    let path = iso.root.join("home/.claude.json");
+    let config = json!({"mcpServers": {"notes": {
+        "type": "stdio",
+        "command": "C:/tools/notes-old.exe",
+        "args": ["--stdio"],
+        "env": {"API_KEY": SECRET},
+    }}});
+    fs::write(&path, config.to_string()).unwrap();
+    path
+}
+
+fn trae_mcp_config(iso: &Iso) -> String {
+    walkdir::WalkDir::new(iso.root.join("home"))
+        .into_iter()
+        .map(Result::unwrap)
+        .find(|entry| {
+            let path = entry.path().to_string_lossy().to_lowercase();
+            path.contains("trae") && path.ends_with("mcp.json")
+        })
+        .map(|entry| fs::read_to_string(entry.path()).unwrap())
+        .unwrap_or_default()
+}
+
+/// 只能提交申请：没有确认码，除登记外什么都没变；返回申请原文供本人批准。
+fn only_requested(iso: &Iso, mcp: &mut McpSession, tool: &str, arguments: Value) -> Value {
+    let before = iso.snapshot();
+    let response = mcp.call(tool, arguments.clone());
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{tool}：{response}"));
+    let pending: Value = serde_json::from_str(text).unwrap_or_else(|_| panic!("{tool}：{text}"));
+    assert_eq!(pending["status"], "pendingApproval", "{tool}：{pending}");
+    assert!(pending.get("confirmation").is_none(), "不得发确认码");
+    assert!(!text.contains(SECRET), "预览不得带密钥：{text}");
+    let mut forged = arguments;
+    forged["confirm_code"] = pending["approval"]["id"].clone();
+    mcp.refused(tool, forged);
+    assert_same(&before, &iso.snapshot(), "未批准前不得改动");
+    response["result"].clone()
+}
+
+fn approve(iso: &Iso, result: &Value) {
+    let done = confirm::approve_mcp(&iso.root, result);
+    assert_eq!(done["isError"], false, "{done}");
+}
+
+/// 首条验收：照 MCP 维护 Skill 导入一个服务、改它的启动命令、写入另一个 Harness；
+/// 每一步都只产生待批准申请，批准前配置文件与资源库都不变。
+#[test]
+fn mcp_skill_flow_can_only_request_launch_command_changes() {
+    let iso = Iso::new();
+    let claude = claude_mcp_config(&iso);
+    let original = fs::read_to_string(&claude).unwrap();
+    iso.install(&[(MCP, "cursor")]);
+    let mut mcp = McpSession::start(&iso);
+    required_tools(&iso, &mut mcp, MCP, "cursor");
+
+    // 扫描只读、不带密钥，与 CLI 给出相同候选。
+    let before = iso.snapshot();
+    let scan = mcp.ok("scan_mcp_import", json!({}));
+    assert_eq!(scan, iso.json(&["scan-mcp", "--json"]));
+    assert!(!scan.to_string().contains(SECRET), "{scan}");
+    let candidate = find(&scan["candidates"], "name", "notes");
+    assert_eq!(candidate["library"], "absent", "{candidate}");
+    assert_same(&before, &iso.snapshot(), "扫描不得写入");
+
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "import_library_mcp_servers",
+        json!({"select": [candidate["id"]]}),
+    );
+    approve(&iso, &request);
+    let listed = mcp.ok("list_library_mcp_servers", json!({}));
+    assert_eq!(find(&listed, "name", "notes")["writable"], true, "{listed}");
+    assert!(!listed.to_string().contains(SECRET), "{listed}");
+
+    // 改启动命令。
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "fill_library_mcp_server",
+        json!({"name": "notes", "local_paths": {"command": "C:/tools/notes-new.exe"}}),
+    );
+    approve(&iso, &request);
+    assert_eq!(fs::read_to_string(&claude).unwrap(), original);
+
+    // 写入另一个 Harness 另外申请；只写所选的那一个。
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "distribute_library_mcp",
+        json!({"targets": ["notes=trae"]}),
+    );
+    approve(&iso, &request);
+    let trae = trae_mcp_config(&iso);
+    assert!(trae.contains("notes-new.exe"), "{trae}");
+    assert_eq!(fs::read_to_string(&claude).unwrap(), original);
+
+    // 移出 Harness、从资源库删除同样只能申请。
+    only_requested(
+        &iso,
+        &mut mcp,
+        "distribute_library_mcp",
+        json!({"removes": ["notes=trae"], "select": ["notes@trae"]}),
+    );
+    only_requested(
+        &iso,
+        &mut mcp,
+        "remove_library_mcp_server",
+        json!({"name": "notes"}),
+    );
+}
+
+/// 同名不同配置不覆盖；直接改写已入库的定义会被拒绝，只能换新名称。
+#[test]
+fn mcp_skill_flow_never_overwrites_a_stored_service() {
+    let iso = Iso::new();
+    claude_mcp_config(&iso);
+    let mut mcp = McpSession::start(&iso);
+    let service = |name: &str, args: &[&str]| json!({"config": {"mcpServers": {name: {"command": "npx", "args": args}}}});
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "add_library_mcp_servers",
+        service("notes", &["-y", "notes-server"]),
+    );
+    approve(&iso, &request);
+    let before = iso.snapshot();
+    let reason = mcp.refused(
+        "add_library_mcp_servers",
+        service("notes", &["-y", "other"]),
+    );
+    assert!(reason.contains("配置不同"), "{reason}");
+    let scan = mcp.ok("scan_mcp_import", json!({}));
+    let candidate = find(&scan["candidates"], "name", "notes");
+    assert_eq!(candidate["library"], "conflict", "{candidate}");
+    let id = candidate["id"].as_str().unwrap();
+    let reason = mcp.refused("import_library_mcp_servers", json!({"select": [id]}));
+    assert!(reason.contains("配置不同"), "{reason}");
+    assert_same(&before, &iso.snapshot(), "同名冲突不得写入");
+
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "import_library_mcp_servers",
+        json!({"select": [id], "renames": {id: "notes-claude"}}),
+    );
+    approve(&iso, &request);
+    let listed = mcp.ok("list_library_mcp_servers", json!({}));
+    assert_eq!(
+        find(&listed, "name", "notes")["args"],
+        json!(["-y", "notes-server"])
+    );
+    find(&listed, "name", "notes-claude");
+}
+
+/// 待补填的服务（例如刚从别的电脑同步来）不能写入；密钥只从环境变量名读取，不经过参数。
+#[test]
+fn mcp_skill_flow_fills_missing_values_without_seeing_secrets() {
+    let iso = Iso::new();
+    let dir = iso.root.join("data/library/mcp/servers");
+    fs::create_dir_all(&dir).unwrap();
+    let stored = json!({
+        "formatVersion": 1, "name": "notes", "transport": "stdio",
+        "command": "<local:command>", "args": [], "env": {"API_KEY": "<secret:env.API_KEY>"},
+        "headers": {}, "secrets": ["env.API_KEY"], "localPaths": ["command"],
+        "origin": "manual", "addedAt": "2026-01-01T00:00:00.000Z",
+    });
+    fs::write(dir.join("notes.json"), stored.to_string()).unwrap();
+    let mut command = iso.command(&["mcp"]);
+    command.env("P30_NOTES_KEY", SECRET);
+    let mut mcp = McpSession::spawn(command);
+    mcp.ok("list_agents", json!({}));
+
+    let listed = mcp.ok("list_library_mcp_servers", json!({}));
+    let notes = find(&listed, "name", "notes");
+    assert_eq!(notes["writable"], false, "{notes}");
+    assert_eq!(notes["missingSecrets"], json!(["env.API_KEY"]));
+    assert_eq!(notes["missingLocalPaths"], json!(["command"]));
+
+    let before = iso.snapshot();
+    let targets = json!({"targets": ["notes=trae"]});
+    let preview = mcp.ok("preview_mcp_distribution", targets.clone());
+    assert_eq!(preview["items"][0]["status"], "pendingFill", "{preview}");
+    let blocked = mcp.ok("distribute_library_mcp", targets.clone());
+    assert_eq!(blocked["status"], "previewOnly", "{blocked}");
+    let reason = mcp.refused(
+        "fill_library_mcp_server",
+        json!({"name": "notes", "secret_envs": {"env.API_KEY": "P30_MISSING"}}),
+    );
+    assert!(reason.contains("P30_MISSING"), "{reason}");
+    assert_same(&before, &iso.snapshot(), "待补填时不得写入");
+
+    // 只填密钥：给确认码，预览里没有密钥；填好仍不写 Harness。
+    let fill = json!({"name": "notes", "secret_envs": {"env.API_KEY": "P30_NOTES_KEY"}});
+    let preview = mcp.ok("fill_library_mcp_server", fill.clone());
+    assert_eq!(preview["status"], "needsConfirmation", "{preview}");
+    assert!(!preview.to_string().contains(SECRET), "{preview}");
+    let done = mcp.ok("fill_library_mcp_server", with_mcp_code(&fill, &preview));
+    assert!(!done.to_string().contains(SECRET), "{done}");
+    // 本机路径就是启动命令：只能申请。
+    let request = only_requested(
+        &iso,
+        &mut mcp,
+        "fill_library_mcp_server",
+        json!({"name": "notes", "local_paths": {"command": "C:/tools/notes.exe"}}),
+    );
+    approve(&iso, &request);
+    let listed = mcp.ok("list_library_mcp_servers", json!({}));
+    assert_eq!(find(&listed, "name", "notes")["writable"], true, "{listed}");
+    assert_eq!(trae_mcp_config(&iso), "", "填写不会写入 Harness");
+
+    let request = only_requested(&iso, &mut mcp, "distribute_library_mcp", targets);
+    approve(&iso, &request);
+    let written = trae_mcp_config(&iso);
+    assert!(written.contains("notes.exe"), "{written}");
+    assert!(written.contains(SECRET), "密钥由程序在本机写入");
 }
