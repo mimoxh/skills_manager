@@ -1023,6 +1023,9 @@ pub fn print_help() {
     println!("    --target <目标>               专用变体目标（可重复）");
     println!("    --json                        以 JSON 输出结果");
     println!("  skills-manager library-ai-config    显示或保存 AI 自动分类接口配置（密钥只从环境变量读取，支持 --json）");
+    println!("  skills-manager library-ai-review    列出 AI 分类待审项（支持 --json）");
+    println!("  skills-manager library-ai-approve <Skill> 批准 AI 分类待审并锁定（支持 --json）");
+    println!("  skills-manager library-ai-dismiss <Skill> 忽略 AI 分类待审（支持 --json）");
     println!("  skills-manager library-sync-config  显示或保存新版 S3 同步配置（凭据只从环境变量读取，支持 --json）");
     println!("  skills-manager library-sync-test    测试新版同步地址、凭据与桶权限（支持 --json）");
     println!("  skills-manager library-sync         手动执行一次新版资源库同步（先拉后推，支持 --json）");

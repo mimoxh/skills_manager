@@ -59,3 +59,91 @@ pub fn library_ai_config(args: &[String]) -> AppResult<()> {
     }
     Ok(())
 }
+
+fn one_skill_arg(args: &[String], command: &str) -> AppResult<(String, bool)> {
+    let json = args.iter().any(|arg| arg == "--json");
+    let mut skill = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            value if value.starts_with('-') => {
+                return Err(AppError::Message(format!("未知参数：{value}")));
+            }
+            value => {
+                if skill.is_some() {
+                    return Err(AppError::Message(format!("多余的 Skill 参数：{value}")));
+                }
+                skill = Some(value.to_string());
+            }
+        }
+    }
+    let Some(skill) = skill else {
+        return Err(AppError::Message(format!(
+            "用法: skills-manager {command} <Skill> [--json]"
+        )));
+    };
+    Ok((skill, json))
+}
+
+pub fn library_ai_review(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-ai-review"));
+    let json = args.iter().any(|arg| arg == "--json");
+    for arg in args {
+        if arg != "--json" {
+            return Err(AppError::Message(format!("未知参数：{arg}")));
+        }
+    }
+    let locations = LegacyLocations::from_env()?;
+    let listing = crate::library_ai_classify::list_reviews(&locations)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&listing)?);
+    } else {
+        let items = listing["items"].as_array().cloned().unwrap_or_default();
+        println!("AI 待审（共 {} 项）：", items.len());
+        for item in items {
+            println!(
+                "  {}（{}）：{}",
+                item["skill"].as_str().unwrap_or(""),
+                item["kind"].as_str().unwrap_or(""),
+                item["reason"].as_str().unwrap_or("")
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn library_ai_approve(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-ai-approve"));
+    let (skill, json) = one_skill_arg(args, "library-ai-approve")?;
+    let locations = LegacyLocations::from_env()?;
+    let outcome = crate::library_ai_classify::approve_review(&locations, &skill)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        let categories = outcome["categories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str())
+            .collect::<Vec<_>>()
+            .join("、");
+        println!(
+            "已批准 {} 的 AI 分类：{}（已锁定）",
+            outcome["skill"], categories
+        );
+    }
+    Ok(())
+}
+
+pub fn library_ai_dismiss(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-ai-dismiss"));
+    let (skill, json) = one_skill_arg(args, "library-ai-dismiss")?;
+    let locations = LegacyLocations::from_env()?;
+    let outcome = crate::library_ai_classify::dismiss_review(&locations, &skill)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else {
+        println!("已忽略 {} 的 AI 待审项", outcome["skill"]);
+    }
+    Ok(())
+}

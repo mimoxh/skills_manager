@@ -156,14 +156,103 @@ fn secret_present() -> AppResult<bool> {
         .is_some_and(|value| !value.is_empty()))
 }
 
-fn config_view(state: &AiState) -> AppResult<AiConfigView> {
+fn review_is_valid(index: &crate::library::LibraryIndex, entry: &AiReviewEntry) -> bool {
+    let wanted = crate::util::normalize_title(&entry.skill);
+    index
+        .skills
+        .iter()
+        .find(|skill| crate::util::normalize_title(&skill.name) == wanted)
+        .is_some_and(|skill| {
+            skill.categories.is_empty()
+                && !crate::library_categories::categories_locked(&skill.categories)
+        })
+}
+
+fn effective_reviews(index: &crate::library::LibraryIndex, state: &AiState) -> Vec<AiReviewEntry> {
+    let mut reviews: Vec<_> = state
+        .reviews
+        .iter()
+        .filter(|entry| review_is_valid(index, entry))
+        .cloned()
+        .collect();
+    reviews.sort_by(|a, b| a.skill.cmp(&b.skill));
+    reviews
+}
+
+fn config_view(loc: &LegacyLocations, state: &AiState) -> AppResult<AiConfigView> {
+    let index = read_index(loc)?;
     Ok(AiConfigView {
         configured: state.endpoint.is_some() && state.model.is_some(),
         endpoint: state.endpoint.clone(),
         model: state.model.clone(),
         has_api_key: secret_present()?,
-        review_count: state.reviews.len(),
+        review_count: effective_reviews(&index, state).len(),
     })
+}
+
+/// 只读列出仍有效的待审项；失效条目不在结果中出现。
+pub fn list_reviews(loc: &LegacyLocations) -> AppResult<serde_json::Value> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let index = read_index(loc)?;
+    let state = load_state(loc)?.unwrap_or_default();
+    Ok(json!({"items": effective_reviews(&index, &state)}))
+}
+
+fn save_state_pruned(loc: &LegacyLocations, state: &mut AiState) -> AppResult<()> {
+    let index = read_index(loc)?;
+    state.reviews.retain(|entry| review_is_valid(&index, entry));
+    save_state(loc, state)
+}
+
+fn upsert_review(loc: &LegacyLocations, entry: AiReviewEntry) -> AppResult<()> {
+    let mut state = load_state(loc)?.unwrap_or_default();
+    let wanted = crate::util::normalize_title(&entry.skill);
+    state
+        .reviews
+        .retain(|item| crate::util::normalize_title(&item.skill) != wanted);
+    state.reviews.push(entry);
+    save_state_pruned(loc, &mut state)
+}
+
+fn remove_review(loc: &LegacyLocations, skill: &str) -> AppResult<()> {
+    let Some(mut state) = load_state(loc)? else {
+        return Ok(());
+    };
+    let wanted = crate::util::normalize_title(skill);
+    state
+        .reviews
+        .retain(|item| crate::util::normalize_title(&item.skill) != wanted);
+    save_state_pruned(loc, &mut state)
+}
+
+fn review_entry(
+    skill: &str,
+    kind: &str,
+    stage: &str,
+    suggested_categories: Vec<String>,
+    proposed_categories: Vec<String>,
+    confidence: Option<f64>,
+    reason: String,
+    attempts: u32,
+    revision: &str,
+) -> AiReviewEntry {
+    AiReviewEntry {
+        skill: skill.to_string(),
+        kind: kind.to_string(),
+        stage: stage.to_string(),
+        suggested_categories,
+        proposed_categories,
+        confidence,
+        reason,
+        attempts,
+        revision: revision.to_string(),
+        at: chrono::Utc::now().to_rfc3339(),
+    }
 }
 
 pub fn configure_ai(loc: &LegacyLocations, options: &AiConfigOptions) -> AppResult<AiConfigView> {
@@ -207,7 +296,7 @@ pub fn configure_ai(loc: &LegacyLocations, options: &AiConfigOptions) -> AppResu
     let store = crate::sync::secrets::default_secret_store();
     let mut state = load_state(loc)?.unwrap_or_default();
     if !options.modifies_anything() {
-        return config_view(&state);
+        return config_view(loc, &state);
     }
 
     if let Some(value) = api_key {
@@ -228,7 +317,7 @@ pub fn configure_ai(loc: &LegacyLocations, options: &AiConfigOptions) -> AppResu
         }
     }
     save_state(loc, &state)?;
-    config_view(&state)
+    config_view(loc, &state)
 }
 
 fn regex_once(pattern: &str) -> Regex {
@@ -503,6 +592,49 @@ fn request_classification(
     Ok((reply, 1))
 }
 
+fn review_result(
+    loc: &LegacyLocations,
+    skill: &str,
+    kind: &str,
+    stage: &str,
+    suggested_categories: Vec<String>,
+    proposed_categories: Vec<String>,
+    confidence: Option<f64>,
+    reason: String,
+    attempts: u32,
+    revision: &str,
+) -> ClassifyResult {
+    let entry = review_entry(
+        skill,
+        kind,
+        stage,
+        suggested_categories,
+        proposed_categories,
+        confidence,
+        reason.clone(),
+        attempts,
+        revision,
+    );
+    match upsert_review(loc, entry) {
+        Ok(()) => ClassifyResult {
+            skill: skill.to_string(),
+            outcome: "review".to_string(),
+            categories: None,
+            review_kind: Some(kind.to_string()),
+            reason: Some(reason),
+            requests: attempts,
+        },
+        Err(error) => ClassifyResult {
+            skill: skill.to_string(),
+            outcome: "failed".to_string(),
+            categories: None,
+            review_kind: Some(kind.to_string()),
+            reason: Some(format!("写入 AI 待审失败：{error}")),
+            requests: attempts,
+        },
+    }
+}
+
 fn classify_with_revision(
     loc: &LegacyLocations,
     config: &ActiveConfig,
@@ -545,11 +677,32 @@ fn classify_with_revision(
     let mut reply: Option<ModelReply> = None;
     let mut categories = Vec::new();
     let mut proposed = Vec::new();
+    let mut stage = "name";
 
     for body_text in [None, Some(markdown_body.as_str())] {
-        let (current, count) =
-            request_classification(config, &skill.name, &description, body_text, &existing)?;
-        requests += count;
+        stage = if body_text.is_some() { "body" } else { "name" };
+        let current =
+            match request_classification(config, &skill.name, &description, body_text, &existing) {
+                Ok((current, count)) => {
+                    requests += count;
+                    current
+                }
+                Err(error) => {
+                    let attempts = requests + 1;
+                    return Ok(review_result(
+                        loc,
+                        &skill.name,
+                        "failed",
+                        stage,
+                        Vec::new(),
+                        Vec::new(),
+                        None,
+                        error.to_string(),
+                        attempts,
+                        revision,
+                    ));
+                }
+            };
         let (current_categories, current_proposed) = resolve_model_categories(&current, &existing);
         let sufficient = current.confidence >= CONFIDENCE_THRESHOLD
             && (!current_categories.is_empty() || !current_proposed.is_empty());
@@ -571,6 +724,7 @@ fn classify_with_revision(
             }],
         )?;
         if outcome.applied.contains(&skill.name) {
+            remove_review(loc, &skill.name)?;
             return Ok(ClassifyResult {
                 skill: skill.name.clone(),
                 outcome: "classified".to_string(),
@@ -581,18 +735,33 @@ fn classify_with_revision(
             });
         }
     }
-    Ok(ClassifyResult {
-        skill: skill.name.clone(),
-        outcome: "review".to_string(),
-        categories: None,
-        review_kind: Some(if proposed.is_empty() {
-            "lowConfidence".to_string()
-        } else {
-            "newCategory".to_string()
-        }),
-        reason: Some("AI 分类未直接生效".to_string()),
+
+    let (kind, reason) = if proposed.is_empty() {
+        (
+            "lowConfidence",
+            format!(
+                "AI 把握不足（{:.2} < 0.70），已使用脱敏正文",
+                reply.confidence
+            ),
+        )
+    } else {
+        (
+            "newCategory",
+            format!("AI 提议新分类：{}，批准后才创建", proposed.join("、")),
+        )
+    };
+    Ok(review_result(
+        loc,
+        &skill.name,
+        kind,
+        stage,
+        categories,
+        proposed,
+        Some(reply.confidence),
+        reason,
         requests,
-    })
+        revision,
+    ))
 }
 
 /// 入库后的自动触发：未配置时返回 None，也不写 library-ai.json。
@@ -630,6 +799,94 @@ pub fn classify_after_ingest(
     let result = classify_with_revision(loc, &config, &entry.name, revision)?;
     Ok(Some(AutoClassificationReport {
         results: vec![result],
+    }))
+}
+
+/// 批准一个有效待审项；用户确认视同手动设置，因此写入后锁定。
+pub fn approve_review(loc: &LegacyLocations, skill: &str) -> AppResult<serde_json::Value> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let index = read_index(loc)?;
+    let state = load_state(loc)?.unwrap_or_default();
+    let wanted = crate::util::normalize_title(skill);
+    let Some(entry) = effective_reviews(&index, &state)
+        .into_iter()
+        .find(|entry| crate::util::normalize_title(&entry.skill) == wanted)
+    else {
+        return Err(AppError::Message(format!(
+            "没有 {skill} 的有效 AI 待审项，未做任何改动"
+        )));
+    };
+    if entry.kind == "failed" {
+        return Err(AppError::Message(format!(
+            "{skill} 的 AI 待审项是调用失败，不能批准；请用 library-ai-classify {skill} 重试或 library-ai-dismiss 忽略，未做任何改动"
+        )));
+    }
+    let mut categories = entry.suggested_categories.clone();
+    let mut created = Vec::new();
+    if entry.kind == "newCategory" {
+        for proposed in &entry.proposed_categories {
+            let exists = crate::library_categories::list_categories(loc)?
+                .categories
+                .iter()
+                .any(|category| {
+                    crate::util::normalize_title(&category.name)
+                        == crate::util::normalize_title(proposed)
+                });
+            if !exists {
+                crate::library_categories::add_category(loc, proposed)?;
+                created.push(proposed.clone());
+            }
+            if !categories.iter().any(|item| {
+                crate::util::normalize_title(item) == crate::util::normalize_title(proposed)
+            }) {
+                categories.push(proposed.clone());
+            }
+        }
+    }
+    if categories.is_empty() {
+        return Err(AppError::Message(format!(
+            "{skill} 的 AI 待审建议为空，不能批准，未做任何改动"
+        )));
+    }
+    let outcome = crate::library_categories::set_skill_categories(loc, &entry.skill, &categories)?;
+    remove_review(loc, &entry.skill)?;
+    Ok(json!({
+        "status": "approved",
+        "skill": entry.skill,
+        "categories": outcome["categories"],
+        "createdCategories": created,
+        "locked": true,
+    }))
+}
+
+/// 忽略一个有效待审项；Skill 保持待分类。
+pub fn dismiss_review(loc: &LegacyLocations, skill: &str) -> AppResult<serde_json::Value> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let index = read_index(loc)?;
+    let state = load_state(loc)?.unwrap_or_default();
+    let wanted = crate::util::normalize_title(skill);
+    let Some(entry) = effective_reviews(&index, &state)
+        .into_iter()
+        .find(|entry| crate::util::normalize_title(&entry.skill) == wanted)
+    else {
+        return Err(AppError::Message(format!(
+            "没有 {skill} 的有效 AI 待审项，未做任何改动"
+        )));
+    };
+    remove_review(loc, &entry.skill)?;
+    Ok(json!({
+        "status": "dismissed",
+        "skill": entry.skill,
     }))
 }
 

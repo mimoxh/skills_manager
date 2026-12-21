@@ -661,6 +661,7 @@ fn s4_new_category_goes_to_review_until_approved_or_dismissed() {
     let fix = fresh_fixture();
     let server = LocalOpenAi::start();
     server.push(local_openai::classify_reply(&[], &["写作"], 0.9));
+    server.push(local_openai::classify_reply(&[], &["写作"], 0.9));
     configure_ai(&fix.iso, &server.endpoint());
 
     let output = add_rich_skill(&fix.iso, "writing-alpha", "正文");
@@ -673,21 +674,30 @@ fn s4_new_category_goes_to_review_until_approved_or_dismissed() {
         added["autoClassification"]["results"][0]["reviewKind"],
         "newCategory"
     );
-    assert_eq!(server.requests().len(), 1, "提议新分类时不应再发正文");
+
+    let output = add_rich_skill(&fix.iso, "writing-beta", "正文");
+    json_stdout(&output, "library-add writing-beta");
+    assert_eq!(server.requests().len(), 2, "提议新分类时不应再发正文");
 
     let categories = categories_json(&fix.iso);
     assert!(
         !category_exists(&categories, "写作"),
         "批准前不得创建写作：{categories}"
     );
-    let output = run(&["library-show", "writing-alpha", "--json"], &fix.iso);
-    let show = json_stdout(&output, "library-show writing-alpha");
-    assert_eq!(show["categories"], serde_json::json!([]));
+    for skill in ["writing-alpha", "writing-beta"] {
+        let output = run(&["library-show", skill, "--json"], &fix.iso);
+        let show = json_stdout(&output, "library-show");
+        assert_eq!(show["categories"], serde_json::json!([]));
+    }
 
     let review = review_json(&fix.iso);
-    assert_eq!(review["items"].as_array().unwrap().len(), 1);
-    let item = &review["items"][0];
-    assert_eq!(item["skill"], "writing-alpha");
+    assert_eq!(review["items"].as_array().unwrap().len(), 2);
+    let item = review["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["skill"] == "writing-alpha")
+        .expect("alpha 待审项");
     assert_eq!(item["kind"], "newCategory");
     assert_eq!(item["stage"], "name");
     assert_eq!(item["proposedCategories"], serde_json::json!(["写作"]));
@@ -700,6 +710,17 @@ fn s4_new_category_goes_to_review_until_approved_or_dismissed() {
             .contains("AI 提议新分类：写作，批准后才创建"),
         "{item}"
     );
+
+    let output = run(&["library-ai-dismiss", "writing-beta", "--json"], &fix.iso);
+    let dismissed = json_stdout(&output, "library-ai-dismiss writing-beta");
+    assert_eq!(dismissed["status"], "dismissed");
+    assert_eq!(dismissed["skill"], "writing-beta");
+    let review = review_json(&fix.iso);
+    assert_eq!(review["items"].as_array().unwrap().len(), 1);
+    assert_eq!(review["items"][0]["skill"], "writing-alpha");
+    let output = run(&["library-show", "writing-beta", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show writing-beta");
+    assert_eq!(show["categories"], serde_json::json!([]));
 
     let output = run(&["library-ai-approve", "writing-alpha", "--json"], &fix.iso);
     let approved = json_stdout(&output, "library-ai-approve writing-alpha");
@@ -716,19 +737,6 @@ fn s4_new_category_goes_to_review_until_approved_or_dismissed() {
         serde_json::json!([{"name":"写作","locked":true}])
     );
     assert_eq!(show["categoriesLocked"], true);
-
-    server.push(local_openai::classify_reply(&[], &["写作"], 0.9));
-    let output = add_rich_skill(&fix.iso, "writing-beta", "正文");
-    json_stdout(&output, "library-add writing-beta");
-    assert_eq!(review_json(&fix.iso)["items"].as_array().unwrap().len(), 1);
-    let output = run(&["library-ai-dismiss", "writing-beta", "--json"], &fix.iso);
-    let dismissed = json_stdout(&output, "library-ai-dismiss writing-beta");
-    assert_eq!(dismissed["status"], "dismissed");
-    assert_eq!(dismissed["skill"], "writing-beta");
-    assert_eq!(review_json(&fix.iso)["items"], serde_json::json!([]));
-    let output = run(&["library-show", "writing-beta", "--json"], &fix.iso);
-    let show = json_stdout(&output, "library-show writing-beta");
-    assert_eq!(show["categories"], serde_json::json!([]));
 
     let before = fs::read(fix.iso.join("data/library-ai.json")).unwrap();
     let output = run(&["library-ai-approve", "writing-beta", "--json"], &fix.iso);
