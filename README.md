@@ -305,8 +305,8 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - 删除粒度：`library-delete <Skill>` 删除整个 Skill；`library-delete <Skill> --variant <变体>` 删除一个变体；`library-delete <Skill> --variant <变体> --version <版本>` 删除一个版本；`remove-library-mcp <服务>` 删除 MCP 服务。删除只动资源库，不改动任何 Harness 安装。拒绝规则：不能删除推荐修订所在的版本、不能删除变体仅剩的版本（应删除变体）、不能删除仅剩的变体（应删除整个 Skill）；回收站中的版本在恢复前不能设为推荐。
 - 回收站：删除的变体、版本与 MCP 服务记在 `<数据目录>/library/trash.json`，整个 Skill 沿用 `<数据目录>/library/deletions.json` 的删除记录，保留 30 天。`library-trash [--json]` 列出各项的类型、删除时间、到期时间、来源（本机/同步）与受保护修订；`library-trash-restore <id>` 恢复（显式 id 即确认）：版本与变体回到索引，Skill 与 MCP 服务完整还原，30 天内可恢复，清理后不能恢复。墓碑随新版同步传到各端，旧数据不会回灌。
-- 历史：Skill 的分类、目标与推荐改动以及 MCP 服务的新增/修改/删除，每次改动都在 `<数据目录>/library/history.json` 追加一条快照，保留 30 天。`library-state-history --skill <Skill>` / `--mcp <服务>` 新到旧列出；`library-state-restore <条目 id>` 恢复到任一早期状态。恢复引用已删除内容的条目会被拒绝。
-- 清理：`library-purge [--json]` 预览到期清理（每项 `keep`/`purge` 与原因、到期历史条数、使用记录是否可读），`library-purge --preview-id <编号>` 确认。确认时现读使用记录重算，编号过期则拒绝；本机不再被引用的修订目录随清理删除，已配置同步时连没有任何设备清单引用的桶内修订对象一并删除。
+- 历史：Skill 的分类、目标与推荐改动以及 MCP 服务的新增/修改/删除，每次改动都在 `<数据目录>/library/history.json` 追加一条快照，保留 30 天。历史随新版同步：每台设备只发布本机发起的改动，查看时取各端条目的并集（标注来源设备与本机/远端），同步应用本身产生的条目不再显示；可恢复到其他设备产生的状态，恢复算作本机改动并随同步传回。`library-state-history --skill <Skill>` / `--mcp <服务>` 新到旧列出；`library-state-restore <条目 id>` 恢复到任一早期状态。恢复引用已删除内容的条目会被拒绝。
+- 清理：`library-purge [--json]` 预览到期清理（每项 `keep`/`purge` 与原因、到期历史条数、使用记录是否可读），`library-purge --preview-id <编号>` 确认。确认时现读使用记录重算，编号过期则拒绝；到期历史（含同步来的条目）一并清除且不会因再次同步回灌；本机不再被引用的修订目录随清理删除，已配置同步时连没有任何设备清单引用的桶内修订对象一并删除。
 - 版本保护：清理不会动受保护的修订。保护原因包括：本机安装使用中（区分「链接安装指向此修订」与「复制安装使用中」）、其他设备使用中（匿名设备 id 前 8 位）。`library-pin` 固定或跟随安装都计入保护。
 - 匿名设备：`library-devices [--json]` 列出参与同步的设备，只有匿名 deviceId 与「设备 <前 8 位>」标签——设备名、路径、Harness 名称与安装方式不会进入使用记录；`library-device-retire <设备 id 或唯一前缀>` 退役设备（不能退役本机），退役后其使用记录不再保护修订。
 - 使用记录不可读时不清理：任一端的使用记录或本机安装记录损坏时，清理预览显示 `usage.readable=false`，确认一律拒绝且零写入。
