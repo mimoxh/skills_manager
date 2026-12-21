@@ -1436,3 +1436,99 @@ export interface VersionPreview {
   items: DistributionItem[];
   summary?: DistributionSummary;
 }
+
+// —— 回收站、历史与设备（#30）——
+export interface TrashProtectedRevision {
+  revision: string;
+  reasons: string[];
+}
+
+export interface LibraryTrashItem {
+  id: string;
+  kind: string;
+  skill?: string;
+  variant?: string;
+  version?: string;
+  deletedAt: string;
+  expiresAt: string;
+  expired: boolean;
+  source?: string;
+  protectedRevisions?: TrashProtectedRevision[];
+}
+
+export interface LibraryTrashView {
+  items: LibraryTrashItem[];
+}
+
+export interface HarnessImpactEntry {
+  skill: string;
+  variant?: string;
+  target: string;
+  targetName?: string;
+  fromRevision?: string | null;
+  toRevision?: string | null;
+  next?: string;
+}
+
+export interface TrashRestoreOutcome {
+  id: string;
+  kind: string;
+  restored: boolean;
+  harnessImpact: HarnessImpactEntry[];
+}
+
+export interface PurgePlanItem {
+  id: string;
+  kind: string;
+  action: string;
+  reason?: string;
+  expired?: boolean;
+  protectedRevisions?: TrashProtectedRevision[];
+}
+
+export interface LibraryPurgePreview {
+  previewId: string;
+  now?: string;
+  usage: { readable: boolean; source?: string; error?: string };
+  trash: PurgePlanItem[];
+  history?: { expiredEntries: number };
+  purged?: string[];
+  removedRemoteObjects?: number;
+  removedHistoryEntries?: number;
+}
+
+export interface LibraryDeviceEntry {
+  deviceId: string;
+  label: string;
+  thisDevice: boolean;
+  retired: boolean;
+  retiredAt?: string;
+  updatedAt?: string;
+  revisions?: string[];
+}
+
+export interface LibraryDevicesView {
+  thisDevice: string;
+  fetchedAt?: string | null;
+  devices: LibraryDeviceEntry[];
+  protectedRevisions?: TrashProtectedRevision[];
+}
+
+export interface StateHistoryEntry {
+  id: string;
+  at: string;
+  current?: boolean;
+  value: unknown;
+}
+
+export interface LibraryStateHistoryView {
+  kind: string;
+  name?: string;
+  entries: StateHistoryEntry[];
+}
+
+export interface StateRestoreOutcome {
+  kind: string;
+  changed?: boolean;
+  harnessImpact: HarnessImpactEntry[];
+}

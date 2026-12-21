@@ -269,6 +269,15 @@ pub fn run() {
             preview_link_distribution,
             confirm_link_distribution,
             list_library_sync_conflicts,
+            list_library_trash,
+            delete_library_item,
+            restore_library_trash_item,
+            list_library_state_history,
+            restore_library_state,
+            preview_library_purge,
+            confirm_library_purge,
+            list_library_devices,
+            retire_library_device,
             resolve_library_sync_conflict,
             request_migration_rollback
         ])
