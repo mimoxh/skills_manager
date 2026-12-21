@@ -1054,6 +1054,19 @@ fn cleanup_dir_or_symlink(path: &Path) {
     let _ = crate::hash::remove_dir_or_symlink(path);
 }
 
+fn cleanup_restore_staging(staging_root: &Path) {
+    let _ = fs::remove_dir_all(staging_root);
+    if let Some(parent) = staging_root.parent() {
+        if parent
+            .read_dir()
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(false)
+        {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+}
+
 fn execute_revision_restore(
     loc: &LegacyLocations,
     preview: &RevisionRestorePreview,
@@ -1096,7 +1109,7 @@ fn execute_revision_restore(
         Ok(())
     })();
     if let Err(error) = result {
-        let _ = fs::remove_dir_all(&staging_root);
+        cleanup_restore_staging(&staging_root);
         return Err(error);
     }
 
@@ -1104,7 +1117,7 @@ fn execute_revision_restore(
     let backup = match backup_revision_content(loc, &preview.skill, &preview.revision, &content) {
         Ok(backup) => backup,
         Err(error) => {
-            let _ = fs::remove_dir_all(&staging_root);
+            cleanup_restore_staging(&staging_root);
             return Err(error);
         }
     };
@@ -1117,12 +1130,12 @@ fn execute_revision_restore(
             return Err(error.into());
         }
         crate::hash::remove_dir_or_symlink(&old)?;
-        let _ = fs::remove_dir_all(&staging_root);
+        cleanup_restore_staging(&staging_root);
         Ok(())
     })();
     if swap.is_err() {
         cleanup_dir_or_symlink(&staged_content);
-        let _ = fs::remove_dir_all(&staging_root);
+        cleanup_restore_staging(&staging_root);
     }
     swap?;
     Ok(backup)
