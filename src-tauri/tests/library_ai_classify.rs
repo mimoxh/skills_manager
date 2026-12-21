@@ -1601,3 +1601,55 @@ fn s12_library_import_and_draft_promote_trigger_classification() {
         "同内容 duplicate 且已分类应零请求"
     );
 }
+
+#[test]
+fn r1_manual_named_categorized_unlocked_skill_is_skipped_without_request_or_writes() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
+    configure_ai(&fix.iso, &server.endpoint());
+    let output = add_rich_skill(&fix.iso, "already-categorized", "正文");
+    let added = json_stdout(&output, "library-add already-categorized");
+    assert_eq!(
+        added["autoClassification"]["results"][0]["outcome"],
+        "classified"
+    );
+    assert_eq!(server.requests().len(), 1);
+
+    let ai_before = fs::read(fix.iso.join("data/library-ai.json")).unwrap();
+    let library_before = fs::read(fix.iso.join("data/library/library.json")).unwrap();
+    let output = run(
+        &["library-ai-classify", "already-categorized", "--json"],
+        &fix.iso,
+    );
+    let manual = json_stdout(&output, "library-ai-classify already-categorized");
+    assert_eq!(manual["results"][0]["outcome"], "skippedCategorized");
+    assert_eq!(manual["results"][0]["requests"], 0);
+    assert_eq!(
+        server.requests().len(),
+        1,
+        "已有分类的 Skill 手动重分类应零请求"
+    );
+    assert_eq!(
+        fs::read(fix.iso.join("data/library-ai.json")).unwrap(),
+        ai_before,
+        "skippedCategorized 不得写 library-ai.json"
+    );
+    assert_eq!(
+        fs::read(fix.iso.join("data/library/library.json")).unwrap(),
+        library_before,
+        "skippedCategorized 不得写 library.json"
+    );
+
+    let output = run(&["library-ai-classify", "already-categorized"], &fix.iso);
+    assert!(
+        output.status.success(),
+        "人读 manual classify 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("已有分类，未重新分类；如需重新分类请先 library-category-set already-categorized --none"),
+        "stdout={stdout}"
+    );
+}
