@@ -1289,3 +1289,156 @@ fn unconfigured_instance_reports_no_pending_uploads() {
         "配置后未同步的修订应为待补传：{status}"
     );
 }
+
+/// 变更检测覆盖全部同步数据（#28）：验证结果、MCP 服务新增/删除、同步决定
+/// 都能在合并窗口内触发 change 同步；同步自身写 library-sync.json 不得造成回环。
+#[test]
+fn watcher_triggers_change_sync_for_all_synced_metadata() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    configure_ok(&iso_a, &s3.endpoint, "nas-skills", &["--encrypt", "off"], &[]);
+
+    let r1 = add_skill(&iso_a, "watch-meta", "watch-meta", "1.0.0", "sm25-watch-meta");
+
+    let mut watcher =
+        Watcher::spawn_with(&iso_a, &[("SKILLS_MANAGER_TEST_SYNC_DEBOUNCE_MS", "3000")]);
+    watcher.wait_event(
+        |event| event["event"] == "syncFinished" && event["trigger"] == "startup",
+        Duration::from_secs(20),
+    );
+
+    let wait_change = |watcher: &mut Watcher, step: &str| {
+        // 与 Watcher::wait_event 相同的轮询，但超时信息带步骤名。
+        let deadline = Instant::now() + Duration::from_millis(3000 + 5000);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "{step}：等待 change 同步超时；stderr={}",
+                watcher.stderr.lock().expect("stderr 缓冲锁中毒")
+            );
+            match watcher
+                .rx
+                .recv_timeout(remaining.min(Duration::from_millis(200)))
+            {
+                Ok(value) => {
+                    let hit =
+                        value["event"] == "syncStarted" && value["trigger"] == "change";
+                    watcher.seen.push(value);
+                    if hit {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Ok(Some(status)) = watcher.child.try_wait() {
+                        panic!(
+                            "{step}：watcher 进程已退出（{status}）；stderr={}",
+                            watcher.stderr.lock().expect("stderr 缓冲锁中毒")
+                        );
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!(
+                        "{step}：watcher 输出结束；stderr={}",
+                        watcher.stderr.lock().expect("stderr 缓冲锁中毒")
+                    );
+                }
+            }
+        }
+        watcher.wait_event(
+            |event| event["event"] == "syncFinished",
+            Duration::from_secs(15),
+        );
+    };
+
+    // (1) 只有 verifications.json 变化
+    let verify_args = vec![
+        "library-verify".to_string(),
+        r1.clone(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--manual".to_string(),
+        "passed".to_string(),
+        "--json".to_string(),
+    ];
+    let refs: Vec<&str> = verify_args.iter().map(String::as_str).collect();
+    let verified = run(&refs, &iso_a);
+    assert!(
+        verified.status.success(),
+        "library-verify 应成功：{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    wait_change(&mut watcher, "步骤(1) verifications.json 变化");
+
+    // (2) 新增一个干净 MCP 服务
+    let plain = serde_json::json!({"mcpServers":{"sm25-plain":{"command":"plain-mcp","args":["--port","8080"]}}});
+    let add_plain = run(
+        &["add-library-mcp", "--config", &plain.to_string(), "--json"],
+        &iso_a,
+    );
+    assert!(
+        add_plain.status.success(),
+        "add-library-mcp plain 应成功：{}",
+        String::from_utf8_lossy(&add_plain.stderr)
+    );
+    wait_change(&mut watcher, "步骤(2) 新增干净 MCP 服务");
+
+    // (3) 新增带裸令牌的服务触发一次；确认非敏感只改 library-sync.json mcpDecisions
+    let leaked = format!("ghp_{}", "FAKE".repeat(9));
+    let leaky = serde_json::json!({"mcpServers":{"sm25-leaky":{"command":"leaky-mcp","args":["serve",leaked]}}});
+    let add_leaky = run(
+        &["add-library-mcp", "--config", &leaky.to_string(), "--json"],
+        &iso_a,
+    );
+    assert!(
+        add_leaky.status.success(),
+        "add-library-mcp leaky 应成功：{}",
+        String::from_utf8_lossy(&add_leaky.stderr)
+    );
+    wait_change(&mut watcher, "步骤(3) 新增带令牌 MCP 服务");
+    let decide = run(
+        &[
+            "library-sync-decide",
+            "--mcp",
+            "sm25-leaky",
+            "--not-sensitive",
+            "--json",
+        ],
+        &iso_a,
+    );
+    assert!(
+        decide.status.success(),
+        "decide 应成功：{}",
+        String::from_utf8_lossy(&decide.stderr)
+    );
+    wait_change(&mut watcher, "步骤(3) mcpDecisions 变化");
+
+    // (4) 删除干净服务
+    let removed = run(&["remove-library-mcp", "sm25-plain", "--json"], &iso_a);
+    assert!(
+        removed.status.success(),
+        "remove-library-mcp 应成功：{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    wait_change(&mut watcher, "步骤(4) 删除 MCP 服务");
+
+    // 反回环：3× 合并窗口内不得再出现 change 同步
+    let tail = watcher.collect_for(Duration::from_millis(9000));
+    let extra = tail
+        .iter()
+        .filter(|event| event["event"] == "syncStarted" && event["trigger"] == "change")
+        .count();
+    assert_eq!(
+        extra,
+        0,
+        "同步写 library-sync.json 不得触发回环 change 同步：{:?}",
+        watcher.seen()
+    );
+    drop(watcher);
+}
