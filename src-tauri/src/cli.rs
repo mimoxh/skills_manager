@@ -891,6 +891,14 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                     "已从资源库删除 MCP 服务 {}（未改动任何 Harness 配置）",
                     removed.name
                 );
+                for entry in &removed.harness_impact {
+                    println!(
+                        "  仍写在 {}（{}）：本程序不会自动改动，如需移除请运行 {}",
+                        entry["target"].as_str().unwrap_or(""),
+                        entry["configPath"].as_str().unwrap_or(""),
+                        entry["next"].as_str().unwrap_or("")
+                    );
+                }
             }
         }
         _ => {

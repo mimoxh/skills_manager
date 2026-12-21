@@ -38,8 +38,17 @@ function ImpactList({ impact }: { impact: HarnessImpactEntry[] }) {
       <ul>
         {impact.map((entry, index) => (
           <li key={index}>
-            {entry.skill} @ {entry.targetName ?? entry.target}：{shortRevision(entry.fromRevision)} → {shortRevision(entry.toRevision)}
-            {entry.next ? <code> {entry.next}</code> : null}
+            {entry.server ? (
+              <>
+                {entry.server}@{entry.targetName ?? entry.target}
+                {entry.next ? <> → <code>{entry.next}</code></> : null}
+              </>
+            ) : (
+              <>
+                {entry.skill} @ {entry.targetName ?? entry.target}：{shortRevision(entry.fromRevision)} → {shortRevision(entry.toRevision)}
+                {entry.next ? <code> {entry.next}</code> : null}
+              </>
+            )}
           </li>
         ))}
       </ul>

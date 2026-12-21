@@ -1559,10 +1559,12 @@ export interface LibraryTrashView {
 }
 
 export interface HarnessImpactEntry {
-  skill: string;
+  skill?: string;
+  server?: string;
   variant?: string;
   target: string;
   targetName?: string;
+  configPath?: string;
   fromRevision?: string | null;
   toRevision?: string | null;
   next?: string;

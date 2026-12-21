@@ -506,7 +506,7 @@ fn restore_skill(loc: &LegacyLocations, entry: &HistoryEntry) -> AppResult<(bool
     Ok((changed, harness_impact))
 }
 
-fn restore_mcp(loc: &LegacyLocations, entry: &HistoryEntry) -> AppResult<bool> {
+fn restore_mcp(loc: &LegacyLocations, entry: &HistoryEntry) -> AppResult<(bool, String)> {
     let value = &entry.value;
     let transport = value
         .get("transport")
@@ -579,7 +579,7 @@ fn restore_mcp(loc: &LegacyLocations, entry: &HistoryEntry) -> AppResult<bool> {
     capture(&loc.data_dir);
     // 服务恢复后清掉对应回收站项（内容已回到资源库）。
     crate::library_trash::clear_mcp_trash_in(&loc.data_dir, &name);
-    Ok(changed)
+    Ok((changed, name))
 }
 
 /// library-state-restore：恢复到任一早期状态。value 为 null 拒绝（引导用回收站）。
@@ -599,7 +599,10 @@ pub fn state_restore(loc: &LegacyLocations, entry_id: &str) -> AppResult<Value> 
         let (changed, impact) = restore_skill(loc, &entry)?;
         (changed, impact)
     } else {
-        (restore_mcp(loc, &entry)?, Vec::new())
+        let (changed, server) = restore_mcp(loc, &entry)?;
+        let impact =
+            crate::mcp_distribution::server_harness_impact(&loc.data_dir, &server, "--target");
+        (changed, impact)
     };
     Ok(json!({
         "entryId": entry_id,

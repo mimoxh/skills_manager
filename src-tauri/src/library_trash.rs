@@ -800,7 +800,12 @@ pub fn restore_trash_item(loc: &LegacyLocations, id: &str) -> AppResult<Value> {
     items.remove(position);
     write_items(loc, &items)?;
     let impact = if kind == "mcpServer" {
-        Vec::new()
+        let server_name = item
+            .server
+            .as_ref()
+            .map(|server| server.name.as_str())
+            .unwrap_or_else(|| id.strip_prefix("mcp:").unwrap_or(id));
+        crate::mcp_distribution::server_harness_impact(&loc.data_dir, server_name, "--target")
     } else {
         trash_harness_impact(loc, item.skill.as_deref().unwrap_or(id))
     };

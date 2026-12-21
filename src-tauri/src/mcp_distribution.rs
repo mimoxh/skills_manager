@@ -156,6 +156,38 @@ fn read_records(data_dir: &Path) -> AppResult<InstallRecords> {
     Ok(records)
 }
 
+/// 资源库删除或恢复 MCP 服务时，列出本程序已写入该服务的 Harness 条目与下一步建议；只读，不改动任何配置。
+pub(crate) fn server_harness_impact(
+    data_dir: &Path,
+    server: &str,
+    next_flag: &str,
+) -> Vec<serde_json::Value> {
+    let Ok(records) = read_records(data_dir) else {
+        return Vec::new();
+    };
+    let mut installs: Vec<McpInstallRecord> = records
+        .installs
+        .into_iter()
+        .filter(|record| record.server.eq_ignore_ascii_case(server))
+        .collect();
+    installs.sort_by(|left, right| left.target.cmp(&right.target));
+    installs
+        .into_iter()
+        .map(|record| {
+            let next = format!(
+                "library-mcp-distribute {next_flag} {}={}",
+                record.server, record.target
+            );
+            serde_json::json!({
+                "server": record.server,
+                "target": record.target,
+                "configPath": record.config_path,
+                "next": next,
+            })
+        })
+        .collect()
+}
+
 fn write_records(data_dir: &Path, records: &InstallRecords) -> AppResult<()> {
     crate::library::fail_point("mcp-distribution:record")?;
     mcp_library::atomic_write_str(

@@ -1606,9 +1606,10 @@ fn resolve_stored_server_for_write(
 pub struct RemovedServer {
     pub name: String,
     pub removed: bool,
+    pub harness_impact: Vec<serde_json::Value>,
 }
 
-/// 从资源库删除 MCP 服务：只删除服务文件；不改动任何 Harness 配置、
+/// 从资源库删除 MCP 服务：只删除服务文件并列出后续建议；不改动任何 Harness 配置、
 /// library-mcp-local.json 里的本机填写值与机密存储（留给后续清理工单）。
 pub fn remove_library_server(service: &AppService, name: &str) -> AppResult<RemovedServer> {
     require_library(service)?;
@@ -1616,6 +1617,11 @@ pub fn remove_library_server(service: &AppService, name: &str) -> AppResult<Remo
     let Some(server) = find_stored(&stored, name) else {
         return Err(AppError::Message(format!("资源库中没有 MCP 服务 {name}")));
     };
+    let harness_impact = crate::mcp_distribution::server_harness_impact(
+        &service.data_dir(),
+        &server.name,
+        "--remove",
+    );
     crate::library_trash::record_mcp_trash_in(&service.data_dir(), server, "local")?;
     let file =
         servers_dir(&service.data_dir()).join(format!("{}.json", encode_filename(&server.name)));
@@ -1628,6 +1634,7 @@ pub fn remove_library_server(service: &AppService, name: &str) -> AppResult<Remo
     Ok(RemovedServer {
         name: server.name.clone(),
         removed: true,
+        harness_impact,
     })
 }
 
