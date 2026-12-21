@@ -341,6 +341,39 @@ pub(crate) fn annotate_guarded_impact(
     impact["localEdit"] = serde_json::json!(local_edit);
 }
 
+/// 已删除 Skill 的本机已修改项：资源库已无修订可替换，只给保留、存回或自行删除。
+pub(crate) fn deleted_skill_modified_reason(skill: &str, target: &str) -> String {
+    format!(
+        "本机已修改：已安装目录与安装记录不一致，暂停卸载；该 Skill 已从资源库删除，不能替换。可选择保留本机修改（library-local-keep {skill} --target {target}）、存回为草稿（library-local-save {skill} --target {target}），或不再需要时在 Harness 中自行删除该目录"
+    )
+}
+
+/// 已删除 Skill 不能再替换：本机已修改与本机自管项改用只含可行选项的理由与选项。
+pub(crate) fn deleted_skill_guard(
+    state: &str,
+    skill: &str,
+    target: &str,
+    has_record: bool,
+) -> Option<(String, Vec<String>)> {
+    let kept_prefix =
+        "本机自管：本机自管的内容不会被移除；该 Skill 已从资源库删除，不能替换恢复跟踪。";
+    match state {
+        "localModified" => Some((
+            deleted_skill_modified_reason(skill, target),
+            vec!["keep".to_string(), "save".to_string()],
+        )),
+        "kept" if has_record => Some((
+            format!("{kept_prefix}可用 library-local-save {skill} --target {target} 存回为草稿，或不再需要时在 Harness 中自行删除该目录"),
+            vec!["save".to_string()],
+        )),
+        "kept" => Some((
+            format!("{kept_prefix}不再需要时可在 Harness 中自行删除该目录"),
+            Vec::new(),
+        )),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct KeepLocalEditOutcome {
@@ -1203,6 +1236,12 @@ pub(crate) fn list_local_edits(
 ) -> AppResult<LocalEditsListing> {
     let state = read_state(loc)?;
     let records = crate::library_install::install_records(loc)?;
+    let index = crate::library_revisions::read_index(loc)?;
+    let library_skills: std::collections::BTreeSet<String> = index
+        .skills
+        .iter()
+        .map(|skill| crate::util::normalize_title(&skill.name))
+        .collect();
     let mut installs = Vec::new();
     for record in &records {
         if skill_filter.is_some_and(|skill| skill != record.skill) {
@@ -1219,6 +1258,25 @@ pub(crate) fn list_local_edits(
             .filter(|entry| entry.skill == record.skill && entry.agent_id == record.agent_id)
             .map(|entry| entry.draft_id.clone())
             .collect();
+        let deleted_guard = if library_skills.contains(&crate::util::normalize_title(&record.skill))
+        {
+            None
+        } else {
+            deleted_skill_guard(&view.state, &record.skill, &record.target, true)
+        };
+        let (reason, options) = match deleted_guard {
+            Some((reason, options)) => (reason, options),
+            None => (
+                guarded_reason(
+                    &view.state,
+                    &record.skill,
+                    &record.target,
+                    view.revision.as_deref(),
+                    view.options.iter().any(|option| option == "restore"),
+                ),
+                view.options.clone(),
+            ),
+        };
         installs.push(LocalEditInstallEntry {
             id: format!("{}@{}", record.skill, record.target),
             skill: record.skill.clone(),
@@ -1230,16 +1288,10 @@ pub(crate) fn list_local_edits(
             revision: Some(record.revision.clone()),
             state: view.state.clone(),
             label: view.label.clone(),
-            reason: guarded_reason(
-                &view.state,
-                &record.skill,
-                &record.target,
-                view.revision.as_deref(),
-                view.options.iter().any(|option| option == "restore"),
-            ),
+            reason,
             current_fingerprint: view.current_fingerprint.clone(),
             diff: diff_against_revision(loc, &record),
-            options: view.options,
+            options,
             saved_drafts,
             kept_at,
         });
@@ -1263,6 +1315,18 @@ pub(crate) fn list_local_edits(
             .filter(|entry| entry.skill == kept.skill && entry.agent_id == kept.agent_id)
             .map(|entry| entry.draft_id.clone())
             .collect();
+        let deleted_guard = if library_skills.contains(&crate::util::normalize_title(&kept.skill)) {
+            None
+        } else {
+            deleted_skill_guard(&view.state, &kept.skill, &kept.target, false)
+        };
+        let (reason, options) = match deleted_guard {
+            Some((reason, options)) => (reason, options),
+            None => (
+                guarded_reason(&view.state, &kept.skill, &kept.target, None, false),
+                view.options.clone(),
+            ),
+        };
         installs.push(LocalEditInstallEntry {
             id: format!("{}@{}", kept.skill, kept.target),
             skill: kept.skill.clone(),
@@ -1274,17 +1338,16 @@ pub(crate) fn list_local_edits(
             revision: None,
             state: view.state.clone(),
             label: view.label.clone(),
-            reason: guarded_reason(&view.state, &kept.skill, &kept.target, None, false),
+            reason,
             current_fingerprint: view.current_fingerprint.clone(),
             diff: None,
-            options: view.options,
+            options,
             saved_drafts,
             kept_at: Some(kept.kept_at.clone()),
         });
     }
     installs.sort_by(|a, b| a.id.cmp(&b.id));
     let mut revisions = Vec::new();
-    let index = crate::library_revisions::read_index(loc)?;
     for skill in &index.skills {
         if skill_filter.is_some_and(|filter| filter != skill.name.as_str()) {
             continue;

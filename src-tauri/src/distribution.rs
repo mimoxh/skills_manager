@@ -1111,6 +1111,28 @@ fn preview_deleted_distribution(
                 && crate::util::normalize_title(&record.skill) == normalized_name
         },
     );
+    for item in &mut items {
+        let Some(local_edit) = item.local_edit.as_mut() else {
+            continue;
+        };
+        let record = store.installs.iter().find(|record| {
+            record.target == item.install.target
+                && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
+                && crate::util::normalize_title(&record.skill) == normalized_name
+        });
+        let record_skill = record
+            .map(|record| record.skill.clone())
+            .unwrap_or_else(|| display.to_string());
+        if let Some((reason, options)) = crate::local_edits::deleted_skill_guard(
+            &local_edit.state,
+            &record_skill,
+            &item.install.target,
+            record.is_some(),
+        ) {
+            item.install.reason = Some(reason);
+            local_edit.options = options;
+        }
+    }
     finish_preview(display, &normalized, items)
 }
 
@@ -1272,11 +1294,13 @@ struct ItemExecution {
     record: Option<InstallRecord>,
     remove_record: bool,
     applied: Option<AppliedChange>,
+    clear_kept: bool,
 }
 
 struct CompletedChange {
     index: usize,
     applied: Option<AppliedChange>,
+    clear_kept: bool,
 }
 
 fn execute_item(
@@ -1416,6 +1440,10 @@ fn execute_item(
                 item.from_revision.clone(),
             ) {
                 Ok(backup) => {
+                    item.backup = Some(DistributionBackup {
+                        id: backup.id,
+                        path: backup.path,
+                    });
                     let revision = revision.clone().unwrap_or_default();
                     match update_placed(loc, item, &revision) {
                         Ok((placed, old)) => {
@@ -1424,12 +1452,6 @@ fn execute_item(
                                 target: target_path.clone(),
                                 old,
                             });
-                            item.backup = Some(DistributionBackup {
-                                id: backup.id,
-                                path: backup.path,
-                            });
-                            let _ =
-                                crate::local_edits::clear_kept(loc, skill, &item.install.target);
                             Ok("replaced")
                         }
                         Err(error) => Err(error),
@@ -1466,6 +1488,7 @@ fn execute_item(
                     record: None,
                     remove_record: true,
                     applied,
+                    clear_kept: false,
                 });
             }
             if matches!(item.action.as_str(), "register" | "keepLocal") {
@@ -1473,6 +1496,7 @@ fn execute_item(
                     record: None,
                     remove_record: false,
                     applied,
+                    clear_kept: false,
                 });
             }
             if let Some(record) = metadata_record {
@@ -1481,6 +1505,7 @@ fn execute_item(
                     record: Some(record),
                     remove_record: false,
                     applied,
+                    clear_kept: false,
                 });
             }
             let method = placement
@@ -1520,6 +1545,7 @@ fn execute_item(
                 }),
                 remove_record: false,
                 applied,
+                clear_kept: item.action == "replace",
             })
         }
         Err(error) => {
@@ -1531,7 +1557,13 @@ fn execute_item(
                 "unpin" => format!("取消固定失败：{error}"),
                 "remove" => format!("移除失败：{error}"),
                 "register" => format!("登记失败：{error}"),
-                "replace" => format!("替换失败：{error}"),
+                "replace" => match item.backup.as_ref() {
+                    Some(backup) => format!(
+                        "替换失败：{error}；替换前的本机内容备份保留在 {}（备份 {}）",
+                        backup.path, backup.id
+                    ),
+                    None => format!("替换失败：{error}"),
+                },
                 "keepLocal" => format!("保留本机内容失败：{error}"),
                 _ => format!("安装失败：{error}"),
             });
@@ -1604,6 +1636,13 @@ fn rollback_completed(
                 residual.display()
             ),
         };
+        let reason = match item.backup.as_ref() {
+            Some(backup) => format!(
+                "{reason}；替换前的本机内容备份保留在 {}（备份 {}）",
+                backup.path, backup.id
+            ),
+            None => reason,
+        };
         item.install.status = "failed".to_string();
         item.install.reason = Some(reason);
         item.result = Some("failed".to_string());
@@ -1636,6 +1675,7 @@ pub(crate) fn execute_selected(
                 record,
                 remove_record,
                 applied,
+                clear_kept,
             } = execution;
             let record_changed = record.is_some() || remove_record;
             if let Some(record) = record {
@@ -1652,7 +1692,11 @@ pub(crate) fn execute_selected(
                 changed = true;
             }
             if record_changed {
-                completed.push(CompletedChange { index, applied });
+                completed.push(CompletedChange {
+                    index,
+                    applied,
+                    clear_kept,
+                });
             }
         }
     }
@@ -1661,7 +1705,15 @@ pub(crate) fn execute_selected(
             .installs
             .sort_by(|a, b| (&a.skill, &a.agent_id).cmp(&(&b.skill, &b.agent_id)));
         match write_store(loc, &store) {
-            Ok(()) => cleanup_completed(entries, &completed),
+            Ok(()) => {
+                cleanup_completed(entries, &completed);
+                for change in &completed {
+                    if change.clear_kept {
+                        let (skill, item) = &entries[change.index];
+                        let _ = crate::local_edits::clear_kept(loc, skill, &item.install.target);
+                    }
+                }
+            }
             Err(error) => rollback_completed(entries, &completed, &error),
         }
     }

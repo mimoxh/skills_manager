@@ -2724,3 +2724,549 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
         "本机自管的 cursor 目录必须逐字节不变"
     );
 }
+
+#[test]
+fn deleted_skill_modified_install_offers_only_keep_or_save_not_replace() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    let installed = install_copy_confirmed(&fix.iso, &["opencode", "trae"]);
+    assert_eq!(installed["executed"], true);
+
+    let modified_opencode = fix
+        .iso
+        .join("home/.config/opencode/skills/pdf-tools/SKILL.md");
+    let mut opencode_text = fs::read_to_string(&modified_opencode).unwrap();
+    opencode_text.push_str("X 本机修改\n");
+    fs::write(&modified_opencode, opencode_text).unwrap();
+
+    let delete = run(&["library-delete", "pdf-tools", "--json"], &fix.iso);
+    json_stdout(&delete, "library-delete");
+
+    let preview_output = run(&["library-distribute", "pdf-tools", "--json"], &fix.iso);
+    let preview = json_stdout(&preview_output, "deleted distribution preview");
+    let opencode = item(&preview, "pdf-tools@opencode");
+    assert_eq!(opencode["action"], "remove", "{opencode}");
+    assert_eq!(opencode["status"], "blocked", "{opencode}");
+    let reason = opencode["reason"].as_str().expect("opencode reason");
+    assert!(
+        reason.contains("本机已修改"),
+        "reason 应说明本机已修改：{reason}"
+    );
+    assert!(
+        !reason.contains("--replace"),
+        "已删除技能的卸载建议不得提供 --replace：{reason}"
+    );
+    assert!(
+        !reason.contains("替换（"),
+        "已删除技能的卸载建议不得提供替换选项：{reason}"
+    );
+    for expected in [
+        "library-local-keep pdf-tools --target opencode",
+        "library-local-save pdf-tools --target opencode",
+    ] {
+        assert!(
+            reason.contains(expected),
+            "reason 缺少 {expected}：{reason}"
+        );
+    }
+    assert_eq!(
+        opencode["localEdit"]["options"],
+        json!(["keep", "save"]),
+        "已删除技能的本机修改项只应提供 keep/save：{opencode}"
+    );
+
+    let save = run(
+        &[
+            "library-local-save",
+            "pdf-tools",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(
+        json_stdout(&save, "library-local-save")["status"],
+        "saved",
+        "deleted skill 的 save 选项应可执行"
+    );
+    let keep = run(
+        &[
+            "library-local-keep",
+            "pdf-tools",
+            "--target",
+            "opencode",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(
+        json_stdout(&keep, "library-local-keep")["status"],
+        "kept",
+        "deleted skill 的 keep 选项应可执行"
+    );
+}
+
+#[test]
+fn replace_with_other_items_write_failure_keeps_local_managed_mark_and_reports_backup() {
+    let (fix, _r1, _r2, trae_before, _fp) = prepare_replace_scenario();
+    let keep = run(
+        &[
+            "library-local-keep",
+            "pdf-tools",
+            "--target",
+            "trae",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
+
+    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    let cursor_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let cursor_before = full_snapshot(&cursor_dir, &[]);
+    let records_before_output = run(&["library-installs", "--json"], &fix.iso);
+    let records_before = json_stdout(&records_before_output, "library-installs before");
+    let installs_before = records_before["installs"].clone();
+
+    let mut args = replace_args("trae");
+    assert_eq!(args.pop().as_deref(), Some("--json"));
+    args.push("--target".to_string());
+    args.push("cursor".to_string());
+    args.push("--json".to_string());
+
+    let preview_output = run_owned(&args, &fix.iso);
+    let preview = json_stdout(&preview_output, "replace+update preview");
+    let trae_item = item(&preview, "pdf-tools@trae");
+    assert_eq!(trae_item["action"], "replace", "{trae_item}");
+    assert_eq!(trae_item["status"], "ready", "{trae_item}");
+    let cursor_item = item(&preview, "pdf-tools@cursor");
+    assert_eq!(cursor_item["action"], "update", "{cursor_item}");
+    assert_eq!(cursor_item["status"], "ready", "{cursor_item}");
+
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let confirm = confirm_args(
+        args,
+        preview_id,
+        &["--select", "pdf-tools@trae", "--select", "pdf-tools@cursor"],
+    );
+    let confirm_output = run_owned_with_fail_point(&confirm, &fix.iso, "library-installs:write");
+    let confirmed = json_stdout(&confirm_output, "replace+update write-failure confirm");
+
+    let trae_result = item(&confirmed, "pdf-tools@trae");
+    assert_eq!(trae_result["result"], "failed", "{trae_result}");
+    let trae_reason = trae_result["reason"].as_str().expect("trae reason");
+    assert!(
+        trae_reason.contains("已恢复"),
+        "trae reason 应说明已恢复：{trae_reason}"
+    );
+    let backup_path_str = trae_result["backup"]["path"]
+        .as_str()
+        .expect("backup.path 应存在")
+        .to_string();
+    assert!(
+        trae_reason.contains(&backup_path_str),
+        "trae reason 应逐字包含备份路径 {backup_path_str}：{trae_reason}"
+    );
+    let backup_path = PathBuf::from(&backup_path_str);
+    assert!(
+        backup_path.exists(),
+        "备份目录应存在：{}",
+        backup_path.display()
+    );
+    assert_eq!(
+        full_snapshot(&backup_path, &[]),
+        trae_before,
+        "备份内容必须等于替换前本机目录"
+    );
+
+    assert_eq!(
+        full_snapshot(&trae_dir, &[]),
+        trae_before,
+        "写入失败后 trae 目录必须逐字节恢复"
+    );
+    assert_eq!(
+        full_snapshot(&cursor_dir, &[]),
+        cursor_before,
+        "写入失败后 cursor 目录必须逐字节不变"
+    );
+    let cursor_result = item(&confirmed, "pdf-tools@cursor");
+    assert_eq!(cursor_result["result"], "failed", "{cursor_result}");
+
+    let records_after_output = run(&["library-installs", "--json"], &fix.iso);
+    let records_after = json_stdout(&records_after_output, "library-installs after");
+    assert_eq!(
+        records_after["installs"], installs_before,
+        "写入失败后安装记录不得变化"
+    );
+
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "local edits after failed write");
+    let trae_entry = listing["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|entry| entry["id"] == "pdf-tools@trae")
+        .expect("trae 本机修改条目应仍在");
+    assert_eq!(
+        trae_entry["state"], "kept",
+        "写入失败后本机自管标记必须保留：{trae_entry}"
+    );
+    let backups = listing["backups"].as_array().expect("backups");
+    assert!(
+        backups
+            .iter()
+            .any(|entry| entry["path"] == json!(backup_path_str)),
+        "backups 应包含本次备份路径 {backup_path_str}：{listing}"
+    );
+}
+
+#[test]
+fn pin_and_rollback_of_locally_modified_install_reuse_local_edit_reason() {
+    let (fix, r1) = prepare_copy_installs();
+    let _r2 = make_r2(&fix.iso, &r1);
+
+    let mut pin_cursor_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--version".to_string(),
+        "1.3.0".to_string(),
+        "--json".to_string(),
+    ];
+    let pin_preview_output =
+        run_owned_with_fail_point(&pin_cursor_args, &fix.iso, COPY_ONLY);
+    let pin_preview = json_stdout(&pin_preview_output, "library-pin preview");
+    let pin_preview_id = pin_preview["previewId"]
+        .as_str()
+        .expect("pin previewId")
+        .to_string();
+    pin_cursor_args.insert(pin_cursor_args.len() - 1, "--preview-id".to_string());
+    pin_cursor_args.insert(pin_cursor_args.len() - 1, pin_preview_id);
+    let pin_confirm_output =
+        run_owned_with_fail_point(&pin_cursor_args, &fix.iso, COPY_ONLY);
+    let pin_confirmed = json_stdout(&pin_confirm_output, "library-pin confirm");
+    assert_eq!(
+        item(&pin_confirmed, "pdf-tools@cursor")["result"],
+        "succeeded",
+        "{pin_confirmed}"
+    );
+
+    let cursor_skill = fix.iso.join("home/.cursor/skills/pdf-tools/SKILL.md");
+    let mut cursor_text = fs::read_to_string(&cursor_skill).unwrap();
+    cursor_text.push_str("本机手工修改\n");
+    fs::write(&cursor_skill, cursor_text).unwrap();
+
+    let rollback_args = vec![
+        "library-rollback".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "cursor".to_string(),
+        "--version".to_string(),
+        "1.2.0".to_string(),
+        "--json".to_string(),
+    ];
+    let before_rollback_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let rollback_output = run_owned(&rollback_args, &fix.iso);
+    let rollback_preview = json_stdout(&rollback_output, "library-rollback preview");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_rollback_preview,
+        "rollback 预览必须零写入"
+    );
+    let rollback_item = item(&rollback_preview, "pdf-tools@cursor");
+    assert_eq!(rollback_item["status"], "blocked", "{rollback_item}");
+    assert_eq!(rollback_item["selectable"], false, "{rollback_item}");
+    let rollback_reason = rollback_item["reason"].as_str().expect("rollback reason");
+    for expected in [
+        "本机已修改",
+        "library-local-keep pdf-tools --target cursor",
+        "library-local-save pdf-tools --target cursor",
+        "library-distribute pdf-tools --replace cursor",
+        "暂不回退",
+    ] {
+        assert!(
+            rollback_reason.contains(expected),
+            "rollback reason 缺少 {expected}：{rollback_reason}"
+        );
+    }
+
+    hand_edit_trae(&fix.iso);
+    let pin_trae_args = vec![
+        "library-pin".to_string(),
+        "pdf-tools".to_string(),
+        "--target".to_string(),
+        "trae".to_string(),
+        "--version".to_string(),
+        "1.3.0".to_string(),
+        "--json".to_string(),
+    ];
+    let before_pin_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
+    let pin_output = run_owned(&pin_trae_args, &fix.iso);
+    let pin_blocked = json_stdout(&pin_output, "library-pin blocked preview");
+    assert_eq!(
+        full_snapshot(&fix.iso, &CACHE_EXCLUDES),
+        before_pin_preview,
+        "pin 预览必须零写入"
+    );
+    let pin_item = item(&pin_blocked, "pdf-tools@trae");
+    assert_eq!(pin_item["status"], "blocked", "{pin_item}");
+    assert_eq!(pin_item["selectable"], false, "{pin_item}");
+    let pin_reason = pin_item["reason"].as_str().expect("pin reason");
+    for expected in [
+        "本机已修改",
+        "library-local-keep pdf-tools --target trae",
+        "library-local-save pdf-tools --target trae",
+        "library-distribute pdf-tools --replace trae",
+        "暂不固定",
+    ] {
+        assert!(
+            pin_reason.contains(expected),
+            "pin reason 缺少 {expected}：{pin_reason}"
+        );
+    }
+}
+
+#[test]
+fn deleted_skill_kept_items_and_local_edits_listing_offer_no_replace() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let r1 = general_revision(&fix.iso, "pdf-tools");
+    for target in ["opencode", "trae", "cursor"] {
+        verify_revision(&fix.iso, &r1, target);
+    }
+    let installed = install_copy_confirmed(&fix.iso, &["opencode", "cursor"]);
+    assert_eq!(installed["executed"], true);
+
+    let modified_opencode = fix
+        .iso
+        .join("home/.config/opencode/skills/pdf-tools/SKILL.md");
+    let mut opencode_text = fs::read_to_string(&modified_opencode).unwrap();
+    opencode_text.push_str("X 本机修改\n");
+    fs::write(&modified_opencode, opencode_text).unwrap();
+
+    let modified_cursor = fix.iso.join("home/.cursor/skills/pdf-tools/SKILL.md");
+    let mut cursor_text = fs::read_to_string(&modified_cursor).unwrap();
+    cursor_text.push_str("Z 本机修改\n");
+    fs::write(&modified_cursor, cursor_text).unwrap();
+    let keep = run(
+        &[
+            "library-local-keep",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
+
+    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+    fs::create_dir_all(&trae_dir).unwrap();
+    fs::write(
+        trae_dir.join("SKILL.md"),
+        "---\nname: pdf-tools\ndescription: foreign\n---\n\n外来实现。\n",
+    )
+    .unwrap();
+    let replace_output = run_owned(&replace_args("trae"), &fix.iso);
+    let replace = json_stdout(&replace_output, "occupied trae replace preview");
+    let preview_id = replace["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
+    let confirm_output = run_owned(
+        &confirm_args(
+            replace_args("trae"),
+            &preview_id,
+            &["--select", "pdf-tools@trae#local"],
+        ),
+        &fix.iso,
+    );
+    let confirmed = json_stdout(&confirm_output, "occupied trae keepLocal confirm");
+    assert_eq!(
+        item(&confirmed, "pdf-tools@trae#local")["result"],
+        "succeeded",
+        "{confirmed}"
+    );
+
+    let delete = run(&["library-delete", "pdf-tools", "--json"], &fix.iso);
+    json_stdout(&delete, "library-delete");
+
+    let preview_output = run(&["library-distribute", "pdf-tools", "--json"], &fix.iso);
+    let preview = json_stdout(&preview_output, "deleted distribution preview");
+    let cursor = item(&preview, "pdf-tools@cursor");
+    assert_eq!(cursor["status"], "blocked", "{cursor}");
+    let cursor_reason = cursor["reason"].as_str().expect("cursor reason");
+    assert!(
+        cursor_reason.contains("本机自管的内容不会被移除"),
+        "cursor reason 应说明本机自管不会被移除：{cursor_reason}"
+    );
+    assert!(
+        cursor_reason.contains("library-local-save pdf-tools --target cursor"),
+        "cursor reason 应提供存回命令：{cursor_reason}"
+    );
+    assert!(
+        !cursor_reason.contains("--replace"),
+        "已删除技能的本机自管项不得提供 --replace：{cursor_reason}"
+    );
+    assert_eq!(
+        cursor["localEdit"]["options"],
+        json!(["save"]),
+        "已删除技能的本机自管项只应提供 save：{cursor}"
+    );
+
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "local edits after delete");
+    let installs = listing["installs"].as_array().expect("installs");
+    for entry in installs {
+        let reason = entry["reason"].as_str().expect("entry reason");
+        assert!(
+            !reason.contains("--replace"),
+            "已删除技能的条目不得提供 --replace：{entry}"
+        );
+        assert!(
+            !entry["options"]
+                .as_array()
+                .expect("options")
+                .iter()
+                .any(|option| option == "replace"),
+            "已删除技能的条目不得含 replace 选项：{entry}"
+        );
+    }
+    let opencode = installs
+        .iter()
+        .find(|entry| entry["id"] == "pdf-tools@opencode")
+        .expect("opencode entry");
+    assert_eq!(opencode["state"], "localModified", "{opencode}");
+    assert_eq!(opencode["options"], json!(["keep", "save"]), "{opencode}");
+    let opencode_reason = opencode["reason"].as_str().expect("opencode reason");
+    for expected in [
+        "library-local-keep pdf-tools --target opencode",
+        "library-local-save pdf-tools --target opencode",
+    ] {
+        assert!(
+            opencode_reason.contains(expected),
+            "opencode reason 缺少 {expected}：{opencode_reason}"
+        );
+    }
+    let cursor_entry = installs
+        .iter()
+        .find(|entry| entry["id"] == "pdf-tools@cursor")
+        .expect("cursor entry");
+    assert_eq!(cursor_entry["state"], "kept", "{cursor_entry}");
+    assert_eq!(cursor_entry["options"], json!(["save"]), "{cursor_entry}");
+    assert!(
+        cursor_entry["reason"]
+            .as_str()
+            .expect("cursor entry reason")
+            .contains("library-local-save pdf-tools --target cursor"),
+        "cursor entry reason 应提供存回命令：{cursor_entry}"
+    );
+    let trae_entry = installs
+        .iter()
+        .find(|entry| entry["id"] == "pdf-tools@trae")
+        .expect("trae entry");
+    assert_eq!(trae_entry["state"], "kept", "{trae_entry}");
+    assert_eq!(trae_entry["options"], json!([]), "{trae_entry}");
+    assert!(
+        trae_entry["reason"]
+            .as_str()
+            .expect("trae entry reason")
+            .contains("自行删除"),
+        "trae entry reason 应提示自行删除：{trae_entry}"
+    );
+
+    let save = run(
+        &[
+            "library-local-save",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(
+        json_stdout(&save, "library-local-save")["status"],
+        "saved",
+        "已删除技能本机自管项的 save 选项应可执行"
+    );
+}
+
+#[test]
+fn replace_placement_failure_reports_kept_backup_location() {
+    let (fix, _r1, _r2, trae_before, _fp) = prepare_replace_scenario();
+    let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
+
+    let preview_output = run_owned(&replace_args("trae"), &fix.iso);
+    let preview = json_stdout(&preview_output, "replace preview");
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
+    let confirm_output = run_owned_with_fail_point(
+        &confirm_args(
+            replace_args("trae"),
+            &preview_id,
+            &["--select", "pdf-tools@trae"],
+        ),
+        &fix.iso,
+        "distribution:update-swap",
+    );
+    let confirmed = json_stdout(&confirm_output, "replace swap-failure confirm");
+
+    let trae_result = item(&confirmed, "pdf-tools@trae");
+    assert_eq!(trae_result["result"], "failed", "{trae_result}");
+    let reason = trae_result["reason"].as_str().expect("trae reason");
+    assert!(
+        reason.contains("替换失败"),
+        "reason 应说明替换失败：{reason}"
+    );
+    let backup_path = trae_result["backup"]["path"]
+        .as_str()
+        .expect("backup.path 应存在")
+        .to_string();
+    let backup_id = trae_result["backup"]["id"]
+        .as_str()
+        .expect("backup.id 应存在")
+        .to_string();
+    assert!(
+        reason.contains(&backup_path),
+        "reason 应逐字包含备份路径 {backup_path}：{reason}"
+    );
+    assert!(
+        reason.contains(&backup_id),
+        "reason 应逐字包含备份编号 {backup_id}：{reason}"
+    );
+    let backup_dir = PathBuf::from(&backup_path);
+    assert!(
+        backup_dir.exists(),
+        "备份目录应存在：{}",
+        backup_dir.display()
+    );
+    assert_eq!(
+        full_snapshot(&backup_dir, &[]),
+        trae_before,
+        "备份内容必须等于替换前本机目录"
+    );
+    assert_eq!(
+        full_snapshot(&trae_dir, &[]),
+        trae_before,
+        "放置失败后 trae 目录必须逐字节不变"
+    );
+
+    let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
+    let listing = json_stdout(&listing_output, "local edits after swap failure");
+    let backups = listing["backups"].as_array().expect("backups");
+    assert!(
+        backups.iter().any(|entry| {
+            entry["path"] == json!(backup_path) && entry["id"] == json!(backup_id)
+        }),
+        "backups 应含本次备份 {backup_path} / {backup_id}：{listing}"
+    );
+}
