@@ -3149,3 +3149,70 @@ select.input:focus {
   font-size: 13px;
   color: var(--danger);
 }
+
+/* MCP 分发（写入 Harness）面板 */
+.mcp-distribution-panel {
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mcp-distribution-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.mcp-distribution-table-wrap {
+  overflow-x: auto;
+}
+.mcp-distribution-table {
+  width: 100%;
+  font-size: 12px;
+  border-collapse: collapse;
+}
+.mcp-distribution-table th,
+.mcp-distribution-table td {
+  padding: 4px 6px;
+  text-align: left;
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.15));
+  white-space: nowrap;
+}
+.mcp-distribution-table thead th {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.mcp-distribution-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mcp-distribution-item .mcp-distribution-entry summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.mcp-distribution-entry pre {
+  font-size: 11px;
+  background: var(--bg-secondary, rgba(128, 128, 128, 0.08));
+  border-radius: 6px;
+  padding: 8px;
+  overflow-x: auto;
+  max-height: 260px;
+  overflow-y: auto;
+  white-space: pre;
+}
+.mcp-distribution-fill-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--warning);
+  flex-wrap: wrap;
+}
+.mcp-distribution-config-path {
+  font-size: 11px;
+  margin-left: 8px;
+  color: var(--text-tertiary);
+  font-weight: 400;
+}

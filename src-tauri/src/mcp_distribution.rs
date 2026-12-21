@@ -1290,22 +1290,65 @@ pub fn preview_mcp_distribution(
     generate_preview(service, &locations, &target_pairs, &remove_pairs)
 }
 
+pub fn confirm_mcp_distribution(
+    service: &AppService,
+    targets: &[String],
+    removes: &[String],
+    preview_id: &str,
+    select: &[String],
+    deselect: &[String],
+) -> AppResult<McpDistributionOutput> {
+    let mut target_pairs = Vec::new();
+    for value in targets {
+        target_pairs.push(parse_pair(Some(value), "--target")?);
+    }
+    let mut remove_pairs = Vec::new();
+    for value in removes {
+        remove_pairs.push(parse_pair(Some(value), "--remove")?);
+    }
+    let locations = LegacyLocations::from_env()?;
+    let preview = generate_preview(service, &locations, &target_pairs, &remove_pairs)?;
+    if preview_id != preview.preview_id {
+        return Err(AppError::Message(format!(
+            "预览编号已失效，需要重新确认；新的预览编号：{}",
+            preview.preview_id
+        )));
+    }
+    let selection_request = CliRequest {
+        targets: target_pairs,
+        removes: remove_pairs,
+        preview_id: Some(preview_id.to_string()),
+        select: select.to_vec(),
+        deselect: deselect.to_vec(),
+        json: false,
+    };
+    let selected = validate_selection(&preview, &selection_request)?;
+    execute_preview(service, preview, &selected)
+}
+
+fn pair_arguments(pairs: &[PairRequest]) -> Vec<String> {
+    pairs
+        .iter()
+        .map(|pair| format!("{}={}", pair.server, pair.target))
+        .collect()
+}
+
 pub fn cli_library_mcp_distribute(args: &[String]) -> AppResult<()> {
     let request = parse_cli(args)?;
     let service = AppService::new()?;
-    let locations = LegacyLocations::from_env()?;
-    let preview = generate_preview(&service, &locations, &request.targets, &request.removes)?;
+    let targets = pair_arguments(&request.targets);
+    let removes = pair_arguments(&request.removes);
     let output = if let Some(preview_id) = &request.preview_id {
-        if preview_id != &preview.preview_id {
-            return Err(AppError::Message(format!(
-                "预览编号已失效，需要重新确认；新的预览编号：{}",
-                preview.preview_id
-            )));
-        }
-        let selected = validate_selection(&preview, &request)?;
-        execute_preview(&service, preview, &selected)?
+        confirm_mcp_distribution(
+            &service,
+            &targets,
+            &removes,
+            preview_id,
+            &request.select,
+            &request.deselect,
+        )?
     } else {
-        preview
+        preview_mcp_distribution(&service, &targets, &removes)?
     };
     if request.json {
         println!("{}", serde_json::to_string_pretty(&output)?);

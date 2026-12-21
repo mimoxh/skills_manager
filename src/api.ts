@@ -73,6 +73,7 @@ import type {
   InstallListing,
   HarnessCategoryLinkListing,
   LinkDistributionPreview,
+  McpDistributionOutput,
   VersionOperation,
   VersionPreview,
 } from "./types";
@@ -205,6 +206,26 @@ export const api = {
       { skill, targets, removes, choices, previewId, select, deselect },
       () => {
         throw new Error("Distribution confirmation is available in the desktop app");
+      },
+    );
+  },
+  previewMcpDistribution(targets: string[], removes: string[]) {
+    return command<McpDistributionOutput>("preview_mcp_distribution", { targets, removes }, () => {
+      throw new Error("MCP distribution preview is available in the desktop app");
+    });
+  },
+  confirmMcpDistribution(
+    targets: string[],
+    removes: string[],
+    previewId: string,
+    select: string[],
+    deselect: string[],
+  ) {
+    return command<McpDistributionOutput>(
+      "confirm_mcp_distribution",
+      { targets, removes, previewId, select, deselect },
+      () => {
+        throw new Error("MCP distribution confirmation is available in the desktop app");
       },
     );
   },
