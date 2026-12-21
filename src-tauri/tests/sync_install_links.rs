@@ -1001,3 +1001,142 @@ fn peer_recommendation_advance_suggests_update_for_follow_not_pinned() {
         "固定项 reason 应含「固定」：{pinned_item}"
     );
 }
+
+/// T5（集成 09 F3）：推荐版本存在同步冲突时暂停更新建议，解决后恢复。
+#[test]
+fn recommendation_conflict_pauses_update_suggestions() {
+    let temp = tempfile::tempdir().unwrap();
+    let s3 = LocalS3::start(
+        &temp.path().join("s3"),
+        &["nas-skills"],
+        &[(ACCESS_KEY, SECRET_KEY)],
+        Policy::default(),
+    );
+    let iso_a = isolated_instance(temp.path(), "iso-a");
+    let iso_b = isolated_instance(temp.path(), "iso-b");
+    for iso in [&iso_a, &iso_b] {
+        initialize_library(iso);
+        write_harness_state(iso, &["opencode"]);
+        configure_sync(iso, &s3.endpoint, "nas-skills");
+    }
+
+    let r1 = add_pdf(&iso_a, "1.0.0", "T5 r1 正文。");
+    let r2 = promote_higher_revision(&iso_a, &r1, "1.0.0", "1.1.0", &["opencode"]);
+    let r3 = promote_higher_revision(&iso_a, &r2, "1.1.0", "1.2.0", &["opencode"]);
+    verify_revision(&iso_a, &r1, "opencode");
+    recommend(&iso_a, "pdf-tools", "general", &r1);
+    sync_ok(&iso_a, "A 初始同步");
+    sync_ok(&iso_b, "B 初始同步");
+
+    for iso in [&iso_a, &iso_b] {
+        let installed = install_confirmed(iso, "pdf-tools", "opencode");
+        assert_eq!(item(&installed, "pdf-tools@opencode")["result"], "succeeded");
+    }
+
+    recommend(&iso_a, "pdf-tools", "general", &r2);
+    recommend(&iso_b, "pdf-tools", "general", &r3);
+    sync_ok(&iso_a, "A 第一次同步");
+    sync_ok(&iso_b, "B 第一次同步");
+    sync_ok(&iso_a, "A 第二次同步");
+    sync_ok(&iso_b, "B 第二次同步");
+
+    let conflict_key = "variant/pdf-tools/general/recommended";
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        let output = run(&["library-sync-conflicts", "--json"], iso);
+        let list = json_stdout(&output, format!("{label} 冲突列表").as_str());
+        let conflicts = list["conflicts"].as_array().expect("conflicts 数组");
+        assert!(
+            conflicts
+                .iter()
+                .any(|entry| entry["key"] == json!(conflict_key)),
+            "{label} 应列出推荐冲突 {conflict_key}：{list}"
+        );
+    }
+
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        let listing = list_installs_json(iso);
+        let suggestions = listing["updateSuggestions"]
+            .as_array()
+            .expect("updateSuggestions 应为数组");
+        assert!(
+            !suggestions
+                .iter()
+                .any(|suggestion| suggestion["skill"] == "pdf-tools"),
+            "{label} 冲突暂停时不应有 pdf-tools 更新建议：{listing}"
+        );
+
+        let output = run(&["library-update", "--json"], iso);
+        let update = json_stdout(&output, format!("{label} library-update").as_str());
+        let update_item = item(&update, "pdf-tools@opencode");
+        assert_eq!(
+            update_item["selectable"], false,
+            "{label} 冲突暂停时更新项不可勾选：{update_item}"
+        );
+        assert_eq!(
+            update_item["defaultSelected"], false,
+            "{label} 冲突暂停时更新项默认不勾选：{update_item}"
+        );
+        assert!(
+            update_item["reason"]
+                .as_str()
+                .expect("暂停 reason")
+                .contains("同步冲突"),
+            "{label} reason 应含「同步冲突」：{update_item}"
+        );
+
+        let output = run(
+            &[
+                "library-distribute",
+                "pdf-tools",
+                "--target",
+                "opencode",
+                "--json",
+            ],
+            iso,
+        );
+        let distribute = json_stdout(&output, format!("{label} library-distribute").as_str());
+        let distribute_item = item(&distribute, "pdf-tools@opencode");
+        assert_eq!(
+            distribute_item["selectable"], false,
+            "{label} 冲突暂停时分发项不可勾选：{distribute_item}"
+        );
+        assert_eq!(
+            distribute_item["defaultSelected"], false,
+            "{label} 冲突暂停时分发项默认不勾选：{distribute_item}"
+        );
+    }
+
+    let output = run_owned(
+        &[
+            "library-sync-resolve".to_string(),
+            conflict_key.to_string(),
+            "--remote".to_string(),
+            "--json".to_string(),
+        ],
+        &iso_b,
+    );
+    json_stdout(&output, "B 解决推荐冲突");
+    sync_ok(&iso_b, "B 解决后同步");
+    sync_ok(&iso_a, "A 解决后同步");
+
+    for (iso, label) in [(&iso_a, "A"), (&iso_b, "B")] {
+        let output = run(&["library-sync-conflicts", "--json"], iso);
+        let list = json_stdout(&output, format!("{label} 解决后冲突列表").as_str());
+        assert_eq!(
+            list["conflictCount"], 0,
+            "{label} 解决后冲突应清零：{list}"
+        );
+        let listing = list_installs_json(iso);
+        let suggestions = listing["updateSuggestions"]
+            .as_array()
+            .expect("updateSuggestions 应为数组");
+        let suggestion = suggestions
+            .iter()
+            .find(|suggestion| suggestion["skill"] == "pdf-tools")
+            .unwrap_or_else(|| panic!("{label} 解决后应恢复 pdf-tools 更新建议：{listing}"));
+        assert_eq!(
+            suggestion["status"], "ready",
+            "{label} 恢复的建议应为 ready：{suggestion}"
+        );
+    }
+}
