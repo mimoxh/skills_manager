@@ -162,12 +162,14 @@ pub(crate) fn create_dir_symlink(source: &Path, target: &Path) -> std::io::Resul
 /// Windows Junction：本地目录无需管理员/开发者模式。
 #[cfg(windows)]
 pub(crate) fn create_dir_junction(source: &Path, target: &Path) -> std::io::Result<()> {
+    // mklink 把路径里的 /xxx 当成开关，只认反斜杠；重组路径各段即可统一分隔符。
+    let native = |path: &Path| path.components().collect::<std::path::PathBuf>();
     let status = Command::new("cmd")
         .arg("/C")
         .arg("mklink")
         .arg("/J")
-        .arg(target)
-        .arg(source)
+        .arg(native(target))
+        .arg(native(source))
         .creation_flags(CREATE_NO_WINDOW)
         // mklink 的提示不得混进本程序的标准输出（--json 与 stdio MCP 都靠它传结构化数据）。
         .stdout(std::process::Stdio::null())

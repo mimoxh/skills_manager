@@ -32,8 +32,8 @@ fn json(output: &Output, label: &str) -> Value {
         .unwrap_or_else(|error| panic!("{label} 的标准输出应只有 JSON：{error}\n{stdout}"))
 }
 
-#[test]
-fn junction_install_keeps_json_output_clean() {
+/// 在 trae 上安装 notes-kit，返回确认结果里的唯一一项。
+fn install_on_trae(add_agent: &[&str]) -> Value {
     let temp = tempfile::tempdir().unwrap();
     let iso = temp.path().join("iso");
     let source = iso.join("inbox").join("notes-kit");
@@ -46,7 +46,7 @@ fn junction_install_keeps_json_output_clean() {
     .unwrap();
 
     json(&run(&["library-list", "--json"], &iso), "library-list");
-    assert!(run(&["add-agent", "trae"], &iso).status.success());
+    assert!(run(add_agent, &iso).status.success());
     json(
         &run(&["library-add", &source.to_string_lossy(), "--json"], &iso),
         "library-add",
@@ -87,7 +87,20 @@ fn junction_install_keeps_json_output_clean() {
         ),
         "library-install 确认",
     );
-    let item = &confirmed["items"][0];
-    assert_eq!(item["method"], "junction", "{confirmed}");
-    assert_eq!(item["result"], "succeeded", "{confirmed}");
+    confirmed["items"][0].clone()
+}
+
+#[test]
+fn junction_install_keeps_json_output_clean() {
+    let item = install_on_trae(&["add-agent", "trae"]);
+    assert_eq!(item["method"], "junction", "{item}");
+    assert_eq!(item["result"], "succeeded", "{item}");
+}
+
+/// mklink 会把路径里的 /skills 当成开关；换写法不得悄悄退成复制安装。
+#[test]
+fn forward_slashes_in_harness_path_still_install_by_junction() {
+    let item = install_on_trae(&["add-agent", "trae", "--path", "~/.trae/skills"]);
+    assert_eq!(item["method"], "junction", "{item}");
+    assert_eq!(item["result"], "succeeded", "{item}");
 }
