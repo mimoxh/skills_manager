@@ -2227,7 +2227,7 @@ pub(crate) fn decide_mcp_not_sensitive(
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct McpDecisionView {
+pub struct McpDecisionView {
     pub server: String,
     pub decision: String,
     pub decided_at: String,

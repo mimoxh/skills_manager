@@ -104,11 +104,55 @@ pub fn describe_event(event: &Value) -> String {
     }
 }
 
-/// 资源库索引 library.json 的内容指纹；文件缺失时为 None。
+/// 全部同步数据的组合指纹（#28）：library.json、verifications.json、deletions.json、
+/// library/mcp/servers 下每个文件（含文件名，按名排序），以及 library-sync.json 里
+/// metaBase / decisions / mcpDecisions 三个字段的规范化序列化。缺失文件按空标记处理，
+/// 这样 lastRunAt/lastResult/lastError 的写入不会触发变更。
 fn library_fingerprint(loc: &LegacyLocations) -> Option<String> {
-    let path = loc.data_dir.join("library/library.json");
-    let bytes = std::fs::read(path).ok()?;
-    Some(crate::legacy_migration::sha256_bytes(&bytes))
+    let library = loc.data_dir.join("library");
+    let mut parts: Vec<u8> = Vec::new();
+    let mut push_file = |path: &std::path::Path, label: &str| {
+        parts.extend_from_slice(label.as_bytes());
+        parts.push(0);
+        match std::fs::read(path) {
+            Ok(bytes) => parts.extend_from_slice(&bytes),
+            Err(_) => parts.extend_from_slice(b"<missing>"),
+        }
+        parts.push(0);
+    };
+    push_file(&library.join("library.json"), "library.json");
+    push_file(&library.join("verifications.json"), "verifications.json");
+    push_file(&library.join("deletions.json"), "deletions.json");
+    let servers_dir = library.join("mcp/servers");
+    if let Ok(entries) = std::fs::read_dir(&servers_dir) {
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+            .collect();
+        names.sort();
+        for name in names {
+            push_file(&servers_dir.join(&name), &format!("mcp/servers/{name}"));
+        }
+    }
+    let sync_path = loc.data_dir.join("library-sync.json");
+    let sync_picked = std::fs::read(&sync_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .map(|value| {
+            let mut picked = serde_json::Map::new();
+            for key in ["metaBase", "decisions", "mcpDecisions"] {
+                picked.insert(
+                    key.to_string(),
+                    value.get(key).cloned().unwrap_or(serde_json::Value::Null),
+                );
+            }
+            serde_json::to_string(&serde_json::Value::Object(picked)).unwrap_or_default()
+        })
+        .unwrap_or_else(|| "<missing>".to_string());
+    parts.extend_from_slice(b"library-sync.json:picked");
+    parts.push(0);
+    parts.extend_from_slice(sync_picked.as_bytes());
+    Some(crate::legacy_migration::sha256_bytes(&parts))
 }
 
 /// 自动同步主循环：启动后先同步一次；失败后按指数退避重试，直到 stop 置位。
