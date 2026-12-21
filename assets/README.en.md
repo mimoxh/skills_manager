@@ -229,6 +229,18 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Renaming a category rewrites the links to follow the new name; deleting a linked category lists the linked Harnesses in the confirmation prompt, and afterwards the link is kept but shown as missing and matches nothing.
 - MCP is read-only: `list_harness_links` and `preview_link_distribution` return exactly the same result as the corresponding CLI `--json` output and never execute or write.
 
+### Pinning versions, updates, and rollback
+
+- A local install record's `mode` is either `follow` (follow the recommendation) or `pinned`. It is stored only in `<data directory>\library-installs.json`; this is machine-local state and is not transferred to other devices by new-version sync.
+- `library-installs` emits a top-level `updateSuggestions` array only for following installs when the recommended revision changes. Pinned installs never appear in it. A blocked suggestion carries `status: "blocked"` and `reason` (for example, the revision has not passed verification for that target); an updatable one carries `status: "ready"`.
+- `library-update [--skill <Skill>]... [--target <target>]...` batch-updates all following installs and spans Skills by default; both filters are repeatable. Pinned installs are not updated: they are listed as "keep" in the preview with the reason that batch update skipped them because they are pinned.
+- `library-pin <Skill> --target <target>...` pins an install. Without a version it only changes the install record at the current revision; with `--version <version>` or `--revision <revision>` it first switches the content and then pins it. The target revision must be intact and verified for that target. If one version has multiple revisions, `--revision` is required to choose one.
+- `library-rollback <Skill> --target <target>... (--version <version> | --revision <revision>)` can only return to a revision whose version is not newer than the current one (another revision of the same version is allowed; targeting the current revision reports that no rollback is needed); a successful rollback automatically pins the install. This is rollback of a local installed version and is unrelated to migration rollback.
+- `library-unpin <Skill> --target <target>...` removes the pin and restores following. It only changes the install record and does not change Harness content. Afterwards the install appears again in `updateSuggestions` and batch-update previews.
+- All four version operations create a preview first and execute only with `--preview-id`; preview ids start with `vp-` and bind the request, library, and observed target state. A stale id must be previewed again. `--select` / `--deselect` can still adjust the default selection during confirmation.
+- If an update, pin-to-revision, or rollback fails (including failure to write install records), the program restores the pre-operation content as far as possible: link installs get their original link back and copy installs get their original directory back. The command still exits with code 0 and reports the failure and recovery per item.
+- Known consequences remain unchanged: editing files inside the Harness for a link/junction install edits the library revision itself, and links into the new-version library become dangling after migration rollback.
+
 ### Recommended versions and history
 
 - The first imported version of each variant automatically becomes the recommended version (during migration all revisions share one timestamp, so the highest version wins); afterwards importing older versions, new revisions of the same version, or even higher versions never advances the recommendation — advancement only happens through manual reselection (and later through upstream update confirmation).
@@ -335,6 +347,7 @@ Add to your agent's MCP configuration file:
 - `preview_distribution`: read-only unified distribution preview (installs, updates, and `--remove` removals); the result matches CLI `library-distribute --json` and never writes.
 - `list_harness_links`: read-only list of persistent Harness category links; the result matches CLI `harness-category-links --json`.
 - `preview_link_distribution`: read-only link distribution preview; the result matches CLI `library-link-distribute --json` and never executes or writes.
+- `preview_library_update`: read-only batch-update preview; the result matches CLI `library-update --json`, and it never executes or writes.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
 - `compare_library_import`: read-only comparison of same-name candidates with the latest revision of each variant, including file-level differences and both sources; the result matches CLI `library-compare <source> --json`.
@@ -457,6 +470,12 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-link-distribute --preview-id <preview id> --select pdf-tools@opencode --json
 .\SkillsManager.exe library-install-keep pdf-tools --target opencode
 .\SkillsManager.exe library-install-unkeep pdf-tools --target opencode
+
+# Pin, update, roll back, and unpin are previewed first; confirmation uses the vp- preview id
+.\SkillsManager.exe library-update --skill pdf-tools --preview-id <preview id> --json
+.\SkillsManager.exe library-pin pdf-tools --target codex --version 1.2.0 --json
+.\SkillsManager.exe library-rollback pdf-tools --target codex --version 1.2.0 --json
+.\SkillsManager.exe library-unpin pdf-tools --target codex --json
 
 # Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
 .\SkillsManager.exe scan-mcp --json

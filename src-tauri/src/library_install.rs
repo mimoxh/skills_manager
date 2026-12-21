@@ -79,6 +79,23 @@ pub struct InstallRecord {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateSuggestion {
+    pub skill: String,
+    pub target: String,
+    pub target_name: String,
+    pub agent_id: String,
+    pub path: String,
+    pub from_version: String,
+    pub from_revision: String,
+    pub version: String,
+    pub revision: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstallRecordView {
     #[serde(flatten)]
     pub record: InstallRecord,
@@ -101,6 +118,7 @@ pub struct InstallHarness {
 pub struct InstallListing {
     pub harnesses: Vec<InstallHarness>,
     pub installs: Vec<InstallRecordView>,
+    pub update_suggestions: Vec<UpdateSuggestion>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,6 +176,7 @@ pub(crate) fn install_records(loc: &LegacyLocations) -> AppResult<Vec<InstallRec
 }
 
 pub(crate) fn write_store(loc: &LegacyLocations, store: &InstallStore) -> AppResult<()> {
+    crate::library::fail_point("library-installs:write")?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let temporary = loc
         .data_dir
@@ -359,8 +378,55 @@ pub(crate) fn record_matches_disk(record: &InstallRecord) -> bool {
     }
 }
 
+pub(crate) struct FollowUpdateBlock {
+    pub(crate) reason: String,
+    pub(crate) outside_links: Vec<crate::library::OutsideLink>,
+}
+
+/// 跟随推荐的更新是否被阻断；plan_item 与安装列表的更新建议共用同一判定。
+pub(crate) fn follow_update_block(
+    loc: &LegacyLocations,
+    record: &InstallRecord,
+    target: &str,
+    target_name: &str,
+    revision: &str,
+) -> Option<FollowUpdateBlock> {
+    if !record_matches_disk(record) {
+        return Some(FollowUpdateBlock {
+            reason: "已安装目录与安装记录不一致（可能被本机修改），暂不更新".to_string(),
+            outside_links: Vec::new(),
+        });
+    }
+    if !revision_distributable_to(loc, revision, target) {
+        return Some(FollowUpdateBlock {
+            reason: format!("修订 {revision} 未通过 {target_name} 的验证（或修订不完整），不更新"),
+            outside_links: Vec::new(),
+        });
+    }
+    match crate::library::outside_symlinks(&revision_content_dir(loc, revision)) {
+        Err(error) => Some(FollowUpdateBlock {
+            reason: format!("无法检查修订 {revision} 中的符号链接，不更新：{error}"),
+            outside_links: Vec::new(),
+        }),
+        Ok(outside_links) if !outside_links.is_empty() => {
+            let links = outside_links
+                .iter()
+                .map(|link| format!("{} → {}", link.path, link.target))
+                .collect::<Vec<_>>()
+                .join("、");
+            Some(FollowUpdateBlock {
+                reason: format!(
+                    "修订 {revision} 含指向修订内容之外的符号链接，安装后 {target_name} 会读到技能目录之外的内容，不更新：{links}"
+                ),
+                outside_links,
+            })
+        }
+        Ok(_) => None,
+    }
+}
+
 /// 修订含越出内容目录的符号链接时阻断安装/更新；返回 true 表示已阻断。
-fn block_outside_links(
+pub(crate) fn block_outside_links(
     loc: &LegacyLocations,
     item: &mut InstallItem,
     revision: &str,
@@ -462,6 +528,29 @@ pub(crate) fn plan_item(
         item.path = Some(record.path.clone());
         item.hints = hints_for(&record.variant, &item.target_name, &specialized);
 
+        if record.mode == "pinned" {
+            let mut reason = format!(
+                "已固定在 {}（{}），批量更新跳过固定项",
+                record.version, record.revision
+            );
+            if let Some(variant) = skill
+                .variants
+                .iter()
+                .find(|variant| variant.name == record.variant)
+            {
+                if let Some(recommended) = effective_recommendation(variant) {
+                    if recommended.revision != record.revision {
+                        reason.push_str(&format!(
+                            "；推荐版本为 {}（{}）",
+                            recommended.version, recommended.revision
+                        ));
+                    }
+                }
+            }
+            item.reason = Some(reason);
+            return item;
+        }
+
         if record.mode == "follow" {
             if let Some(variant) = skill
                 .variants
@@ -472,23 +561,16 @@ pub(crate) fn plan_item(
                     if recommended.revision != record.revision {
                         item.version = Some(recommended.version.clone());
                         item.revision = Some(recommended.revision.clone());
-                        if !record_matches_disk(record) {
+                        if let Some(block) = follow_update_block(
+                            loc,
+                            record,
+                            target,
+                            &item.target_name,
+                            &recommended.revision,
+                        ) {
                             item.status = "blocked".to_string();
-                            item.reason = Some(
-                                "已安装目录与安装记录不一致（可能被本机修改），暂不更新"
-                                    .to_string(),
-                            );
-                            return item;
-                        }
-                        if !revision_distributable_to(loc, &recommended.revision, target) {
-                            item.status = "blocked".to_string();
-                            item.reason = Some(format!(
-                                "修订 {} 未通过 {} 的验证（或修订不完整），不更新",
-                                recommended.revision, item.target_name
-                            ));
-                            return item;
-                        }
-                        if block_outside_links(loc, &mut item, &recommended.revision, "不更新") {
+                            item.reason = Some(block.reason);
+                            item.outside_links = block.outside_links;
                             return item;
                         }
                         item.status = "ready".to_string();
@@ -635,14 +717,13 @@ pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<In
     harness_views.sort_by(|a, b| (&a.target, &a.agent_id).cmp(&(&b.target, &b.agent_id)));
 
     let mut installs = Vec::new();
+    let mut update_suggestions = Vec::new();
     for record in store.installs {
         if skill.is_some_and(|skill| skill != record.skill) {
             continue;
         }
-        let hints = index
-            .skills
-            .iter()
-            .find(|entry| entry.name == record.skill)
+        let library_skill = index.skills.iter().find(|entry| entry.name == record.skill);
+        let hints = library_skill
             .map(|library_skill| {
                 hints_for(
                     &record.variant,
@@ -651,10 +732,49 @@ pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<In
                 )
             })
             .unwrap_or_default();
+        let update_suggestion = if record.mode == "follow" {
+            library_skill
+                .and_then(|library_skill| {
+                    library_skill
+                        .variants
+                        .iter()
+                        .find(|variant| variant.name == record.variant)
+                })
+                .and_then(|variant| effective_recommendation(variant))
+                .filter(|recommended| recommended.revision != record.revision)
+                .map(|recommended| {
+                    let block = follow_update_block(
+                        loc,
+                        &record,
+                        &record.target,
+                        &record.target_name,
+                        &recommended.revision,
+                    );
+                    UpdateSuggestion {
+                        skill: record.skill.clone(),
+                        target: record.target.clone(),
+                        target_name: record.target_name.clone(),
+                        agent_id: record.agent_id.clone(),
+                        path: record.path.clone(),
+                        from_version: record.version.clone(),
+                        from_revision: record.revision.clone(),
+                        version: recommended.version,
+                        revision: recommended.revision,
+                        status: if block.is_some() { "blocked" } else { "ready" }.to_string(),
+                        reason: block.map(|block| block.reason),
+                    }
+                })
+        } else {
+            None
+        };
+        if let Some(update_suggestion) = update_suggestion {
+            update_suggestions.push(update_suggestion);
+        }
         installs.push(InstallRecordView { record, hints });
     }
     Ok(InstallListing {
         harnesses: harness_views,
         installs,
+        update_suggestions,
     })
 }

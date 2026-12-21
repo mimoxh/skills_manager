@@ -232,6 +232,18 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 分类重命名会跟随改写关联；删除被关联的分类时确认提示会列出关联的 Harness，删除后关联保留但标记为已缺失、不再匹配任何内容。
 - MCP 只读：`list_harness_links` 与 `preview_link_distribution` 返回与对应 CLI `--json` 完全相同的结果，绝不执行或写入。
 
+### 固定版本、更新与回退
+
+- 本机安装记录的 `mode` 区分 `follow`（跟随推荐）与 `pinned`（固定）；它只保存在 `<数据目录>\library-installs.json` 中，属于本机状态，不随新版同步传到其他设备。
+- `library-installs` 顶层输出 `updateSuggestions`：只为跟随项给出推荐修订变化后的更新建议；固定项不出现在建议中。建议被阻止时带 `status: "blocked"` 与 `reason`（例如该修订尚未通过此目标验证），可更新时为 `status: "ready"`。
+- `library-update [--skill <Skill>]... [--target <目标>]...` 批量更新所有跟随安装，默认跨 Skill；过滤参数可重复。固定项不会更新，会在预览中列为「保持」并注明因固定而被批量更新跳过。
+- `library-pin <Skill> --target <目标>...` 固定安装：不带版本时按当前修订只改安装记录；带 `--version <版本>` 或 `--revision <修订>` 时先切换内容再固定。目标修订必须完整且已通过该目标验证；同一版本有多个修订时必须用 `--revision` 明确选择。
+- `library-rollback <Skill> --target <目标>... (--version <版本> | --revision <修订>)` 只能回到版本号不比当前新的修订（同一版本下的其他修订也可以；目标就是当前修订时提示无需回退）；回退成功后自动固定。这里的回退是本机安装版本回退，与迁移预览的回退无关。
+- `library-unpin <Skill> --target <目标>...` 取消固定、恢复跟随；它只改安装记录，不改 Harness 内容。之后该安装会重新出现在 `updateSuggestions` 与批量更新预览中。
+- 这四个版本操作都先预览、再用 `--preview-id` 确认；预览编号以 `vp-` 开头并绑定请求、资源库与目标状态，失效后必须重新预览。确认时仍可用 `--select` / `--deselect` 调整默认勾选。
+- 更新、固定到修订或回退过程中失败（包括写安装记录失败）会尽量恢复到操作前的内容：链接安装恢复原链接，复制安装恢复原目录，命令退出码仍为 0 并在逐项结果中报告失败与恢复情况。
+- 已知影响保持现状：链接/联接安装下在 Harness 里改文件会直接改到资源库修订；迁移回退后，指向新版资源库的链接安装会悬空。
+
 ### 推荐版本与历史版本
 
 - 每个变体的首个入库版本自动成为推荐版本（迁移时全部修订时间相同，取版本最高者）；之后入库更早版本、同版本新修订甚至更高版本都不推进推荐，推进只通过手动改选（以后还有上游更新确认）。
@@ -338,6 +350,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `preview_distribution`: 只读生成统一分发预览（安装、更新与 `--remove` 移除）；结果与 CLI `library-distribute --json` 一致，绝不写入。
 - `list_harness_links`: 只读列出 Harness 分类持续关联；结果与 CLI `harness-category-links --json` 一致。
 - `preview_link_distribution`: 只读生成关联分类分发预览；结果与 CLI `library-link-distribute --json` 一致，绝不执行或写入。
+- `preview_library_update`: 只读生成批量更新预览；结果与 CLI `library-update --json` 一致，绝不执行或写入。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
 - `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
@@ -460,6 +473,12 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-link-distribute --preview-id <预览编号> --select pdf-tools@opencode --json
 .\SkillsManager.exe library-install-keep pdf-tools --target opencode
 .\SkillsManager.exe library-install-unkeep pdf-tools --target opencode
+
+# 固定、更新、回退与取消固定都先预览；确认时使用 vp- 预览编号
+.\SkillsManager.exe library-update --skill pdf-tools --preview-id <预览编号> --json
+.\SkillsManager.exe library-pin pdf-tools --target codex --version 1.2.0 --json
+.\SkillsManager.exe library-rollback pdf-tools --target codex --version 1.2.0 --json
+.\SkillsManager.exe library-unpin pdf-tools --target codex --json
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json

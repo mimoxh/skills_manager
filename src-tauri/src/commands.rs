@@ -4,6 +4,7 @@ use crate::{
     distribution::DistributionPreview,
     harness::HarnessPreset,
     harness_takeover::{HarnessScan, TakeoverOutcome},
+    install_versions::{VersionOperation, VersionPreview},
     library_drafts::{
         DraftDetail, DraftListOutcome, DraftShow, PromoteOutcome, PromoteRequest, SweepReport,
     },
@@ -1056,6 +1057,70 @@ pub async fn confirm_link_distribution(
             &locations,
             &crate::harness_category_links::LinkDistributionRequest {
                 targets,
+                preview_id: Some(preview_id),
+                select,
+                deselect,
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下只读生成固定、取消固定、回退或批量更新预览。
+#[tauri::command]
+pub async fn preview_install_versions(
+    operation: VersionOperation,
+    skills: Vec<String>,
+    targets: Vec<String>,
+    version: Option<String>,
+    revision: Option<String>,
+    preview_id: Option<String>,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<VersionPreview> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::install_versions::preview_versions(
+            &locations,
+            &crate::install_versions::VersionRequest {
+                operation,
+                skills,
+                targets,
+                version,
+                revision,
+                preview_id,
+                select,
+                deselect,
+            },
+        )
+    })
+    .await
+}
+
+/// 正常模式下按预览编号确认固定、取消固定、回退或批量更新。
+#[tauri::command]
+pub async fn confirm_install_versions(
+    operation: VersionOperation,
+    skills: Vec<String>,
+    targets: Vec<String>,
+    version: Option<String>,
+    revision: Option<String>,
+    preview_id: String,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<VersionPreview> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::install_versions::confirm_versions(
+            &locations,
+            &crate::install_versions::VersionRequest {
+                operation,
+                skills,
+                targets,
+                version,
+                revision,
                 preview_id: Some(preview_id),
                 select,
                 deselect,
