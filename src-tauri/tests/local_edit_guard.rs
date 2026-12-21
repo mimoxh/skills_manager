@@ -2939,8 +2939,7 @@ fn pin_and_rollback_of_locally_modified_install_reuse_local_edit_reason() {
         "1.3.0".to_string(),
         "--json".to_string(),
     ];
-    let pin_preview_output =
-        run_owned_with_fail_point(&pin_cursor_args, &fix.iso, COPY_ONLY);
+    let pin_preview_output = run_owned_with_fail_point(&pin_cursor_args, &fix.iso, COPY_ONLY);
     let pin_preview = json_stdout(&pin_preview_output, "library-pin preview");
     let pin_preview_id = pin_preview["previewId"]
         .as_str()
@@ -2948,8 +2947,7 @@ fn pin_and_rollback_of_locally_modified_install_reuse_local_edit_reason() {
         .to_string();
     pin_cursor_args.insert(pin_cursor_args.len() - 1, "--preview-id".to_string());
     pin_cursor_args.insert(pin_cursor_args.len() - 1, pin_preview_id);
-    let pin_confirm_output =
-        run_owned_with_fail_point(&pin_cursor_args, &fix.iso, COPY_ONLY);
+    let pin_confirm_output = run_owned_with_fail_point(&pin_cursor_args, &fix.iso, COPY_ONLY);
     let pin_confirmed = json_stdout(&pin_confirm_output, "library-pin confirm");
     assert_eq!(
         item(&pin_confirmed, "pdf-tools@cursor")["result"],

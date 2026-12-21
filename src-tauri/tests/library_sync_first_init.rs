@@ -260,10 +260,8 @@ fn late_writer_cannot_split_devices_when_gateway_ignores_conditions() {
         assert_refused_without_residue(&s3, output);
     }
     assert!(
-        !s3.requests()
-            .iter()
-            .any(|request| request.op == "PutObject"
-                && !request.key.as_deref().unwrap_or("").contains("/.probe/")),
+        !s3.requests().iter().any(|request| request.op == "PutObject"
+            && !request.key.as_deref().unwrap_or("").contains("/.probe/")),
         "拒绝前不得写过正式对象"
     );
     for (device, skill) in [(&a, "from-a"), (&b, "from-b")] {
@@ -275,7 +273,10 @@ fn late_writer_cannot_split_devices_when_gateway_ignores_conditions() {
         let status = json(&output, "library-sync-status");
         assert_eq!(status["encrypt"], true, "加密设置不得被关闭：{status}");
         assert!(
-            status["lastError"].as_str().unwrap_or("").contains("If-None-Match"),
+            status["lastError"]
+                .as_str()
+                .unwrap_or("")
+                .contains("If-None-Match"),
             "状态里应保留原因：{status}"
         );
     }
@@ -291,7 +292,10 @@ fn late_writer_cannot_split_devices_when_gateway_ignores_conditions() {
 fn gateway_rejecting_conditions_refuses_encrypted_and_plain_creation() {
     let temp = tempfile::tempdir().unwrap();
     let s3 = start(temp.path());
-    for (mode, name) in [(Conditions::Reject, "reject"), (Conditions::Ignore, "ignore")] {
+    for (mode, name) in [
+        (Conditions::Reject, "reject"),
+        (Conditions::Ignore, "ignore"),
+    ] {
         s3.set_conditions(mode);
         for encrypt in [true, false] {
             let device = Device::new(

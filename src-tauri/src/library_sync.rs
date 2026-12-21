@@ -11,9 +11,7 @@ use crate::{
     },
     library_revisions::{revision_integrity, RevisionIntegrity},
     library_sync_meta::{MetaItem, MetadataConflict, MetadataReportItem},
-    sync::{
-        create_shared_object, transport::s3::PROBE_DIR, Crypto, S3Transport, SyncTransport,
-    },
+    sync::{create_shared_object, transport::s3::PROBE_DIR, Crypto, S3Transport, SyncTransport},
 };
 use serde::{Deserialize, Serialize};
 use std::{

@@ -1434,12 +1434,14 @@ fn stage_backup_contents(
             continue;
         }
         if !link.materialized {
-            create_link(Path::new(&link.target), link.directory, &staging_path).map_err(|error| {
-                AppError::Message(format!(
-                    "无法重建链接 {} → {}：{error}",
-                    link.path, link.target
-                ))
-            })?;
+            create_link(Path::new(&link.target), link.directory, &staging_path).map_err(
+                |error| {
+                    AppError::Message(format!(
+                        "无法重建链接 {} → {}：{error}",
+                        link.path, link.target
+                    ))
+                },
+            )?;
             continue;
         }
         // 先在旁边建好链接再替换普通文件副本，建不成时副本原样留用。
