@@ -637,6 +637,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             }
         }
         "sync" => {
+            service.ensure_legacy_sync_active()?;
             println!("正在触发多设备云同步...");
             let status = service.sync_now()?;
             println!("✓ 同步执行完成: 设备 ID: {}", status.device_id);

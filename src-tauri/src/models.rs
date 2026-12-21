@@ -462,6 +462,8 @@ pub struct SyncStatus {
     pub enabled: bool,
     pub running: bool,
     #[serde(default)]
+    pub retired: bool,
+    #[serde(default)]
     pub last_run_at: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,

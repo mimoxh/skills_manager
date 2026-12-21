@@ -1116,8 +1116,13 @@ pub fn has_legacy_data(loc: &LegacyLocations) -> bool {
 }
 
 /// 新版资源库是否已初始化（`data_dir/library` 目录存在；#6 迁移确认时负责创建）。
+pub fn library_dir_initialized(data_dir: &Path) -> bool {
+    data_dir.join("library").is_dir()
+}
+
+/// 新版资源库是否已初始化（`data_dir/library` 目录存在；#6 迁移确认时负责创建）。
 pub fn library_initialized(loc: &LegacyLocations) -> bool {
-    loc.data_dir.join("library").is_dir()
+    library_dir_initialized(&loc.data_dir)
 }
 
 /// 迁移前拒绝普通命令时的统一提示（CLI、stdio MCP 共用）。
