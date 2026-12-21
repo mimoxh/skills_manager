@@ -80,6 +80,7 @@ import type {
   RevisionImportOutcome,
   RevisionRestorePreview,
   SaveLocalEditOutcome,
+  UpstreamPreview,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -268,6 +269,25 @@ export const api = {
       },
       () => {
         throw new Error("Install version confirmation is available in the desktop app");
+      },
+    );
+  },
+  previewLibraryUpstream(skills: string[] = []) {
+    return command<UpstreamPreview>("preview_library_upstream", { skills }, () => {
+      throw new Error("Library upstream preview is available in the desktop app");
+    });
+  },
+  confirmLibraryUpstream(
+    skills: string[],
+    previewId: string,
+    select: string[],
+    deselect: string[],
+  ) {
+    return command<UpstreamPreview>(
+      "confirm_library_upstream",
+      { skills, previewId, select, deselect },
+      () => {
+        throw new Error("Library upstream confirmation is available in the desktop app");
       },
     );
   },

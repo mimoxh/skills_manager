@@ -32,6 +32,7 @@ pub mod library_install;
 pub mod install_versions;
 pub mod library_recommend;
 pub mod local_edits;
+pub mod library_upstream;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_library;
@@ -241,6 +242,8 @@ pub fn run() {
             confirm_distribution,
             preview_install_versions,
             confirm_install_versions,
+            preview_library_upstream,
+            confirm_library_upstream,
             read_library_revision_file,
             get_library_skill_history,
             set_library_recommended,

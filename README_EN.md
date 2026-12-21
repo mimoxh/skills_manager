@@ -250,6 +250,15 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Link and junction installs point at the library revision itself, so editing those files inside a Harness modifies the library revision directly and is detected as `library content modified directly`. New-version sync skips that revision, neither overwriting the remote object nor the local content. `library-revision-import <revision>` imports the current content as a draft pending verification. When an intact copy install or the new-version-sync remote object is available, `library-revision-restore <revision>` previews and confirms restoration; the modified content is backed up first. Without a reliable source, import is the only option.
 - MCP is read-only: `list_local_edits` returns the same result as CLI `library-local-edits --json`; it exposes no keep, save, replace, import, or restore tools. Those changes still require CLI or desktop confirmation.
 
+### Upstream update checks and batch updates
+
+- `library-upstream-check` and the desktop library list's "Upstream updates" area access sources only when you explicitly run the command or click "Check upstream updates". The check shallow-clones each Git source once per distinct source and then reads the recorded repository-relative path.
+- Each item has one of four statuses: "update available" means upstream content differs from the current recommended revision; "up to date" means they match; "locally modified" means the recommended revision did not come from that source and was imported later, or its content no longer matches its fingerprint (for example after direct edits through a link install in a Harness); "failed" means the source could not be pulled, the recorded path no longer exists, or it has no skill manifest. One failed item does not block other sources.
+- Checking is read-only. Confirmation requires the preview id beginning with `up-`; updatable items are selected by default, `--select` / `--deselect` can adjust the set, and a stale id requires a fresh check.
+- Confirmation imports not-yet-imported upstream content as a new version of the same variant. The version comes from `SKILL.md` frontmatter and defaults to `1.0.0`; content already in the library and verified only has its recommendation advanced.
+- A newly imported revision advances the recommendation only after it passes verification for at least one target and a later check is confirmed. Until it passes, or if verification fails, the recommendation and installed versions remain unchanged.
+- After the recommendation advances, following installs appear in `library-installs` `updateSuggestions`, while pinned installs do not; use `library-update` to preview and update those installs.
+
 ### Recommended versions and history
 
 - The first imported version of each variant automatically becomes the recommended version (during migration all revisions share one timestamp, so the highest version wins); afterwards importing older versions, new revisions of the same version, or even higher versions never advances the recommendation — advancement only happens through manual reselection (and later through upstream update confirmation).
@@ -362,6 +371,7 @@ Add to your agent's MCP configuration file:
 - `preview_link_distribution`: read-only link distribution preview; the result matches CLI `library-link-distribute --json` and never executes or writes.
 - `preview_library_update`: read-only batch-update preview; the result matches CLI `library-update --json`, and it never executes or writes.
 - `list_local_edits`: read-only list of local edits, locally managed items, directly modified library revisions, and backups; the result matches CLI `library-local-edits --json`.
+- `check_library_upstream`: read-only upstream-update check; the result matches CLI `library-upstream-check --json`, and no confirmation tool is exposed.
 - `get_library_skill_history`: show one library Skill's version history using the required `name` parameter and optional `variant`; the result matches CLI `library-history <name> --json`.
 - `scan_library_import`: scan importable skills in a folder, ZIP, or Git URL; the result matches CLI `library-scan <source> --json`, and no import tool is exposed.
 - `compare_library_import`: read-only comparison of same-name candidates with the latest revision of each variant, including file-level differences and both sources; the result matches CLI `library-compare <source> --json`.
@@ -516,6 +526,10 @@ Add to your agent's MCP configuration file:
 .\SkillsManager.exe library-distribute pdf-tools --replace trae --preview-id <preview id> --select pdf-tools@trae --json
 .\SkillsManager.exe library-revision-import <revision>
 .\SkillsManager.exe library-revision-restore <revision> --preview-id <restore preview id>
+
+# Upstream checks are read-only; confirmation uses the up- preview id and accepts select/deselect
+.\SkillsManager.exe library-upstream-check --json
+.\SkillsManager.exe library-upstream-check --preview-id <preview id> --deselect <Skill>/<variant> --json
 
 # Scan MCP servers configured in local Harnesses (read-only; --json prints machine-readable candidates)
 .\SkillsManager.exe scan-mcp --json

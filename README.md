@@ -253,6 +253,15 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 链接/联接安装指向资源库修订本身，因此在 Harness 中编辑这些文件会直接修改资源库修订，并被检测为 `资源库内容被直接修改`。新版同步会跳过该修订，既不覆盖远端也不覆盖本机；可用 `library-revision-import <修订>` 把当前内容导入为待验证草稿。存在完好的 copy 安装或新版同步远端对象时，可用 `library-revision-restore <修订>` 预览并确认恢复原状；恢复前同样先备份被修改内容。没有可靠来源时只能导入为新修订。
 - MCP 只读：`list_local_edits` 返回与 CLI `library-local-edits --json` 相同的结果，不提供保留、存回、替换、导入或恢复工具；这些变更只能由 CLI 或桌面确认执行。
 
+### 上游更新检查与批量更新
+
+- `library-upstream-check` 与桌面资源库列表的「上游更新」只在显式运行命令或点击「检查上游更新」时访问来源；检查按来源去重浅克隆 Git 仓库，再读取记录中的仓库内路径。
+- 每项有四种状态：「可更新」是上游内容与当前推荐修订不同；「已最新」是两者一致；「本机已修改」是推荐修订不是来自该来源且更晚入库，或推荐修订内容与指纹不符（例如经链接安装在 Harness 里直接改动）；「失败」是来源拉取失败、记录路径不存在或没有技能清单。单项失败不影响其他来源。
+- 检查本身只读。确认必须使用以 `up-` 开头的预览编号；可更新项默认勾选，可用 `--select` / `--deselect` 调整，编号失效后重新检查。
+- 确认后，未入库的上游内容会作为同变体新版本入库，版本号取 `SKILL.md` frontmatter，缺省为 `1.0.0`；已入库且通过验证的内容只推进推荐。
+- 新入库修订通过至少一个目标验证后，再次检查并确认才会推进推荐；未通过验证或验证失败时，推荐与已安装版本不变。
+- 推荐推进后，跟随安装在 `library-installs` 的 `updateSuggestions` 中出现更新建议，固定安装不出现；用 `library-update` 预览并更新这些安装。
+
 ### 推荐版本与历史版本
 
 - 每个变体的首个入库版本自动成为推荐版本（迁移时全部修订时间相同，取版本最高者）；之后入库更早版本、同版本新修订甚至更高版本都不推进推荐，推进只通过手动改选（以后还有上游更新确认）。
@@ -365,6 +374,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `preview_link_distribution`: 只读生成关联分类分发预览；结果与 CLI `library-link-distribute --json` 一致，绝不执行或写入。
 - `preview_library_update`: 只读生成批量更新预览；结果与 CLI `library-update --json` 一致，绝不执行或写入。
 - `list_local_edits`: 只读列出本机修改、自管项、资源库直改修订与备份；结果与 CLI `library-local-edits --json` 一致。
+- `check_library_upstream`: 只读检查上游更新；结果与 CLI `library-upstream-check --json` 一致，不提供确认工具。
 - `get_library_skill_history`: 按参数 `name`（必填）与 `variant`（可选）查询一个资源库 Skill 的版本历史；结果与 CLI `library-history <名称> --json` 一致。
 - `scan_library_import`: 扫描文件夹、ZIP 或 Git URL 中可导入的技能；结果与 CLI `library-scan <来源> --json` 一致，不提供导入工具。
 - `compare_library_import`: 只读比较同名候选项与各变体最新修订的文件级差异和双方来源；结果与 CLI `library-compare <来源> --json` 一致。
@@ -519,6 +529,10 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-distribute pdf-tools --replace trae --preview-id <预览编号> --select pdf-tools@trae --json
 .\SkillsManager.exe library-revision-import <修订>
 .\SkillsManager.exe library-revision-restore <修订> --preview-id <恢复预览编号>
+
+# 上游更新检查只读；确认时使用 up- 预览编号，可用 select/deselect 调整
+.\SkillsManager.exe library-upstream-check --json
+.\SkillsManager.exe library-upstream-check --preview-id <编号> --deselect <Skill>/<变体> --json
 
 # 扫描本机各 Harness 已配置的 MCP 服务（只读；--json 输出机器可读候选）
 .\SkillsManager.exe scan-mcp --json

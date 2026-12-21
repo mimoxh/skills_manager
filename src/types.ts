@@ -1556,3 +1556,56 @@ export interface RevisionRestorePreview {
   status?: string;
   backup?: LocalEditBackupEntry;
 }
+
+export interface UpstreamVersionRef {
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+}
+
+export interface UpstreamInfo {
+  commit: string;
+  version: string;
+  versionInferred: boolean;
+  revision: string;
+  inLibrary: boolean;
+  passedTargets: string[];
+}
+
+export interface UpstreamResult {
+  status: "advanced" | "imported" | "skipped" | "failed" | string;
+  reason?: string;
+  recommended?: UpstreamVersionRef;
+}
+
+export interface UpstreamSummary {
+  advanced: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface UpstreamItem {
+  id: string;
+  skill: string;
+  variant: string;
+  source?: PreviewSource | null;
+  status: "updateAvailable" | "upToDate" | "locallyModified" | "failed" | string;
+  reason: string;
+  current?: UpstreamVersionRef | null;
+  upstream?: UpstreamInfo | null;
+  added: string[];
+  removed: string[];
+  modified: PreviewModifiedDiff[];
+  selectable: boolean;
+  defaultSelected: boolean;
+  result?: UpstreamResult;
+}
+
+export interface UpstreamPreview {
+  executed: boolean;
+  previewId: string;
+  skills: string[];
+  items: UpstreamItem[];
+  summary?: UpstreamSummary;
+}
