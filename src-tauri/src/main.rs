@@ -410,7 +410,8 @@ fn main() {
     }
 
     if command == Some("library-revision-import") {
-        if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_revision_import(&args[1..]) {
+        if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_revision_import(&args[1..])
+        {
             eprintln!("[skills-manager] 错误: {}", e);
             std::process::exit(1);
         }
@@ -418,7 +419,9 @@ fn main() {
     }
 
     if command == Some("library-revision-restore") {
-        if let Err(e) = skill_sync_manager_lib::cli_local_edits::library_revision_restore(&args[1..]) {
+        if let Err(e) =
+            skill_sync_manager_lib::cli_local_edits::library_revision_restore(&args[1..])
+        {
             eprintln!("[skills-manager] 错误: {}", e);
             std::process::exit(1);
         }

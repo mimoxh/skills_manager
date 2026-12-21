@@ -622,7 +622,9 @@ pub(crate) fn create_from_local_edit(
             version,
         },
         None => DraftSource::Folder {
-            folder: std::path::absolute(source_content)?.to_string_lossy().to_string(),
+            folder: std::path::absolute(source_content)?
+                .to_string_lossy()
+                .to_string(),
         },
     };
     create_draft_copy(loc, source_content, fingerprint, source)

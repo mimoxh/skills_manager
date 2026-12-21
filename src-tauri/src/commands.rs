@@ -1150,7 +1150,8 @@ pub async fn confirm_revision_restore(
 ) -> AppResult<serde_json::Value> {
     let locations = category_locations(mode.inner())?;
     run_blocking(move || {
-        let outcome = crate::local_edits::confirm_revision_restore(&locations, &revision, &preview_id)?;
+        let outcome =
+            crate::local_edits::confirm_revision_restore(&locations, &revision, &preview_id)?;
         Ok(serde_json::to_value(outcome)?)
     })
     .await
