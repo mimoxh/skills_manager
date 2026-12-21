@@ -1440,6 +1440,10 @@ fn execute_item(
                 item.from_revision.clone(),
             ) {
                 Ok(backup) => {
+                    item.backup = Some(DistributionBackup {
+                        id: backup.id,
+                        path: backup.path,
+                    });
                     let revision = revision.clone().unwrap_or_default();
                     match update_placed(loc, item, &revision) {
                         Ok((placed, old)) => {
@@ -1447,10 +1451,6 @@ fn execute_item(
                             applied = Some(AppliedChange::Replaced {
                                 target: target_path.clone(),
                                 old,
-                            });
-                            item.backup = Some(DistributionBackup {
-                                id: backup.id,
-                                path: backup.path,
                             });
                             Ok("replaced")
                         }
@@ -1557,7 +1557,13 @@ fn execute_item(
                 "unpin" => format!("取消固定失败：{error}"),
                 "remove" => format!("移除失败：{error}"),
                 "register" => format!("登记失败：{error}"),
-                "replace" => format!("替换失败：{error}"),
+                "replace" => match item.backup.as_ref() {
+                    Some(backup) => format!(
+                        "替换失败：{error}；替换前的本机内容备份保留在 {}（备份 {}）",
+                        backup.path, backup.id
+                    ),
+                    None => format!("替换失败：{error}"),
+                },
                 "keepLocal" => format!("保留本机内容失败：{error}"),
                 _ => format!("安装失败：{error}"),
             });
