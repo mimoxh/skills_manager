@@ -101,7 +101,7 @@ struct Evaluation {
     skills: Vec<String>,
     items: Vec<UpstreamItem>,
     upstream_dirs: Vec<Option<PathBuf>>,
-    _clones: Vec<crate::library_import::ClonedRepository>,
+    _clones: Vec<AppResult<crate::library_import::ClonedRepository>>,
 }
 
 #[derive(Serialize)]
@@ -157,7 +157,21 @@ fn revision_source(revision: &LibraryRevision) -> Option<PreviewSource> {
         .find(|source| !source.source_url.is_empty())
 }
 
-fn tracked_source(variant: &LibraryVariant, recommended_revision: &str) -> Option<PreviewSource> {
+struct TrackedSource {
+    source: PreviewSource,
+    imported_at: String,
+    recommended_has_source: bool,
+}
+
+fn revision_entry<'a>(variant: &'a LibraryVariant, revision: &str) -> Option<&'a LibraryRevision> {
+    variant
+        .versions
+        .iter()
+        .flat_map(|version| &version.revisions)
+        .find(|entry| entry.revision == revision)
+}
+
+fn tracked_source(variant: &LibraryVariant, recommended_revision: &str) -> Option<TrackedSource> {
     let mut recommended_source = None;
     let mut latest: Option<(&LibraryRevision, PreviewSource)> = None;
     for version in &variant.versions {
@@ -166,7 +180,7 @@ fn tracked_source(variant: &LibraryVariant, recommended_revision: &str) -> Optio
                 continue;
             };
             if revision.revision == recommended_revision {
-                recommended_source = Some(source.clone());
+                recommended_source = Some((revision, source.clone()));
             }
             let replace = latest.as_ref().is_none_or(|(current, _)| {
                 compare_timestamps(&revision.imported_at, &current.imported_at).is_gt()
@@ -178,7 +192,13 @@ fn tracked_source(variant: &LibraryVariant, recommended_revision: &str) -> Optio
             }
         }
     }
-    recommended_source.or(latest.map(|(_, source)| source))
+    let recommended_has_source = recommended_source.is_some();
+    let (revision, source) = recommended_source.or(latest)?;
+    Some(TrackedSource {
+        source,
+        imported_at: revision.imported_at.clone(),
+        recommended_has_source,
+    })
 }
 
 fn upstream_dir(clone_dir: &Path, relative_path: Option<&str>) -> Option<PathBuf> {
@@ -262,9 +282,10 @@ fn evaluate(loc: &LegacyLocations, req: &UpstreamRequest) -> AppResult<Evaluatio
         let Some(recommended) = effective_recommendation(variant) else {
             continue;
         };
-        let Some(source) = tracked_source(variant, &recommended.revision) else {
+        let Some(tracked) = tracked_source(variant, &recommended.revision) else {
             continue;
         };
+        let source = tracked.source.clone();
         let key = (source.source_url.clone(), source.git_ref.clone());
         let clone_index = if let Some(index) = clone_slots.get(&key) {
             *index
@@ -272,12 +293,11 @@ fn evaluate(loc: &LegacyLocations, req: &UpstreamRequest) -> AppResult<Evaluatio
             let clone = crate::library_import::clone_repository(
                 &source.source_url,
                 source.git_ref.as_deref(),
-            )?;
+            );
             clones.push(clone);
             clone_slots.insert(key, clones.len() - 1);
             clones.len() - 1
         };
-        let clone = &clones[clone_index];
         let id = format!("{}/{}", skill.name, variant.name);
         let mut item = UpstreamItem {
             id: id.clone(),
@@ -300,87 +320,122 @@ fn evaluate(loc: &LegacyLocations, req: &UpstreamRequest) -> AppResult<Evaluatio
             result: None,
         };
         let mut item_upstream_dir = None;
+        let clone = match &clones[clone_index] {
+            Ok(clone) => clone,
+            Err(error) => {
+                item.reason = error.to_string();
+                items.push(item);
+                upstream_dirs.push(None);
+                continue;
+            }
+        };
         if let Some(directory) = upstream_dir(&clone.clone_dir, source.relative_path.as_deref()) {
             if !directory.is_dir() {
-                return Err(AppError::Message(format!(
+                item.reason = format!(
                     "来源中已不存在 {}（提交 {}）",
                     source
                         .relative_path
                         .clone()
                         .unwrap_or_else(|| ".".to_string()),
                     short_commit(&clone.commit)
-                )));
-            }
-            if !crate::library_revisions::has_skill_manifest(&directory) {
-                return Err(AppError::Message(format!(
+                );
+            } else if !crate::library_revisions::has_skill_manifest(&directory) {
+                item.reason = format!(
                     "来源中 {} 没有技能清单（提交 {}）",
                     source
                         .relative_path
                         .clone()
                         .unwrap_or_else(|| ".".to_string()),
                     short_commit(&clone.commit)
-                )));
-            }
-            let (_, detected_version, _, _) =
-                crate::skill_scan::read_agent_skill_info(&directory, false);
-            let version_inferred = detected_version.is_none();
-            let version = detected_version.unwrap_or_else(|| "1.0.0".to_string());
-            let revision = crate::legacy_migration::revision_fingerprint(&directory)?;
-            let in_library = revision_in_variant(variant, &revision);
-            let passed = if in_library {
-                passed_targets(loc, variant, &revision)
+                );
             } else {
-                Vec::new()
-            };
-            item.upstream = Some(UpstreamInfo {
-                commit: clone.commit.clone(),
-                version: version.clone(),
-                version_inferred,
-                revision: revision.clone(),
-                in_library,
-                passed_targets: passed.clone(),
-            });
-            if revision == recommended.revision {
-                item.status = "upToDate".to_string();
-                item.reason = format!("与推荐修订一致（提交 {}）", short_commit(&clone.commit));
-            } else {
-                item.status = "updateAvailable".to_string();
-                let base = revision_content_dir(loc, &recommended.revision)
-                    .ok_or_else(|| AppError::Message("推荐修订路径无效".to_string()))?;
-                let (added, removed, modified) =
-                    crate::legacy_migration::content_diff(&base, &directory)?;
-                item.added = added;
-                item.removed = removed;
-                item.modified = modified;
-                if !in_library {
-                    item.selectable = true;
-                    item.default_selected = true;
-                    item.reason = format!(
-                        "上游有新内容：{}（{}）→ {}（{}），确认后入库为新版本，验证通过后推进推荐",
-                        recommended.version,
-                        short_revision(&recommended.revision),
-                        version,
-                        short_revision(&revision)
-                    );
-                } else if !passed.is_empty() {
-                    item.selectable = true;
-                    item.default_selected = true;
-                    item.reason = format!(
-                        "新内容已入库并通过 {} 验证，确认后推进推荐到 {}",
-                        passed.join("、"),
-                        version
-                    );
+                let (_, detected_version, _, _) =
+                    crate::skill_scan::read_agent_skill_info(&directory, false);
+                let version_inferred = detected_version.is_none();
+                let version = detected_version.unwrap_or_else(|| "1.0.0".to_string());
+                let revision = crate::legacy_migration::revision_fingerprint(&directory)?;
+                let in_library = revision_in_variant(variant, &revision);
+                let passed = if in_library {
+                    passed_targets(loc, variant, &revision)
                 } else {
-                    item.reason = format!(
-                        "新内容已入库为 {}（{}），尚未通过任何目标验证，推荐保持 {}，旧版本继续使用；用 library-verify {} --target <目标> 验证后重新检查",
-                        version,
-                        short_revision(&revision),
-                        recommended.version,
-                        revision
-                    );
+                    Vec::new()
+                };
+                item.upstream = Some(UpstreamInfo {
+                    commit: clone.commit.clone(),
+                    version: version.clone(),
+                    version_inferred,
+                    revision: revision.clone(),
+                    in_library,
+                    passed_targets: passed.clone(),
+                });
+
+                let mut locally_modified = None;
+                if !tracked.recommended_has_source {
+                    if let Some(entry) = revision_entry(variant, &recommended.revision) {
+                        if compare_timestamps(&entry.imported_at, &tracked.imported_at).is_gt() {
+                            locally_modified = Some(format!(
+                                "推荐修订 {} 不是来自该来源（本机修改或另行入库），上游更新暂不处理；如要采用上游内容，请先用 library-recommend 改选",
+                                short_revision(&recommended.revision)
+                            ));
+                        }
+                    }
                 }
+                if locally_modified.is_none()
+                    && revision_integrity(loc, &recommended.revision) != RevisionIntegrity::Ok
+                {
+                    locally_modified = Some(format!(
+                        "推荐修订 {} 的内容与指纹不符或缺失（可能被直接修改，例如经链接安装在 Harness 里改动），上游更新暂不处理",
+                        short_revision(&recommended.revision)
+                    ));
+                }
+
+                if let Some(reason) = locally_modified {
+                    item.status = "locallyModified".to_string();
+                    item.reason = reason;
+                } else if revision == recommended.revision {
+                    item.status = "upToDate".to_string();
+                    item.reason = format!("与推荐修订一致（提交 {}）", short_commit(&clone.commit));
+                } else {
+                    item.status = "updateAvailable".to_string();
+                    let base = revision_content_dir(loc, &recommended.revision)
+                        .ok_or_else(|| AppError::Message("推荐修订路径无效".to_string()))?;
+                    let (added, removed, modified) =
+                        crate::legacy_migration::content_diff(&base, &directory)?;
+                    item.added = added;
+                    item.removed = removed;
+                    item.modified = modified;
+                    if !in_library {
+                        item.selectable = true;
+                        item.default_selected = true;
+                        item.reason = format!(
+                            "上游有新内容：{}（{}）→ {}（{}），确认后入库为新版本，验证通过后推进推荐",
+                            recommended.version,
+                            short_revision(&recommended.revision),
+                            version,
+                            short_revision(&revision)
+                        );
+                    } else if !passed.is_empty() {
+                        item.selectable = true;
+                        item.default_selected = true;
+                        item.reason = format!(
+                            "新内容已入库并通过 {} 验证，确认后推进推荐到 {}",
+                            passed.join("、"),
+                            version
+                        );
+                    } else {
+                        item.reason = format!(
+                            "新内容已入库为 {}（{}），尚未通过任何目标验证，推荐保持 {}，旧版本继续使用；用 library-verify {} --target <目标> 验证后重新检查",
+                            version,
+                            short_revision(&revision),
+                            recommended.version,
+                            revision
+                        );
+                    }
+                }
+                item_upstream_dir = Some(directory);
             }
-            item_upstream_dir = Some(directory);
+        } else {
+            item.reason = "来源记录中的相对路径不安全，无法检查".to_string();
         }
         items.push(item);
         upstream_dirs.push(item_upstream_dir);
