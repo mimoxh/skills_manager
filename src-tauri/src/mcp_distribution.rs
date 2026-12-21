@@ -386,6 +386,17 @@ fn config_from_stored(server: &StoredServer) -> AppResult<McpServerConfig> {
     })
 }
 
+fn refilled_at_after_write<'a>(
+    local: &'a LocalFile,
+    server_name: &str,
+    written_at: &str,
+) -> Option<&'a str> {
+    let filled_at = local.filled_at.get(server_name)?;
+    let filled_time = chrono::DateTime::parse_from_rfc3339(filled_at).ok()?;
+    let written_time = chrono::DateTime::parse_from_rfc3339(written_at).ok()?;
+    (filled_time > written_time).then_some(filled_at.as_str())
+}
+
 fn source_fingerprint(server: &StoredServer, format: &str, local: &LocalFile) -> AppResult<String> {
     let local_values = local
         .servers
@@ -623,11 +634,21 @@ fn build_install_item(
                     masked_entry_fingerprint(&existing_entry, &record.secret_fields, &format)?;
                 if entry_fingerprint == record.entry_fingerprint {
                     if source_fingerprint == record.source_fingerprint {
-                        item.action = "keep".to_string();
-                        item.status = "unchanged".to_string();
-                        item.cause = "已是最新：配置与本程序写入记录一致".to_string();
-                        item.selectable = false;
-                        item.default_selected = false;
+                        if let Some(filled_at) =
+                            refilled_at_after_write(local, &stored.name, &record.written_at)
+                        {
+                            item.action = "update".to_string();
+                            item.cause = format!(
+                                "重写：本机重新填写了密钥或本机路径（填写于 {filled_at}，晚于上次写入 {}），需要重写配置",
+                                record.written_at
+                            );
+                        } else {
+                            item.action = "keep".to_string();
+                            item.status = "unchanged".to_string();
+                            item.cause = "已是最新：配置与本程序写入记录一致".to_string();
+                            item.selectable = false;
+                            item.default_selected = false;
+                        }
                     } else {
                         item.action = "update".to_string();
                         item.cause = "更新：资源库配置已变化".to_string();
