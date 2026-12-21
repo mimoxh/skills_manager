@@ -1022,6 +1022,7 @@ pub fn print_help() {
     println!("    --variant <名>                入库为指定变体");
     println!("    --target <目标>               专用变体目标（可重复）");
     println!("    --json                        以 JSON 输出结果");
+    println!("  skills-manager library-ai-config    显示或保存 AI 自动分类接口配置（密钥只从环境变量读取，支持 --json）");
     println!("  skills-manager library-sync-config  显示或保存新版 S3 同步配置（凭据只从环境变量读取，支持 --json）");
     println!("  skills-manager library-sync-test    测试新版同步地址、凭据与桶权限（支持 --json）");
     println!("  skills-manager library-sync         手动执行一次新版资源库同步（先拉后推，支持 --json）");
@@ -1407,12 +1408,28 @@ pub fn library_add(args: &[String]) -> AppResult<()> {
             origin: None,
         },
     )?;
+    let classification = crate::library_ai_classify::classify_after_ingest(
+        &locations,
+        &outcome.skill,
+        &outcome.revision,
+    )?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        let mut value = serde_json::to_value(&outcome)?;
+        if let Some(report) = &classification {
+            value["autoClassification"] = serde_json::to_value(report)?;
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
     } else if outcome.status == "duplicate" {
         println!("内容相同，已有修订 {}，未新增", outcome.revision);
     } else {
         println!("已入库新修订 {}", outcome.revision);
+    }
+    if !json {
+        if let Some(report) = &classification {
+            if let Some(summary) = crate::library_ai_classify::human_summary(report) {
+                println!("{summary}");
+            }
+        }
     }
     Ok(())
 }

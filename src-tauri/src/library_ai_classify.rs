@@ -1,0 +1,630 @@
+//! 工单 #21：AI 自动分类的本机配置、请求构造与入库后触发。
+
+use crate::{
+    error::{AppError, AppResult},
+    legacy_migration::{check_isolation_containment, library_initialized, LegacyLocations},
+    library_categories::CategorySuggestion,
+    library_revisions::{read_index, read_revision_file},
+};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{fs, path::PathBuf, time::Duration};
+
+pub const API_KEY_SECRET: &str = "library-ai:api-key";
+const CONFIDENCE_THRESHOLD: f64 = 0.7;
+
+const SYSTEM_PROMPT: &str = "你是 Skills Manager 的分类助手。只能从 existingCategories 中选择分类；确实都不合适时才可在 newCategories 中提议新分类（新分类不会被直接创建）。只回复一个 JSON 对象，格式为 {\"categories\":[…],\"newCategories\":[…],\"confidence\":0到1的小数}，不要回复其他文字。";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AiState {
+    pub(crate) format_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reviews: Vec<AiReviewEntry>,
+}
+
+impl Default for AiState {
+    fn default() -> Self {
+        Self {
+            format_version: 1,
+            endpoint: None,
+            model: None,
+            reviews: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AiReviewEntry {
+    pub(crate) skill: String,
+    pub(crate) kind: String,
+    pub(crate) stage: String,
+    pub(crate) suggested_categories: Vec<String>,
+    pub(crate) proposed_categories: Vec<String>,
+    pub(crate) confidence: Option<f64>,
+    pub(crate) reason: String,
+    pub(crate) attempts: u32,
+    pub(crate) revision: String,
+    pub(crate) at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConfigView {
+    pub configured: bool,
+    pub endpoint: Option<String>,
+    pub model: Option<String>,
+    pub has_api_key: bool,
+    pub review_count: usize,
+}
+
+#[derive(Default)]
+pub struct AiConfigOptions {
+    pub endpoint: Option<String>,
+    pub model: Option<String>,
+    pub api_key_env: Option<String>,
+    pub clear_api_key: bool,
+    pub clear: bool,
+}
+
+impl AiConfigOptions {
+    fn modifies_anything(&self) -> bool {
+        self.endpoint.is_some()
+            || self.model.is_some()
+            || self.api_key_env.is_some()
+            || self.clear_api_key
+            || self.clear
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoClassificationReport {
+    pub results: Vec<ClassifyResult>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifyResult {
+    pub skill: String,
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub requests: u32,
+}
+
+fn state_path(loc: &LegacyLocations) -> PathBuf {
+    loc.data_dir.join("library-ai.json")
+}
+
+fn load_state(loc: &LegacyLocations) -> AppResult<Option<AiState>> {
+    match fs::read_to_string(state_path(loc)) {
+        Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn save_state(loc: &LegacyLocations, state: &AiState) -> AppResult<()> {
+    fs::create_dir_all(&loc.data_dir)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let temporary = loc
+        .data_dir
+        .join(format!(".library-ai.json.tmp-{}", &id[..8]));
+    let result = fs::write(&temporary, serde_json::to_string_pretty(state)?)
+        .map_err(AppError::from)
+        .and_then(|()| fs::rename(&temporary, state_path(loc)).map_err(AppError::from));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn valid_endpoint(endpoint: &str) -> bool {
+    let Some(rest) = endpoint
+        .strip_prefix("https://")
+        .or_else(|| endpoint.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    !host.is_empty() && !host.chars().any(char::is_whitespace) && endpoint.trim() == endpoint
+}
+
+fn env_value(name: &str) -> AppResult<String> {
+    match std::env::var(name) {
+        Ok(value) if !value.is_empty() => Ok(value),
+        _ => Err(AppError::Message(format!(
+            "环境变量 {name} 未设置或为空，未做任何改动"
+        ))),
+    }
+}
+
+fn secret_present() -> AppResult<bool> {
+    Ok(crate::sync::secrets::default_secret_store()
+        .get(API_KEY_SECRET)?
+        .is_some_and(|value| !value.is_empty()))
+}
+
+fn config_view(state: &AiState) -> AppResult<AiConfigView> {
+    Ok(AiConfigView {
+        configured: state.endpoint.is_some() && state.model.is_some(),
+        endpoint: state.endpoint.clone(),
+        model: state.model.clone(),
+        has_api_key: secret_present()?,
+        review_count: state.reviews.len(),
+    })
+}
+
+pub fn configure_ai(loc: &LegacyLocations, options: &AiConfigOptions) -> AppResult<AiConfigView> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    if options.clear
+        && (options.endpoint.is_some()
+            || options.model.is_some()
+            || options.api_key_env.is_some()
+            || options.clear_api_key)
+    {
+        return Err(AppError::Message(
+            "--clear 不能与其他修改参数同用，未做任何改动".to_string(),
+        ));
+    }
+    if options.clear_api_key && options.api_key_env.is_some() {
+        return Err(AppError::Message(
+            "--clear-api-key 不能同时指定 --api-key-env，未做任何改动".to_string(),
+        ));
+    }
+    if let Some(endpoint) = &options.endpoint {
+        if !valid_endpoint(endpoint) {
+            return Err(AppError::Message(
+                "endpoint 只接受 http:// 或 https:// 地址，未做任何改动".to_string(),
+            ));
+        }
+    }
+    if let Some(model) = &options.model {
+        if model.trim().is_empty() {
+            return Err(AppError::Message(
+                "model 不能为空，未做任何改动".to_string(),
+            ));
+        }
+    }
+    let api_key = options.api_key_env.as_deref().map(env_value).transpose()?;
+
+    let store = crate::sync::secrets::default_secret_store();
+    let mut state = load_state(loc)?.unwrap_or_default();
+    if !options.modifies_anything() {
+        return config_view(&state);
+    }
+
+    if let Some(value) = api_key {
+        store.set(API_KEY_SECRET, &value)?;
+    }
+    if options.clear_api_key || options.clear {
+        store.delete(API_KEY_SECRET)?;
+    }
+    if options.clear {
+        state.endpoint = None;
+        state.model = None;
+    } else {
+        if let Some(endpoint) = &options.endpoint {
+            state.endpoint = Some(endpoint.trim_end_matches('/').to_string());
+        }
+        if let Some(model) = &options.model {
+            state.model = Some(model.trim().to_string());
+        }
+    }
+    save_state(loc, &state)?;
+    config_view(&state)
+}
+
+fn regex_once(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("内置脱敏正则应可编译")
+}
+fn strip_fenced_code(text: &str) -> String {
+    let mut out = String::new();
+    let mut in_fence: Option<String> = None;
+    let mut omitted = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let fence = if trimmed.starts_with("```") {
+            Some('`')
+        } else if trimmed.starts_with("~~~") {
+            Some('~')
+        } else {
+            None
+        };
+        if let Some(marker) = fence {
+            let count = trimmed.chars().take_while(|ch| *ch == marker).count();
+            let token = marker.to_string().repeat(count);
+            if in_fence.is_none() {
+                in_fence = Some(token);
+                if !omitted {
+                    out.push_str("[代码块已省略]\n");
+                    omitted = true;
+                }
+                continue;
+            }
+            if in_fence
+                .as_ref()
+                .is_some_and(|open| trimmed.starts_with(open))
+            {
+                in_fence = None;
+            }
+            continue;
+        }
+        if in_fence.is_none() {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn sanitize_text(text: &str, is_body: bool) -> String {
+    let mut value = if is_body {
+        strip_fenced_code(text)
+    } else {
+        text.to_string()
+    };
+    for pattern in [
+        r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----",
+        r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+        r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}",
+        r"github_pat_[A-Za-z0-9_]{50,}",
+        r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}",
+        r"xox[abprs]-[A-Za-z0-9-]{10,}",
+        r"AIza[0-9A-Za-z_-]{35}",
+        r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{20,}",
+    ] {
+        value = regex_once(pattern)
+            .replace_all(&value, "[密钥]")
+            .to_string();
+    }
+    value = regex_once(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
+        .replace_all(&value, "$1[密钥]@")
+        .to_string();
+    value = regex_once(
+        r#"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)\b(["']?)\s*([:=])\s*(["']?)([^\s"'<>{}$]{8,})"#,
+    )
+    .replace_all(&value, "$1$2$3$4[密钥]")
+    .to_string();
+    value = regex_once(r"[A-Za-z0-9+/=_-]{32,}")
+        .replace_all(&value, |captures: &regex::Captures<'_>| {
+            let token = captures.get(0).expect("整体捕获").as_str();
+            if token.chars().any(|ch| ch.is_ascii_alphabetic())
+                && token.chars().any(|ch| ch.is_ascii_digit())
+            {
+                "[密钥]".to_string()
+            } else {
+                token.to_string()
+            }
+        })
+        .to_string();
+    value = regex_once(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+        .replace_all(&value, "[邮箱]")
+        .to_string();
+    for pattern in [r"\b[A-Za-z]:[\\/]\S+", r"\\\\\S+", r"~/\S+"] {
+        value = regex_once(pattern)
+            .replace_all(&value, "[路径]")
+            .to_string();
+    }
+    value = regex_once(r#"(^|[\s"'(=])(/[^\s/]+/\S+)"#)
+        .replace_all(&value, "$1[路径]")
+        .to_string();
+    if is_body {
+        let mut chars = value.chars();
+        let truncated: String = chars.by_ref().take(4000).collect();
+        if chars.next().is_some() {
+            value = format!("{truncated}…[已截断]");
+        }
+    }
+    value
+}
+
+struct ActiveConfig {
+    endpoint: String,
+    model: String,
+    api_key: Option<String>,
+}
+
+fn active_config(loc: &LegacyLocations) -> AppResult<Option<ActiveConfig>> {
+    let Some(state) = load_state(loc)? else {
+        return Ok(None);
+    };
+    let (Some(endpoint), Some(model)) = (state.endpoint, state.model) else {
+        return Ok(None);
+    };
+    let api_key = crate::sync::secrets::default_secret_store().get(API_KEY_SECRET)?;
+    Ok(Some(ActiveConfig {
+        endpoint,
+        model,
+        api_key,
+    }))
+}
+
+struct ModelReply {
+    categories: Vec<String>,
+    new_categories: Vec<String>,
+    confidence: f64,
+}
+
+fn parse_confidence(value: Option<&serde_json::Value>) -> f64 {
+    match value {
+        Some(serde_json::Value::Number(number)) => number.as_f64().unwrap_or(0.0).clamp(0.0, 1.0),
+        Some(serde_json::Value::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
+            "high" => 0.9,
+            "medium" => 0.6,
+            "low" => 0.3,
+            _ => text.parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0),
+        },
+        _ => 0.0,
+    }
+}
+
+fn parse_model_reply(content: &str) -> Option<ModelReply> {
+    let stripped = content
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let start = stripped.find('{')?;
+    let end = stripped.rfind('}')?;
+    if end < start {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(&stripped[start..=end]).ok()?;
+    let strings = |key: &str| {
+        value[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    Some(ModelReply {
+        categories: strings("categories"),
+        new_categories: strings("newCategories"),
+        confidence: parse_confidence(value.get("confidence")),
+    })
+}
+
+fn valid_model_category(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 || trimmed.chars().any(char::is_control) {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn resolve_model_categories(reply: &ModelReply, existing: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut categories = Vec::<String>::new();
+    let mut proposed = Vec::<String>::new();
+    for raw in reply.categories.iter().chain(reply.new_categories.iter()) {
+        let Some(name) = valid_model_category(raw) else {
+            continue;
+        };
+        let normalized = crate::util::normalize_title(&name);
+        if categories
+            .iter()
+            .chain(proposed.iter())
+            .any(|item| crate::util::normalize_title(item) == normalized)
+        {
+            continue;
+        }
+        if categories.len() + proposed.len() >= 3 {
+            break;
+        }
+        if let Some(stored) = existing
+            .iter()
+            .find(|item| crate::util::normalize_title(item) == normalized)
+        {
+            categories.push(stored.clone());
+        } else {
+            proposed.push(name);
+        }
+    }
+    (categories, proposed)
+}
+
+fn request_classification(
+    config: &ActiveConfig,
+    skill_name: &str,
+    description: &str,
+    existing: &[String],
+) -> AppResult<(ModelReply, u32)> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
+        .build();
+    let user = json!({
+        "skill": {
+            "name": skill_name,
+            "description": sanitize_text(description, false),
+        },
+        "existingCategories": existing,
+    });
+    let body = json!({
+        "model": config.model,
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user.to_string()},
+        ],
+    });
+    let url = format!("{}/chat/completions", config.endpoint.trim_end_matches('/'));
+    let mut request = agent.post(&url).set("Content-Type", "application/json");
+    if let Some(api_key) = &config.api_key {
+        if !api_key.is_empty() {
+            request = request.set("Authorization", &format!("Bearer {api_key}"));
+        }
+    }
+    let response = request
+        .send_string(&body.to_string())
+        .map_err(|error| match error {
+            ureq::Error::Status(code, response) => AppError::Message(format!(
+                "AI 接口返回 {code}：{}",
+                response.into_string().unwrap_or_default()
+            )),
+            ureq::Error::Transport(error) => AppError::Message(format!("AI 接口传输错误：{error}")),
+        })?;
+    let text = response
+        .into_string()
+        .map_err(|error| AppError::Message(format!("AI 接口回复不可读：{error}")))?;
+    let outer: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| AppError::Message(format!("模型回复格式无效：{error}")))?;
+    let content = outer["choices"]
+        .as_array()
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice["message"]["content"].as_str())
+        .ok_or_else(|| AppError::Message("模型回复格式无效".to_string()))?;
+    let reply = parse_model_reply(content)
+        .ok_or_else(|| AppError::Message("模型回复格式无效".to_string()))?;
+    Ok((reply, 1))
+}
+
+fn classify_with_revision(
+    loc: &LegacyLocations,
+    config: &ActiveConfig,
+    skill_name: &str,
+    revision: &str,
+) -> AppResult<ClassifyResult> {
+    let index = read_index(loc)?;
+    let normalized = crate::util::normalize_title(skill_name);
+    let Some(skill) = index
+        .skills
+        .iter()
+        .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
+    else {
+        return Ok(ClassifyResult {
+            skill: skill_name.to_string(),
+            outcome: "skippedMissing".to_string(),
+            categories: None,
+            review_kind: None,
+            reason: None,
+            requests: 0,
+        });
+    };
+    if crate::library_categories::categories_locked(&skill.categories) {
+        return Ok(ClassifyResult {
+            skill: skill.name.clone(),
+            outcome: "skippedLocked".to_string(),
+            categories: None,
+            review_kind: None,
+            reason: None,
+            requests: 0,
+        });
+    }
+    let markdown = read_revision_file(loc, revision, "SKILL.md")?.text;
+    let description = crate::skill_scan::read_markdown_frontmatter(&markdown)
+        .and_then(|(_, _, description)| description)
+        .unwrap_or_default();
+    let existing = crate::library_categories::effective_categories(&index);
+    let (reply, requests) = request_classification(config, &skill.name, &description, &existing)?;
+    let (categories, proposed) = resolve_model_categories(&reply, &existing);
+    if reply.confidence >= CONFIDENCE_THRESHOLD && !categories.is_empty() && proposed.is_empty() {
+        let outcome = crate::library_categories::apply_category_suggestions(
+            loc,
+            &[CategorySuggestion {
+                skill: skill.name.clone(),
+                categories: categories.clone(),
+            }],
+        )?;
+        if outcome.applied.contains(&skill.name) {
+            return Ok(ClassifyResult {
+                skill: skill.name.clone(),
+                outcome: "classified".to_string(),
+                categories: Some(categories),
+                review_kind: None,
+                reason: None,
+                requests,
+            });
+        }
+    }
+    Ok(ClassifyResult {
+        skill: skill.name.clone(),
+        outcome: "review".to_string(),
+        categories: None,
+        review_kind: Some(if proposed.is_empty() {
+            "lowConfidence".to_string()
+        } else {
+            "newCategory".to_string()
+        }),
+        reason: Some("AI 分类未直接生效".to_string()),
+        requests,
+    })
+}
+
+/// 入库后的自动触发：未配置时返回 None，也不写 library-ai.json。
+pub fn classify_after_ingest(
+    loc: &LegacyLocations,
+    skill: &str,
+    revision: &str,
+) -> AppResult<Option<AutoClassificationReport>> {
+    let Some(config) = active_config(loc)? else {
+        return Ok(None);
+    };
+    let index = read_index(loc)?;
+    let normalized = crate::util::normalize_title(skill);
+    let Some(entry) = index
+        .skills
+        .iter()
+        .find(|entry| crate::util::normalize_title(&entry.name) == normalized)
+    else {
+        return Ok(Some(AutoClassificationReport {
+            results: vec![ClassifyResult {
+                skill: skill.to_string(),
+                outcome: "skippedMissing".to_string(),
+                categories: None,
+                review_kind: None,
+                reason: None,
+                requests: 0,
+            }],
+        }));
+    };
+    if !entry.categories.is_empty() {
+        return Ok(Some(AutoClassificationReport {
+            results: Vec::new(),
+        }));
+    }
+    let result = classify_with_revision(loc, &config, &entry.name, revision)?;
+    Ok(Some(AutoClassificationReport {
+        results: vec![result],
+    }))
+}
+
+pub fn human_summary(report: &AutoClassificationReport) -> Option<String> {
+    let result = report.results.first()?;
+    match result.outcome.as_str() {
+        "classified" => Some(format!(
+            "AI 分类：{} → {}",
+            result.skill,
+            result
+                .categories
+                .as_ref()
+                .map(|categories| categories.join("、"))
+                .unwrap_or_default()
+        )),
+        "review" => Some(format!(
+            "AI 分类：{} 进入待审（{}）",
+            result.skill,
+            result.reason.as_deref().unwrap_or("未直接生效")
+        )),
+        _ => None,
+    }
+}
