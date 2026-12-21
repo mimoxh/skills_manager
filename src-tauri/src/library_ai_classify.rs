@@ -992,6 +992,10 @@ pub fn run_classify(
             results.push(skipped_result(&skill.name, "skippedLocked"));
             continue;
         }
+        if !skill.categories.is_empty() {
+            results.push(skipped_result(&skill.name, "skippedCategorized"));
+            continue;
+        }
         let Some(revision) = manual_revision(skill) else {
             results.push(skipped_result(&skill.name, "skippedMissing"));
             continue;

@@ -183,6 +183,10 @@ pub fn library_ai_classify(args: &[String]) -> AppResult<()> {
                     result.reason.as_deref().unwrap_or("未直接生效")
                 ),
                 "skippedLocked" => println!("AI 分类：{} 已锁定，跳过", result.skill),
+                "skippedCategorized" => println!(
+                    "AI 分类：{} 已有分类，未重新分类；如需重新分类请先 library-category-set {} --none",
+                    result.skill, result.skill
+                ),
                 "skippedMissing" => println!("AI 分类：{} 不存在，跳过", result.skill),
                 _ => println!("AI 分类：{} {}", result.skill, result.outcome),
             }
