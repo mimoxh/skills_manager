@@ -286,9 +286,22 @@ fn content_switch_blocked(
     };
     if !record_matches_disk(record) {
         item.status = "blocked".to_string();
-        item.reason = Some(format!(
-            "已安装目录与安装记录不一致（可能被本机修改），{inconsistent}"
-        ));
+        let local_reason = crate::local_edits::read_state(loc)
+            .ok()
+            .and_then(|state| crate::local_edits::classify_record(loc, &state, record))
+            .map(|view| {
+                crate::local_edits::guarded_reason(
+                    &view.state,
+                    &record.skill,
+                    &record.target,
+                    view.revision.as_deref(),
+                    view.options.iter().any(|option| option == "restore"),
+                )
+            });
+        item.reason = Some(match local_reason {
+            Some(reason) => format!("{reason}；{inconsistent}"),
+            None => format!("已安装目录与安装记录不一致（可能被本机修改），{inconsistent}"),
+        });
         return true;
     }
     if block_outside_links(loc, item, revision, verb) {
