@@ -1063,3 +1063,109 @@ fn trash_deletions_and_restores_sync_between_instances_without_stale_reflow() {
         );
     }
 }
+
+#[test]
+fn recommending_a_version_in_trash_is_refused_until_restored() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = isolated_instance(temp.path(), "iso-a");
+    initialize_library(&iso);
+
+    let r1 = add_pdf_at(&iso, "1.0.0", "v1 正文", false);
+    let r2 = add_pdf_at(&iso, "1.1.0", "v2 正文", true);
+    let output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &r2[..20],
+            "--json",
+        ],
+        &iso,
+    );
+    json_stdout(&output, "library-recommend r2");
+
+    let output = run(
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
+        &iso,
+    );
+    json_stdout(&output, "删除 1.0.0");
+
+    let data_before = full_snapshot(&iso.join("data"), &[]);
+
+    let output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
+        &iso,
+    );
+    assert!(
+        !output.status.success(),
+        "回收站版本按版本号推荐应失败：{output:?}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("该版本已进入回收站，不能设为推荐"),
+        "stderr 应含回收站提示：{stderr}"
+    );
+
+    let output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            &r1[..12],
+            "--json",
+        ],
+        &iso,
+    );
+    assert!(
+        !output.status.success(),
+        "回收站版本按修订推荐应失败：{output:?}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("该版本已进入回收站，不能设为推荐"),
+        "stderr 应含回收站提示：{stderr}"
+    );
+
+    assert_eq!(
+        full_snapshot(&iso.join("data"), &[]),
+        data_before,
+        "拒绝后 data 目录不应变化"
+    );
+
+    let output = run(
+        &[
+            "library-trash-restore",
+            "version:pdf-tools/general/1.0.0",
+            "--json",
+        ],
+        &iso,
+    );
+    json_stdout(&output, "恢复 1.0.0");
+
+    let output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
+        &iso,
+    );
+    let value = json_stdout(&output, "恢复后推荐 1.0.0");
+    assert_eq!(value["status"], "changed", "恢复后推荐应成功：{value}");
+}
