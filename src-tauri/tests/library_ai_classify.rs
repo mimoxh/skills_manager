@@ -83,6 +83,41 @@ fn fresh_fixture() -> Fixture {
     Fixture { iso, _temp: temp }
 }
 
+fn fresh_opencode_fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    let skills = iso.join("home/.config/opencode/skills");
+    fs::create_dir_all(&skills).unwrap();
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "agents": [{
+                "id": format!("opencode:{}", skills.display()),
+                "name": "OpenCode",
+                "type": "opencode",
+                "skillsPath": skills.to_string_lossy(),
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = run(&["migration-preview", "--json"], &iso);
+    let preview = json_stdout(&output, "migration-preview");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let output = run(
+        &["migration-confirm", "--preview-id", preview_id, "--json"],
+        &iso,
+    );
+    assert_eq!(
+        json_stdout(&output, "migration-confirm")["status"],
+        "migrated"
+    );
+    Fixture { iso, _temp: temp }
+}
+
 fn configure_ai(iso: &Path, endpoint: &str) {
     let output = run_with_env(
         &[
@@ -964,4 +999,100 @@ fn s6_nonretryable_401_and_invalid_model_json_make_one_request_only() {
             .contains("模型回复格式无效"),
         "{item}"
     );
+}
+
+fn link_distribution_text(iso: &Path) -> String {
+    let output = run(&["library-link-distribute", "--json"], iso);
+    let preview = json_stdout(&output, "library-link-distribute");
+    serde_json::to_string(&preview).unwrap()
+}
+
+#[test]
+fn s7_pending_reviews_are_not_suggested_for_link_distribution_until_approved() {
+    let fix = fresh_opencode_fixture();
+    for category in ["写作"] {
+        let output = run(&["library-category-add", category, "--json"], &fix.iso);
+        json_stdout(&output, "library-category-add");
+    }
+    let output = run(
+        &[
+            "harness-category-link",
+            "opencode",
+            "写作",
+            "数据",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-link opencode 写作 数据");
+
+    let server = LocalOpenAi::start();
+    configure_ai(&fix.iso, &server.endpoint());
+    server.push(local_openai::classify_reply(&[], &["写作辅助"], 0.9));
+    let output = add_rich_skill(&fix.iso, "pending-new", "正文");
+    let added_new = json_stdout(&output, "library-add pending-new");
+    assert_eq!(
+        added_new["autoClassification"]["results"][0]["reviewKind"],
+        "newCategory"
+    );
+    let new_revision = added_new["revision"].as_str().unwrap().to_string();
+
+    server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
+    server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
+    let output = add_rich_skill(&fix.iso, "pending-low", "正文");
+    let added_low = json_stdout(&output, "library-add pending-low");
+    assert_eq!(
+        added_low["autoClassification"]["results"][0]["reviewKind"],
+        "lowConfidence"
+    );
+
+    push_repeated(&server, error_reply(500, "down"), 3);
+    let output = add_rich_skill(&fix.iso, "pending-failed", "正文");
+    let added_failed = json_stdout(&output, "library-add pending-failed");
+    assert_eq!(
+        added_failed["autoClassification"]["results"][0]["reviewKind"],
+        "failed"
+    );
+
+    let before = link_distribution_text(&fix.iso);
+    for skill in ["pending-new", "pending-low", "pending-failed"] {
+        assert!(
+            !before.contains(skill),
+            "{skill} 待审期间不得进入关联分发建议：{before}"
+        );
+    }
+
+    let output = run(&["library-ai-approve", "pending-new", "--json"], &fix.iso);
+    let approved = json_stdout(&output, "library-ai-approve pending-new");
+    assert_eq!(approved["status"], "approved");
+    let output = run(
+        &["harness-category-link", "opencode", "写作辅助", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-link opencode 写作辅助");
+    let output = run(
+        &[
+            "library-verify",
+            &new_revision,
+            "--target",
+            "opencode",
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
+
+    let after = link_distribution_text(&fix.iso);
+    assert!(
+        after.contains("pending-new"),
+        "批准并验证后应进入关联分发建议：{after}"
+    );
+    for skill in ["pending-low", "pending-failed"] {
+        assert!(
+            !after.contains(skill),
+            "{skill} 仍在待审，不得进入关联分发建议：{after}"
+        );
+    }
 }
