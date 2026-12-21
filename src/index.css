@@ -2957,7 +2957,7 @@ select.input:focus {
   gap: 8px;
 }
 
-.library-upstream-summary {
+.library-upstream-totals {
   margin-top: 10px;
   color: var(--text-muted);
   font-size: 13px;

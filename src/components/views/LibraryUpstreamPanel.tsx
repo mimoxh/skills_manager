@@ -93,7 +93,6 @@ export function LibraryUpstreamPanel({ onChanged }: { onChanged: () => Promise<v
         deselect,
       );
       setPreview(confirmed);
-      setChecked(selectionDefaults(confirmed));
       await onChanged();
     } catch (cause) {
       setError(String(cause));
@@ -175,7 +174,7 @@ export function LibraryUpstreamPanel({ onChanged }: { onChanged: () => Promise<v
             </button>
           )}
           {preview.summary && (
-            <div className="library-upstream-summary">
+            <div className="library-upstream-totals">
               汇总：推进 {preview.summary.advanced} · 入库 {preview.summary.imported} · 跳过 {preview.summary.skipped} · 失败 {preview.summary.failed}
             </div>
           )}
