@@ -169,6 +169,9 @@ pub(crate) fn create_dir_junction(source: &Path, target: &Path) -> std::io::Resu
         .arg(target)
         .arg(source)
         .creation_flags(CREATE_NO_WINDOW)
+        // mklink 的提示不得混进本程序的标准输出（--json 与 stdio MCP 都靠它传结构化数据）。
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status()?;
     if status.success() {
         Ok(())
