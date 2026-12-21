@@ -177,7 +177,7 @@ pub(crate) fn classify_record(
             "安装目录不存在",
             Some(record.revision.clone()),
             None,
-            &["replace"],
+            &[],
         ));
     }
     if record_matches_disk(record) {
@@ -194,7 +194,7 @@ pub(crate) fn classify_record(
             {
                 return Some(view(
                     "libraryModified",
-                    "资源库已修改",
+                    "资源库内容被直接修改",
                     Some(record.revision.clone()),
                     fingerprint,
                     &["replace"],
@@ -211,15 +211,19 @@ pub(crate) fn classify_record(
     ))
 }
 
-pub(crate) fn guarded_reason(state: &str) -> &'static str {
+pub(crate) fn guarded_reason(state: &str, skill: &str, target: &str) -> String {
     match state {
-        "kept" => "本机自管：已安装目录与安装记录不一致时也不会覆盖；如需恢复跟踪请使用 --replace",
-        "localModified" => {
-            "本机已修改：已安装目录与安装记录不一致，暂停同步和分发；可保留、存回或替换"
+        "kept" => format!(
+            "本机自管：已按你的选择保留本机内容，不再被分发覆盖；如需恢复跟踪，用 library-distribute {skill} --replace {target} 替换"
+        ),
+        "localModified" => format!(
+            "本机已修改：已安装目录与安装记录不一致，暂停分发与更新；可选择保留（library-local-keep {skill} --target {target}）、存回（library-local-save {skill} --target {target}）或替换（library-distribute {skill} --replace {target}）"
+        ),
+        "libraryModified" => {
+            "资源库内容被直接修改：已安装目录与安装记录不一致，暂停同步和分发".to_string()
         }
-        "libraryModified" => "资源库内容被直接修改：已安装目录与安装记录不一致，暂停同步和分发",
-        "missing" => "安装目录已不存在：已安装目录与安装记录不一致，暂停同步和分发",
-        _ => "已安装目录与安装记录不一致",
+        "missing" => "安装目录已不存在：已安装目录与安装记录不一致，暂停同步和分发".to_string(),
+        _ => "已安装目录与安装记录不一致".to_string(),
     }
 }
 
@@ -357,7 +361,8 @@ pub(crate) struct LocalEditInstallEntry {
     pub(crate) agent_id: String,
     pub(crate) path: String,
     pub(crate) method: String,
-    pub(crate) revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) revision: Option<String>,
     pub(crate) state: String,
     pub(crate) label: String,
     pub(crate) reason: String,
@@ -464,6 +469,168 @@ fn diff_against_revision(
     })
 }
 
+fn backup_root(loc: &LegacyLocations) -> std::path::PathBuf {
+    local_edits_root(loc).join("backups")
+}
+
+fn now_text() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn new_backup_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
+
+/// 清除指定目标的自管标记（若存在）。
+pub(crate) fn clear_kept(loc: &LegacyLocations, skill: &str, target: &str) -> AppResult<()> {
+    let mut state = read_state(loc)?;
+    let before = state.kept.len();
+    state
+        .kept
+        .retain(|entry| !(entry.skill == skill && entry.target == target));
+    if state.kept.len() != before {
+        write_state(loc, &state)?;
+    }
+    Ok(())
+}
+
+/// 无安装记录但路径已占用时的现场视图。
+pub(crate) fn unmanaged_view(
+    state: &str,
+    base_revision: Option<String>,
+    current_fingerprint: Option<String>,
+) -> LocalEditView {
+    if state == "kept" {
+        view(
+            "kept",
+            "本机自管",
+            base_revision,
+            current_fingerprint,
+            &["replace"],
+        )
+    } else {
+        view(
+            "occupied",
+            "目录已被其他来源占用",
+            base_revision,
+            current_fingerprint,
+            &["keep", "replace"],
+        )
+    }
+}
+
+/// 记录显式选择保留本机内容；供分发预览中的 keepLocal 使用。
+pub(crate) fn mark_kept(
+    loc: &LegacyLocations,
+    skill: &str,
+    target: &str,
+    agent: &str,
+    path: &str,
+    base_revision: Option<String>,
+) -> AppResult<()> {
+    let fingerprint = revision_fingerprint(Path::new(path))?;
+    let kept_at = now_text();
+    let mut state = read_state(loc)?;
+    state
+        .kept
+        .retain(|entry| !(entry.skill == skill && entry.agent_id == agent));
+    state.kept.push(KeptLocalEdit {
+        skill: skill.to_string(),
+        target: target.to_string(),
+        agent_id: agent.to_string(),
+        path: path.to_string(),
+        base_revision,
+        fingerprint,
+        kept_at,
+    });
+    state
+        .kept
+        .sort_by(|a, b| (&a.skill, &a.agent_id).cmp(&(&b.skill, &b.agent_id)));
+    write_state(loc, &state)
+}
+
+fn backup_failure(error: impl std::fmt::Display) -> AppError {
+    AppError::Message(format!("备份本机内容失败：{error}"))
+}
+
+/// 在替换前逐字节复制本机内容并记录备份；失败时清掉半成品目录。
+pub(crate) fn backup_install_content(
+    loc: &LegacyLocations,
+    skill: &str,
+    target: &str,
+    agent: &str,
+    path: &str,
+    revision: Option<String>,
+) -> AppResult<LocalEditBackup> {
+    let fingerprint = revision_fingerprint(Path::new(path)).map_err(backup_failure)?;
+    let id = new_backup_id();
+    let backup_dir = backup_root(loc).join(&id);
+    let content_dir = backup_dir.join("content");
+    let backup = LocalEditBackup {
+        id,
+        kind: "install".to_string(),
+        skill: skill.to_string(),
+        target: Some(target.to_string()),
+        agent_id: Some(agent.to_string()),
+        revision,
+        original_path: path.to_string(),
+        path: content_dir.to_string_lossy().to_string(),
+        fingerprint: fingerprint.clone(),
+        created_at: now_text(),
+    };
+    let result = (|| -> AppResult<()> {
+        crate::library::fail_point("local-edit:backup")?;
+        fs::create_dir_all(&content_dir)?;
+        crate::library::copy_content_tree(
+            &crate::hash::resolve_dir_source(Path::new(path)),
+            &content_dir,
+        )?;
+        if revision_fingerprint(&content_dir)? != fingerprint {
+            return Err(AppError::Message(
+                "备份指纹与本机内容指纹不一致".to_string(),
+            ));
+        }
+        let mut state = read_state(loc)?;
+        state.backups.push(backup.clone());
+        write_state(loc, &state)
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&backup_dir);
+        return Err(backup_failure(error));
+    }
+    Ok(backup)
+}
+
+/// 替换预览所需的差异：方向为本机内容相对目标修订。
+pub(crate) fn diff_for_replace(
+    loc: &LegacyLocations,
+    path: &str,
+    target_revision: &str,
+) -> Option<LocalContentDiff> {
+    let revision = revision_file_hashes(loc, target_revision).ok()?;
+    let disk = disk_file_hashes(Path::new(path)).ok()?;
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut modified = Vec::new();
+    for (path, sha) in &revision {
+        match disk.get(path) {
+            None => added.push(path.clone()),
+            Some(current) if current != sha => modified.push(path.clone()),
+            _ => {}
+        }
+    }
+    for path in disk.keys() {
+        if !revision.contains_key(path) {
+            removed.push(path.clone());
+        }
+    }
+    Some(LocalContentDiff {
+        added,
+        removed,
+        modified,
+    })
+}
+
 /// 只读列出非一致安装；revisions/backups 的完整画面随后续切片填入同一结构。
 pub(crate) fn list_local_edits(
     loc: &LegacyLocations,
@@ -494,10 +661,10 @@ pub(crate) fn list_local_edits(
             agent_id: record.agent_id.clone(),
             path: record.path.clone(),
             method: record.method.clone(),
-            revision: record.revision.clone(),
+            revision: Some(record.revision.clone()),
             state: view.state.clone(),
             label: view.label.clone(),
-            reason: guarded_reason(&view.state).to_string(),
+            reason: guarded_reason(&view.state, &record.skill, &record.target),
             current_fingerprint: view.current_fingerprint.clone(),
             diff: diff_against_revision(loc, &record),
             options: view.options,
