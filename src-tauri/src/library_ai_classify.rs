@@ -190,6 +190,18 @@ fn config_view(loc: &LegacyLocations, state: &AiState) -> AppResult<AiConfigView
     })
 }
 
+/// 只读读取 AI 自动分类配置视图；不输出密钥。
+pub fn ai_config_status(loc: &LegacyLocations) -> AppResult<AiConfigView> {
+    check_isolation_containment(loc)?;
+    if !library_initialized(loc) {
+        return Err(AppError::Message(
+            "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
+        ));
+    }
+    let state = load_state(loc)?.unwrap_or_default();
+    config_view(loc, &state)
+}
+
 /// 只读列出仍有效的待审项；失效条目不在结果中出现。
 pub fn list_reviews(loc: &LegacyLocations) -> AppResult<serde_json::Value> {
     check_isolation_containment(loc)?;
