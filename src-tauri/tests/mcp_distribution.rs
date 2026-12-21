@@ -89,10 +89,7 @@ fn json_stdout(output: &Output, label: &str) -> Value {
         stderr_text(output)
     );
     serde_json::from_str(stdout_text(output).trim()).unwrap_or_else(|error| {
-        panic!(
-            "{label} stdout 应为 JSON：{error}\n{}",
-            stdout_text(output)
-        )
+        panic!("{label} stdout 应为 JSON：{error}\n{}", stdout_text(output))
     })
 }
 
@@ -158,7 +155,10 @@ fn add_library_mcp(iso: &Path, config: &Value) {
 }
 
 fn library_mcp(iso: &Path, name: &str) -> Value {
-    let list = json_stdout(&run(&["list-library-mcp", "--json"], iso), "list-library-mcp");
+    let list = json_stdout(
+        &run(&["list-library-mcp", "--json"], iso),
+        "list-library-mcp",
+    );
     list.as_array()
         .expect("list-library-mcp 应为数组")
         .iter()
@@ -177,7 +177,10 @@ fn distribute(iso: &Path, args: &[&str]) -> Output {
 
 fn preview(iso: &Path, args: &[&str]) -> Value {
     let value = json_stdout(&distribute(iso, args), "library-mcp-distribute 预览");
-    assert_eq!(value["executed"], false, "不带 --preview-id 只出预览：{value}");
+    assert_eq!(
+        value["executed"], false,
+        "不带 --preview-id 只出预览：{value}"
+    );
     assert!(
         value["previewId"].as_str().is_some_and(|id| !id.is_empty()),
         "预览应有 previewId：{value}"
@@ -277,7 +280,9 @@ fn codex_write_keeps_unrelated_entries_pauses_missing_secret_and_writes_the_othe
     assert_eq!(beta["defaultSelected"], false);
     assert_eq!(beta["missingSecrets"], json!(["env.BETA_API_KEY"]));
     assert!(
-        beta["reason"].as_str().is_some_and(|r| r.contains("待补填")),
+        beta["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("待补填")),
         "beta 的原因应写明待补填：{beta}"
     );
 
@@ -294,7 +299,10 @@ fn codex_write_keeps_unrelated_entries_pauses_missing_secret_and_writes_the_othe
     }
     let parsed = read_toml(&codex_config);
     assert_eq!(parsed["model"].as_str(), Some("o3"));
-    assert_eq!(parsed["profiles"]["fast"]["model"].as_str(), Some("o4-mini"));
+    assert_eq!(
+        parsed["profiles"]["fast"]["model"].as_str(),
+        Some("o4-mini")
+    );
     assert_eq!(
         parsed["mcp_servers"]["mine"]["command"].as_str(),
         Some("my-own-mcp")
@@ -397,7 +405,10 @@ fn each_server_chooses_its_own_targets_and_is_written_in_each_real_format() {
     );
 
     let claude_config = home.join(".claude.json");
-    write_file(&claude_config, "{\n  \"numStartups\": 3,\n  \"mcpServers\": {}\n}\n");
+    write_file(
+        &claude_config,
+        "{\n  \"numStartups\": 3,\n  \"mcpServers\": {}\n}\n",
+    );
     let opencode_config = home.join(".config/opencode/opencode.json");
     write_file(
         &opencode_config,
@@ -478,12 +489,18 @@ fn each_server_chooses_its_own_targets_and_is_written_in_each_real_format() {
         .iter()
         .map(|item| item["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids.len(), pairs.len(), "只为请求的服务与目标生成项：{ids:?}");
+    assert_eq!(
+        ids.len(),
+        pairs.len(),
+        "只为请求的服务与目标生成项：{ids:?}"
+    );
     assert!(!ids.contains(&"files@codex") && !ids.contains(&"search@codex"));
     let events_codex = item(&planned, "events@codex");
     assert_eq!(events_codex["status"], "blocked", "{events_codex}");
     assert!(
-        events_codex["reason"].as_str().is_some_and(|r| r.contains("SSE")),
+        events_codex["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("SSE")),
         "Codex 不支持 SSE：{events_codex}"
     );
     for pair in pairs.iter().filter(|pair| pair.as_str() != "events=codex") {
@@ -677,7 +694,12 @@ fn writes_and_updates_leave_unrelated_bytes_comments_order_and_style_untouched()
         inserted
     };
 
-    let claude_inserted = check(&claude_config, CLAUDE_USER_JSON, "Claude Code", "files-mcp@1");
+    let claude_inserted = check(
+        &claude_config,
+        CLAUDE_USER_JSON,
+        "Claude Code",
+        "files-mcp@1",
+    );
     assert!(!claude_inserted.contains('\t') && !claude_inserted.contains('\r'));
     assert!(
         fs::read_to_string(&claude_config)
@@ -688,7 +710,12 @@ fn writes_and_updates_leave_unrelated_bytes_comments_order_and_style_untouched()
     let claude = read_json(&claude_config);
     assert_eq!(claude["mcpServers"]["mine"]["command"], "my-own-mcp");
 
-    let opencode_inserted = check(&opencode_config, OPENCODE_USER_JSONC, "OpenCode", "files-mcp@1");
+    let opencode_inserted = check(
+        &opencode_config,
+        OPENCODE_USER_JSONC,
+        "OpenCode",
+        "files-mcp@1",
+    );
     assert!(
         fs::read_to_string(&opencode_config)
             .unwrap()
@@ -708,7 +735,10 @@ fn writes_and_updates_leave_unrelated_bytes_comments_order_and_style_untouched()
     let trae = read_json(&trae_config);
     assert_eq!(trae["zeta"], 1);
     assert_eq!(trae["alpha"], 2);
-    assert_eq!(trae["mcpServers"]["files"]["args"], json!(["-y", "files-mcp@1"]));
+    assert_eq!(
+        trae["mcpServers"]["files"]["args"],
+        json!(["-y", "files-mcp@1"])
+    );
 
     check(&codex_config, CODEX_USER_TOML, "Codex", "files-mcp@1");
     assert_eq!(
@@ -742,7 +772,10 @@ fn writes_and_updates_leave_unrelated_bytes_comments_order_and_style_untouched()
         (&codex_config, CODEX_USER_TOML, "Codex 更新"),
     ] {
         let inserted = check(path, original, label, "files-mcp@2");
-        assert!(!inserted.contains("files-mcp@1"), "{label}：旧条目应被替换：{inserted:?}");
+        assert!(
+            !inserted.contains("files-mcp@1"),
+            "{label}：旧条目应被替换：{inserted:?}"
+        );
     }
 
     // 再次预览：已是最新，不可勾选。
@@ -865,7 +898,11 @@ fn missing_local_path_and_secret_pause_until_filled_then_writing_continues() {
         ],
     );
     assert!(!stale.status.success(), "补填后旧预览编号应失效");
-    assert!(stderr_text(&stale).contains("预览编号已失效"), "{}", stderr_text(&stale));
+    assert!(
+        stderr_text(&stale).contains("预览编号已失效"),
+        "{}",
+        stderr_text(&stale)
+    );
     assert_eq!(fs::read_to_string(&claude_config).unwrap(), claude_original);
 
     let ready = preview(&iso_b, &args);
@@ -888,7 +925,11 @@ fn missing_local_path_and_secret_pause_until_filled_then_writing_continues() {
     );
     assert_no_secret_in(&confirm_output, &[&secret_b], "确认");
     let done = json_stdout(&confirm_output, "确认");
-    assert_eq!(item(&done, "gamma@claudeCode")["result"], "succeeded", "{done}");
+    assert_eq!(
+        item(&done, "gamma@claudeCode")["result"],
+        "succeeded",
+        "{done}"
+    );
 
     let claude = read_json(&claude_config);
     assert_eq!(
@@ -906,10 +947,16 @@ fn missing_local_path_and_secret_pause_until_filled_then_writing_continues() {
         .collect();
     assert_eq!(
         holders,
-        vec![PathBuf::from("home/.claude.json"), PathBuf::from("secrets/secrets.json")],
+        vec![
+            PathBuf::from("home/.claude.json"),
+            PathBuf::from("secrets/secrets.json")
+        ],
         "真实密钥只能在 Harness 配置与机密存储中"
     );
-    assert!(files_containing(&iso_b, &secret_a).is_empty(), "A 的密钥不得到达 B");
+    assert!(
+        files_containing(&iso_b, &secret_a).is_empty(),
+        "A 的密钥不得到达 B"
+    );
 }
 
 /// 移除本程序写入的 MCP 条目：预览中默认不勾选；不勾选时什么都不删；勾选后只删本程序的条目，
@@ -947,12 +994,7 @@ fn removing_written_servers_is_unchecked_by_default_and_restores_original_bytes(
     let claude_written = fs::read_to_string(&claude_config).unwrap();
     let codex_written = fs::read_to_string(&codex_config).unwrap();
 
-    let remove_args = [
-        "--remove",
-        "alpha=claudeCode",
-        "--remove",
-        "alpha=codex",
-    ];
+    let remove_args = ["--remove", "alpha=claudeCode", "--remove", "alpha=codex"];
     let planned = preview(&iso, &remove_args);
     for id in ["alpha@claudeCode", "alpha@codex"] {
         let entry = item(&planned, id);
@@ -991,7 +1033,11 @@ fn removing_written_servers_is_unchecked_by_default_and_restores_original_bytes(
     let planned = preview(&iso, &remove_args);
     let done = confirm(&iso, &remove_args, &planned, &["--select", "alpha@codex"]);
     assert_eq!(item(&done, "alpha@codex")["result"], "succeeded", "{done}");
-    assert_eq!(item(&done, "alpha@claudeCode")["result"], "skipped", "{done}");
+    assert_eq!(
+        item(&done, "alpha@claudeCode")["result"],
+        "skipped",
+        "{done}"
+    );
     assert_eq!(
         fs::read_to_string(&codex_config).unwrap(),
         CODEX_USER_TOML,
@@ -1011,10 +1057,20 @@ fn removing_written_servers_is_unchecked_by_default_and_restores_original_bytes(
     ];
     let planned = preview(&iso, &both);
     let alpha = item(&planned, "alpha@claudeCode");
-    assert_eq!(alpha["status"], "blocked", "被外部修改的条目不移除：{alpha}");
-    assert!(alpha["reason"].as_str().is_some_and(|r| r.contains("修改")), "{alpha}");
+    assert_eq!(
+        alpha["status"], "blocked",
+        "被外部修改的条目不移除：{alpha}"
+    );
+    assert!(
+        alpha["reason"].as_str().is_some_and(|r| r.contains("修改")),
+        "{alpha}"
+    );
     let done = confirm(&iso, &both, &planned, &["--select", "omega@claudeCode"]);
-    assert_eq!(item(&done, "omega@claudeCode")["result"], "succeeded", "{done}");
+    assert_eq!(
+        item(&done, "omega@claudeCode")["result"],
+        "succeeded",
+        "{done}"
+    );
     let after = read_json(&claude_config);
     assert!(after["mcpServers"].get("omega").is_none());
     assert_eq!(
@@ -1066,7 +1122,10 @@ fn failed_writes_restore_config_files_and_do_not_block_other_harnesses() {
         "alpha=trae",
     ];
     let unchanged = || {
-        assert_eq!(fs::read_to_string(&claude_config).unwrap(), CLAUDE_USER_JSON);
+        assert_eq!(
+            fs::read_to_string(&claude_config).unwrap(),
+            CLAUDE_USER_JSON
+        );
         assert_eq!(fs::read_to_string(&codex_config).unwrap(), CODEX_USER_TOML);
         assert!(!trae_config.exists(), "原来不存在的 Trae 配置不得留下");
     };
@@ -1109,20 +1168,30 @@ fn failed_writes_restore_config_files_and_do_not_block_other_harnesses() {
         let done = confirm(&iso, &args, &planned, &[]);
         fs::set_permissions(&codex_dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(item(&done, "alpha@codex")["result"], "failed", "{done}");
-        assert_eq!(item(&done, "alpha@claudeCode")["result"], "succeeded", "{done}");
+        assert_eq!(
+            item(&done, "alpha@claudeCode")["result"],
+            "succeeded",
+            "{done}"
+        );
         assert_eq!(item(&done, "alpha@trae")["result"], "succeeded", "{done}");
         assert_eq!(fs::read_to_string(&codex_config).unwrap(), CODEX_USER_TOML);
         assert_eq!(
             read_json(&claude_config)["mcpServers"]["alpha"]["command"],
             "npx"
         );
-        assert_eq!(read_json(&trae_config)["mcpServers"]["alpha"]["command"], "npx");
+        assert_eq!(
+            read_json(&trae_config)["mcpServers"]["alpha"]["command"],
+            "npx"
+        );
         let leftovers: Vec<_> = fs::read_dir(&codex_dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|name| name.starts_with('.'))
             .collect();
-        assert!(leftovers.is_empty(), "写入失败不得留下临时文件：{leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "写入失败不得留下临时文件：{leftovers:?}"
+        );
     }
 }
 
@@ -1142,7 +1211,8 @@ fn external_change_after_preview_requires_reconfirmation() {
     let args = ["--target", "alpha=codex"];
     let planned = preview(&iso, &args);
 
-    let edited = format!("{CODEX_USER_TOML}\n# 预览之后用户又加了一行\napproval_policy = \"never\"\n");
+    let edited =
+        format!("{CODEX_USER_TOML}\n# 预览之后用户又加了一行\napproval_policy = \"never\"\n");
     fs::write(&codex_config, &edited).unwrap();
     let stale = distribute(
         &iso,
@@ -1165,7 +1235,11 @@ fn external_change_after_preview_requires_reconfirmation() {
         stderr.contains(fresh["previewId"].as_str().unwrap()),
         "拒绝时应给出新的预览编号：{stderr}"
     );
-    assert_eq!(fs::read_to_string(&codex_config).unwrap(), edited, "拒绝时零写入");
+    assert_eq!(
+        fs::read_to_string(&codex_config).unwrap(),
+        edited,
+        "拒绝时零写入"
+    );
     assert!(
         !iso.join("data/library-mcp-installs.json").exists(),
         "拒绝时不得写入记录"
@@ -1204,11 +1278,16 @@ fn mcp_session(iso: &Path, calls: &[(&str, Value)]) -> (Value, Vec<Value>) {
         stdout.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap_or_else(|e| panic!("MCP 响应不是 JSON：{e}\n{line}"))
     };
-    call(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"sm22-test","version":"0"}}}));
-    let tools = call(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))["result"].clone();
+    call(
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"sm22-test","version":"0"}}}),
+    );
+    let tools =
+        call(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))["result"].clone();
     let mut results = Vec::new();
     for (index, (name, arguments)) in calls.iter().enumerate() {
-        let response = call(json!({"jsonrpc":"2.0","id":index + 2,"method":"tools/call","params":{"name":name,"arguments":arguments}}));
+        let response = call(
+            json!({"jsonrpc":"2.0","id":index + 2,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+        );
         results.push(response["result"].clone());
     }
     drop(call);
@@ -1286,7 +1365,10 @@ fn mcp_offers_read_only_preview_identical_to_cli_and_no_execution_tool() {
                 || name.contains("write_mcp")
         })
         .collect();
-    assert!(writers.is_empty(), "MCP 不得提供执行 MCP 分发的工具：{writers:?}");
+    assert!(
+        writers.is_empty(),
+        "MCP 不得提供执行 MCP 分发的工具：{writers:?}"
+    );
 }
 
 /// 读取与写入对得上：scan-mcp 读出 Codex 的 http_headers、bearer_token_env_var 与 Claude Code
@@ -1311,7 +1393,10 @@ fn scan_reads_back_codex_headers_bearer_and_claude_project_servers_and_written_e
     add_agent(&iso, &["claudeCode"]);
 
     let scan = json_stdout(&run(&["scan-mcp", "--json"], &iso), "scan-mcp");
-    assert!(!scan.to_string().contains(&header_secret), "扫描输出不得含密钥");
+    assert!(
+        !scan.to_string().contains(&header_secret),
+        "扫描输出不得含密钥"
+    );
     let candidate = |name: &str| -> Value {
         scan["candidates"]
             .as_array()
@@ -1322,7 +1407,10 @@ fn scan_reads_back_codex_headers_bearer_and_claude_project_servers_and_written_e
             .clone()
     };
     let hdr = candidate("hdr");
-    assert_eq!(hdr["headers"]["X-Api-Key"], "<secret:headers.X-Api-Key>", "{hdr}");
+    assert_eq!(
+        hdr["headers"]["X-Api-Key"], "<secret:headers.X-Api-Key>",
+        "{hdr}"
+    );
     let bearer = candidate("bearer");
     assert_eq!(
         bearer["headers"]["Authorization"], "<secret:headers.Authorization>",
@@ -1333,10 +1421,25 @@ fn scan_reads_back_codex_headers_bearer_and_claude_project_servers_and_written_e
     assert_eq!(projsrv["args"], json!(["-y", "proj-mcp"]));
 
     json_stdout(
-        &run(&["import-mcp", "--select", "hdr", "--select", "bearer", "--json"], &iso),
+        &run(
+            &[
+                "import-mcp",
+                "--select",
+                "hdr",
+                "--select",
+                "bearer",
+                "--json",
+            ],
+            &iso,
+        ),
         "import-mcp",
     );
-    let args = ["--target", "hdr=claudeCode", "--target", "bearer=claudeCode"];
+    let args = [
+        "--target",
+        "hdr=claudeCode",
+        "--target",
+        "bearer=claudeCode",
+    ];
     let planned = preview(&iso, &args);
     let done = confirm(&iso, &args, &planned, &[]);
     assert_eq!(done["summary"]["succeeded"], 2, "{done}");
@@ -1354,15 +1457,27 @@ fn scan_reads_back_codex_headers_bearer_and_claude_project_servers_and_written_e
             .iter()
             .filter(|candidate| candidate["name"] == name)
             .collect();
-        assert_eq!(matches.len(), 1, "{name} 在两边读出的配置应合并为一个候选：{rescan}");
+        assert_eq!(
+            matches.len(),
+            1,
+            "{name} 在两边读出的配置应合并为一个候选：{rescan}"
+        );
         let sources: Vec<&str> = matches[0]["sources"]
             .as_array()
             .unwrap()
             .iter()
             .map(|source| source["harnessName"].as_str().unwrap())
             .collect();
-        assert_eq!(sources.len(), 2, "{name} 应来自 Codex 与 Claude Code：{sources:?}");
-        assert_eq!(matches[0]["library"], "same", "{name} 读回后应与资源库相同：{}", matches[0]);
+        assert_eq!(
+            sources.len(),
+            2,
+            "{name} 应来自 Codex 与 Claude Code：{sources:?}"
+        );
+        assert_eq!(
+            matches[0]["library"], "same",
+            "{name} 读回后应与资源库相同：{}",
+            matches[0]
+        );
     }
 }
 
@@ -1483,7 +1598,9 @@ fn real_codex_and_claude_code_list_the_written_servers() {
     assert!(ok, "claude mcp list 失败：{stderr}");
     for name in ["mine", "t4-stdio", "t4-http"] {
         assert!(
-            listed.lines().any(|line| line.starts_with(&format!("{name}:"))),
+            listed
+                .lines()
+                .any(|line| line.starts_with(&format!("{name}:"))),
             "Claude Code 应列出 {name}：\n{listed}"
         );
     }
@@ -1511,8 +1628,20 @@ fn mcp_distribution_is_refused_before_migration_and_writes_nothing() {
     let before = tree_snapshot(&iso);
 
     for args in [
-        vec!["library-mcp-distribute", "--target", "alpha=codex", "--json"],
-        vec!["library-mcp-distribute", "--target", "alpha=codex", "--preview-id", "mp-0", "--json"],
+        vec![
+            "library-mcp-distribute",
+            "--target",
+            "alpha=codex",
+            "--json",
+        ],
+        vec![
+            "library-mcp-distribute",
+            "--target",
+            "alpha=codex",
+            "--preview-id",
+            "mp-0",
+            "--json",
+        ],
     ] {
         let output = run(&args, &iso);
         assert!(!output.status.success(), "迁移前应拒绝 {args:?}");
@@ -1524,7 +1653,10 @@ fn mcp_distribution_is_refused_before_migration_and_writes_nothing() {
     }
     let (_tools, results) = mcp_session(
         &iso,
-        &[("preview_mcp_distribution", json!({"targets": ["alpha=codex"]}))],
+        &[(
+            "preview_mcp_distribution",
+            json!({"targets": ["alpha=codex"]}),
+        )],
     );
     let refused = results[0].is_null() || results[0]["isError"] == json!(true);
     assert!(refused, "迁移前 MCP 预览应被拒绝：{}", results[0]);
