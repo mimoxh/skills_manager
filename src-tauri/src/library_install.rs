@@ -400,26 +400,19 @@ pub(crate) fn follow_update_block(
             outside_links: Vec::new(),
         });
     }
-    let local_state = match crate::local_edits::read_state(loc) {
-        Ok(state) => state,
-        Err(error) => {
+    if let Ok(local_state) = crate::local_edits::read_state(loc) {
+        if let Some(local_edit) = crate::local_edits::classify_record(loc, &local_state, record) {
             return Some(FollowUpdateBlock {
-                reason: format!("无法读取本机修改状态，暂不更新：{error}"),
+                reason: crate::local_edits::guarded_reason(
+                    &local_edit.state,
+                    &record.skill,
+                    &record.target,
+                    local_edit.revision.as_deref(),
+                    local_edit.options.iter().any(|option| option == "restore"),
+                ),
                 outside_links: Vec::new(),
             });
         }
-    };
-    if let Some(local_edit) = crate::local_edits::classify_record(loc, &local_state, record) {
-        return Some(FollowUpdateBlock {
-            reason: crate::local_edits::guarded_reason(
-                &local_edit.state,
-                &record.skill,
-                &record.target,
-                local_edit.revision.as_deref(),
-                local_edit.options.iter().any(|option| option == "restore"),
-            ),
-            outside_links: Vec::new(),
-        });
     }
     if !record_matches_disk(record) {
         return Some(FollowUpdateBlock {
