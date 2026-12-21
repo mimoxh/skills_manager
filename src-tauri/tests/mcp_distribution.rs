@@ -1497,3 +1497,36 @@ fn real_codex_and_claude_code_list_the_written_servers() {
     assert!(http.contains("URL: http://127.0.0.1:9/mcp"), "{http}");
     assert!(http.contains("User config"), "应是用户级配置：{http}");
 }
+
+/// 有旧版数据、尚未迁移：library-mcp-distribute 与 MCP 预览都被迁移守卫拒绝，隔离根零写入。
+#[test]
+fn mcp_distribution_is_refused_before_migration_and_writes_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = isolated_instance(temp.path(), "legacy");
+    write_file(
+        &iso.join("hub/pdf-tools/SKILL.md"),
+        "---\nname: pdf-tools\ndescription: 旧版中枢技能\n---\n\n# PDF\n",
+    );
+    write_file(&iso.join("home/.codex/config.toml"), CODEX_USER_TOML);
+    let before = tree_snapshot(&iso);
+
+    for args in [
+        vec!["library-mcp-distribute", "--target", "alpha=codex", "--json"],
+        vec!["library-mcp-distribute", "--target", "alpha=codex", "--preview-id", "mp-0", "--json"],
+    ] {
+        let output = run(&args, &iso);
+        assert!(!output.status.success(), "迁移前应拒绝 {args:?}");
+        assert!(
+            stderr_text(&output).contains("migration-preview"),
+            "应提示先迁移：{}",
+            stderr_text(&output)
+        );
+    }
+    let (_tools, results) = mcp_session(
+        &iso,
+        &[("preview_mcp_distribution", json!({"targets": ["alpha=codex"]}))],
+    );
+    let refused = results[0].is_null() || results[0]["isError"] == json!(true);
+    assert!(refused, "迁移前 MCP 预览应被拒绝：{}", results[0]);
+    assert_eq!(tree_snapshot(&iso), before, "迁移前不得写入任何文件");
+}
