@@ -1502,3 +1502,102 @@ fn s10_mcp_ai_tools_are_refused_before_migration() {
     drop(mcp);
     assert_eq!(ai_test_snapshot(&iso), before, "迁移前拒绝不得写入");
 }
+
+fn write_plain_skill(root: &Path, name: &str, body: &str) {
+    fs::create_dir_all(root).unwrap();
+    fs::write(
+        root.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: {name} 描述\nversion: \"1.0.0\"\n---\n\n{body}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn s12_library_import_and_draft_promote_trigger_classification() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    configure_ai(&fix.iso, &server.endpoint());
+
+    let import_root = fix.iso.join("import-src");
+    write_plain_skill(&import_root.join("alpha"), "alpha", "alpha 正文");
+    write_plain_skill(&import_root.join("gamma"), "gamma", "gamma 正文");
+    server.push(local_openai::classify_reply(&["开发"], &[], 0.95));
+    server.push(local_openai::classify_reply(&["文档"], &[], 0.95));
+    let source = import_root.to_string_lossy().to_string();
+    let output = run(
+        &[
+            "library-import",
+            &source,
+            "--select",
+            "alpha",
+            "--select",
+            "gamma",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    let imported = json_stdout(&output, "library-import alpha gamma");
+    assert_eq!(imported["imported"].as_array().unwrap().len(), 2);
+    let report = &imported["autoClassification"];
+    assert_eq!(report["results"].as_array().unwrap().len(), 2, "{imported}");
+    assert_eq!(report["results"][0]["skill"], "alpha");
+    assert_eq!(report["results"][0]["outcome"], "classified");
+    assert_eq!(
+        report["results"][0]["categories"],
+        serde_json::json!(["开发"])
+    );
+    assert_eq!(report["results"][1]["skill"], "gamma");
+    assert_eq!(report["results"][1]["outcome"], "classified");
+    assert_eq!(
+        report["results"][1]["categories"],
+        serde_json::json!(["文档"])
+    );
+    assert_eq!(server.requests().len(), 2, "两个导入技能应各自分类");
+
+    let draft_source = fix.iso.join("draft-src");
+    write_plain_skill(&draft_source, "drafted", "草稿正文");
+    let draft_arg = draft_source.to_string_lossy().to_string();
+    let output = run(&["draft-import", &draft_arg, "--json"], &fix.iso);
+    let draft = json_stdout(&output, "draft-import");
+    let draft_id = draft["id"].as_str().unwrap().to_string();
+    let output = run(
+        &[
+            "draft-verify",
+            &draft_id,
+            "--target",
+            "cursor",
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        &fix.iso,
+    );
+    assert_eq!(json_stdout(&output, "draft-verify")["status"], "passed");
+    server.push(local_openai::classify_reply(&["数据"], &[], 0.95));
+    let output = run(&["draft-promote", &draft_id, "--json"], &fix.iso);
+    let promoted = json_stdout(&output, "draft-promote");
+    assert_eq!(promoted["status"], "added");
+    assert_eq!(promoted["skill"], "drafted");
+    assert_eq!(
+        promoted["autoClassification"]["results"][0]["outcome"], "classified",
+        "{promoted}"
+    );
+    assert_eq!(
+        promoted["autoClassification"]["results"][0]["categories"],
+        serde_json::json!(["数据"])
+    );
+    assert_eq!(server.requests().len(), 3, "draft-promote 应触发一次分类");
+
+    let alpha_folder = import_root.join("alpha").to_string_lossy().to_string();
+    let output = run(
+        &["library-add", &alpha_folder, "--skill", "alpha", "--json"],
+        &fix.iso,
+    );
+    let duplicate = json_stdout(&output, "library-add duplicate alpha");
+    assert_eq!(duplicate["status"], "duplicate");
+    assert_eq!(
+        server.requests().len(),
+        3,
+        "同内容 duplicate 且已分类应零请求"
+    );
+}
