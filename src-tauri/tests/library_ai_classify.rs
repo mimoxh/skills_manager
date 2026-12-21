@@ -744,3 +744,63 @@ fn s4_new_category_goes_to_review_until_approved_or_dismissed() {
     let after = fs::read(fix.iso.join("data/library-ai.json")).unwrap();
     assert_eq!(before, after, "approve 失败应零写入");
 }
+
+#[test]
+fn s5_low_confidence_goes_to_review_and_approve_applies_locked() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
+    server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
+    configure_ai(&fix.iso, &server.endpoint());
+
+    let output = add_rich_skill(&fix.iso, "data-low", "正文");
+    let added = json_stdout(&output, "library-add data-low");
+    assert_eq!(
+        added["autoClassification"]["results"][0]["outcome"],
+        "review"
+    );
+    assert_eq!(
+        added["autoClassification"]["results"][0]["reviewKind"],
+        "lowConfidence"
+    );
+    assert_eq!(added["autoClassification"]["results"][0]["requests"], 2);
+    assert_eq!(server.requests().len(), 2);
+
+    let output = run(&["library-show", "data-low", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show data-low");
+    assert_eq!(show["categories"], serde_json::json!([]));
+
+    let review = review_json(&fix.iso);
+    assert_eq!(review["items"].as_array().unwrap().len(), 1);
+    let item = &review["items"][0];
+    assert_eq!(item["skill"], "data-low");
+    assert_eq!(item["kind"], "lowConfidence");
+    assert_eq!(item["stage"], "body");
+    assert_eq!(item["suggestedCategories"], serde_json::json!(["数据"]));
+    assert_eq!(item["proposedCategories"], serde_json::json!([]));
+    assert_eq!(item["confidence"], 0.4);
+    assert_eq!(item["attempts"], 2);
+    assert!(
+        item["reason"]
+            .as_str()
+            .unwrap()
+            .contains("AI 把握不足（0.40 < 0.70），已使用脱敏正文"),
+        "{item}"
+    );
+
+    let output = run(&["library-ai-approve", "data-low", "--json"], &fix.iso);
+    let approved = json_stdout(&output, "library-ai-approve data-low");
+    assert_eq!(approved["status"], "approved");
+    assert_eq!(approved["categories"], serde_json::json!(["数据"]));
+    assert_eq!(approved["createdCategories"], serde_json::json!([]));
+    assert_eq!(approved["locked"], true);
+    assert_eq!(review_json(&fix.iso)["items"], serde_json::json!([]));
+
+    let output = run(&["library-show", "data-low", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show data-low");
+    assert_eq!(
+        show["categories"],
+        serde_json::json!([{"name":"数据","locked":true}])
+    );
+    assert_eq!(show["categoriesLocked"], true);
+}
