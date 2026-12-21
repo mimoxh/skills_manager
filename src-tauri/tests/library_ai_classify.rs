@@ -637,3 +637,102 @@ fn s3_low_confidence_retries_once_with_sanitized_body() {
     );
     assert_eq!(show["categoriesLocked"], false);
 }
+
+fn categories_json(iso: &Path) -> Value {
+    let output = run(&["library-categories", "--json"], iso);
+    json_stdout(&output, "library-categories")
+}
+
+fn category_exists(listing: &Value, name: &str) -> bool {
+    listing["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .any(|category| category["name"] == name)
+}
+
+fn review_json(iso: &Path) -> Value {
+    let output = run(&["library-ai-review", "--json"], iso);
+    json_stdout(&output, "library-ai-review")
+}
+
+#[test]
+fn s4_new_category_goes_to_review_until_approved_or_dismissed() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    server.push(local_openai::classify_reply(&[], &["写作"], 0.9));
+    configure_ai(&fix.iso, &server.endpoint());
+
+    let output = add_rich_skill(&fix.iso, "writing-alpha", "正文");
+    let added = json_stdout(&output, "library-add writing-alpha");
+    assert_eq!(
+        added["autoClassification"]["results"][0]["outcome"],
+        "review"
+    );
+    assert_eq!(
+        added["autoClassification"]["results"][0]["reviewKind"],
+        "newCategory"
+    );
+    assert_eq!(server.requests().len(), 1, "提议新分类时不应再发正文");
+
+    let categories = categories_json(&fix.iso);
+    assert!(
+        !category_exists(&categories, "写作"),
+        "批准前不得创建写作：{categories}"
+    );
+    let output = run(&["library-show", "writing-alpha", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show writing-alpha");
+    assert_eq!(show["categories"], serde_json::json!([]));
+
+    let review = review_json(&fix.iso);
+    assert_eq!(review["items"].as_array().unwrap().len(), 1);
+    let item = &review["items"][0];
+    assert_eq!(item["skill"], "writing-alpha");
+    assert_eq!(item["kind"], "newCategory");
+    assert_eq!(item["stage"], "name");
+    assert_eq!(item["proposedCategories"], serde_json::json!(["写作"]));
+    assert_eq!(item["confidence"], 0.9);
+    assert_eq!(item["attempts"], 1);
+    assert!(
+        item["reason"]
+            .as_str()
+            .unwrap()
+            .contains("AI 提议新分类：写作，批准后才创建"),
+        "{item}"
+    );
+
+    let output = run(&["library-ai-approve", "writing-alpha", "--json"], &fix.iso);
+    let approved = json_stdout(&output, "library-ai-approve writing-alpha");
+    assert_eq!(approved["status"], "approved");
+    assert_eq!(approved["skill"], "writing-alpha");
+    assert_eq!(approved["categories"], serde_json::json!(["写作"]));
+    assert_eq!(approved["createdCategories"], serde_json::json!(["写作"]));
+    assert_eq!(approved["locked"], true);
+    assert_eq!(review_json(&fix.iso)["items"], serde_json::json!([]));
+    let output = run(&["library-show", "writing-alpha", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show writing-alpha");
+    assert_eq!(
+        show["categories"],
+        serde_json::json!([{"name":"写作","locked":true}])
+    );
+    assert_eq!(show["categoriesLocked"], true);
+
+    server.push(local_openai::classify_reply(&[], &["写作"], 0.9));
+    let output = add_rich_skill(&fix.iso, "writing-beta", "正文");
+    json_stdout(&output, "library-add writing-beta");
+    assert_eq!(review_json(&fix.iso)["items"].as_array().unwrap().len(), 1);
+    let output = run(&["library-ai-dismiss", "writing-beta", "--json"], &fix.iso);
+    let dismissed = json_stdout(&output, "library-ai-dismiss writing-beta");
+    assert_eq!(dismissed["status"], "dismissed");
+    assert_eq!(dismissed["skill"], "writing-beta");
+    assert_eq!(review_json(&fix.iso)["items"], serde_json::json!([]));
+    let output = run(&["library-show", "writing-beta", "--json"], &fix.iso);
+    let show = json_stdout(&output, "library-show writing-beta");
+    assert_eq!(show["categories"], serde_json::json!([]));
+
+    let before = fs::read(fix.iso.join("data/library-ai.json")).unwrap();
+    let output = run(&["library-ai-approve", "writing-beta", "--json"], &fix.iso);
+    assert_failed(&output, "approve 不存在的待审项");
+    let after = fs::read(fix.iso.join("data/library-ai.json")).unwrap();
+    assert_eq!(before, after, "approve 失败应零写入");
+}
