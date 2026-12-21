@@ -143,9 +143,12 @@ export function LibrarySyncPanel() {
 
   async function handleSync() {
     await runAction("sync", async () => {
-      const report = await api.runLibrarySync();
-      setSyncReport(report);
-      await reloadStatus();
+      try {
+        setSyncReport(await api.runLibrarySync());
+      } finally {
+        // 失败时也要立刻看到原因与待补传数量
+        await reloadStatus();
+      }
     });
   }
 
