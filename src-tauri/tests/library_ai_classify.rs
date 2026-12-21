@@ -10,8 +10,9 @@ use local_s3::{LocalS3, Policy};
 use serde_json::Value;
 use std::{
     fs,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -1319,4 +1320,185 @@ fn s9_unconfigured_sends_zero_requests_and_writes_nothing() {
     let added = json_stdout(&output, "library-add after-clear");
     assert!(added.get("autoClassification").is_none(), "{added}");
     assert_eq!(server.requests().len(), before, "清空配置后入库应零请求");
+}
+
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(iso: &Path) -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
+            .env_remove("SKILLS_MANAGER_DATA_DIR")
+            .env_remove("SM18_AI_KEY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动 MCP 失败");
+        let stdin = child.stdin.take().expect("MCP stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("MCP stdout"));
+        let mut session = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        session.call(serde_json::json!({
+            "method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}
+        }));
+        session
+    }
+
+    fn call(&mut self, mut request: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        request["jsonrpc"] = serde_json::json!("2.0");
+        request["id"] = serde_json::json!(id);
+        writeln!(self.stdin, "{request}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("MCP 响应不是 JSON：{error}：{line}"))
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call(serde_json::json!({
+            "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        }))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn mcp_result_json(response: &Value) -> Value {
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP 文本结果");
+    serde_json::from_str(text).expect("MCP 文本应为 JSON")
+}
+
+#[test]
+fn s10_mcp_ai_status_and_reviews_match_cli_and_write_nothing() {
+    let fix = fresh_fixture();
+    let server = LocalOpenAi::start();
+    configure_ai(&fix.iso, &server.endpoint());
+    server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
+    server.push(local_openai::classify_reply(&["数据"], &[], 0.4));
+    let output = add_rich_skill(&fix.iso, "mcp-review-skill", "正文");
+    let added = json_stdout(&output, "library-add mcp-review-skill");
+    assert_eq!(
+        added["autoClassification"]["results"][0]["reviewKind"],
+        "lowConfidence"
+    );
+
+    let output = run(&["library-ai-config", "--json"], &fix.iso);
+    let cli_status = json_stdout(&output, "library-ai-config");
+    let output = run(&["library-ai-review", "--json"], &fix.iso);
+    let cli_reviews = json_stdout(&output, "library-ai-review");
+
+    let before = ai_test_snapshot(&fix.iso);
+    let mut mcp = McpSession::start(&fix.iso);
+    let tools = mcp.call(serde_json::json!({"method":"tools/list"}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    let mut ai_tools: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| name.contains("ai_classify"))
+        .collect();
+    ai_tools.sort_unstable();
+    assert_eq!(
+        ai_tools,
+        ["get_ai_classify_status", "list_ai_classify_reviews"],
+        "ai_classify 工具应只有这两个只读工具：{names:?}"
+    );
+
+    let response = mcp.call_tool("get_ai_classify_status", serde_json::json!({}));
+    assert_ne!(
+        response["result"]["isError"],
+        serde_json::json!(true),
+        "{response}"
+    );
+    assert_eq!(mcp_result_json(&response), cli_status);
+    assert!(
+        !response.to_string().contains(API_KEY),
+        "MCP 状态不得含密钥"
+    );
+
+    let response = mcp.call_tool("list_ai_classify_reviews", serde_json::json!({}));
+    assert_ne!(
+        response["result"]["isError"],
+        serde_json::json!(true),
+        "{response}"
+    );
+    assert_eq!(mcp_result_json(&response), cli_reviews);
+    assert!(
+        !response.to_string().contains(API_KEY),
+        "MCP 待审不得含密钥"
+    );
+    drop(mcp);
+    assert_eq!(
+        ai_test_snapshot(&fix.iso),
+        before,
+        "MCP 只读工具不得写入任何内容"
+    );
+}
+
+#[test]
+fn s10_mcp_ai_tools_are_refused_before_migration() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("iso");
+    fs::create_dir_all(&iso).unwrap();
+    fs::write(iso.join(MARKER), "").unwrap();
+    isolation_scaffold(&iso);
+    let skills = iso.join("home/.config/opencode/skills");
+    fs::create_dir_all(&skills).unwrap();
+    fs::write(
+        iso.join("data/state.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "agents": [{
+                "id": format!("opencode:{}", skills.display()),
+                "name": "OpenCode",
+                "type": "opencode",
+                "skillsPath": skills.to_string_lossy(),
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let before = ai_test_snapshot(&iso);
+    let mut mcp = McpSession::start(&iso);
+    for tool in ["get_ai_classify_status", "list_ai_classify_reviews"] {
+        let response = mcp.call_tool(tool, serde_json::json!({}));
+        assert_eq!(
+            response["result"]["isError"],
+            serde_json::json!(true),
+            "迁移前 {tool} 应拒绝：{response}"
+        );
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("错误文本");
+        assert!(text.contains("请先完成迁移"), "{text}");
+    }
+    drop(mcp);
+    assert_eq!(ai_test_snapshot(&iso), before, "迁移前拒绝不得写入");
 }
