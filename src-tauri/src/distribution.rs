@@ -1115,24 +1115,23 @@ fn preview_deleted_distribution(
         let Some(local_edit) = item.local_edit.as_mut() else {
             continue;
         };
-        if local_edit.state != "localModified" {
-            continue;
-        }
-        let record_skill = store
-            .installs
-            .iter()
-            .find(|record| {
-                record.target == item.install.target
-                    && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
-                    && crate::util::normalize_title(&record.skill) == normalized_name
-            })
+        let record = store.installs.iter().find(|record| {
+            record.target == item.install.target
+                && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
+                && crate::util::normalize_title(&record.skill) == normalized_name
+        });
+        let record_skill = record
             .map(|record| record.skill.clone())
             .unwrap_or_else(|| display.to_string());
-        item.install.reason = Some(crate::local_edits::deleted_skill_modified_reason(
+        if let Some((reason, options)) = crate::local_edits::deleted_skill_guard(
+            &local_edit.state,
             &record_skill,
             &item.install.target,
-        ));
-        local_edit.options.retain(|option| option != "replace");
+            record.is_some(),
+        ) {
+            item.install.reason = Some(reason);
+            local_edit.options = options;
+        }
     }
     finish_preview(display, &normalized, items)
 }

@@ -3068,7 +3068,10 @@ fn deleted_skill_kept_items_and_local_edits_listing_offer_no_replace() {
     .unwrap();
     let replace_output = run_owned(&replace_args("trae"), &fix.iso);
     let replace = json_stdout(&replace_output, "occupied trae replace preview");
-    let preview_id = replace["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = replace["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let confirm_output = run_owned(
         &confirm_args(
             replace_args("trae"),
@@ -3195,7 +3198,10 @@ fn replace_placement_failure_reports_kept_backup_location() {
 
     let preview_output = run_owned(&replace_args("trae"), &fix.iso);
     let preview = json_stdout(&preview_output, "replace preview");
-    let preview_id = preview["previewId"].as_str().expect("previewId").to_string();
+    let preview_id = preview["previewId"]
+        .as_str()
+        .expect("previewId")
+        .to_string();
     let confirm_output = run_owned_with_fail_point(
         &confirm_args(
             replace_args("trae"),
