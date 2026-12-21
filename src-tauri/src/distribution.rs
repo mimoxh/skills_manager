@@ -656,11 +656,20 @@ pub fn preview_distribution(
         return Err(uninitialized_error());
     }
     let index = read_index(loc)?;
-    let skill = index
+    let Some(skill) = index
         .skills
         .iter()
         .find(|skill| skill.name == req.skill)
-        .ok_or_else(|| AppError::Message(format!("资源库中不存在 Skill：{}", req.skill)))?;
+    else {
+        if let Some(display) = crate::library_deletions::deleted_skill_display(loc, &index, &req.skill)
+        {
+            return preview_deleted_distribution(loc, req, &display);
+        }
+        return Err(AppError::Message(format!(
+            "资源库中不存在 Skill：{}",
+            req.skill
+        )));
+    };
     let normalized = normalized_request(loc, req, skill)?;
     let harnesses = local_harnesses(loc);
     let store = read_store(loc)?;
@@ -705,6 +714,72 @@ pub fn preview_distribution(
     }
     items.extend(takeover_registration_items(loc, &req.skill, &harnesses)?);
     finish_preview(&req.skill, &normalized, items)
+}
+
+/// 已删除 Skill 的分发预览：只对安装记录覆盖的目标生成移除项；不带目标时覆盖全部已安装目标。
+fn preview_deleted_distribution(
+    loc: &LegacyLocations,
+    req: &DistributionRequest,
+    display: &str,
+) -> AppResult<DistributionPreview> {
+    if !req.targets.is_empty() || !req.choices.is_empty() {
+        return Err(AppError::Message(format!(
+            "Skill {display} 已从资源库删除，只能用 --remove 移除本机安装"
+        )));
+    }
+    let store = read_store(loc)?;
+    if store.format_version != 1 {
+        return Err(AppError::Message(format!(
+            "安装记录格式版本不受支持：{}",
+            store.format_version
+        )));
+    }
+    let harnesses = local_harnesses(loc);
+    let normalized_name = crate::util::normalize_title(display);
+    let mut removes = Vec::new();
+    let mut seen = BTreeSet::new();
+    for target in &req.removes {
+        let canonical = canonical_target(loc, target)?;
+        if seen.insert(canonical.clone()) {
+            removes.push(canonical);
+        }
+    }
+    if removes.is_empty() {
+        let mut installed = BTreeSet::new();
+        for record in &store.installs {
+            if crate::util::normalize_title(&record.skill) == normalized_name {
+                installed.insert(record.target.clone());
+            }
+        }
+        removes = installed.into_iter().collect();
+    }
+    let normalized = NormalizedRequest {
+        targets: Vec::new(),
+        removes,
+        choices: BTreeMap::new(),
+    };
+    let mut items = Vec::new();
+    for target in &normalized.removes {
+        let record = store.installs.iter().find(|record| {
+            record.target == *target && crate::util::normalize_title(&record.skill) == normalized_name
+        });
+        let record_skill = record
+            .map(|record| record.skill.clone())
+            .unwrap_or_else(|| display.to_string());
+        let install = remove_item(&record_skill, &harnesses, &store, target);
+        let from_revision = record.map(|record| record.revision.clone());
+        items.push(wrap_item(
+            loc,
+            display,
+            install.clone(),
+            "remove",
+            format!(
+                "卸载建议：{display} 已从资源库删除；Harness 中的安装保持不变，勾选确认后才移除"
+            ),
+            from_revision,
+        )?);
+    }
+    finish_preview(display, &normalized, items)
 }
 
 fn recommended_text(item: &InstallItem) -> String {

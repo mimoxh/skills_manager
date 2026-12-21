@@ -86,6 +86,53 @@ pub(crate) fn record_for<'a>(
         .find(|record| record.normalized == normalized)
 }
 
+fn deletion_display(record: &DeletionRecord) -> String {
+    record
+        .value
+        .get("skill")
+        .and_then(Value::as_str)
+        .unwrap_or(&record.normalized)
+        .to_string()
+}
+
+fn indexed(index: &LibraryIndex, normalized: &str) -> bool {
+    index
+        .skills
+        .iter()
+        .any(|skill| crate::util::normalize_title(&skill.name) == normalized)
+}
+
+/// 已删除的 Skill 显示名列表：删除记录 value 非 null 且索引里没有同名 Skill。
+pub(crate) fn deleted_skill_names(loc: &LegacyLocations, index: &LibraryIndex) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(records) = read_records(loc) {
+        for record in records.iter().filter(|record| !record.value.is_null()) {
+            if !indexed(index, &record.normalized) {
+                names.push(deletion_display(record));
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+/// 按名字查询已删除 Skill 的显示名；同名 Skill 已重新入库或无记录时返回 None。
+pub(crate) fn deleted_skill_display(
+    loc: &LegacyLocations,
+    index: &LibraryIndex,
+    name: &str,
+) -> Option<String> {
+    let normalized = crate::util::normalize_title(name);
+    let records = read_records(loc).ok()?;
+    let record = records
+        .iter()
+        .find(|record| record.normalized == normalized && !record.value.is_null())?;
+    if indexed(index, &record.normalized) {
+        return None;
+    }
+    Some(deletion_display(record))
+}
+
 pub(crate) fn tombstone_key(normalized: &str) -> String {
     format!(
         "tombstone/skill/{}",

@@ -624,6 +624,52 @@ pub fn preview_link_distribution(
         }
     }
 
+    for display in crate::library_deletions::deleted_skill_names(loc, &index) {
+        let normalized_name = normalize(&display);
+        let mut removes = Vec::new();
+        for link in &links {
+            let has_install = installs.iter().any(|record| {
+                normalize(&record.skill) == normalized_name && record.target == link.target
+            });
+            if has_install {
+                removes.push(link.target.clone());
+            }
+        }
+        if removes.is_empty() {
+            continue;
+        }
+        let preview = crate::distribution::preview_distribution(
+            loc,
+            &crate::distribution::DistributionRequest {
+                skill: display.clone(),
+                targets: Vec::new(),
+                removes,
+                choices: Vec::new(),
+                preview_id: None,
+                select: Vec::new(),
+                deselect: Vec::new(),
+            },
+        )?;
+        per_skill_preview_ids.insert(display.clone(), preview.preview_id.clone());
+        for item in preview
+            .items
+            .into_iter()
+            .filter(|item| item.action != "register")
+        {
+            let mut value = serde_json::to_value(item)?;
+            let object = value
+                .as_object_mut()
+                .ok_or_else(|| AppError::Message("分发项序列化格式无效".to_string()))?;
+            object.insert("skill".to_string(), serde_json::json!(display));
+            object.insert("linkedBy".to_string(), serde_json::json!([]));
+            object.insert("kept".to_string(), serde_json::json!(false));
+            items.push(value);
+        }
+        for conflict in preview.conflicts {
+            conflicts.push(serde_json::to_value(conflict)?);
+        }
+    }
+
     let normalized_targets: Vec<String> = links.iter().map(|link| link.target.clone()).collect();
     let groups = merge_groups(loc, &links, &items);
     let fingerprint = crate::hash::stable_fingerprint(&LinkPreviewFingerprint {
