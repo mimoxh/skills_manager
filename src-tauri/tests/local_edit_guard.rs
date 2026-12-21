@@ -2171,3 +2171,171 @@ fn library_modified_revision_pauses_sync_and_restores_from_remote() {
         "恢复后 R1 不应再跳过：{third_sync}"
     );
 }
+
+fn add_structured_skill(iso: &Path, skill: &str) -> String {
+    let folder = iso.join("tmp").join(skill);
+    fs::create_dir_all(folder.join("scripts")).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        format!("---\nname: {skill}\ndescription: {skill}\nversion: \"1.2.0\"\n---\n\n{skill}\n"),
+    )
+    .unwrap();
+    fs::write(folder.join("scripts/run.txt"), format!("{skill}-run\n")).unwrap();
+    let output = run(&["library-add", folder.to_str().unwrap(), "--json"], iso);
+    let added = json_stdout(&output, "library-add structured skill");
+    assert_eq!(added["status"], "added");
+    general_revision(iso, skill)
+}
+
+fn set_category(iso: &Path, skill: &str, category: &str) {
+    let output = run(
+        &[
+            "library-category-set",
+            skill,
+            "--category",
+            category,
+            "--json",
+        ],
+        iso,
+    );
+    assert_eq!(
+        json_stdout(&output, "library-category-set")["status"],
+        "updated"
+    );
+}
+
+fn link_distribution_args(preview_id: Option<&str>) -> Vec<String> {
+    let mut args = vec!["library-link-distribute".to_string()];
+    if let Some(preview_id) = preview_id {
+        args.push("--preview-id".to_string());
+        args.push(preview_id.to_string());
+    }
+    args.push("--json".to_string());
+    args
+}
+
+#[test]
+fn paused_skill_does_not_block_link_distribution_of_other_skills() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let alpha_r1 = add_structured_skill(&fix.iso, "alpha-skill");
+    let beta_r1 = add_structured_skill(&fix.iso, "beta-skill");
+    set_category(&fix.iso, "alpha-skill", "开发");
+    set_category(&fix.iso, "beta-skill", "开发");
+    verify_revision(&fix.iso, &alpha_r1, "opencode");
+    verify_revision(&fix.iso, &beta_r1, "opencode");
+    let output = run(
+        &["harness-category-link", "opencode", "开发", "--json"],
+        &fix.iso,
+    );
+    json_stdout(&output, "harness-category-link");
+
+    let preview = json_stdout(
+        &run(&["library-link-distribute", "--json"], &fix.iso),
+        "initial library-link-distribute preview",
+    );
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let confirm = json_stdout(
+        &run_owned_with_fail_point(
+            &link_distribution_args(Some(preview_id)),
+            &fix.iso,
+            "distribution:link",
+        ),
+        "initial copy library-link-distribute confirm",
+    );
+    for skill in ["alpha-skill", "beta-skill"] {
+        let item = confirm["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["skill"] == skill)
+            .unwrap_or_else(|| panic!("缺少 {skill}：{confirm}"));
+        assert_eq!(item["result"], "succeeded");
+    }
+
+    let alpha_dir = fix.iso.join("home/.config/opencode/skills/alpha-skill");
+    let alpha_before_edit = full_snapshot(&alpha_dir, &[]);
+    let mut alpha_text = fs::read_to_string(alpha_dir.join("SKILL.md")).unwrap();
+    alpha_text.push_str("alpha 本机修改\n");
+    fs::write(alpha_dir.join("SKILL.md"), alpha_text).unwrap();
+    let alpha_after_edit = full_snapshot(&alpha_dir, &[]);
+    let beta_r2 = make_r2(&fix.iso, &beta_r1);
+    let output = run(
+        &[
+            "library-recommend",
+            "beta-skill",
+            "--variant",
+            "general",
+            "--revision",
+            &beta_r2,
+            "--json",
+        ],
+        &fix.iso,
+    );
+    json_stdout(&output, "beta library-recommend R2");
+    verify_revision(&fix.iso, &beta_r2, "opencode");
+    let alpha_record_before = install_records_json(&fix.iso)["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|record| record["skill"] == "alpha-skill")
+        .expect("alpha install record")
+        .clone();
+
+    let preview_output = run(&["library-link-distribute", "--json"], &fix.iso);
+    let preview = json_stdout(&preview_output, "paused library-link-distribute preview");
+    let items = preview["items"].as_array().expect("items");
+    let alpha = items
+        .iter()
+        .find(|item| item["skill"] == "alpha-skill")
+        .expect("alpha item");
+    assert_eq!(alpha["status"], "blocked");
+    assert_eq!(alpha["selectable"], false);
+    assert_eq!(alpha["localEdit"]["state"], "localModified");
+    let beta = items
+        .iter()
+        .find(|item| item["skill"] == "beta-skill")
+        .expect("beta item");
+    assert_eq!(beta["action"], "update");
+    assert_eq!(beta["status"], "ready");
+    assert_eq!(beta["revision"], beta_r2);
+
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let confirm = json_stdout(
+        &run_owned_with_fail_point(
+            &link_distribution_args(Some(preview_id)),
+            &fix.iso,
+            "distribution:link",
+        ),
+        "paused library-link-distribute confirm",
+    );
+    let beta = confirm["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["skill"] == "beta-skill")
+        .expect("beta result");
+    assert_eq!(beta["result"], "succeeded");
+    assert_eq!(beta["status"], "updated");
+    assert_eq!(
+        full_snapshot(&alpha_dir, &[]),
+        alpha_after_edit,
+        "本机已修改 alpha 目录必须逐字节保持"
+    );
+    assert_ne!(
+        full_snapshot(&alpha_dir, &[]),
+        alpha_before_edit,
+        "测试前置修改应真实存在"
+    );
+    let alpha_record_after = install_records_json(&fix.iso)["installs"]
+        .as_array()
+        .expect("installs")
+        .iter()
+        .find(|record| record["skill"] == "alpha-skill")
+        .expect("alpha install record")
+        .clone();
+    assert_eq!(
+        alpha_record_after, alpha_record_before,
+        "alpha 安装记录不得变化"
+    );
+}
