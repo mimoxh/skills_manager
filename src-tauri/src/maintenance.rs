@@ -810,6 +810,72 @@ impl ChangeOp for McpDistribute {
     }
 }
 
+/// 内置维护 Skill 的安装、升级与移除（工单 29）。
+#[derive(Serialize, Deserialize)]
+pub(crate) struct MaintenanceSkills {
+    pub(crate) targets: Vec<String>,
+    pub(crate) removes: Vec<String>,
+    pub(crate) choice: Choice,
+}
+
+impl MaintenanceSkills {
+    fn request(
+        &self,
+        preview_id: Option<String>,
+    ) -> crate::maintenance_skills::MaintenanceRequest {
+        crate::maintenance_skills::MaintenanceRequest {
+            targets: self.targets.clone(),
+            removes: self.removes.clone(),
+            preview_id,
+            select: self.choice.select.clone(),
+            deselect: self.choice.deselect.clone(),
+        }
+    }
+
+    /// 只读预览。
+    pub(crate) fn preview(
+        &self,
+        ctx: &Ctx,
+    ) -> AppResult<crate::maintenance_skills::MaintenancePreview> {
+        crate::maintenance_skills::preview(ctx.loc, &self.request(None))
+    }
+}
+
+impl ChangeOp for MaintenanceSkills {
+    const NAME: &'static str = "maintenance-skills-distribute";
+    type Out = crate::maintenance_skills::MaintenancePreview;
+
+    fn title(&self) -> String {
+        "安装、升级或移除内置维护 Skill".to_string()
+    }
+
+    fn apply(&self, ctx: &Ctx, token: &str) -> AppResult<Self::Out> {
+        crate::maintenance_skills::confirm(ctx.loc, &self.request(Some(token.to_string())))
+    }
+
+    fn plan(&self, ctx: &Ctx) -> AppResult<Plan<Self::Out>> {
+        let preview = self.preview(ctx)?;
+        let request = self.request(Some(self.choice.id_or(&preview.preview_id)));
+        let selected = crate::maintenance_skills::check_confirmation(&preview, &request);
+        self.choice
+            .plan(&preview, &preview.preview_id, selected, |items, ids| {
+                let mut reasons = Vec::new();
+                for item in items {
+                    // 自带内容没有可执行文件；会被换掉或移走的本机内容可能有。
+                    if item["id"].as_str().is_some_and(|id| ids.contains(id)) {
+                        reasons.extend(content_risks(
+                            item["cause"].as_str().unwrap_or_default(),
+                            &[PathBuf::from(item["path"].as_str().unwrap_or_default())],
+                            None,
+                            true,
+                        )?);
+                    }
+                }
+                Ok(reasons)
+            })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Upstream {
     pub(crate) skills: Vec<String>,
@@ -1378,6 +1444,7 @@ registry!(
     Versions,
     LinkDistribute,
     McpDistribute,
+    MaintenanceSkills,
     Upstream,
     Purge,
     RevisionRestore,

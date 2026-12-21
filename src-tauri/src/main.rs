@@ -613,6 +613,25 @@ fn main() {
         return;
     }
 
+    for (name, run) in [
+        (
+            "maintenance-skills",
+            skill_sync_manager_lib::maintenance_skills::cli_list as fn(&[String]) -> _,
+        ),
+        (
+            "maintenance-skills-distribute",
+            skill_sync_manager_lib::maintenance_skills::cli_distribute,
+        ),
+    ] {
+        if command == Some(name) {
+            if let Err(e) = run(&args[1..]) {
+                eprintln!("[skills-manager] 错误: {}", e);
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
+
     if command == Some("library-mcp-distribute") {
         if let Err(e) =
             skill_sync_manager_lib::mcp_distribution::cli_library_mcp_distribute(&args[1..])

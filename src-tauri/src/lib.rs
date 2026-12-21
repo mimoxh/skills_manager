@@ -41,6 +41,7 @@ pub mod library_recommend;
 pub mod local_edits;
 pub mod library_upstream;
 mod maintenance;
+pub mod maintenance_skills;
 pub mod manifest;
 pub mod mcp_adapter;
 pub mod mcp_library;

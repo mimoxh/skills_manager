@@ -389,6 +389,11 @@ fn scan_harness_copies(
         if !has_skill_manifest(&path) {
             continue;
         }
+        // 内置维护 Skill 由本程序单独管理，不接管入库。
+        if crate::maintenance_skills::is_reserved_dir(&path) {
+            managed += 1;
+            continue;
+        }
 
         let fingerprint = match revision_fingerprint(&path) {
             Ok(fingerprint) => fingerprint,

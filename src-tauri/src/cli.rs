@@ -126,6 +126,7 @@ const GATED_COMMANDS: &[&str] = &[
     "library-unpin",
     "library-update",
     "library-upstream-check",
+    "maintenance-skills-distribute",
     "library-verify",
     "migration-confirm",
     "migration-rollback",
@@ -1328,6 +1329,8 @@ pub fn print_help() {
     println!("  skills-manager library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]... 填写 MCP 本机密钥与路径（支持 --json）");
     println!("  skills-manager remove-library-mcp <服务> 从资源库删除 MCP 服务（不改动 Harness 配置，支持 --json）");
     println!("  skills-manager library-mcp-distribute (--target <服务>=<目标>)... [--preview-id <编号>] 预览并确认分发 MCP 服务（支持 --json）");
+    println!("  skills-manager maintenance-skills 查看内置维护 Skill 在各 Harness 的安装状态与版本（只读，支持 --json）");
+    println!("  skills-manager maintenance-skills-distribute [--target <维护 Skill>=<目标>]... [--remove <维护 Skill>=<目标>]... 预览并确认安装、升级或移除；不带目标时预览全部可升级项（支持 --json）");
 }
 
 fn library_origin_text(origins: &[crate::library::LibraryOrigin]) -> String {

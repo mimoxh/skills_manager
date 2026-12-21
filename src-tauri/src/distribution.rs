@@ -111,7 +111,7 @@ pub struct DistributionPreview {
     pub summary: Option<DistributionSummary>,
 }
 
-fn uninitialized_error() -> AppError {
+pub(crate) fn uninitialized_error() -> AppError {
     AppError::Message(
         "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
     )

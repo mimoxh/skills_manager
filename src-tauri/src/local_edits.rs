@@ -531,7 +531,7 @@ pub(crate) struct LocalEditsListing {
     pub(crate) backups: Vec<LocalEditBackup>,
 }
 
-fn disk_file_hashes(path: &Path) -> AppResult<BTreeMap<String, String>> {
+pub(crate) fn disk_file_hashes(path: &Path) -> AppResult<BTreeMap<String, String>> {
     let root = crate::hash::resolve_dir_source(path);
     let skip_git = |entry: &walkdir::DirEntry| {
         !(entry.depth() > 0 && entry.file_type().is_dir() && entry.file_name() == ".git")
