@@ -226,7 +226,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - `harness-category-link <目标> <分类>...` / `harness-category-unlink <目标> <分类>...` 在本机维护 Harness 与分类的持续关联，`harness-category-links [--target <目标>]` 列出。关联只保存在本机 `data/harness-tags.json`，不进入同步内容，也不会直接修改任何 Harness。
 - `library-link-distribute [--target <目标>]...` 只读生成关联分发预览：命中关联分类的 Skill 每个目标只产生一个建议项，即使同时命中多个分类（`linkedBy` 列出全部命中分类）；从未分类或已清空分类的 Skill 永不触发关联安装。
-- 只有通过关联分发安装、之后失去全部关联且未手动保留的安装才会出现卸载建议，且默认不勾选；手动安装（`library-distribute` / `library-install`）的 Skill 不受关联变化影响。已不在资源库中的 Skill 不再产生卸载建议。
+- 只有通过关联分发安装、之后失去全部关联且未手动保留的安装才会出现卸载建议，且默认不勾选；手动安装（`library-distribute` / `library-install`）的 Skill 不受关联变化影响。从资源库删除（`library-delete` 或同步来的删除记录）的 Skill 在已安装的目标上给出卸载建议（关联安装、手动保留与手动安装都适用），默认不勾选，确认前 Harness 安装保持不变。
 - `library-install-keep <Skill> --target <目标>` 手动保留某个安装，保留后不受关联变化影响（预览中显示为不可执行的「已手动保留」项）；`library-install-unkeep` 取消保留后恢复关联语义。
 - 与统一分发一样，所有变更只能经 `library-link-distribute` 预览加 `--preview-id` 确认执行；预览编号失效或伪造同样拒绝且零写入，关联、保留与分类变更本身永远不触碰 Harness 目录或安装记录。
 - 分类重命名会跟随改写关联；删除被关联的分类时确认提示会列出关联的 Harness，删除后关联保留但标记为已缺失、不再匹配任何内容。
@@ -235,7 +235,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 ### 固定版本、更新与回退
 
 - 本机安装记录的 `mode` 区分 `follow`（跟随推荐）与 `pinned`（固定）；它只保存在 `<数据目录>\library-installs.json` 中，属于本机状态，不随新版同步传到其他设备。
-- `library-installs` 顶层输出 `updateSuggestions`：只为跟随项给出推荐修订变化后的更新建议；固定项不出现在建议中。建议被阻止时带 `status: "blocked"` 与 `reason`（例如该修订尚未通过此目标验证），可更新时为 `status: "ready"`。
+- `library-installs` 顶层输出 `updateSuggestions`：只为跟随项给出推荐修订变化后的更新建议；固定项不出现在建议中。建议被阻止时带 `status: "blocked"` 与 `reason`（例如该修订尚未通过此目标验证），可更新时为 `status: "ready"`。推荐版本存在同步冲突时暂停该变体的更新建议，冲突解决后恢复。
 - `library-update [--skill <Skill>]... [--target <目标>]...` 批量更新所有跟随安装，默认跨 Skill；过滤参数可重复。固定项不会更新，会在预览中列为「保持」并注明因固定而被批量更新跳过。
 - `library-pin <Skill> --target <目标>...` 固定安装：不带版本时按当前修订只改安装记录；带 `--version <版本>` 或 `--revision <修订>` 时先切换内容再固定。目标修订必须完整且已通过该目标验证；同一版本有多个修订时必须用 `--revision` 明确选择。
 - `library-rollback <Skill> --target <目标>... (--version <版本> | --revision <修订>)` 只能回到版本号不比当前新的修订（同一版本下的其他修订也可以；目标就是当前修订时提示无需回退）；回退成功后自动固定。这里的回退是本机安装版本回退，与迁移预览的回退无关。
@@ -289,9 +289,9 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - 新版同步可以复用同一个桶，但只读写独立的 `skills-manager-v2/` 前缀；旧版同步的 `blobs/`、`devices/`、`_format.json` 等对象保持原样，不会被读取或改动。
 - 同步的内容包括技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。#27 起还同步专用变体的目标、推荐版本与改选记录（`mode`、`setAt`）、分类清单（含预设改名/删除）与锁定状态、预设 Harness 的验证结果（`passed` / `failed`，按修订 × 目标），以及可分享的 MCP 服务。MCP 服务中的密钥与本机路径只以 `<secret:…>` / `<local:…>` 占位符同步；对端用 `library-mcp-fill` 填齐本机值后，服务才标记为可写入。元数据保存在 `skills-manager-v2/meta/<设备>.json|.bin`；启用客户端加密时元数据同样加密。推荐所指修订本机尚未就绪时会推迟应用，不会让推荐指向不存在的修订；含疑似密钥的 MCP 服务会在上传前拦下并列入 `mcpBlocked`（`status=needsReview`）；每个元数据项都带版本向量；两端修改同一元数据项时双方值都保留，且只有这一项在每一端（包括先同步的一端）暂停同步，其他内容照常同步。冲突项在 `library-sync-conflicts` / `library-sync-conflict <id>` / MCP 只读工具 `list_library_sync_conflicts` 与 `get_library_sync_conflict` / 桌面工作台中列出，用 `library-sync-resolve <id> --local | --remote [<设备>]` 解决后各端收敛；三个及以上设备并发修改时所有并发值都会列出。
-- 环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；自定义 Harness 的验证结果、验证备注里的本机路径、草稿、分发关系、Harness 设置、`harness-tags.json`、`library-mcp-local.json` 也不同步；验证运行目录、接管后待确认的登记，以及同步自己的配置、锁与待补传队列都只留在本机。
+- 环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；自定义 Harness 的验证结果、验证备注里的本机路径、草稿、分发关系、本机安装记录与固定状态（`library-installs.json`）、Harness 设置、`harness-tags.json`、`library-mcp-local.json` 也不同步；验证运行目录、接管登记（含待确认与已确认），以及同步自己的配置、锁与待补传队列都只留在本机。
 - 下载时不自动归并同名 Skill：本机已有同名 Skill、且与远端某设备的同名项没有任何共同修订时，跳过该设备的这些修订，并在同步结果的 `skipped` 中注明「同名」，本机内容不变；同一 Skill 在其他设备上的后续修订（与本机有共同修订）照常并入。被跳过的项在 `library-sync-status` 与 MCP `get_library_sync_status` 中列为「同名冲突待处理」（`sameNameConflicts`：远端 Skill 名、本机 Skill 名、来源设备、涉及的修订、发现时间），每次成功同步后按当时情况刷新，同步失败时保留上一次的列表；同名冲突用 `library-sync-resolve <id> --decide history[:变体]|variant[:名称]|separate[:名称]` 处理（用词与 `library-import --decide` 相同），决定随同步传达到每一端，由持有方改名或合并后两端收敛——本机的 Skill 或变体可能被别处的决定改名。
-- 删除：`library-delete <Skill>` 只从资源库删除该 Skill——修订内容保留在本机磁盘，不改动任何 Harness 安装，暂无回收站（#30 提供）；`remove-library-mcp <服务>` 只删除服务文件，Harness 配置与已填写的本机值保留。删除以删除记录（墓碑）同步，其他设备上的旧数据不会回灌。一端删除而另一端修改时双方保留，用 `--keep | --delete` 解决。删除记录列在 `library-sync-status` 的 `libraryDeletions` 中，作为日后卸载建议的钩子。
+- 删除：`library-delete <Skill>` 只从资源库删除该 Skill——修订内容保留在本机磁盘，不改动任何 Harness 安装，暂无回收站（#30 提供）；`remove-library-mcp <服务>` 只删除服务文件，Harness 配置与已填写的本机值保留。删除以删除记录（墓碑）同步，其他设备上的旧数据不会回灌。一端删除而另一端修改时双方保留，用 `--keep | --delete` 解决。删除记录列在 `library-sync-status` 的 `libraryDeletions` 中；`library-distribute <Skill>`（不带目标时覆盖全部已安装目标）与 `library-link-distribute` 对已删除的 Skill 给出默认不勾选的卸载建议。
 - `envFile` 与 `privateKey` 属于硬排除；疑似密钥、令牌或本机路径的修订会先拦截为「待确认」，用户可查看脱敏摘录后选择「排除」或「确认非敏感」。含硬排除内容的修订不能确认为非敏感。含疑似密钥的 MCP 服务可用 `library-sync-decide --mcp <服务> --not-sensitive` 确认非敏感；确认绑定当前配置内容，配置变更后需重新确认；私钥块属于硬规则，不能确认。
 - 可选客户端加密使用 Argon2id 派生密钥并以 ChaCha20-Poly1305 加密；每台设备必须使用相同口令，口令无法找回。口令不一致时同步会以「口令不一致」拒绝，且不写远端也不写本机资源库。
 - Access Key、Secret Access Key 与加密口令只保存到机密存储：正常运行使用操作系统钥匙串，隔离模式使用 `<隔离根目录>/secrets`；它们不会出现在状态文件、远端对象、stdout/stderr 或前端返回值中。
