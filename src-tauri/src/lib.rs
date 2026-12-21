@@ -259,6 +259,12 @@ pub fn run() {
             unkeep_library_install,
             preview_link_distribution,
             confirm_link_distribution,
+            list_local_edits,
+            keep_local_edit,
+            save_local_edit,
+            import_modified_revision,
+            preview_revision_restore,
+            confirm_revision_restore,
             request_migration_rollback
         ])
         .run(context)
