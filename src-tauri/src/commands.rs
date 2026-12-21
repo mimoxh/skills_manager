@@ -1606,3 +1606,112 @@ pub async fn request_migration_rollback(
     .await?;
     app.restart()
 }
+
+/// 正常模式下列出回收站。
+#[tauri::command]
+pub async fn list_library_trash(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_trash::list_trash(&locations)).await
+}
+
+/// 正常模式下删除 Skill / 变体 / 版本进入回收站。
+#[tauri::command]
+pub async fn delete_library_item(
+    skill: String,
+    variant: Option<String>,
+    version: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || {
+        if let Some(variant) = variant {
+            if let Some(version) = version {
+                let outcome =
+                    crate::library_trash::delete_version(&locations, &skill, &variant, &version)?;
+                return serde_json::to_value(outcome).map_err(AppError::from);
+            }
+            let outcome = crate::library_trash::delete_variant(&locations, &skill, &variant)?;
+            return serde_json::to_value(outcome).map_err(AppError::from);
+        }
+        if version.is_some() {
+            return Err(AppError::Message("删除版本需要同时提供变体".to_string()));
+        }
+        let outcome = crate::library_deletions::delete_skill(&locations, &skill)?;
+        serde_json::to_value(outcome).map_err(AppError::from)
+    })
+    .await
+}
+
+/// 正常模式下恢复回收站项。
+#[tauri::command]
+pub async fn restore_library_trash_item(
+    id: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_trash::restore_trash_item(&locations, &id)).await
+}
+
+/// 正常模式下查看状态历史。
+#[tauri::command]
+pub async fn list_library_state_history(
+    skill: Option<String>,
+    mcp: Option<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || {
+        crate::library_history::state_history(&locations, skill.as_deref(), mcp.as_deref())
+    })
+    .await
+}
+
+/// 正常模式下恢复历史条目。
+#[tauri::command]
+pub async fn restore_library_state(
+    entry_id: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_history::state_restore(&locations, &entry_id)).await
+}
+
+/// 正常模式下清理预览。
+#[tauri::command]
+pub async fn preview_library_purge(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_trash::preview_purge(&locations)).await
+}
+
+/// 正常模式下按编号确认清理。
+#[tauri::command]
+pub async fn confirm_library_purge(
+    preview_id: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_trash::confirm_purge(&locations, &preview_id)).await
+}
+
+/// 正常模式下列出同步设备。
+#[tauri::command]
+pub async fn list_library_devices(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_usage::devices_view(&locations)).await
+}
+
+/// 正常模式下退役设备。
+#[tauri::command]
+pub async fn retire_library_device(
+    device_id: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<serde_json::Value> {
+    let locations = normal_library_sync_locations(mode.inner())?;
+    run_blocking(move || crate::library_usage::retire_device(&locations, &device_id)).await
+}

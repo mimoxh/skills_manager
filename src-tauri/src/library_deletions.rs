@@ -34,6 +34,8 @@ pub(crate) struct DeletionRecord {
     pub(crate) parked_meta: BTreeMap<String, MetaItem>,
     pub(crate) source: String,
     pub(crate) recorded_at: String,
+    #[serde(default)]
+    pub(crate) purged_at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,7 +68,7 @@ pub(crate) fn read_records(loc: &LegacyLocations) -> AppResult<Vec<DeletionRecor
     Ok(file.skills)
 }
 
-fn write_records(loc: &LegacyLocations, records: &[DeletionRecord]) -> AppResult<()> {
+pub(crate) fn write_records(loc: &LegacyLocations, records: &[DeletionRecord]) -> AppResult<()> {
     let file = DeletionsFile {
         format_version: 1,
         skills: records.to_vec(),
@@ -316,6 +318,7 @@ pub(crate) fn delete_skill(loc: &LegacyLocations, name: &str) -> AppResult<Delet
         parked_meta,
         source: "local".to_string(),
         recorded_at: now.clone(),
+        purged_at: None,
     };
     records.retain(|kept| kept.normalized != normalized);
     records.push(record);
@@ -415,6 +418,7 @@ fn upsert_sync_record(
             parked_meta,
             source: "sync".to_string(),
             recorded_at: now,
+            purged_at: None,
         });
     }
     write_records(loc, &records).map_err(|_| "writeFailed".to_string())
@@ -1039,6 +1043,7 @@ pub(crate) fn resolve_tombstone_conflict(
             parked_meta,
             source: "local".to_string(),
             recorded_at: now.clone(),
+            purged_at: None,
         });
         write_records(loc, &updated)?;
         new_value

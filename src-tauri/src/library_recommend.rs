@@ -282,15 +282,40 @@ pub(crate) fn revision_verification(loc: &LegacyLocations, revision: &str) -> Ve
     VerificationSummary { status, targets }
 }
 
-/// #30 回收站接入点：现在恒为 false。
+/// #30 回收站接入点：版本或修订是否被未清理的 version/variant 回收站项覆盖。
+/// version 命中：变体级项覆盖全部版本，版本级项按版本号匹配；revision 命中：项内修订 hex 前缀匹配。
 pub(crate) fn version_in_trash(
-    _loc: &LegacyLocations,
-    _skill: &str,
-    _variant: &str,
-    _version: &str,
-    _revision: &str,
+    loc: &LegacyLocations,
+    skill: &str,
+    variant: &str,
+    version: &str,
+    revision: &str,
 ) -> bool {
-    false
+    let normalized = crate::util::normalize_title(skill);
+    let Ok(items) = crate::library_trash::read_items(loc) else {
+        return false;
+    };
+    let hex = revision.strip_prefix("sha256:").unwrap_or(revision);
+    items.iter().any(|item| {
+        if item.purged_at.is_some()
+            || !matches!(item.kind.as_str(), "version" | "variant")
+            || item.normalized.as_deref() != Some(normalized.as_str())
+            || item.variant.as_deref() != Some(variant)
+        {
+            return false;
+        }
+        let version_hit = !version.is_empty()
+            && (item.kind == "variant" || item.version.as_deref() == Some(version));
+        let revision_hit = !hex.is_empty()
+            && item.entries.iter().any(|entry| {
+                entry
+                    .revision
+                    .strip_prefix("sha256:")
+                    .unwrap_or(&entry.revision)
+                    .starts_with(hex)
+            });
+        version_hit || revision_hit
+    })
 }
 
 fn resolve_revision(text: &str, candidates: &[String]) -> AppResult<String> {
@@ -492,6 +517,36 @@ pub(crate) fn set_recommended(
         return Err(AppError::Message(format!(
             "变体「{variant_name}」没有任何修订，未做任何改动"
         )));
+    }
+
+    // 回收站判定（#30）：版本/修订已不在索引中时，先查回收站再报「没有」。
+    if let Some(version) = &request.version {
+        let in_index = variant
+            .versions
+            .iter()
+            .any(|entry| &entry.version == version);
+        if !in_index && version_in_trash(loc, &skill_name, &variant_name, version, "") {
+            return Err(AppError::Message(
+                "该版本已进入回收站，不能设为推荐，未做任何改动".to_string(),
+            ));
+        }
+    }
+    if let Some(revision_text) = &request.revision {
+        let hex = revision_text
+            .strip_prefix("sha256:")
+            .unwrap_or(revision_text);
+        let in_index = all.iter().any(|candidate| {
+            candidate
+                .revision
+                .strip_prefix("sha256:")
+                .unwrap_or(candidate.revision)
+                .starts_with(hex)
+        });
+        if !in_index && version_in_trash(loc, &skill_name, &variant_name, "", revision_text) {
+            return Err(AppError::Message(
+                "该版本已进入回收站，不能设为推荐，未做任何改动".to_string(),
+            ));
+        }
     }
 
     // 候选范围：指定 --version 时只取该版本下的修订，否则取变体全部修订。

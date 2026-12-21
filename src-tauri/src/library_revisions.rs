@@ -449,12 +449,20 @@ fn write_index_file(index: &LibraryIndex, path: &std::path::Path) -> AppResult<(
 
 /// 在资源库目录内写临时文件并 rename 覆盖索引，避免留下半个 JSON。
 pub(crate) fn write_index_atomic(library: &std::path::Path, index: &LibraryIndex) -> AppResult<()> {
+    if let Some(data_dir) = library.parent() {
+        crate::library_history::capture(data_dir);
+    }
     let id = uuid::Uuid::new_v4().simple().to_string();
     let temporary = library.join(format!(".library.json.tmp-{}", &id[..8]));
     let result = write_index_file(index, &temporary)
         .and_then(|()| fs::rename(&temporary, library.join("library.json")).map_err(Into::into));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
+    }
+    if result.is_ok() {
+        if let Some(data_dir) = library.parent() {
+            crate::library_history::capture(data_dir);
+        }
     }
     result
 }

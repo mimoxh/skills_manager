@@ -121,6 +121,10 @@ impl ShareableMcpServer {
 pub(crate) fn metadata_kind(key: &str) -> Option<&'static str> {
     if key.starts_with("tombstone/skill/") {
         Some("skillTombstone")
+    } else if key.starts_with("tombstone/variant/") {
+        Some("variantTombstone")
+    } else if key.starts_with("tombstone/version/") {
+        Some("versionTombstone")
     } else if key.starts_with("samename/") {
         Some("sameNameDecision")
     } else if key.starts_with("variant/") && key.ends_with("/targets") {
@@ -815,6 +819,8 @@ fn apply_mcp_server(loc: &LegacyLocations, key: &str, value: &Value) -> Result<b
             .iter()
             .find(|server| server.name.to_lowercase() == name)
         {
+            crate::library_trash::record_mcp_trash_in(&loc.data_dir, existing, "sync")
+                .map_err(|_| "writeFailed".to_string())?;
             let file = loc.data_dir.join("library/mcp/servers").join(format!(
                 "{}.json",
                 crate::mcp_library::encode_filename(&existing.name)
@@ -824,6 +830,7 @@ fn apply_mcp_server(loc: &LegacyLocations, key: &str, value: &Value) -> Result<b
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return Err("writeFailed".to_string()),
             }
+            crate::library_history::capture(&loc.data_dir);
         }
         return Ok(false);
     }
@@ -865,6 +872,8 @@ fn apply_mcp_server(loc: &LegacyLocations, key: &str, value: &Value) -> Result<b
         serde_json::to_string_pretty(&record).map_err(|_| "malformed".to_string())?
     );
     crate::mcp_library::atomic_write_str(&path, &text).map_err(|_| "writeFailed".to_string())?;
+    crate::library_trash::clear_mcp_trash_in(&loc.data_dir, &shareable.name);
+    crate::library_history::capture(&loc.data_dir);
     Ok(false)
 }
 
@@ -901,6 +910,29 @@ pub(crate) fn non_user_local_value(key: &str, value: &Value, has_baseline: bool)
 /// 本机存储服务的可分享值（与 collect_local_items 一致），供 --mcp 决定计算内容哈希。
 pub(crate) fn shareable_mcp_value(server: &crate::mcp_library::StoredServer) -> Value {
     ShareableMcpServer::from_stored(server).value()
+}
+
+/// 纯判定（不写 report）：value 为 mcpServer 形式时按上传规则是否会被拦下。供历史发布复用。
+pub(crate) fn mcp_value_blocked(
+    name: &str,
+    value: &Value,
+    mcp_decisions: &BTreeMap<String, crate::library_sync::McpDecision>,
+) -> bool {
+    let (hard, soft) = crate::library_sync_scan::scan_mcp_server_split(value);
+    if hard.is_empty() && soft.is_empty() {
+        return false;
+    }
+    if hard.is_empty() && !soft.is_empty() {
+        let hash =
+            crate::sync::sha256_hex(serde_json::to_string(value).unwrap_or_default().as_bytes());
+        if mcp_decisions
+            .get(name)
+            .is_some_and(|decision| decision.value_hash == hash)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn scan_outgoing_mcp(
@@ -976,7 +1008,11 @@ fn merge_keys(
         let deleted = Value::Null;
         let local_value = match local.get(&key) {
             Some(value) => Some(value),
-            None if matches!(kind, "mcpServer" | "skillTombstone") && baseline.is_some() => {
+            None if matches!(
+                kind,
+                "mcpServer" | "skillTombstone" | "variantTombstone" | "versionTombstone"
+            ) && baseline.is_some() =>
+            {
                 Some(&deleted)
             }
             None => None,
@@ -1142,6 +1178,14 @@ fn merge_keys(
                         }
                         Err(reason) => Err(reason),
                     }
+                } else if matches!(kind, "variantTombstone" | "versionTombstone") {
+                    crate::library_trash::apply_partial_tombstone(
+                        loc,
+                        index,
+                        next_base,
+                        &key,
+                        &converged.value,
+                    )
                 } else {
                     apply_remote_item(loc, index, &key, &converged.value)
                 };
@@ -1271,6 +1315,9 @@ pub(crate) fn merge_structural_items(
             record.value.clone(),
         );
     }
+    for (key, value) in crate::library_trash::local_tombstone_entries(loc) {
+        local.insert(key, value);
+    }
     let remote = merge_remote_items(
         remote_documents,
         &[],
@@ -1287,7 +1334,7 @@ pub(crate) fn merge_structural_items(
     keys.retain(|key| {
         matches!(
             metadata_kind(key),
-            Some("skillTombstone" | "sameNameDecision")
+            Some("skillTombstone" | "variantTombstone" | "versionTombstone" | "sameNameDecision")
         )
     });
     let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -1346,7 +1393,13 @@ pub(crate) fn sync_metadata(
             .filter(|key| metadata_kind(key).is_some())
             .cloned(),
     );
-    keys.retain(|key| metadata_kind(key).is_some() && metadata_kind(key) != Some("skillTombstone"));
+    keys.retain(|key| {
+        metadata_kind(key).is_some()
+            && !matches!(
+                metadata_kind(key),
+                Some("skillTombstone" | "variantTombstone" | "versionTombstone")
+            )
+    });
 
     let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let index_changed = merge_keys(

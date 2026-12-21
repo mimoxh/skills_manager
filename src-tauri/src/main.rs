@@ -425,6 +425,62 @@ fn main() {
         return;
     }
 
+    if command == Some("library-devices") {
+        if let Err(e) = cli::library_devices(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-device-retire") {
+        if let Err(e) = cli::library_device_retire(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-trash") {
+        if let Err(e) = cli::library_trash(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-purge") {
+        if let Err(e) = cli::library_purge(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-trash-restore") {
+        if let Err(e) = cli::library_trash_restore(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-state-history") {
+        if let Err(e) = cli::library_state_history(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if command == Some("library-state-restore") {
+        if let Err(e) = cli::library_state_restore(&args[1..]) {
+            eprintln!("[skills-manager] 错误: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("library-sync-conflicts") {
         if let Err(e) = cli::library_sync_conflicts(&args[1..]) {
             eprintln!("[skills-manager] 错误: {}", e);

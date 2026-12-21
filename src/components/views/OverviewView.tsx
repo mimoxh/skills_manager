@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../../api";
 import type { GroupedSkill, AgentProfile, LibrarySyncConflict } from "../../types";
 import { LibrarySyncConflictsPanel } from "./LibrarySyncConflictsPanel";
+import { LibraryTrashPanel } from "./LibraryTrashPanel";
 
 interface OverviewViewProps {
   skills: GroupedSkill[];
@@ -101,6 +102,8 @@ export function OverviewView({ skills, agents, noFullCoverageTitles, onNavigate,
           <LibrarySyncConflictsPanel conflicts={syncConflicts} onResolved={reloadConflicts} />
         </div>
       )}
+
+      <LibraryTrashPanel />
 
       {/* Quick Actions */}
       <div className="card">

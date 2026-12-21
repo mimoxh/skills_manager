@@ -78,6 +78,12 @@ import type {
   AiClassifyReport,
   VersionOperation,
   VersionPreview,
+  LibraryTrashView,
+  TrashRestoreOutcome,
+  LibraryStateHistoryView,
+  StateRestoreOutcome,
+  LibraryPurgePreview,
+  LibraryDevicesView,
 } from "./types";
 
 function command<T>(name: string, args: Record<string, unknown>, fallback: () => T | Promise<T>) {
@@ -808,5 +814,50 @@ export const api = {
   },
   runAiClassify(skills: string[]) {
     return command<AiClassifyReport>("run_ai_classify", { skills }, () => ({ results: [] }));
+  },
+  listLibraryTrash() {
+    return command<LibraryTrashView>("list_library_trash", {}, () => {
+      throw new Error("Library trash is available in the desktop app");
+    });
+  },
+  deleteLibraryItem(skill: string, variant?: string, version?: string) {
+    return command<Record<string, unknown>>("delete_library_item", { skill, variant, version }, () => {
+      throw new Error("Deleting a library item is available in the desktop app");
+    });
+  },
+  restoreLibraryTrashItem(id: string) {
+    return command<TrashRestoreOutcome>("restore_library_trash_item", { id }, () => {
+      throw new Error("Restoring a trash item is available in the desktop app");
+    });
+  },
+  listLibraryStateHistory(skill?: string, mcp?: string) {
+    return command<LibraryStateHistoryView>("list_library_state_history", { skill, mcp }, () => {
+      throw new Error("Library state history is available in the desktop app");
+    });
+  },
+  restoreLibraryState(entryId: string) {
+    return command<StateRestoreOutcome>("restore_library_state", { entryId }, () => {
+      throw new Error("Restoring library state is available in the desktop app");
+    });
+  },
+  previewLibraryPurge() {
+    return command<LibraryPurgePreview>("preview_library_purge", {}, () => {
+      throw new Error("Purge preview is available in the desktop app");
+    });
+  },
+  confirmLibraryPurge(previewId: string) {
+    return command<LibraryPurgePreview>("confirm_library_purge", { previewId }, () => {
+      throw new Error("Purge confirmation is available in the desktop app");
+    });
+  },
+  listLibraryDevices() {
+    return command<LibraryDevicesView>("list_library_devices", {}, () => {
+      throw new Error("Library devices are available in the desktop app");
+    });
+  },
+  retireLibraryDevice(deviceId: string) {
+    return command<Record<string, unknown>>("retire_library_device", { deviceId }, () => {
+      throw new Error("Retiring a device is available in the desktop app");
+    });
   },
 };

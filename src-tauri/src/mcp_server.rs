@@ -702,6 +702,39 @@ fn get_tool_definitions() -> Vec<Value> {
                 "properties": {}
             }
         }),
+        json!({
+            "name": "list_library_trash",
+            "description": "列出资源库回收站项与保护状态（只读；恢复请用 CLI library-trash-restore 或桌面）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "get_library_state_history",
+            "description": "查看 Skill 或 MCP 服务的状态历史（只读；恢复请用 CLI library-state-restore 或桌面）；skill 与 mcp 恰传其一",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "skill": {
+                        "type": "string",
+                        "description": "Skill 名称"
+                    },
+                    "mcp": {
+                        "type": "string",
+                        "description": "MCP 服务名称"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "list_library_devices",
+            "description": "列出参与新版同步的设备（只读，匿名；退役请用 CLI library-device-retire 或桌面）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
     ]
 }
 
@@ -1371,6 +1404,50 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
             match crate::library_sync_conflicts::list_conflicts(&locations) {
                 Ok(list) => Ok(tool_success(
                     serde_json::to_string_pretty(&list).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
+        }
+        "list_library_trash" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::library_trash::list_trash(&locations) {
+                Ok(view) => Ok(tool_success(
+                    serde_json::to_string_pretty(&view).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
+        }
+        "get_library_state_history" => {
+            let skill = args.get("skill").and_then(|value| value.as_str());
+            let mcp = args.get("mcp").and_then(|value| value.as_str());
+            if skill.is_some() == mcp.is_some() {
+                return Err(invalid_params("skill 与 mcp 必须恰传其一"));
+            }
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::library_history::state_history(&locations, skill, mcp) {
+                Ok(view) => Ok(tool_success(
+                    serde_json::to_string_pretty(&view).unwrap_or_default(),
+                )),
+                Err(error) => Ok(json!({
+                    "content": [{"type": "text", "text": error.to_string()}],
+                    "isError": true
+                })),
+            }
+        }
+        "list_library_devices" => {
+            let locations =
+                crate::legacy_migration::LegacyLocations::from_env().map_err(to_jsonrpc_err)?;
+            match crate::library_usage::devices_view(&locations) {
+                Ok(view) => Ok(tool_success(
+                    serde_json::to_string_pretty(&view).unwrap_or_default(),
                 )),
                 Err(error) => Ok(json!({
                     "content": [{"type": "text", "text": error.to_string()}],

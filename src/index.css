@@ -3205,3 +3205,93 @@ select.input:focus {
   font-size: 13px;
   color: var(--danger);
 }
+
+/* —— 回收站、历史与设备面板（#30）—— */
+.library-trash-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  margin-bottom: 24px;
+}
+
+.library-trash-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.library-trash-table th,
+.library-trash-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.library-trash-table th {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.library-trash-empty {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.library-trash-error {
+  font-size: 13px;
+  color: var(--danger);
+  margin-bottom: 8px;
+}
+
+.library-trash-impact {
+  font-size: 13px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--warning);
+  border-radius: 8px;
+}
+
+.library-trash-impact-title {
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+
+.library-trash-impact code {
+  margin-left: 6px;
+  font-size: 12px;
+}
+
+.library-trash-purge {
+  margin-top: 12px;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.library-trash-purge-outcome {
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--success);
+}
+
+.library-trash-history-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.library-trash-history {
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  padding-left: 0;
+}
+
+.library-trash-history button {
+  margin-left: 8px;
+}
