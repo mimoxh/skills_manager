@@ -7,6 +7,7 @@ mod local_s3;
 use local_s3::{LocalS3, Policy};
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -211,6 +212,159 @@ fn confirmed(args: Vec<String>, iso: &Path, label: &str) -> Value {
     json_stdout(&confirm_output, &format!("{label} confirm"))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SnapEntry {
+    Dir,
+    File(Vec<u8>),
+    Symlink(String),
+}
+
+fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
+    fn walk(dir: &Path, root: &Path, exclude: &[&str], out: &mut BTreeMap<String, SnapEntry>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if exclude
+                .iter()
+                .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
+            {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap().to_string_lossy().to_string();
+                out.insert(rel, SnapEntry::Symlink(target));
+            } else if metadata.is_dir() {
+                out.insert(rel.clone(), SnapEntry::Dir);
+                walk(&path, root, exclude, out);
+            } else if metadata.is_file() {
+                out.insert(rel, SnapEntry::File(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if root.exists() {
+        walk(root, root, exclude, &mut out);
+    }
+    out
+}
+
+fn add_skill_named(iso: &Path, skill: &str, version: &str, marker: &str) -> String {
+    let source = iso.join("inbox").join(format!("{skill}-{marker}"));
+    write_skill(&source, skill, version, marker);
+    let source_arg = source.to_string_lossy().to_string();
+    let output = run(&["library-add", &source_arg, "--json"], iso);
+    let added = json_stdout(&output, "library-add");
+    assert_eq!(added["status"], "added", "library-add 结果：{added}");
+    added["revision"].as_str().expect("修订").to_string()
+}
+
+fn draft_verify_manual(iso: &Path, draft_id: &str, target: &str) {
+    let output = run(
+        &[
+            "draft-verify",
+            draft_id,
+            "--target",
+            target,
+            "--manual",
+            "passed",
+            "--json",
+        ],
+        iso,
+    );
+    assert_eq!(json_stdout(&output, "draft-verify")["status"], "passed");
+}
+
+fn create_dedicated_variant(
+    iso: &Path,
+    base_revision: &str,
+    variant_name: &str,
+    target: &str,
+    marker: &str,
+) -> String {
+    let output = run(&["draft-create", "--from", base_revision, "--json"], iso);
+    let draft = json_stdout(&output, "draft-create");
+    let draft_id = draft["id"].as_str().expect("草稿 id").to_string();
+    let draft_path = PathBuf::from(draft["path"].as_str().expect("草稿路径"));
+    let mut skill_md = fs::read_to_string(draft_path.join("SKILL.md")).unwrap();
+    skill_md.push_str(marker);
+    skill_md.push('\n');
+    fs::write(draft_path.join("SKILL.md"), skill_md).unwrap();
+    draft_verify_manual(iso, &draft_id, target);
+    let output = run(
+        &[
+            "draft-promote",
+            &draft_id,
+            "--variant",
+            variant_name,
+            "--target",
+            target,
+            "--json",
+        ],
+        iso,
+    );
+    let promoted = json_stdout(&output, "draft-promote 专用变体");
+    promoted["revision"]
+        .as_str()
+        .expect("专用变体修订")
+        .to_string()
+}
+
+fn add_library_mcp(iso: &Path, config: &Value) {
+    let text = config.to_string();
+    let output = run(&["add-library-mcp", "--config", &text, "--json"], iso);
+    json_stdout(&output, "add-library-mcp");
+}
+
+fn list_library_mcp(iso: &Path, label: &str) -> Vec<Value> {
+    let output = run(&["list-library-mcp", "--json"], iso);
+    json_stdout(&output, label)
+        .as_array()
+        .unwrap_or_else(|| panic!("{label} 应为数组"))
+        .clone()
+}
+
+fn show_json(iso: &Path, skill: &str, label: &str) -> Value {
+    let output = run(&["library-show", skill, "--json"], iso);
+    json_stdout(&output, label)
+}
+
+fn variant<'a>(show: &'a Value, name: &str) -> Option<&'a Value> {
+    show["variants"]
+        .as_array()
+        .expect("variants 应为数组")
+        .iter()
+        .find(|variant| variant["name"] == name)
+}
+
+fn expect_failure(output: &Output, label: &str, needle: &str) {
+    assert!(
+        !output.status.success(),
+        "{label} 应失败：stdout={}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let message = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(message.contains(needle), "{label} 报错应含「{needle}」：{message}");
+}
+
+fn parse_time(text: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .expect("RFC3339 时间")
+        .with_timezone(&chrono::Utc)
+}
+
 fn trash_item<'a>(trash: &'a Value, id: &str) -> &'a Value {
     trash["items"]
         .as_array()
@@ -409,5 +563,247 @@ fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protectio
             .iter()
             .any(|entry| entry["revision"] == r1),
         "回收站项应显示 r1 受保护：{item_after}"
+    );
+}
+
+/// S2a：单实例 Skill/变体/版本/MCP 进回收站并在 30 天内恢复。
+#[test]
+fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_days() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = isolated_instance(temp.path(), "iso");
+    initialize_library(&iso);
+
+    // pdf-tools：1.0.0(r1)、1.1.0(r2)，推荐指向 r2。
+    let r1 = add_pdf_at(&iso, "1.0.0", "s2a-v1 正文", false);
+    let r2 = add_pdf_at(&iso, "1.1.0", "s2a-v2 正文", true);
+    let r2_prefix = &r2[..20];
+    let output = run(
+        &[
+            "library-recommend",
+            "pdf-tools",
+            "--revision",
+            r2_prefix,
+            "--json",
+        ],
+        &iso,
+    );
+    json_stdout(&output, "library-recommend r2");
+
+    // doc-tools：general + cursor-only 专用变体。
+    let doc_base = add_skill_named(&iso, "doc-tools", "1.0.0", "s2a-doc-base");
+    create_dedicated_variant(&iso, &doc_base, "cursor-only", "cursor", "s2a-doc-cursor");
+
+    // old-tools：一个版本。MCP：sm30-mcp。
+    add_skill_named(&iso, "old-tools", "1.0.0", "s2a-old-base");
+    add_library_mcp(
+        &iso,
+        &json!({
+            "mcpServers": {
+                "sm30-mcp": {
+                    "command": "npx",
+                    "args": ["-y", "sm30-server"],
+                }
+            }
+        }),
+    );
+    let mcp_before = list_library_mcp(&iso, "删除前 list-library-mcp")
+        .into_iter()
+        .find(|server| server["name"] == "sm30-mcp")
+        .expect("删除前应有 sm30-mcp");
+
+    let home_before = full_snapshot(&iso.join("home"), &[]);
+
+    // 四个删除。
+    let output = run(
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.0.0",
+            "--json",
+        ],
+        &iso,
+    );
+    json_stdout(&output, "删除 pdf-tools 1.0.0");
+    let output = run(
+        &[
+            "library-delete",
+            "doc-tools",
+            "--variant",
+            "cursor-only",
+            "--json",
+        ],
+        &iso,
+    );
+    json_stdout(&output, "删除 doc-tools cursor-only");
+    let output = run(&["library-delete", "old-tools", "--json"], &iso);
+    json_stdout(&output, "删除 old-tools");
+    let output = run(&["remove-library-mcp", "sm30-mcp", "--json"], &iso);
+    json_stdout(&output, "删除 sm30-mcp");
+
+    assert_eq!(
+        full_snapshot(&iso.join("home"), &[]),
+        home_before,
+        "删除不得改动 home"
+    );
+
+    // 回收站恰好 4 项。
+    let output = run(&["library-trash", "--json"], &iso);
+    let trash = json_stdout(&output, "library-trash");
+    let items = trash["items"].as_array().expect("items 应为数组");
+    assert_eq!(items.len(), 4, "回收站应恰好 4 项：{trash}");
+    let expected = [
+        ("version:pdf-tools/general/1.0.0", "version"),
+        ("variant:doc-tools/cursor-only", "variant"),
+        ("skill:old-tools", "skill"),
+        ("mcp:sm30-mcp", "mcpServer"),
+    ];
+    for (id, kind) in expected {
+        let entry = trash_item(&trash, id);
+        assert_eq!(entry["kind"], kind, "{id} kind");
+        assert_eq!(entry["source"], "local", "{id} source");
+        let deleted_at = parse_time(entry["deletedAt"].as_str().expect("deletedAt"));
+        let expires_at = parse_time(entry["expiresAt"].as_str().expect("expiresAt"));
+        assert_eq!(
+            expires_at - deleted_at,
+            chrono::Duration::days(30),
+            "{id} 保留期应恰为 30 天"
+        );
+    }
+
+    // 资源库与 MCP 列表看不到被删内容。
+    let shown = show_json(&iso, "pdf-tools", "library-show pdf-tools");
+    let general = variant(&shown, "general").expect("general 变体仍在");
+    let versions: Vec<&str> = general["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .filter_map(|version| version["version"].as_str())
+        .collect();
+    assert_eq!(versions, vec!["1.1.0"], "pdf-tools 应只剩 1.1.0：{shown}");
+    let shown_doc = show_json(&iso, "doc-tools", "library-show doc-tools");
+    assert!(
+        variant(&shown_doc, "cursor-only").is_none(),
+        "cursor-only 应不可见：{shown_doc}"
+    );
+    let output = run(&["library-list", "--json"], &iso);
+    let list = json_stdout(&output, "library-list");
+    assert!(
+        !list["skills"]
+            .as_array()
+            .expect("skills")
+            .iter()
+            .any(|skill| skill["name"] == "old-tools"),
+        "old-tools 应不可见：{list}"
+    );
+    assert!(
+        list_library_mcp(&iso, "删除后 list-library-mcp")
+            .iter()
+            .all(|server| server["name"] != "sm30-mcp"),
+        "sm30-mcp 应不可见"
+    );
+
+    // 拒绝路径：data 目录快照前后一致。
+    let data_before = full_snapshot(&iso.join("data"), &[]);
+    let output = run(
+        &[
+            "library-delete",
+            "pdf-tools",
+            "--variant",
+            "general",
+            "--version",
+            "1.1.0",
+            "--json",
+        ],
+        &iso,
+    );
+    expect_failure(&output, "删除推荐所在版本", "推荐");
+    let output = run(
+        &[
+            "library-delete",
+            "doc-tools",
+            "--variant",
+            "general",
+            "--json",
+        ],
+        &iso,
+    );
+    expect_failure(&output, "删除最后一个变体", "删除整个 Skill");
+    let output = run(&["library-trash-restore", "no-such-id", "--json"], &iso);
+    expect_failure(&output, "恢复不存在的 id", "回收站中没有");
+    assert_eq!(
+        full_snapshot(&iso.join("data"), &[]),
+        data_before,
+        "拒绝路径应零写入"
+    );
+
+    // 29 天后逐项恢复。
+    let future = (chrono::Utc::now() + chrono::Duration::days(29)).to_rfc3339();
+    for id in [
+        "version:pdf-tools/general/1.0.0",
+        "variant:doc-tools/cursor-only",
+        "skill:old-tools",
+        "mcp:sm30-mcp",
+    ] {
+        let output = run_with_env(
+            &["library-trash-restore", id, "--json"],
+            &iso,
+            &[("SKILLS_MANAGER_TEST_NOW", future.as_str())],
+        );
+        let restored = json_stdout(&output, "library-trash-restore");
+        assert_eq!(restored["id"], id);
+        assert_eq!(restored["restored"], true, "恢复结果：{restored}");
+    }
+
+    // 全部内容回来。
+    let shown = show_json(&iso, "pdf-tools", "恢复后 library-show pdf-tools");
+    let general = variant(&shown, "general").expect("general 变体");
+    let revisions: Vec<&str> = general["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .filter(|version| version["version"] == "1.0.0")
+        .flat_map(|version| version["revisions"].as_array().expect("revisions").iter())
+        .filter_map(|revision| revision["revision"].as_str())
+        .collect();
+    assert!(revisions.contains(&r1.as_str()), "r1 应回到 1.0.0：{shown}");
+    let shown_doc = show_json(&iso, "doc-tools", "恢复后 library-show doc-tools");
+    assert_eq!(
+        variant(&shown_doc, "cursor-only")
+            .expect("cursor-only 应恢复")["targets"],
+        json!(["cursor"]),
+        "cursor-only targets 应保留：{shown_doc}"
+    );
+    let output = run(&["library-list", "--json"], &iso);
+    let list = json_stdout(&output, "恢复后 library-list");
+    assert!(
+        list["skills"]
+            .as_array()
+            .expect("skills")
+            .iter()
+            .any(|skill| skill["name"] == "old-tools"),
+        "old-tools 应恢复：{list}"
+    );
+    let mcp_after = list_library_mcp(&iso, "恢复后 list-library-mcp")
+        .into_iter()
+        .find(|server| server["name"] == "sm30-mcp")
+        .expect("sm30-mcp 应恢复");
+    for key in ["command", "args", "env", "transport"] {
+        assert_eq!(mcp_after[key], mcp_before[key], "sm30-mcp {key} 应与删除前一致");
+    }
+
+    let output = run(&["library-trash", "--json"], &iso);
+    let trash = json_stdout(&output, "恢复后 library-trash");
+    assert_eq!(
+        trash["items"].as_array().expect("items").len(),
+        0,
+        "恢复后回收站应为空：{trash}"
+    );
+    assert_eq!(
+        full_snapshot(&iso.join("home"), &[]),
+        home_before,
+        "全程不得改动 home"
     );
 }
