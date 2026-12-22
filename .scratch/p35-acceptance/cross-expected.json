@@ -1,0 +1,8 @@
+{
+  "revisions": {
+    "synthetic-plain": "sha256:23347d10941896cc699d69b46eeeff96f537a166d14ccacb3a45867815b13d6a",
+    "synthetic-unicode": "sha256:3a7aea28efb48383621e9618f6bcf66b76a1afcd8fcecfa4a71e9816362536f0",
+    "synthetic-crlf": "sha256:d14fa8b614e50be0ac4149bf5dcfc9b91a48c11bef0cf564ce34e098ed2402ee",
+    "synthetic-binary": "sha256:279cc944b97d24647730bbcd7378f01b48c0775e826d0175d6ed023d943d20f4"
+  }
+}
