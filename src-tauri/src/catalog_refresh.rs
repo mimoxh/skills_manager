@@ -5,7 +5,8 @@ use crate::{
     hash::copy_dir_all,
     models::{CatalogRefreshStatus, CatalogSafetyMode, CatalogSkill, CatalogSource, CatalogSourceKind},
     service::AppService,
-    util::{reject_unstorable_names, safe_label, sanitize_zip_path},
+    util::{safe_label, sanitize_zip_path},
+    windows_names::reject_unstorable_names,
 };
 use std::{
     fs,

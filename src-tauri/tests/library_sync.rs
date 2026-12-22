@@ -524,6 +524,20 @@ fn both_instances_converge_to_the_union_of_revisions() {
 /// 另一台设备上传的修订含冒号文件名：Windows 只跳过这个修订并说明原因，远端原件不变。
 #[test]
 fn colon_revision_is_skipped_on_windows_without_touching_the_remote_copy() {
+    revision_is_skipped_on_windows_only(&["notes/ab:c.txt"], "冒号");
+}
+
+/// 结尾的点、设备名和只差大小写的文件同理。只差大小写的能否落盘在其他平台取决于磁盘格式，只在 Windows 核对。
+#[test]
+fn revisions_windows_would_alter_are_skipped_without_touching_the_remote_copy() {
+    revision_is_skipped_on_windows_only(&["notes/tail."], "结尾");
+    revision_is_skipped_on_windows_only(&["notes/NUL"], "设备");
+    if cfg!(windows) {
+        revision_is_skipped_on_windows_only(&["notes/A.md", "notes/a.md"], "大小写");
+    }
+}
+
+fn revision_is_skipped_on_windows_only(names: &[&str], why: &str) {
     use sha2::{Digest, Sha256};
     let temp = tempfile::tempdir().unwrap();
     let s3 = LocalS3::start(
@@ -542,12 +556,10 @@ fn colon_revision_is_skipped_on_windows_without_touching_the_remote_copy() {
     sync_json(&iso_a, "A library-sync");
 
     // 在 A 的清单里加一个含冒号文件名的修订（按名称排序后逐个计入指纹）。
-    let files: [(&str, &[u8]); 2] = [
-        ("SKILL.md", b"---\nname: colon\nversion: \"1.0.0\"\n---\n"),
-        ("notes/ab:c.txt", b"data\n"),
-    ];
+    let mut files: Vec<(&str, &[u8])> = vec![("SKILL.md", b"---\nname: colon\nversion: \"1.0.0\"\n---\n")];
+    files.extend(names.iter().map(|name| (*name, name.as_bytes())));
     let mut hasher = Sha256::new();
-    for (name, bytes) in files {
+    for (name, bytes) in &files {
         hasher.update(name.as_bytes());
         hasher.update(b"\0");
         hasher.update(bytes);
@@ -576,13 +588,15 @@ fn colon_revision_is_skipped_on_windows_without_touching_the_remote_copy() {
     if cfg!(windows) {
         let skipped = has("skipped", &colon).unwrap_or_else(|| panic!("应跳过：{report}"));
         let reason = skipped["reason"].as_str().unwrap();
-        assert!(reason.contains("notes/ab:c.txt") && reason.contains("冒号"), "{reason}");
+        assert!(names.iter().all(|name| reason.contains(name)) && reason.contains(why), "{reason}");
         assert!(!content.exists());
         let staging = iso_b.join("data/library/.staging");
         assert!(!staging.exists() || fs::read_dir(staging).unwrap().count() == 0);
     } else {
         assert!(has("downloaded", &colon).is_some(), "{report}");
-        assert_eq!(fs::read(content.join("content/notes/ab:c.txt")).unwrap(), b"data\n");
+        for name in names {
+            assert_eq!(fs::read(content.join("content").join(name)).unwrap(), name.as_bytes());
+        }
     }
     assert_eq!(remote, (fs::read(&object).unwrap(), fs::read(&device).unwrap()), "远端原件不得改变");
 }

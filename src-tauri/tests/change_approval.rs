@@ -1643,6 +1643,11 @@ fn agent_edits_stay_in_drafts_until_confirmed() {
             json!({"id": id, "path": path, "content": "x"}),
         );
     }
+    // Windows 会接受写入 NUL 却丢掉内容，不能回报成功。
+    if cfg!(windows) {
+        let nul = json!({"id": id, "path": "docs/NUL", "content": "x"});
+        mcp.refused("write_draft_file", nul);
+    }
     assert_eq!(iso.snapshot_without_drafts(), outside, "只写入草稿");
 
     let request = json!({"id": id, "variant": "cursor-only", "targets": ["cursor"]});

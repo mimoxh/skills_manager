@@ -93,6 +93,7 @@ fn copy_file_writable(source: &Path, destination: &Path) -> AppResult<()> {
 /// 复制 Skill 内容并跳过 `.git`，避免把仓库元数据带进中枢与同步包。
 pub fn copy_skill_content(source: &Path, target: &Path) -> AppResult<()> {
     let source = resolve_dir_source(source);
+    crate::windows_names::reject_unstorable_tree(&source)?;
     fs::create_dir_all(target)?;
     for entry in WalkDir::new(&source)
         .into_iter()
@@ -136,6 +137,7 @@ pub fn resolve_dir_source(path: &Path) -> PathBuf {
 
 pub fn copy_dir_all(source: &Path, target: &Path) -> AppResult<()> {
     let source = resolve_dir_source(source);
+    crate::windows_names::reject_unstorable_tree(&source)?;
     fs::create_dir_all(target)?;
     for entry in WalkDir::new(&source).into_iter().filter_map(Result::ok) {
         let relative = entry

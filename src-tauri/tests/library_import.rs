@@ -1164,6 +1164,74 @@ fn colon_file_names_are_refused_on_windows_and_imported_elsewhere() {
     }
 }
 
+/// Windows 会改名、丢内容或合并的文件名：ZIP 整包拒绝，Git 只拒绝受影响的技能；其他平台照常导入。
+#[test]
+fn names_windows_would_alter_are_refused_before_the_library_changes() {
+    let fix = three_skill_fixture();
+    json_stdout(&run(&["library-list", "--json"], &fix.iso), "首次 library-list");
+    let md = |name: &str| format!("---\nname: {name}\nversion: \"1.0.0\"\n---\n\n正文。\n");
+    let cases: [(&str, &[&str]); 4] = [
+        ("dot", &["tail."]),
+        ("space", &["tail "]),
+        ("device", &["NUL"]),
+        ("case", &["a.md", "A.md"]),
+    ];
+    let git_home = fix.iso.join("githome");
+    let commit = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "fixture"];
+
+    for (skill, names) in cases {
+        let zip_path = native(fix.iso.join(format!("inbox/{skill}.zip")));
+        let zip_skill = format!("{skill}-zip");
+        let body = md(&zip_skill);
+        let paths: Vec<String> = names.iter().map(|name| format!("{zip_skill}/{name}")).collect();
+        let mut entries = vec![(format!("{zip_skill}/SKILL.md"), body.as_bytes())];
+        entries.extend(paths.iter().map(|path| (path.clone(), path.as_bytes())));
+        let entries: Vec<(&str, &[u8])> = entries.iter().map(|(name, bytes)| (name.as_str(), *bytes)).collect();
+        write_zip_file(&zip_path, &entries);
+
+        let repo = native(fix.iso.join(format!("inbox/{skill}-repo")));
+        init_git_repo(&repo, &git_home);
+        write_repo_file(&repo, &format!("{skill}-git/SKILL.md"), &md(&format!("{skill}-git")));
+        write_repo_file(&repo, &format!("{skill}-good/SKILL.md"), &md(&format!("{skill}-good")));
+        let repo_arg = repo.to_string_lossy().to_string();
+        let git = |args: &[&str]| {
+            let options = ["-C", &repo_arg, "-c", "core.protectNTFS=false", "-c", "core.ignorecase=false"];
+            git_ok(&[&options, args].concat(), &git_home)
+        };
+        git(&["add", "."]);
+        for name in names {
+            write_repo_file(&repo, "content.tmp", name);
+            let blob = git(&["hash-object", "-w", "content.tmp"]);
+            git(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{skill}-git/{name}")]);
+        }
+        git(&commit);
+
+        for (source, selected) in [
+            (zip_path.to_string_lossy().to_string(), zip_skill),
+            (file_url(&repo), format!("{skill}-git")),
+        ] {
+            let before = full_snapshot(&fix.iso, &[]);
+            let args = ["library-import", source.as_str(), "--select", &selected, "--json"];
+            if cfg!(windows) {
+                let output = run(&args, &fix.iso);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{source} 应拒绝：{}", String::from_utf8_lossy(&output.stdout));
+                assert!(names.iter().all(|name| stderr.contains(name.trim_end())), "{source}：{stderr}");
+                assert_eq!(before, full_snapshot(&fix.iso, &[]), "{source}：拒绝时不得改动任何文件");
+            } else {
+                json_stdout(&confirm::write(|| run(&args, &fix.iso)), "library-import");
+            }
+        }
+        // 同一仓库里没有冲突的技能不受牵连（其余几类 Git for Windows 自己就拒绝检出）。
+        if skill == "case" {
+            let source = file_url(&repo);
+            json_stdout(&run(&["library-scan", &source, "--json"], &fix.iso), "library-scan");
+            let args = ["library-import", source.as_str(), "--select", "case-good", "--json"];
+            json_stdout(&confirm::write(|| run(&args, &fix.iso)), "library-import case-good");
+        }
+    }
+}
+
 #[test]
 fn git_failure_or_no_skills_leaves_library_unchanged_with_reason() {
     let fix = three_skill_fixture();

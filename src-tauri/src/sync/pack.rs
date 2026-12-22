@@ -92,7 +92,7 @@ pub fn unpack_zip_to_dir(bytes: &[u8], target: &Path) -> AppResult<()> {
     if archive.len() > MAX_ZIP_ENTRIES {
         return Err(AppError::Message("zip 条目数量超过上限，疑似 zip bomb。".to_string()));
     }
-    crate::util::reject_unstorable_names(archive.file_names())?;
+    crate::windows_names::reject_unstorable_names(archive.file_names())?;
     fs::create_dir_all(target)?;
     let mut total: u64 = 0;
     for index in 0..archive.len() {
@@ -437,4 +437,75 @@ mod tests {
         }
     }
 
+    /// Windows 会改名、丢内容或合并的条目：整包拒绝并指出是哪些；其他平台照常解包。
+    #[test]
+    fn names_windows_would_alter_are_refused_whole() {
+        let cases: [&[&str]; 8] = [
+            &["demo/tail."],
+            &["demo/tail "],
+            &["demo/dir./x.txt"],
+            &["demo/dir /"],
+            &["demo/NUL"],
+            &["demo/nul/x.txt"],
+            &["demo/a.md", "demo/A.md"],
+            &["demo/Docs/a.md", "demo/docs/b.md"],
+        ];
+        for names in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let out = temp.path().join("out");
+            let mut entries: Vec<(&str, &[u8])> = vec![("demo/SKILL.md", b"body")];
+            entries.extend(names.iter().map(|name| (*name, name.as_bytes())));
+            let result = unpack_zip_to_dir(&zip_of(&entries), &out);
+            if cfg!(windows) {
+                let error = result.expect_err(names[0]).to_string();
+                assert!(names.iter().all(|name| error.contains(name)), "{error}");
+                assert!(!out.exists(), "{names:?}：拒绝时不应留下任何文件");
+            } else {
+                result.unwrap();
+                // 只差大小写的两个文件能否并存取决于磁盘格式，这里只核对其余名字。
+                for name in names.iter().filter(|_| names.len() == 1) {
+                    if name.ends_with('/') {
+                        assert!(out.join(name).is_dir(), "{name}");
+                    } else {
+                        assert_eq!(fs::read(out.join(name)).unwrap(), name.as_bytes(), "{name}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// 能原样保存的名字不受影响：大写、内部的点和空格、形似设备名，以及 NTFS 视为不同的大小写。
+    #[test]
+    fn names_every_platform_keeps_are_still_unpacked() {
+        let names = [
+            "demo/README.MD", "demo/a. b.txt", "demo/ lead", "demo/.hidden", "demo/null", "demo/console.md",
+            "demo/COM10", "demo/ß.md", "demo/SS.md", "demo/ı.md", "demo/I.md", "demo/x/a.md", "demo/y/A.md",
+        ];
+        let temp = tempfile::tempdir().unwrap();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|name| (*name, name.as_bytes())).collect();
+        unpack_zip_to_dir(&zip_of(&entries), temp.path()).unwrap();
+        for name in names {
+            assert_eq!(fs::read(temp.path().join(name)).unwrap(), name.as_bytes(), "{name}");
+        }
+    }
+
+    /// 哪些设备名会丢内容随 Windows 版本变化：接受的必须读得回来，会丢的必须拒绝。
+    #[cfg(windows)]
+    #[test]
+    fn device_names_are_refused_exactly_when_this_windows_would_lose_them() {
+        for name in ["NUL", "nul", "NUL.txt", "CON", "con.txt", "AUX", "aux.md", "PRN.md", "COM1", "com1.txt", "LPT9.md", "CONIN$"] {
+            let temp = tempfile::tempdir().unwrap();
+            let out = temp.path().join("out");
+            let is_device = std::path::absolute(out.join(name)).unwrap() != out.join(name);
+            match unpack_zip_to_dir(&zip_of(&[(name, b"data")]), &out) {
+                Ok(()) => {
+                    let kept: Vec<_> = fs::read_dir(&out).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+                    assert_eq!(kept, [name], "接受的名字必须原样落盘");
+                    assert_eq!(fs::read(out.join(name)).unwrap(), b"data");
+                    assert!(!is_device, "{name}");
+                }
+                Err(error) => assert!(is_device && error.to_string().contains(name), "{name}：{error}"),
+            }
+        }
+    }
 }

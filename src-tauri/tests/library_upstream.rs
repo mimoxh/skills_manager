@@ -474,6 +474,37 @@ fn upstream_update_imports_new_version_and_advances_recommendation_after_verific
     assert_eq!(recommended["mode"], "manual");
 }
 
+/// 上游新增了只差大小写的文件：Git 在 Windows 上只检出一个，不得当成可用的更新。
+#[cfg(windows)]
+#[test]
+fn upstream_with_names_differing_only_in_case_is_not_offered_as_an_update() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let repo = fix.iso.join("inbox/notes-repo");
+    init_git_repo(&repo, &fix.git_home);
+    write_repo_file(&repo, "skills/notes-kit/SKILL.md", &notes_skill_md("1.0.0", "V1"));
+    commit_git_repo(&repo, &fix.git_home);
+    let url = file_url(&repo);
+    let r1 = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "notes-kit");
+
+    write_repo_file(&repo, "skills/notes-kit/SKILL.md", &notes_skill_md("1.1.0", "V2"));
+    write_repo_file(&repo, "skills/notes-kit/a.md", "low");
+    let repo_arg = repo.to_string_lossy().to_string();
+    let git = |args: &[&str]| git_ok(&[&["-C", &repo_arg, "-c", "core.ignorecase=false"], args].concat(), &fix.git_home);
+    git(&["add", "."]);
+    let blob = git(&["hash-object", "-w", "skills/notes-kit/a.md"]);
+    git(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},skills/notes-kit/A.md")]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "v2"]);
+
+    let preview = check(&fix.iso, &[]);
+    let item = &preview["items"][0];
+    let reason = item["reason"].as_str().unwrap();
+    assert_eq!(item["status"], "failed", "{item}");
+    assert!(reason.contains("A.md") && reason.contains("a.md"), "{reason}");
+    assert_eq!(item["selectable"], false);
+    assert_eq!(recommended(&fix.iso, "notes-kit")["revision"], r1);
+}
+
 fn kit_skill_md(name: &str, version: &str, body: &str) -> String {
     format!("---\nname: {name}\ndescription: Kit\nversion: \"{version}\"\n---\n\n{body}\n")
 }

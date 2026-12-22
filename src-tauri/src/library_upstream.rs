@@ -349,6 +349,8 @@ fn evaluate(loc: &LegacyLocations, req: &UpstreamRequest) -> AppResult<Evaluatio
                         .unwrap_or_else(|| ".".to_string()),
                     short_commit(&clone.commit)
                 );
+            } else if let Err(error) = crate::windows_names::reject_lossy_checkout(&directory) {
+                item.reason = error.to_string();
             } else {
                 let (_, detected_version, _, _) =
                     crate::skill_scan::read_agent_skill_info(&directory, false);

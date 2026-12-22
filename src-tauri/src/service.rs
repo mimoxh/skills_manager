@@ -33,7 +33,7 @@ use crate::{
     util::{
         catalog_matches_filters, catalog_matches_query, catalog_skill_is_installed,
         command_no_window, expand_user_path, is_universal_skills_path, normalize_title,
-        page_catalog_skills, reject_unstorable_names, safe_label, safe_relative_path,
+        page_catalog_skills, safe_label, safe_relative_path,
     },
 };
 #[cfg(not(test))]
@@ -729,6 +729,8 @@ impl AppService {
         if Self::same_path(source_path, &hub_target) {
             return Ok(hub_target);
         }
+        // 覆盖安装会先移走旧目录，所以必须在那之前拒绝。
+        crate::windows_names::reject_unstorable_tree(&crate::hash::resolve_dir_source(source_path))?;
         match self.resolve_install_conflict(
             &hub,
             hub_skills,
@@ -1874,7 +1876,7 @@ impl AppService {
 
     fn write_uploaded_files(&self, files: &[ImportSkillFile]) -> AppResult<PathBuf> {
         // 先检查全部路径再写，避免中途拒绝时留下半份内容。
-        reject_unstorable_names(files.iter().map(|file| file.relative_path.as_str()))?;
+        crate::windows_names::reject_unstorable_names(files.iter().map(|file| file.relative_path.as_str()))?;
         let paths = files
             .iter()
             .map(|file| safe_relative_path(&file.relative_path))
@@ -2542,6 +2544,15 @@ impl AppService {
         })
     }
 
+    /// 来源里的一个 Skill 能否完整写进本机；程序自己克隆的仓库还要核对 Git 清单。
+    pub(crate) fn reject_unstorable_source(&self, dir: &Path) -> AppResult<()> {
+        crate::windows_names::reject_unstorable_tree(dir)?;
+        if dir.starts_with(self.remote_cache_root()) {
+            crate::windows_names::reject_lossy_checkout(dir)?;
+        }
+        Ok(())
+    }
+
     /// 解析来源并列出这次会安装的 Skill；只写来源缓存。
     fn remote_skill_sources(
         &self,
@@ -2591,6 +2602,7 @@ impl AppService {
             } else {
                 base_dir.join(&skill_info.relative_path)
             };
+            self.reject_unstorable_source(&skill_source_dir)?;
             skills.push(RemoteSkillSource {
                 dir: skill_source_dir,
                 info: skill_info,
@@ -4424,8 +4436,10 @@ mod tests {
             let bytes = writer.finish().unwrap().into_inner();
             let hash = crate::sync::sha256_hex(&bytes);
             bucket.put(&format!("blobs/{hash}.bin"), &bytes).unwrap();
-            entries.insert(dir.to_string(), serde_json::json!({
-                "name": dir, "dirName": dir, "hash": hash, "blob": format!("blobs/{hash}.bin"), "updatedAt": time,
+            // “名称=目录”可以让技能名和目录名不同。
+            let (name, dir) = dir.split_once('=').unwrap_or((dir, dir));
+            entries.insert(name.to_string(), serde_json::json!({
+                "name": name, "dirName": dir, "hash": hash, "blob": format!("blobs/{hash}.bin"), "updatedAt": time,
             }));
         }
         let manifest = serde_json::json!({
@@ -4483,6 +4497,182 @@ mod tests {
             assert_eq!(fs::read_to_string(hub.path().join("odd:name/SKILL.md")).unwrap(), "good");
         }
         assert_eq!(fs::read(bucket_dir.path().join("devices/mac.json")).unwrap(), mac_manifest);
+    }
+
+    /// Windows 会去掉结尾的点和空格、丢掉 NUL 的内容、合并只差大小写的名字。
+    const ALTERED_ON_WINDOWS: [&[&str]; 5] = [
+        &["notes/tail."],
+        &["notes/tail "],
+        &["notes/NUL"],
+        &["notes/a.md", "notes/A.md"],
+        &["Docs/a.md", "docs/b.md"],
+    ];
+
+    #[test]
+    fn uploads_windows_would_alter_never_replace_the_existing_skill() {
+        for names in ALTERED_ON_WINDOWS {
+            let mut entries = vec![("demo/SKILL.md".to_string(), "---\nname: demo\n---\nnew\n".to_string())];
+            entries.extend(names.iter().map(|name| (format!("demo/{name}"), name.to_string())));
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (name, content) in &entries {
+                writer.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+                writer.write_all(content.as_bytes()).unwrap();
+            }
+            let zip = vec![ImportSkillFile { relative_path: "demo.zip".into(), bytes: writer.finish().unwrap().into_inner() }];
+            let folder: Vec<_> = entries
+                .into_iter()
+                .map(|(relative_path, content)| ImportSkillFile { relative_path, bytes: content.into_bytes() })
+                .collect();
+
+            for (label, files) in [("demo.zip", zip), ("demo", folder)] {
+                let agent_dir = tempfile::tempdir().unwrap();
+                let service = test_service_with_agent(agent_dir.path());
+                let hub = PathBuf::from(service.ensure_hub_agent().unwrap().skills_path);
+                fs::create_dir_all(hub.join("demo")).unwrap();
+                fs::write(hub.join("demo/SKILL.md"), "---\nname: demo\n---\nold\n").unwrap();
+                let result = service.import_uploaded_files(label, &files, &[], ConflictPolicy::BackupOverwrite, true);
+                let skill = fs::read_to_string(hub.join("demo/SKILL.md")).unwrap();
+                if cfg!(windows) {
+                    let error = result.map(|done| done.message).expect_err(&format!("{label} {names:?}")).to_string();
+                    assert!(names.iter().all(|name| error.contains(name)), "{error}");
+                    assert!(skill.contains("old"), "{label} {names:?}：原有技能应保持不变");
+                    assert_eq!(fs::read_dir(hub.join("demo")).unwrap().count(), 1, "{label} {names:?}");
+                    let imports = fs::read_dir(service.import_root()).map(|dir| dir.count()).unwrap_or(0);
+                    assert_eq!(imports, 0, "{label} {names:?}：不应留下导入残留");
+                } else {
+                    assert_eq!(result.unwrap().imported, 1, "{label} {names:?}");
+                    assert!(skill.contains("new"), "{label}");
+                    for name in names.iter().filter(|_| names.len() == 1) {
+                        assert_eq!(fs::read_to_string(hub.join("demo").join(name)).unwrap(), *name);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hub_sync_never_applies_or_republishes_what_windows_would_alter() {
+        for names in ALTERED_ON_WINDOWS {
+            let bucket_dir = tempfile::tempdir().unwrap();
+            let bucket = crate::sync::LocalDirTransport::new(bucket_dir.path()).unwrap();
+            let (data, hub) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let secrets = Arc::new(crate::sync::MemorySecretStore::new());
+            let service = make_device(data.path(), hub.path(), secrets, bucket_dir.path());
+            let config = SyncConfig { encrypt: false, ..local_sync_config(bucket_dir.path()) };
+            let own_demo = || {
+                let id = service.sync_status().unwrap().device_id;
+                let text = fs::read(bucket_dir.path().join(format!("devices/{id}.json"))).unwrap();
+                serde_json::from_slice::<serde_json::Value>(&text).unwrap()["skills"]["demo"].clone()
+            };
+            publish_from_mac(&bucket, "2026-01-01T00:00:00Z", &[("demo", &[("SKILL.md", "v1")])]);
+            service.sync_run_with(&bucket, &config).unwrap();
+            service.sync_run_with(&bucket, &config).unwrap();
+            let published = own_demo();
+
+            let mut v2 = vec![("SKILL.md", "v2")];
+            v2.extend(names.iter().map(|name| (*name, *name)));
+            publish_from_mac(&bucket, "2026-01-02T00:00:00Z", &[("demo", &v2), ("good", &[("SKILL.md", "good")])]);
+            let first = service.sync_run_with(&bucket, &config).map(|_| ());
+            let second = service.sync_run_with(&bucket, &config).map(|_| ());
+            assert_eq!(fs::read_to_string(hub.path().join("good/SKILL.md")).unwrap(), "good");
+            let skill = fs::read_to_string(hub.path().join("demo/SKILL.md")).unwrap();
+            if cfg!(windows) {
+                assert_eq!(own_demo(), published, "{names:?}：不得把改变后的内容当成本机修改发布");
+                assert_eq!(skill, "v1", "{names:?}");
+                assert_eq!(fs::read_dir(hub.path().join("demo")).unwrap().count(), 1, "{names:?}");
+                assert_eq!(fs::read_dir(hub.path()).unwrap().count(), 2, "{names:?}：不应留下临时目录");
+                for result in [first, second] {
+                    let error = result.unwrap_err().to_string();
+                    assert!(names.iter().all(|name| error.contains(name)), "{error}");
+                }
+            } else {
+                first.unwrap();
+                second.unwrap();
+                assert_eq!(skill, "v2");
+            }
+        }
+    }
+
+    /// 两个技能的目录名只差大小写，在 Windows 上是同一个目录：不得互相覆盖，也不得因此发布删除。
+    #[cfg(windows)]
+    #[test]
+    fn hub_sync_keeps_skills_whose_directories_differ_only_in_case() {
+        for local in [None, Some("other")] {
+            let bucket_dir = tempfile::tempdir().unwrap();
+            let bucket = crate::sync::LocalDirTransport::new(bucket_dir.path()).unwrap();
+            let (data, hub) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let secrets = Arc::new(crate::sync::MemorySecretStore::new());
+            let service = make_device(data.path(), hub.path(), secrets, bucket_dir.path());
+            let config = SyncConfig { encrypt: false, ..local_sync_config(bucket_dir.path()) };
+            if let Some(name) = local {
+                write_agent_skill(hub.path(), "demo", Some(name), Some("1.0.0"), "mine");
+            }
+            let (upper, lower): (&[(&str, &str)], &[(&str, &str)]) = (
+                &[("SKILL.md", "---\nname: upper\n---\nupper")],
+                &[("SKILL.md", "---\nname: lower\n---\nlower")],
+            );
+            let good: &[(&str, &str)] = &[("SKILL.md", "good")];
+            let mut skills = vec![("upper=DEMO", upper), ("good", good)];
+            if local.is_none() {
+                skills.push(("lower=demo", lower));
+            }
+            publish_from_mac(&bucket, "2026-01-01T00:00:00Z", &skills);
+            let first = service.sync_run_with(&bucket, &config).map(|_| ());
+            let second = service.sync_run_with(&bucket, &config).map(|_| ());
+
+            let id = service.sync_status().unwrap().device_id;
+            let own: serde_json::Value =
+                serde_json::from_slice(&fs::read(bucket_dir.path().join(format!("devices/{id}.json"))).unwrap()).unwrap();
+            let deleted: Vec<_> = own["skills"].as_object().unwrap().iter().filter(|(_, skill)| skill["deleted"] == true).collect();
+            assert!(deleted.is_empty(), "{local:?}：不得发布删除：{deleted:?}");
+            for result in [first, second] {
+                let error = result.expect_err(&format!("{local:?}")).to_string();
+                assert!(error.contains("DEMO") && error.contains("demo"), "{error}");
+            }
+            assert_eq!(fs::read_to_string(hub.path().join("good/SKILL.md")).unwrap(), "good");
+            match local {
+                Some(_) => assert!(fs::read_to_string(hub.path().join("demo/SKILL.md")).unwrap().contains("mine")),
+                None => assert!(!hub.path().join("demo").exists(), "分不清该保留哪个时两个都不写"),
+            }
+        }
+    }
+
+    /// 本地文件夹里可能有 WSL 等程序写入的 NUL 文件；整次安装在写入前拒绝，未受影响的技能可单独安装。
+    #[cfg(windows)]
+    #[test]
+    fn installing_a_folder_with_a_device_name_changes_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent_dir = temp.path().join("agent");
+        fs::create_dir_all(&agent_dir).unwrap();
+        let service = test_service_with_agent(&agent_dir);
+        let hub = PathBuf::from(service.ensure_hub_agent().unwrap().skills_path);
+        let repo = temp.path().join("repo");
+        for name in ["aaa", "bad"] {
+            fs::create_dir_all(repo.join(name)).unwrap();
+            fs::write(repo.join(name).join("SKILL.md"), format!("---\nname: {name}\n---\nnew")).unwrap();
+        }
+        let raw = PathBuf::from(format!(r"\\?\{}", repo.join("bad").join("NUL").display()));
+        fs::write(&raw, "data").unwrap();
+        fs::create_dir_all(hub.join("bad")).unwrap();
+        fs::write(hub.join("bad/SKILL.md"), "---\nname: bad\n---\nold").unwrap();
+        let install = |selected: Vec<String>| {
+            service.install_remote_source(crate::models::RemoteInstallOptions {
+                url: repo.to_string_lossy().to_string(),
+                target_agent_ids: vec!["test-agent".into()],
+                conflict_policy: ConflictPolicy::BackupOverwrite,
+                to_hub: Some(true),
+                selected_skills: selected,
+            })
+        };
+        let result = install(vec![]).map(|done| done.message);
+        let kept = fs::read_to_string(hub.join("bad/SKILL.md")).unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("NUL"), "{error}");
+        assert!(kept.contains("old"));
+        assert!(!hub.join("aaa").exists(), "整次安装应在写入前拒绝");
+        install(vec!["aaa".into()]).unwrap();
+        assert!(hub.join("aaa/SKILL.md").exists());
+        fs::remove_file(&raw).unwrap();
     }
 
     #[test]

@@ -171,6 +171,7 @@ impl AppService {
 
     fn inspect_skill_update(&self, skill: &TrackedSkill, base: &Path) -> AppResult<SkillUpdateInfo> {
         let (upstream_dir, relative_path) = locate_upstream_skill(base, skill)?;
+        self.reject_unstorable_source(&upstream_dir)?;
         let upstream_hash = hash_skill_content(&upstream_dir)?;
         let hub_hash = hash_skill_content(&skill.hub_path)?;
         let baseline = skill.record.upstream_hash.as_deref();
@@ -215,6 +216,7 @@ impl AppService {
 
     fn apply_skill_update(&self, skill: &TrackedSkill, base: &Path) -> AppResult<SkillUpdateResult> {
         let (upstream_dir, relative_path) = locate_upstream_skill(base, skill)?;
+        self.reject_unstorable_source(&upstream_dir)?;
         let upstream_hash = hash_skill_content(&upstream_dir)?;
         let hub_hash = hash_skill_content(&skill.hub_path)?;
         let new_record = SkillSourceRecord {
@@ -459,5 +461,37 @@ mod tests {
         let results = service.update_skills_from_source(&["my-skill".into(), "unknown".into()]).unwrap();
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(|r| r.error && !r.updated));
+    }
+
+    /// Git 在 Windows 上检出只差大小写的文件时只留下一个且仍算成功；更新不得用它替换中枢内容。
+    #[cfg(windows)]
+    #[test]
+    fn update_refuses_a_checkout_that_merged_files_differing_only_in_case() {
+        let (service, _temp, hub, _agent, _repo) = setup();
+        // 只有程序自己克隆的仓库才核对 Git 清单，所以来源放在来源缓存里。
+        let repo = service.remote_cache_root().join("fixture");
+        write_skill(&repo.join("my-skill"), "# v1");
+        service.install_remote_source(RemoteInstallOptions {
+            url: repo.to_string_lossy().to_string(),
+            target_agent_ids: vec!["agent".into()],
+            conflict_policy: ConflictPolicy::BackupOverwrite,
+            to_hub: Some(true),
+            selected_skills: vec![],
+        }).unwrap();
+        write_skill(&repo.join("my-skill"), "# v2");
+        fs::write(repo.join("my-skill/a.md"), "low").unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "--quiet"]);
+        let blob = git(&["hash-object", "-w", "my-skill/a.md"]);
+        git(&["-c", "core.ignorecase=false", "add", "."]);
+        git(&["-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", &format!("100644,{blob},my-skill/A.md")]);
+        let result = service.update_skills_from_source(&["my-skill".into()]).unwrap().remove(0);
+        assert!(fs::read_to_string(hub.join("my-skill/SKILL.md")).unwrap().contains("# v1"), "{result:?}");
+        assert!(result.error && result.message.contains("A.md") && result.message.contains("a.md"), "{result:?}");
+        assert_eq!(service.check_skill_updates().unwrap()[0].state, SkillUpdateState::Error);
     }
 }
