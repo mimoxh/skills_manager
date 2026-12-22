@@ -4906,7 +4906,15 @@ pub fn migration_confirm(args: &[String]) -> AppResult<()> {
             decisions,
         },
         json,
-    )?
+    )
+    // 迁移写入时的失败自带说明；其余读写错误都发生在开始迁移之前（扫描旧数据、登记确认码）。
+    .map_err(|error| match error {
+        AppError::Io(error) => AppError::Message(format!(
+            "迁移失败：{error}；尚未开始迁移，未做任何改动（数据目录 {}）",
+            locations.data_dir.display()
+        )),
+        other => other,
+    })?
     else {
         return Ok(());
     };

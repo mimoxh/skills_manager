@@ -1455,6 +1455,58 @@ fn replaced_harness_tag_bytes(iso: &Path) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// 存续期间目录里不能新增、删除或改名直接条目；离开作用域时恢复。
+struct Unwritable(PathBuf);
+
+impl Unwritable {
+    fn new(dir: &Path) -> Self {
+        let guard = Self(dir.to_path_buf());
+        guard.set(true);
+        assert!(
+            fs::write(dir.join("probe"), "").is_err(),
+            "{} 应不可写（不能以 root 运行）",
+            dir.display()
+        );
+        guard
+    }
+
+    #[cfg(unix)]
+    fn set(&self, blocked: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if blocked { 0o555 } else { 0o755 };
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Windows 上条目自身允许删除时仍可移走，所以直接条目也要拒绝删除。
+    #[cfg(windows)]
+    fn set(&self, blocked: bool) {
+        let children = fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| (entry.unwrap().path(), "*S-1-1-0:(DE)"));
+        let items = std::iter::once((self.0.clone(), "*S-1-1-0:(WD,AD,DC)")).chain(children);
+        for (path, denied) in items {
+            let change = if blocked {
+                ["/deny", denied]
+            } else {
+                ["/remove:d", "*S-1-1-0"]
+            };
+            let output = Command::new("icacls")
+                .arg(native(&path))
+                .args(change)
+                .arg("/Q")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "icacls 失败：{}", path.display());
+        }
+    }
+}
+
+impl Drop for Unwritable {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
 fn assert_injected_failure_restored(iso: &Path, point: &str) {
     let preview = preview_for(iso);
     let preview_id = preview["previewId"].as_str().unwrap().to_string();
@@ -1512,36 +1564,41 @@ fn failure_at_any_confirm_step_restores_pre_migration_state() {
         assert_injected_failure_restored(&fix.iso, point);
     }
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        for chmod_target in ["data", "data/migration"] {
-            let fix = c6_fixture();
-            let preview = preview_for(&fix.iso);
-            let preview_id = preview["previewId"].as_str().unwrap().to_string();
-            let before = full_snapshot(&fix.iso, &[]);
-            let target = fix.iso.join(chmod_target);
-            fs::set_permissions(&target, fs::Permissions::from_mode(0o555)).unwrap();
-            let output = run(
-                &["migration-confirm", "--preview-id", &preview_id, "--json"],
-                &fix.iso,
-            );
-            // 先恢复权限，再做任何断言，确保断言失败也不会留下不可写目录。
-            fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(!output.status.success(), "{chmod_target} 应非零退出");
+    for blocked in ["data", "data/migration"] {
+        let fix = c6_fixture();
+        let preview = preview_for(&fix.iso);
+        let preview_id = preview["previewId"].as_str().unwrap().to_string();
+        let before = full_snapshot(&fix.iso, &[]);
+        let args = ["migration-confirm", "--preview-id", &preview_id, "--json"];
+        if blocked == "data" {
+            // 预览阶段：连确认码都登记不了，要说明是迁移失败，且不留下任何东西。
+            let unwritable = Unwritable::new(&fix.iso.join(blocked));
+            let output = run(&args, &fix.iso);
+            drop(unwritable);
+            assert_eq!(output.status.code(), Some(1), "预览应失败");
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                stderr.contains("迁移失败"),
-                "{chmod_target} stderr：{stderr}"
-            );
-            assert_eq!(
-                full_snapshot(&fix.iso, &[]),
-                before,
-                "{chmod_target} 失败后全隔离树应逐字节一致"
-            );
-            assert!(!fix.iso.join("data/library").exists());
-            assert!(no_staging_left(&fix.iso));
+            assert!(stderr.contains("迁移失败"), "预览 stderr：{stderr}");
+            assert!(stderr.contains("未做任何改动"), "预览 stderr：{stderr}");
+            assert_eq!(full_snapshot(&fix.iso, &[]), before, "预览失败零改动");
+            assert!(!fix.iso.join("data/change-gate").exists());
         }
+        // 执行阶段：目录变为不可写之前先取确认码，失败才会落在迁移本身。
+        let code = confirm::code_of(&run(&args, &fix.iso));
+        assert_eq!(full_snapshot(&fix.iso, &[]), before, "预览零改动");
+        let unwritable = Unwritable::new(&fix.iso.join(blocked));
+        let output = run(&confirm::with_code(&args, &code), &fix.iso);
+        // 先恢复权限，再做任何断言，确保断言失败也不会留下不可写目录。
+        drop(unwritable);
+        assert!(!output.status.success(), "{blocked} 应非零退出");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("迁移失败"), "{blocked} stderr：{stderr}");
+        assert_eq!(
+            full_snapshot(&fix.iso, &[]),
+            before,
+            "{blocked} 失败后全隔离树应逐字节一致"
+        );
+        assert!(!fix.iso.join("data/library").exists());
+        assert!(no_staging_left(&fix.iso));
     }
 }
 
@@ -1924,24 +1981,22 @@ fn failure_during_rollback_restores_the_pre_rollback_state() {
         );
     }
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let (fix, _preview) = confirmed_fixture_with_activity(port);
-        let before = full_snapshot(&fix.iso, &[]);
-        let hub = fix.iso.join("hub");
-        fs::set_permissions(&hub, fs::Permissions::from_mode(0o555)).unwrap();
-        let output = run(&["migration-rollback", "--yes"], &fix.iso);
-        // 先恢复权限，再做任何断言，避免断言失败留下不可写目录。
-        fs::set_permissions(&hub, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(!output.status.success(), "hub 不可写时回退应非零退出");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("回退失败"), "stderr：{stderr}");
-        assert_eq!(
-            full_snapshot(&fix.iso, &[]),
-            before,
-            "真实文件系统失败后全隔离树应逐字节一致"
-        );
-        assert!(fix.iso.join("data/library").is_dir());
-    }
+    let (fix, _preview) = confirmed_fixture_with_activity(port);
+    let before = full_snapshot(&fix.iso, &[]);
+    let args = ["migration-rollback", "--yes"];
+    let code = confirm::code_of(&run(&args, &fix.iso));
+    let unwritable = Unwritable::new(&fix.iso.join("hub"));
+    let output = run(&confirm::with_code(&args, &code), &fix.iso);
+    // 先恢复权限，再做任何断言，避免断言失败留下不可写目录。
+    drop(unwritable);
+    assert!(!output.status.success(), "hub 不可写时回退应非零退出");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("回退失败"), "stderr：{stderr}");
+    assert!(stderr.contains("已恢复到回退前状态"), "stderr：{stderr}");
+    assert_eq!(
+        full_snapshot(&fix.iso, &[]),
+        before,
+        "真实文件系统失败后全隔离树应逐字节一致"
+    );
+    assert!(fix.iso.join("data/library").is_dir());
 }
