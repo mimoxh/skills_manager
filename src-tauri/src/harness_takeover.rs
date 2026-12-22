@@ -216,6 +216,60 @@ pub fn confirm_registration(
     Ok(record)
 }
 
+/// 安装记录没写成时把登记退回待确认，避免只登记了一半。
+pub(crate) fn undo_registration(
+    loc: &LegacyLocations,
+    harness_id: &str,
+    path: &str,
+) -> AppResult<()> {
+    let mut copies = read_registry(loc)?;
+    for record in copies.iter_mut().filter(|record| {
+        record.harness == harness_id && record.path == path && record.status == "registered"
+    }) {
+        record.status = "pending".to_string();
+        record.registered_at = None;
+    }
+    write_registry(loc, copies)
+}
+
+/// 副本由本程序卸载后不再算已接管；之后手工放回的内容按未管理处理。
+pub(crate) fn forget_registration(
+    loc: &LegacyLocations,
+    harness_id: &str,
+    path: &str,
+) -> AppResult<()> {
+    let mut copies = read_registry(loc)?;
+    let before = copies.len();
+    copies.retain(|record| {
+        !(record.harness == harness_id && record.path == path && record.status == "registered")
+    });
+    if copies.len() == before {
+        return Ok(());
+    }
+    write_registry(loc, copies)
+}
+
+/// 之后的更新和卸载都按「技能目录/Skill 名称」操作，链接会写穿到别处；这两种副本不接管。
+pub(crate) fn cannot_manage_reason(skills_path: &Path, skill: &str, path: &Path) -> Option<String> {
+    let linked = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink());
+    if linked {
+        return Some(format!(
+            "未接管：{} 是链接，指向别处的内容；原件和链接保持不变",
+            path.display()
+        ));
+    }
+    let named = path.file_name().is_some_and(|name| name == skill)
+        && path
+            .parent()
+            .is_some_and(|parent| same_path(parent, skills_path));
+    (!named).then(|| {
+        format!(
+            "未接管：{} 的目录名与 Skill 名称「{skill}」不一致；原件保持不变。改成同名目录后可重新扫描接管",
+            path.display()
+        )
+    })
+}
+
 fn same_path(left: &Path, right: &Path) -> bool {
     match (fs::canonicalize(left), fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,

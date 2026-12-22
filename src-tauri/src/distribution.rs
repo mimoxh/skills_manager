@@ -397,6 +397,13 @@ fn takeover_registration_items(
             item.reason = Some(format!("副本 {} 已不存在，不能登记", record.path));
         } else if !contained_in_isolation(Path::new(&record.path)) {
             item.reason = Some("目标目录不在隔离根目录内，已跳过".to_string());
+        } else if let Some(reason) = crate::harness_takeover::cannot_manage_reason(
+            Path::new(item.skills_path.as_deref().unwrap_or_default()),
+            skill_name,
+            Path::new(&record.path),
+        ) {
+            item.status = "blocked".to_string();
+            item.reason = Some(reason);
         } else {
             match revision_fingerprint(Path::new(&record.path)) {
                 Ok(fingerprint) if fingerprint == record.fingerprint => {
@@ -1285,9 +1292,22 @@ fn remove_copy(item: &DistributionItem) -> AppResult<PathBuf> {
 }
 
 enum AppliedChange {
-    Installed { target: PathBuf },
-    Replaced { target: PathBuf, old: PathBuf },
-    Removed { target: PathBuf, trash: PathBuf },
+    /// 接管登记：没有动文件，只在登记表里标记过。
+    Registered {
+        agent_id: String,
+        path: String,
+    },
+    Installed {
+        target: PathBuf,
+    },
+    Replaced {
+        target: PathBuf,
+        old: PathBuf,
+    },
+    Removed {
+        target: PathBuf,
+        trash: PathBuf,
+    },
 }
 
 struct ItemExecution {
@@ -1473,8 +1493,10 @@ fn execute_item(
         "register" => {
             let agent_id = item.install.agent_id.clone().unwrap_or_default();
             let path = item.install.path.clone().unwrap_or_default();
-            crate::harness_takeover::confirm_registration(loc, &agent_id, &path)
-                .map(|_record| "registered")
+            crate::harness_takeover::confirm_registration(loc, &agent_id, &path).map(|_record| {
+                applied = Some(AppliedChange::Registered { agent_id, path });
+                "registered"
+            })
         }
         action => Err(AppError::Message(format!("未知分发动作：{action}"))),
     };
@@ -1491,7 +1513,7 @@ fn execute_item(
                     clear_kept: false,
                 });
             }
-            if matches!(item.action.as_str(), "register" | "keepLocal") {
+            if item.action == "keepLocal" {
                 return Some(ItemExecution {
                     record: None,
                     remove_record: false,
@@ -1575,7 +1597,7 @@ fn execute_item(
 
 fn cleanup_path(change: &AppliedChange) -> Option<&Path> {
     match change {
-        AppliedChange::Installed { .. } => None,
+        AppliedChange::Installed { .. } | AppliedChange::Registered { .. } => None,
         AppliedChange::Replaced { old, .. } => Some(old),
         AppliedChange::Removed { trash, .. } => Some(trash),
     }
@@ -1595,8 +1617,15 @@ fn cleanup_completed(entries: &mut [(String, DistributionItem)], completed: &[Co
     }
 }
 
-fn rollback_applied(change: &AppliedChange) -> Result<(), (String, PathBuf)> {
+fn rollback_applied(
+    loc: &LegacyLocations,
+    change: &AppliedChange,
+) -> Result<(), (String, PathBuf)> {
     match change {
+        AppliedChange::Registered { agent_id, path } => {
+            crate::harness_takeover::undo_registration(loc, agent_id, path)
+                .map_err(|error| (error.to_string(), PathBuf::from(path)))
+        }
         AppliedChange::Installed { target } => crate::hash::remove_dir_or_symlink(target)
             .map_err(|error| (error.to_string(), target.clone())),
         AppliedChange::Replaced { target, old } => {
@@ -1620,6 +1649,7 @@ fn rollback_applied(change: &AppliedChange) -> Result<(), (String, PathBuf)> {
 }
 
 fn rollback_completed(
+    loc: &LegacyLocations,
     entries: &mut [(String, DistributionItem)],
     completed: &[CompletedChange],
     write_error: &AppError,
@@ -1627,7 +1657,11 @@ fn rollback_completed(
     let write_error = write_error.to_string();
     for change in completed.iter().rev() {
         let item = &mut entries[change.index].1;
-        let reason = match change.applied.as_ref().map(rollback_applied) {
+        let reason = match change
+            .applied
+            .as_ref()
+            .map(|applied| rollback_applied(loc, applied))
+        {
             None | Some(Ok(())) => {
                 format!("安装记录写入失败，已恢复到操作前的内容：{write_error}")
             }
@@ -1708,13 +1742,21 @@ pub(crate) fn execute_selected(
             Ok(()) => {
                 cleanup_completed(entries, &completed);
                 for change in &completed {
+                    if matches!(change.applied, Some(AppliedChange::Removed { .. })) {
+                        let install = &entries[change.index].1.install;
+                        let _ = crate::harness_takeover::forget_registration(
+                            loc,
+                            install.agent_id.as_deref().unwrap_or_default(),
+                            install.path.as_deref().unwrap_or_default(),
+                        );
+                    }
                     if change.clear_kept {
                         let (skill, item) = &entries[change.index];
                         let _ = crate::local_edits::clear_kept(loc, skill, &item.install.target);
                     }
                 }
             }
-            Err(error) => rollback_completed(entries, &completed, &error),
+            Err(error) => rollback_completed(loc, entries, &completed, &error),
         }
     }
     let succeeded = entries

@@ -13,7 +13,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
@@ -93,12 +93,17 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
+    run_with_env(args, iso, &[])
+}
+
+fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
     Command::new(BIN)
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
         .env_remove("SKILLS_MANAGER_TEST_NOW")
+        .envs(envs.iter().copied())
         .entry_output()
         .expect("启动程序失败")
 }
@@ -366,6 +371,259 @@ fn verify_recommended_after_takeover(fix: &Fixture, targets: &[&str]) {
     }
 }
 
+fn install_record(iso: &Path, target: &str) -> Option<Value> {
+    let output = run(&["library-installs", "--json"], iso);
+    json_stdout(&output, "library-installs")["installs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["skill"] == "pdf-tools" && record["target"] == target)
+        .cloned()
+}
+
+fn takeover_status(iso: &Path) -> String {
+    let registry: Value = serde_json::from_slice(
+        &fs::read(native(iso.join("data/harness-takeovers.json"))).expect("接管登记表"),
+    )
+    .unwrap();
+    registry["copies"][0]["status"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// 预览后勾选指定项确认，返回结果。
+fn apply(iso: &Path, args: Vec<String>, select: &[&str], envs: &[(&str, &str)]) -> Value {
+    let preview = json_stdout(&run_owned(&args, iso), "预览");
+    let preview_id = preview["previewId"].as_str().expect("previewId");
+    let mut extra = Vec::new();
+    for id in select {
+        extra.extend(["--select", *id]);
+    }
+    let args = confirm_args(args, preview_id, &extra);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    json_stdout(
+        &confirm::write(|| run_with_env(&args, iso, envs)),
+        "确认执行",
+    )
+}
+
+fn args_of(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| value.to_string()).collect()
+}
+
+fn register_copy(fix: &Fixture) -> PathBuf {
+    let (pending_dir, _takeover, _before) = seed_pending_takeover(fix);
+    verify_recommended_after_takeover(fix, &["cursor", "trae"]);
+    let done = apply(
+        &fix.iso,
+        distribute_args(&["trae"]),
+        &["pdf-tools@cursor#pdf-tools"],
+        &[],
+    );
+    assert_eq!(
+        item(&done, "pdf-tools@cursor#pdf-tools")["result"],
+        "succeeded"
+    );
+    pending_dir
+}
+
+#[test]
+fn registered_copy_gets_the_update_suggestion_and_can_be_updated() {
+    let fix = fixture();
+    let copy = register_copy(&fix);
+    let listing = json_stdout(&run(&["library-installs", "--json"], &fix.iso), "installs");
+    assert!(
+        listing["updateSuggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["skill"] == "pdf-tools" && entry["target"] == "cursor"),
+        "登记的副本与推荐不同，应有更新建议：{listing}"
+    );
+    let done = apply(
+        &fix.iso,
+        args_of(&[
+            "library-update",
+            "--skill",
+            "pdf-tools",
+            "--target",
+            "cursor",
+            "--json",
+        ]),
+        &[],
+        &[],
+    );
+    assert_eq!(done["summary"]["succeeded"], 1, "应更新成功：{done}");
+    assert!(fs::read_to_string(copy.join("SKILL.md"))
+        .unwrap()
+        .contains("通用正文。"));
+    let recommended = recommended_revision(&show(&fix.iso, "pdf-tools"), "general");
+    assert_eq!(
+        install_record(&fix.iso, "cursor").unwrap()["revision"],
+        json!(recommended)
+    );
+}
+
+#[test]
+fn registered_copy_can_be_removed_and_a_later_hand_copy_is_unmanaged_again() {
+    let fix = fixture();
+    let copy = register_copy(&fix);
+    let text = fs::read(copy.join("SKILL.md")).unwrap();
+    let script = fs::read(copy.join("scripts/run.txt")).unwrap();
+    let done = apply(
+        &fix.iso,
+        args_of(&[
+            "library-distribute",
+            "pdf-tools",
+            "--remove",
+            "cursor",
+            "--json",
+        ]),
+        &["pdf-tools@cursor"],
+        &[],
+    );
+    assert_eq!(done["summary"]["succeeded"], 1, "应卸载成功：{done}");
+    assert!(!copy.exists(), "卸载后副本应已移除");
+    assert!(install_record(&fix.iso, "cursor").is_none());
+
+    fs::create_dir_all(copy.join("scripts")).unwrap();
+    fs::write(copy.join("SKILL.md"), text).unwrap();
+    fs::write(copy.join("scripts/run.txt"), script).unwrap();
+    let scan = harness_scan(&fix.iso);
+    assert_eq!(
+        scan_copy(&scan, &copy).expect("手工放回的副本没有安装记录，应重新列为未管理")["status"],
+        "unmanaged"
+    );
+}
+
+#[test]
+fn copy_changed_after_the_preview_is_neither_registered_nor_recorded() {
+    let fix = fixture();
+    let (copy, _takeover, _before) = seed_pending_takeover(&fix);
+    verify_recommended_after_takeover(&fix, &["trae"]);
+    let args = distribute_args(&["trae"]);
+    let preview = json_stdout(&run_owned(&args, &fix.iso), "预览");
+    let args = confirm_args(
+        args,
+        preview["previewId"].as_str().unwrap(),
+        &["--select", "pdf-tools@cursor#pdf-tools"],
+    );
+    fs::write(copy.join("scripts/run.txt"), "预览后改动\n").unwrap();
+    let changed = full_snapshot(&copy, &[]);
+    let output = run_owned(&args, &fix.iso);
+    assert!(!output.status.success(), "内容已变化，应拒绝执行");
+    assert!(install_record(&fix.iso, "cursor").is_none());
+    assert_eq!(takeover_status(&fix.iso), "pending");
+    assert_eq!(full_snapshot(&copy, &[]), changed, "不得改动本机内容");
+}
+
+#[test]
+fn a_failed_install_record_leaves_the_copy_waiting_for_confirmation() {
+    let fix = fixture();
+    let (copy, _takeover, before) = seed_pending_takeover(&fix);
+    verify_recommended_after_takeover(&fix, &["trae"]);
+    let id = "pdf-tools@cursor#pdf-tools";
+    let done = apply(
+        &fix.iso,
+        distribute_args(&["trae"]),
+        &[id],
+        &[("SKILLS_MANAGER_TEST_FAIL_POINT", "library-installs:write")],
+    );
+    let entry = item(&done, id);
+    assert_eq!(
+        entry["result"], "failed",
+        "记录写不进去就不能算登记：{entry}"
+    );
+    assert_eq!(takeover_status(&fix.iso), "pending", "不得半登记");
+    assert!(install_record(&fix.iso, "cursor").is_none());
+    assert_eq!(full_snapshot(&copy, &[]), before);
+
+    let done = apply(&fix.iso, distribute_args(&["trae"]), &[id], &[]);
+    assert_eq!(item(&done, id)["result"], "succeeded", "可以重试：{done}");
+    assert!(install_record(&fix.iso, "cursor").is_some());
+}
+
+/// 接管 Harness 目录里的这一项，返回分发预览。
+fn preview_after_taking_over(fix: &Fixture, copy: &Path) -> Value {
+    let scan = harness_scan(&fix.iso);
+    let id = scan["skills"][0]["id"]
+        .as_str()
+        .expect("扫描 id")
+        .to_string();
+    assert!(scan_copy(&scan, copy).is_some(), "应扫描到：{scan}");
+    json_stdout(
+        &confirm::write(|| run(&["harness-takeover", "--select", &id, "--json"], &fix.iso)),
+        "接管",
+    );
+    json_stdout(
+        &run_owned(&distribute_args(&["trae"]), &fix.iso),
+        "分发预览",
+    )
+}
+
+#[test]
+fn linked_or_differently_named_copies_say_they_are_not_taken_over() {
+    for linked in [true, false] {
+        let fix = fixture();
+        write_harness_state(&fix.iso, &["cursor", "trae"]);
+        migrate(&fix.iso);
+        let skills = native(fix.iso.join("home/.cursor/skills"));
+        fs::create_dir_all(&skills).unwrap();
+        let (copy, original) = if linked {
+            let original = native(fix.iso.join("elsewhere/pdf-tools"));
+            write_skill(&original, "pdf-tools", "1.0.0", "手动装的", &[]);
+            let copy = skills.join("pdf-tools");
+            symlink_dir(&original, &copy);
+            (copy, original)
+        } else {
+            let copy = skills.join("my-pdf");
+            write_skill(&copy, "pdf-tools", "1.0.0", "手动装的", &[]);
+            (copy.clone(), copy)
+        };
+        let before = full_snapshot(&original, &[]);
+        let preview = preview_after_taking_over(&fix, &copy);
+        let id = format!(
+            "pdf-tools@cursor#{}",
+            copy.file_name().unwrap().to_string_lossy()
+        );
+        let entry = item(&preview, &id);
+        assert_eq!(entry["status"], "blocked", "linked={linked}：{entry}");
+        assert_eq!(entry["selectable"], false);
+        let reason = entry["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("未接管")
+                && reason.contains(if linked { "链接" } else { "目录名" }),
+            "应写明没有接管及原因：{reason}"
+        );
+        assert!(install_record(&fix.iso, "cursor").is_none());
+        assert_eq!(takeover_status(&fix.iso), "pending");
+        assert_eq!(full_snapshot(&original, &[]), before, "原件不变");
+        assert!(fs::symlink_metadata(&copy).is_ok(), "链接或目录仍在");
+    }
+}
+
+#[cfg(unix)]
+fn symlink_dir(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// 当前账户没有符号链接权限时改建目录联接：同样是指向别处的目录链接。
+#[cfg(windows)]
+fn symlink_dir(target: &Path, link: &Path) {
+    if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+        return;
+    }
+    let status = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(native(link))
+        .arg(native(target))
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "建立目录联接失败：{}", link.display());
+}
+
 #[test]
 fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected() {
     let fix = fixture();
@@ -481,18 +739,18 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
         "登记记录应有 registeredAt：{record}"
     );
 
-    let installs_path = native(fix.iso.join("data/library-installs.json"));
-    if installs_path.exists() {
-        let store: Value = serde_json::from_slice(&fs::read(&installs_path).unwrap()).unwrap();
-        assert!(
-            !store["installs"]
-                .as_array()
-                .expect("installs 应为数组")
-                .iter()
-                .any(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor"),
-            "接管登记不得写安装记录：{store}"
-        );
-    }
+    let installed =
+        install_record(&fix.iso, "cursor").expect("登记后应有安装记录，才算由本程序管理");
+    assert_eq!(
+        installed["path"], entry["path"],
+        "记录指向原副本：{installed}"
+    );
+    assert_eq!(installed["variant"], imported["variant"]);
+    assert_eq!(installed["version"], imported["version"]);
+    assert_eq!(installed["revision"], imported["revision"]);
+    assert_eq!(installed["fingerprint"], record["fingerprint"]);
+    assert_eq!(installed["method"], "copy", "副本原样保留：{installed}");
+    assert_eq!(installed["mode"], "follow", "默认跟随推荐：{installed}");
     let scan = harness_scan(&fix.iso);
     assert!(
         scan_copy(&scan, &pending_dir).is_none(),
