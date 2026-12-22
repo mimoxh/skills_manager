@@ -7,6 +7,9 @@ use confirm::Entry;
 #[path = "support/native_path.rs"]
 mod native_path;
 
+#[path = "support/disk_names.rs"]
+mod disk_names;
+
 use native_path::native;
 use serde_json::{json, Value};
 use std::{
@@ -1164,17 +1167,20 @@ fn colon_file_names_are_refused_on_windows_and_imported_elsewhere() {
     }
 }
 
-/// Windows 会改名、丢内容或合并的文件名：ZIP 整包拒绝，Git 只拒绝受影响的技能；其他平台照常导入。
+/// Windows 会改名、丢内容或合并的文件名：ZIP 整包拒绝，Git 只拒绝受影响的技能；
+/// 其他平台只在磁盘会合并时拒绝，其余照常导入。
 #[test]
 fn names_windows_would_alter_are_refused_before_the_library_changes() {
     let fix = three_skill_fixture();
     json_stdout(&run(&["library-list", "--json"], &fix.iso), "首次 library-list");
     let md = |name: &str| format!("---\nname: {name}\nversion: \"1.0.0\"\n---\n\n正文。\n");
-    let cases: [(&str, &[&str]); 4] = [
+    let cases: [(&str, &[&str]); 6] = [
         ("dot", &["tail."]),
         ("space", &["tail "]),
         ("device", &["NUL"]),
         ("case", &["a.md", "A.md"]),
+        ("case-reversed", &["A.md", "a.md"]),
+        ("case-dirs", &["Docs/a.md", "docs/b.md"]),
     ];
     let git_home = fix.iso.join("githome");
     let commit = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "fixture"];
@@ -1212,7 +1218,11 @@ fn names_windows_would_alter_are_refused_before_the_library_changes() {
         ] {
             let before = full_snapshot(&fix.iso, &[]);
             let args = ["library-import", source.as_str(), "--select", &selected, "--json"];
-            if cfg!(windows) {
+            if cfg!(windows) || (names.len() > 1 && disk_names::ignores_case(&fix.iso)) {
+                if source.ends_with(".zip") {
+                    let scan = run(&["library-scan", &source, "--json"], &fix.iso);
+                    assert_eq!(scan.status.code(), Some(1), "{source} 扫描就应拒绝");
+                }
                 let output = run(&args, &fix.iso);
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert_eq!(output.status.code(), Some(1), "{source} 应拒绝：{}", String::from_utf8_lossy(&output.stdout));
@@ -1220,14 +1230,62 @@ fn names_windows_would_alter_are_refused_before_the_library_changes() {
                 assert_eq!(before, full_snapshot(&fix.iso, &[]), "{source}：拒绝时不得改动任何文件");
             } else {
                 json_stdout(&confirm::write(|| run(&args, &fix.iso)), "library-import");
+                let show = json_stdout(&run(&["library-show", &selected, "--json"], &fix.iso), "library-show").to_string();
+                assert!(names.iter().all(|name| show.contains(name)), "{source}：{show}");
             }
         }
         // 同一仓库里没有冲突的技能不受牵连（其余几类 Git for Windows 自己就拒绝检出）。
-        if skill == "case" {
+        if names.len() > 1 {
             let source = file_url(&repo);
             json_stdout(&run(&["library-scan", &source, "--json"], &fix.iso), "library-scan");
-            let args = ["library-import", source.as_str(), "--select", "case-good", "--json"];
+            let args = ["library-import", source.as_str(), "--select", &format!("{skill}-good"), "--json"];
             json_stdout(&confirm::write(|| run(&args, &fix.iso)), "library-import case-good");
+        }
+    }
+}
+
+/// 一个 ZIP 里两个技能目录只差大小写：合并后会丢一份 SKILL.md 并混入对方附件，扫描、预览都要拒绝。
+#[test]
+fn skill_directories_differing_only_in_case_are_never_merged_into_one() {
+    let fix = three_skill_fixture();
+    json_stdout(&run(&["library-list", "--json"], &fix.iso), "首次 library-list");
+    let md = |name: &str| format!("---\nname: {name}\nversion: \"1.0.0\"\n---\n\n{name}\n");
+    let (upper, lower) = (md("upper-case"), md("lower-case"));
+    let zip_path = native(fix.iso.join("inbox/case-dirs.zip"));
+    write_zip_file(
+        &zip_path,
+        &[
+            ("CaseSkill/SKILL.md", upper.as_bytes()),
+            ("CaseSkill/upper.txt", b"upper"),
+            ("caseskill/SKILL.md", lower.as_bytes()),
+            ("caseskill/lower.txt", b"lower"),
+        ],
+    );
+    let zip = zip_path.to_string_lossy().to_string();
+    let before = full_snapshot(&fix.iso, &[]);
+    let scan = run(&["library-scan", &zip, "--json"], &fix.iso);
+    let import = |path: &str| ["library-import", &zip, "--select", path, "--json"].map(String::from);
+    if cfg!(windows) || disk_names::ignores_case(&fix.iso) {
+        let mut outputs = vec![scan];
+        for path in ["CaseSkill", "caseskill"] {
+            outputs.push(run(&import(path).each_ref().map(String::as_str), &fix.iso));
+        }
+        for output in outputs {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "应拒绝：{}", String::from_utf8_lossy(&output.stdout));
+            assert!(stderr.contains("CaseSkill/SKILL.md") && stderr.contains("caseskill/SKILL.md"), "{stderr}");
+        }
+        assert_eq!(before, full_snapshot(&fix.iso, &[]), "拒绝时不得改动任何文件");
+    } else {
+        json_stdout(&scan, "library-scan");
+        for (path, name, own, other) in [
+            ("CaseSkill", "upper-case", "upper.txt", "lower.txt"),
+            ("caseskill", "lower-case", "lower.txt", "upper.txt"),
+        ] {
+            let args = import(path);
+            json_stdout(&confirm::write(|| run(&args.each_ref().map(String::as_str), &fix.iso)), "library-import");
+            let show = json_stdout(&run(&["library-show", name, "--json"], &fix.iso), "library-show").to_string();
+            assert!(show.contains(own) && !show.contains(other), "{show}");
         }
     }
 }

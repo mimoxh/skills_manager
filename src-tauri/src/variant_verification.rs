@@ -771,7 +771,8 @@ fn sanitize_component(name: &str) -> String {
     }
 }
 
-fn copy_skill_tree(source: &Path, destination: &Path) -> AppResult<()> {
+pub(crate) fn copy_skill_tree(source: &Path, destination: &Path) -> AppResult<()> {
+    crate::storable_names::reject_unstorable_tree(source, destination)?;
     for entry in WalkDir::new(source).follow_links(false) {
         let entry =
             entry.map_err(|error| AppError::Message(format!("读取修订内容失败：{error}")))?;

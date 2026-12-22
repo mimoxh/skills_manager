@@ -741,10 +741,14 @@ pub(crate) struct SourceSkill {
 }
 
 /// 这个技能能否完整写进本机。ZIP 解包时已整包查过；Git 还要核对检出时是否丢了文件。
-fn reject_unstorable(candidate: &ImportCandidate, source: &ImportSource) -> AppResult<()> {
-    crate::windows_names::reject_unstorable_tree(&candidate.real_dir)?;
+fn reject_unstorable(
+    loc: &LegacyLocations,
+    candidate: &ImportCandidate,
+    source: &ImportSource,
+) -> AppResult<()> {
+    crate::storable_names::reject_unstorable_tree(&candidate.real_dir, &loc.data_dir.join("library"))?;
     if source.kind == "git" {
-        crate::windows_names::reject_lossy_checkout(&candidate.real_dir)?;
+        crate::storable_names::reject_lossy_checkout(&candidate.real_dir)?;
     }
     Ok(())
 }
@@ -756,7 +760,7 @@ pub(crate) fn identify_source(loc: &LegacyLocations, input: &str) -> AppResult<V
     scan.skills
         .iter()
         .map(|candidate| {
-            reject_unstorable(candidate, &scan.source)?;
+            reject_unstorable(loc, candidate, &scan.source)?;
             let revision = crate::legacy_migration::revision_fingerprint(&candidate.real_dir)?;
             let in_library = index
                 .skills
@@ -880,7 +884,7 @@ pub fn compare_import(
 
     let mut items = Vec::new();
     for candidate in chosen {
-        reject_unstorable(candidate, &scan.source)?;
+        reject_unstorable(loc, candidate, &scan.source)?;
         let existing_skill = candidate
             .existing_skill
             .as_ref()
@@ -1087,7 +1091,7 @@ pub fn import_selected(
         .filter(|skill| wanted.contains(skill.path.as_str()))
         .collect();
     for skill in &chosen {
-        reject_unstorable(skill, &scan.source)?;
+        reject_unstorable(loc, skill, &scan.source)?;
     }
     let initial_index = read_index(loc)?;
     let mut decision_by_path: BTreeMap<&str, &ImportDecision> = BTreeMap::new();

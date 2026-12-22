@@ -6,7 +6,7 @@ use crate::{
     models::{CatalogRefreshStatus, CatalogSafetyMode, CatalogSkill, CatalogSource, CatalogSourceKind},
     service::AppService,
     util::{safe_label, sanitize_zip_path},
-    windows_names::reject_unstorable_names,
+    storable_names::reject_unstorable_names,
 };
 use std::{
     fs,
@@ -298,7 +298,7 @@ impl AppService {
                 MAX_ZIP_ENTRIES
             )));
         }
-        reject_unstorable_names(archive.file_names())?;
+        reject_unstorable_names(archive.file_names(), &self.import_root())?;
         let workspace = self.import_workspace(label)?;
         let extracted = workspace.join("expanded");
         fs::create_dir_all(&extracted)?;

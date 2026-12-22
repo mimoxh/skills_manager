@@ -93,7 +93,7 @@ fn copy_file_writable(source: &Path, destination: &Path) -> AppResult<()> {
 /// 复制 Skill 内容并跳过 `.git`，避免把仓库元数据带进中枢与同步包。
 pub fn copy_skill_content(source: &Path, target: &Path) -> AppResult<()> {
     let source = resolve_dir_source(source);
-    crate::windows_names::reject_unstorable_tree(&source)?;
+    crate::storable_names::reject_unstorable_tree(&source, target)?;
     fs::create_dir_all(target)?;
     for entry in WalkDir::new(&source)
         .into_iter()
@@ -137,7 +137,7 @@ pub fn resolve_dir_source(path: &Path) -> PathBuf {
 
 pub fn copy_dir_all(source: &Path, target: &Path) -> AppResult<()> {
     let source = resolve_dir_source(source);
-    crate::windows_names::reject_unstorable_tree(&source)?;
+    crate::storable_names::reject_unstorable_tree(&source, target)?;
     fs::create_dir_all(target)?;
     for entry in WalkDir::new(&source).into_iter().filter_map(Result::ok) {
         let relative = entry
@@ -292,6 +292,33 @@ fn hash_value(hasher: &mut Sha256, value: &serde_json::Value) {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// 来源所在的目录区分大小写、目标不区分：整体复制前就拒绝，不建目标目录，也不合并。
+    #[cfg(windows)]
+    #[test]
+    fn copies_from_a_case_sensitive_folder_are_refused_before_writing() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        crate::disk_names::make_case_sensitive(&source);
+        fs::write(source.join("SKILL.md"), "body").unwrap();
+        fs::write(source.join("A.md"), "upper").unwrap();
+        fs::write(source.join("a.md"), "lower").unwrap();
+        let target = temp.path().join("target");
+        for (label, result) in [
+            ("copy_dir_all", copy_dir_all(&source, &target)),
+            ("copy_skill_content", copy_skill_content(&source, &target)),
+            ("copy_content_tree", crate::library::copy_content_tree(&source, &target).map(|_| ())),
+            ("copy_skill_tree", crate::variant_verification::copy_skill_tree(&source, &target)),
+        ] {
+            let error = result.expect_err(label).to_string();
+            assert!(error.contains("A.md") && error.contains("a.md"), "{label}：{error}");
+            assert!(!target.exists(), "{label}：拒绝时不应留下任何文件");
+        }
+        fs::remove_file(source.join("a.md")).unwrap();
+        copy_dir_all(&source, &target).unwrap();
+        assert_eq!(fs::read_to_string(target.join("A.md")).unwrap(), "upper");
+    }
 
     /// 链接安装指向只读的资源库修订；从那里复制出来的内容归用户，必须可写。
     #[test]

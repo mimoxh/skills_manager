@@ -463,8 +463,7 @@ mod tests {
         assert!(results.iter().all(|r| r.error && !r.updated));
     }
 
-    /// Git 在 Windows 上检出只差大小写的文件时只留下一个且仍算成功；更新不得用它替换中枢内容。
-    #[cfg(windows)]
+    /// 磁盘不区分大小写时，Git 检出只差大小写的文件只留下一个且仍算成功；更新不得用它替换中枢内容。
     #[test]
     fn update_refuses_a_checkout_that_merged_files_differing_only_in_case() {
         let (service, _temp, hub, _agent, _repo) = setup();
@@ -490,6 +489,10 @@ mod tests {
         git(&["-c", "core.ignorecase=false", "add", "."]);
         git(&["-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", &format!("100644,{blob},my-skill/A.md")]);
         let result = service.update_skills_from_source(&["my-skill".into()]).unwrap().remove(0);
+        if !cfg!(windows) && !crate::disk_names::ignores_case(&hub) {
+            assert!(result.updated, "区分大小写的磁盘不受影响：{result:?}");
+            return;
+        }
         assert!(fs::read_to_string(hub.join("my-skill/SKILL.md")).unwrap().contains("# v1"), "{result:?}");
         assert!(result.error && result.message.contains("A.md") && result.message.contains("a.md"), "{result:?}");
         assert_eq!(service.check_skill_updates().unwrap()[0].state, SkillUpdateState::Error);

@@ -792,7 +792,7 @@ fn draft_file_path(loc: &LegacyLocations, id: &str, relative: &str) -> AppResult
     if !plain {
         return Err(bad());
     }
-    crate::windows_names::reject_unstorable_names([unified.as_str()])?;
+    crate::storable_names::reject_unstorable_names([unified.as_str()], &dir)?;
     let mut path = dir.join("content");
     for part in unified.split('/') {
         path.push(part);

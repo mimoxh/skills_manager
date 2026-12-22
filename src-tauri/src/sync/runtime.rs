@@ -9,7 +9,7 @@
 
 use super::crypto::{Crypto, SALT_LEN};
 use super::engine::{decide, MergeDecision, VersionState};
-use crate::windows_names::{reject_unstorable_names, same_entry};
+use crate::storable_names::{reject_unstorable_names, sharing_a_place};
 use super::pack::{pack_skill_dir, sha256_hex, unpack_zip_to_dir};
 use super::transport::{create_shared_object, SyncTransport};
 use crate::error::{AppError, AppResult};
@@ -380,7 +380,7 @@ impl<'a> SyncRuntime<'a> {
                 MergeDecision::ApplyRemote { device_id, hash, .. } => {
                     if let Some(entry) = remote_entries.get(&device_id).copied() {
                         let is_new = !local_by_key.contains_key(&key);
-                        // 目录名只差大小写的另一个技能在 Windows 上是同一个目录。本机已有的优先；
+                        // 目录名只差大小写的另一个技能，在 Windows 和不区分大小写的磁盘上是同一个目录。本机已有的优先；
                         // 都来自远端时分不清该留哪个，两个都不写。
                         let local = local_by_key.iter().map(|(other, skill)| (other, &skill.dir_name));
                         let remote = remotes
@@ -388,11 +388,15 @@ impl<'a> SyncRuntime<'a> {
                             .flat_map(|(_, manifest)| &manifest.skills)
                             .filter(|(_, other)| is_new && !other.deleted)
                             .map(|(other, skill)| (other, &skill.dir_name));
-                        let taken = local
+                        let others = local
                             .chain(remote)
-                            .filter(|(other, dir)| **other != key && same_entry(dir, &entry.dir_name))
+                            .filter(|(other, _)| **other != key)
                             .map(|(_, dir)| dir.as_str());
-                        let applied = reject_unstorable_names(taken.chain([entry.dir_name.as_str()]))
+                        let applied = sharing_a_place(&entry.dir_name, others, &self.hub_dir)
+                            .and_then(|taken| {
+                                let names = taken.into_iter().chain([entry.dir_name.as_str()]);
+                                reject_unstorable_names(names, &self.hub_dir)
+                            })
                             .and_then(|()| self.apply_remote_entry(entry));
                         match applied {
                             Err(AppError::UnstorableName(reason)) => {
@@ -482,7 +486,7 @@ impl<'a> SyncRuntime<'a> {
 
     /// 按 hash 下载 blob、校验并落中枢指定目录（覆盖）。冲突解决复用。
     pub fn apply_remote_blob(&self, dir_name: &str, hash: &str) -> AppResult<()> {
-        reject_unstorable_names([dir_name])?;
+        reject_unstorable_names([dir_name], &self.hub_dir)?;
         validate_skill_dir_name(dir_name)?;
         validate_sha256_hex(hash)?;
         let blob_key = format!("{BLOBS_PREFIX}{hash}.bin");

@@ -655,6 +655,7 @@ fn build_library_index(
 
 /// 复制技能内容树（跳过 .git，Unix 上保留符号链接）并返回其修订文件清单。
 pub(crate) fn copy_content_tree(source: &Path, content: &Path) -> AppResult<Vec<RevisionFile>> {
+    crate::storable_names::reject_unstorable_tree(source, content)?;
     fs::create_dir_all(content)?;
     let mut files = Vec::new();
     let skip_git = |entry: &walkdir::DirEntry| {
@@ -1601,6 +1602,9 @@ fn move_entry_filesystem(source: &Path, destination: &Path) -> std::io::Result<(
     match fs::rename(source, destination) {
         Ok(()) => Ok(()),
         Err(error) if is_cross_device(&error) => {
+            // 目标卷可能不区分大小写；必须在复制并删除来源之前拒绝。
+            crate::storable_names::reject_unstorable_tree(source, destination)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
             if let Err(copy_error) = copy_entry_recursive(source, destination) {
                 let _ = remove_entry(destination);
                 return Err(copy_error);

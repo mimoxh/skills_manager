@@ -975,7 +975,10 @@ pub(crate) fn add_to_library_at(
         crate::skill_scan::read_agent_skill_info(&request.source, false);
     let version_inferred = detected_version.is_none();
     let version = detected_version.unwrap_or_else(|| "1.0.0".to_string());
-    crate::windows_names::reject_unstorable_tree(&crate::hash::resolve_dir_source(&request.source))?;
+    crate::storable_names::reject_unstorable_tree(
+        &crate::hash::resolve_dir_source(&request.source),
+        &loc.data_dir.join("library"),
+    )?;
     let revision = revision_fingerprint(&request.source)?;
     let folder = std::path::absolute(&request.source)?
         .to_string_lossy()

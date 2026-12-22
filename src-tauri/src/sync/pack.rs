@@ -92,7 +92,7 @@ pub fn unpack_zip_to_dir(bytes: &[u8], target: &Path) -> AppResult<()> {
     if archive.len() > MAX_ZIP_ENTRIES {
         return Err(AppError::Message("zip 条目数量超过上限，疑似 zip bomb。".to_string()));
     }
-    crate::windows_names::reject_unstorable_names(archive.file_names())?;
+    crate::storable_names::reject_unstorable_names(archive.file_names(), target)?;
     fs::create_dir_all(target)?;
     let mut total: u64 = 0;
     for index in 0..archive.len() {
@@ -295,6 +295,7 @@ fn relative_string(root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disk_names::{ignores_case, share_a_place};
 
     fn write(root: &Path, relative: &str, content: &[u8]) {
         let path = root.join(relative);
@@ -437,10 +438,10 @@ mod tests {
         }
     }
 
-    /// Windows 会改名、丢内容或合并的条目：整包拒绝并指出是哪些；其他平台照常解包。
+    /// Windows 会改名、丢内容或合并的条目：整包拒绝并指出是哪些；其他平台只在磁盘会合并时拒绝。
     #[test]
     fn names_windows_would_alter_are_refused_whole() {
-        let cases: [&[&str]; 8] = [
+        let cases: [&[&str]; 9] = [
             &["demo/tail."],
             &["demo/tail "],
             &["demo/dir./x.txt"],
@@ -448,6 +449,7 @@ mod tests {
             &["demo/NUL"],
             &["demo/nul/x.txt"],
             &["demo/a.md", "demo/A.md"],
+            &["demo/A.md", "demo/a.md"],
             &["demo/Docs/a.md", "demo/docs/b.md"],
         ];
         for names in cases {
@@ -456,20 +458,68 @@ mod tests {
             let mut entries: Vec<(&str, &[u8])> = vec![("demo/SKILL.md", b"body")];
             entries.extend(names.iter().map(|name| (*name, name.as_bytes())));
             let result = unpack_zip_to_dir(&zip_of(&entries), &out);
-            if cfg!(windows) {
+            if cfg!(windows) || (names.len() > 1 && ignores_case(temp.path())) {
                 let error = result.expect_err(names[0]).to_string();
                 assert!(names.iter().all(|name| error.contains(name)), "{error}");
                 assert!(!out.exists(), "{names:?}：拒绝时不应留下任何文件");
             } else {
                 result.unwrap();
-                // 只差大小写的两个文件能否并存取决于磁盘格式，这里只核对其余名字。
-                for name in names.iter().filter(|_| names.len() == 1) {
+                for name in names {
                     if name.ends_with('/') {
                         assert!(out.join(name).is_dir(), "{name}");
                     } else {
                         assert_eq!(fs::read(out.join(name)).unwrap(), name.as_bytes(), "{name}");
                     }
                 }
+            }
+        }
+    }
+
+    /// 两个技能目录只差大小写：合并后一份 SKILL.md 会覆盖另一份，还会混入对方的附件。
+    #[test]
+    fn skill_directories_sharing_a_place_are_refused_whole() {
+        let upper: [(&str, &[u8]); 2] = [("CaseSkill/SKILL.md", b"upper"), ("CaseSkill/upper.txt", b"1")];
+        let lower: [(&str, &[u8]); 2] = [("caseskill/SKILL.md", b"lower"), ("caseskill/lower.txt", b"2")];
+        for entries in [[upper, lower].concat(), [lower, upper].concat()] {
+            let temp = tempfile::tempdir().unwrap();
+            let out = temp.path().join("out");
+            let result = unpack_zip_to_dir(&zip_of(&entries), &out);
+            if cfg!(windows) || ignores_case(temp.path()) {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("CaseSkill/SKILL.md") && error.contains("caseskill/SKILL.md"), "{error}");
+                assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0, "拒绝时不应留下任何文件");
+            } else {
+                result.unwrap();
+                for (name, bytes) in entries {
+                    assert_eq!(fs::read(out.join(name)).unwrap(), bytes, "{name}");
+                }
+            }
+        }
+    }
+
+    /// 以目标磁盘为准：它视为同一个位置的名字才拒绝，视为不同的照常保留。
+    /// macOS 默认磁盘还会把同一个字的两种 Unicode 写法当作同一个文件。
+    #[test]
+    fn only_names_the_target_disk_would_merge_are_refused() {
+        let pairs = [
+            ("caf\u{e9}.md", "cafe\u{301}.md"),
+            ("\u{c4}.md", "\u{e4}.md"),
+            ("\u{212a}.md", "k.md"),
+            ("\u{df}.md", "SS.md"),
+            ("\u{131}.md", "I.md"),
+            ("技能.md", "技術.md"),
+        ];
+        for (a, b) in pairs.into_iter().flat_map(|(a, b)| [(a, b), (b, a)]) {
+            let temp = tempfile::tempdir().unwrap();
+            let out = temp.path().join("out");
+            let result = unpack_zip_to_dir(&zip_of(&[(a, b"1"), (b, b"2")]), &out);
+            if share_a_place(temp.path(), a, b) {
+                let error = result.expect_err(a).to_string();
+                assert!(error.contains(a) && error.contains(b), "{error}");
+                assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0, "拒绝时不应留下任何文件");
+            } else {
+                result.unwrap();
+                assert_eq!((fs::read(out.join(a)).unwrap(), fs::read(out.join(b)).unwrap()), (b"1".to_vec(), b"2".to_vec()));
             }
         }
     }

@@ -4668,6 +4668,7 @@ dependencies = [
  "rusqlite",
  "s3s",
  "s3s-fs",
+ "same-file",
  "serde",
  "serde_json",
  "serde_yaml",

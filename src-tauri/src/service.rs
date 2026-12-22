@@ -730,7 +730,7 @@ impl AppService {
             return Ok(hub_target);
         }
         // 覆盖安装会先移走旧目录，所以必须在那之前拒绝。
-        crate::windows_names::reject_unstorable_tree(&crate::hash::resolve_dir_source(source_path))?;
+        crate::storable_names::reject_unstorable_tree(&crate::hash::resolve_dir_source(source_path), hub_skills)?;
         match self.resolve_install_conflict(
             &hub,
             hub_skills,
@@ -1876,7 +1876,10 @@ impl AppService {
 
     fn write_uploaded_files(&self, files: &[ImportSkillFile]) -> AppResult<PathBuf> {
         // 先检查全部路径再写，避免中途拒绝时留下半份内容。
-        crate::windows_names::reject_unstorable_names(files.iter().map(|file| file.relative_path.as_str()))?;
+        crate::storable_names::reject_unstorable_names(
+            files.iter().map(|file| file.relative_path.as_str()),
+            &self.import_root(),
+        )?;
         let paths = files
             .iter()
             .map(|file| safe_relative_path(&file.relative_path))
@@ -2546,9 +2549,13 @@ impl AppService {
 
     /// 来源里的一个 Skill 能否完整写进本机；程序自己克隆的仓库还要核对 Git 清单。
     pub(crate) fn reject_unstorable_source(&self, dir: &Path) -> AppResult<()> {
-        crate::windows_names::reject_unstorable_tree(dir)?;
+        // 预览也会走到这里，只查已有的中枢位置，不顺带创建或迁移它。
+        let agents = self.list_saved_agents()?;
+        let hub = Self::find_hub_agent(&agents).map(|hub| PathBuf::from(expand_user_path(&hub.skills_path)));
+        let target = hub.unwrap_or_else(|| self.store.data_dir().to_path_buf());
+        crate::storable_names::reject_unstorable_tree(dir, &target)?;
         if dir.starts_with(self.remote_cache_root()) {
-            crate::windows_names::reject_lossy_checkout(dir)?;
+            crate::storable_names::reject_lossy_checkout(dir)?;
         }
         Ok(())
     }
@@ -4499,14 +4506,20 @@ mod tests {
         assert_eq!(fs::read(bucket_dir.path().join("devices/mac.json")).unwrap(), mac_manifest);
     }
 
-    /// Windows 会去掉结尾的点和空格、丢掉 NUL 的内容、合并只差大小写的名字。
-    const ALTERED_ON_WINDOWS: [&[&str]; 5] = [
+    /// Windows 会去掉结尾的点和空格、丢掉 NUL 的内容、合并只差大小写的名字；
+    /// 其他系统的磁盘若不区分大小写，也会合并后一类。
+    const ALTERED_ON_WINDOWS: [&[&str]; 6] = [
         &["notes/tail."],
         &["notes/tail "],
         &["notes/NUL"],
         &["notes/a.md", "notes/A.md"],
+        &["notes/A.md", "notes/a.md"],
         &["Docs/a.md", "docs/b.md"],
     ];
+
+    fn would_be_altered(dir: &Path, names: &[&str]) -> bool {
+        cfg!(windows) || (names.len() > 1 && crate::disk_names::ignores_case(dir))
+    }
 
     #[test]
     fn uploads_windows_would_alter_never_replace_the_existing_skill() {
@@ -4532,7 +4545,7 @@ mod tests {
                 fs::write(hub.join("demo/SKILL.md"), "---\nname: demo\n---\nold\n").unwrap();
                 let result = service.import_uploaded_files(label, &files, &[], ConflictPolicy::BackupOverwrite, true);
                 let skill = fs::read_to_string(hub.join("demo/SKILL.md")).unwrap();
-                if cfg!(windows) {
+                if would_be_altered(agent_dir.path(), names) {
                     let error = result.map(|done| done.message).expect_err(&format!("{label} {names:?}")).to_string();
                     assert!(names.iter().all(|name| error.contains(name)), "{error}");
                     assert!(skill.contains("old"), "{label} {names:?}：原有技能应保持不变");
@@ -4542,7 +4555,7 @@ mod tests {
                 } else {
                     assert_eq!(result.unwrap().imported, 1, "{label} {names:?}");
                     assert!(skill.contains("new"), "{label}");
-                    for name in names.iter().filter(|_| names.len() == 1) {
+                    for name in names {
                         assert_eq!(fs::read_to_string(hub.join("demo").join(name)).unwrap(), *name);
                     }
                 }
@@ -4576,7 +4589,7 @@ mod tests {
             let second = service.sync_run_with(&bucket, &config).map(|_| ());
             assert_eq!(fs::read_to_string(hub.path().join("good/SKILL.md")).unwrap(), "good");
             let skill = fs::read_to_string(hub.path().join("demo/SKILL.md")).unwrap();
-            if cfg!(windows) {
+            if would_be_altered(data.path(), names) {
                 assert_eq!(own_demo(), published, "{names:?}：不得把改变后的内容当成本机修改发布");
                 assert_eq!(skill, "v1", "{names:?}");
                 assert_eq!(fs::read_dir(hub.path().join("demo")).unwrap().count(), 1, "{names:?}");
@@ -4589,12 +4602,15 @@ mod tests {
                 first.unwrap();
                 second.unwrap();
                 assert_eq!(skill, "v2");
+                for name in names {
+                    assert_eq!(fs::read_to_string(hub.path().join("demo").join(name)).unwrap(), *name);
+                }
             }
         }
     }
 
-    /// 两个技能的目录名只差大小写，在 Windows 上是同一个目录：不得互相覆盖，也不得因此发布删除。
-    #[cfg(windows)]
+    /// 两个技能的目录名只差大小写，在 Windows 和不区分大小写的磁盘上是同一个目录：
+    /// 不得互相覆盖，也不得因此发布删除。
     #[test]
     fn hub_sync_keeps_skills_whose_directories_differ_only_in_case() {
         for local in [None, Some("other")] {
@@ -4625,6 +4641,14 @@ mod tests {
                 serde_json::from_slice(&fs::read(bucket_dir.path().join(format!("devices/{id}.json"))).unwrap()).unwrap();
             let deleted: Vec<_> = own["skills"].as_object().unwrap().iter().filter(|(_, skill)| skill["deleted"] == true).collect();
             assert!(deleted.is_empty(), "{local:?}：不得发布删除：{deleted:?}");
+            if !would_be_altered(data.path(), &["DEMO", "demo"]) {
+                first.unwrap();
+                second.unwrap();
+                let kept = |dir: &str| fs::read_to_string(hub.path().join(dir).join("SKILL.md")).unwrap();
+                assert!(kept("DEMO").contains("upper"));
+                assert!(kept("demo").contains(if local.is_some() { "mine" } else { "lower" }));
+                continue;
+            }
             for result in [first, second] {
                 let error = result.expect_err(&format!("{local:?}")).to_string();
                 assert!(error.contains("DEMO") && error.contains("demo"), "{error}");

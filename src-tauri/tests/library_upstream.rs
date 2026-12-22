@@ -7,6 +7,9 @@ use confirm::Entry;
 #[path = "support/native_path.rs"]
 mod native_path;
 
+#[path = "support/disk_names.rs"]
+mod disk_names;
+
 use native_path::COPY_ONLY;
 use serde_json::{json, Value};
 use std::{
@@ -474,8 +477,7 @@ fn upstream_update_imports_new_version_and_advances_recommendation_after_verific
     assert_eq!(recommended["mode"], "manual");
 }
 
-/// 上游新增了只差大小写的文件：Git 在 Windows 上只检出一个，不得当成可用的更新。
-#[cfg(windows)]
+/// 上游新增了只差大小写的文件：磁盘不区分大小写时 Git 只检出一个，不得当成可用的更新。
 #[test]
 fn upstream_with_names_differing_only_in_case_is_not_offered_as_an_update() {
     let fix = fixture();
@@ -498,6 +500,10 @@ fn upstream_with_names_differing_only_in_case_is_not_offered_as_an_update() {
 
     let preview = check(&fix.iso, &[]);
     let item = &preview["items"][0];
+    if !cfg!(windows) && !disk_names::ignores_case(&fix.iso) {
+        assert_eq!(item["selectable"], true, "区分大小写的磁盘不受影响：{item}");
+        return;
+    }
     let reason = item["reason"].as_str().unwrap();
     assert_eq!(item["status"], "failed", "{item}");
     assert!(reason.contains("A.md") && reason.contains("a.md"), "{reason}");
