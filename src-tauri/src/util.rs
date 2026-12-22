@@ -6,6 +6,7 @@ use crate::{
 use std::os::windows::process::CommandExt;
 use std::{
     collections::HashSet,
+    ffi::OsStr,
     path::{Component, Path, PathBuf},
     process::Command,
     time::SystemTime,
@@ -57,6 +58,14 @@ fn is_windows_absolute(raw: &str) -> bool {
         || matches!(raw.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
 }
 
+/// 路径段是否带盘符：Windows 上 `push` 这样的段会丢掉前面的路径。macOS/Linux 上恒为否。
+fn has_drive_prefix(name: &OsStr) -> bool {
+    matches!(
+        Path::new(name).components().next(),
+        Some(Component::Prefix(_))
+    )
+}
+
 /// 校验相对路径不含目录穿越与绝对路径，防止文件操作逃逸出预期目录。
 pub fn safe_relative_path(relative_path: &str) -> AppResult<PathBuf> {
     let path = Path::new(relative_path);
@@ -70,7 +79,7 @@ pub fn safe_relative_path(relative_path: &str) -> AppResult<PathBuf> {
     let mut safe = PathBuf::new();
     for component in path.components() {
         match component {
-            Component::Normal(value) => safe.push(value),
+            Component::Normal(value) if !has_drive_prefix(value) => safe.push(value),
             _ => return Err(AppError::Message(format!("路径不安全: {}", relative_path))),
         }
     }
@@ -119,7 +128,7 @@ pub(crate) fn sanitize_zip_path(raw: &str) -> Option<PathBuf> {
 
     for component in path.components() {
         match component {
-            Component::Normal(name) => {
+            Component::Normal(name) if !has_drive_prefix(name) => {
                 let s = name.to_string_lossy();
                 // Reject null bytes
                 if s.contains('\0') {
@@ -336,6 +345,18 @@ mod tests {
         for path in names.into_iter().filter(|path| !path.is_empty()) {
             assert!(safe_relative_path(path).is_ok(), "应接受：{path}");
             assert!(sanitize_zip_path(path).is_some(), "应接受：{path}");
+        }
+    }
+
+    /// `PathBuf::push` 遇到盘符会丢掉前面的路径，拼接后就到了目标目录之外。
+    #[cfg(windows)]
+    #[test]
+    fn drive_letters_inside_a_path_cannot_replace_the_base_directory() {
+        for path in ["a/C:/x", "a\\C:\\x", "a/C:x", "a/b/z:"] {
+            let safe = safe_relative_path(path);
+            assert!(safe.is_err(), "应拒绝 {path}：{safe:?}");
+            let safe = sanitize_zip_path(path);
+            assert!(safe.is_none(), "应拒绝 {path}：{safe:?}");
         }
     }
 
