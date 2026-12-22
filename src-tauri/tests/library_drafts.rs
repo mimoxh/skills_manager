@@ -2323,3 +2323,116 @@ fn a_promoted_copy_names_the_revision_it_came_from() {
     assert!(text.contains(&format!("改自修订 {short}")), "{text}");
     assert!(!text.contains("来源未知"), "{text}");
 }
+
+/// 预览在影子副本上重算指纹：草稿里的链接不能被悄悄丢掉，否则会误报「验证后内容已变化」。
+/// macOS/Linux 原样入库；Windows 不支持把链接写进资源库，要如实说明是链接的问题。
+#[test]
+fn draft_with_links_is_previewed_with_the_same_content_that_was_verified() {
+    let (_temp, iso) = empty_isolation();
+    let source = iso.join("inbox/linked");
+    fs::create_dir_all(source.join("docs")).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: linked\ndescription: 含链接\nversion: \"1.0.0\"\n---\n\n正文。\n",
+    )
+    .unwrap();
+    fs::write(source.join("docs/real.md"), "真实文档\n").unwrap();
+    // 首次运行初始化空资源库。
+    json_stdout(&run(&["library-list", "--json"], &iso), "library-list");
+    let output = run(&["draft-import", &source.to_string_lossy(), "--json"], &iso);
+    let draft = json_stdout(&output, "draft-import");
+    let draft_id = draft["id"].as_str().unwrap();
+    let content = PathBuf::from(draft["path"].as_str().unwrap());
+
+    let outside = iso.join("elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), "目录外内容\n").unwrap();
+    #[cfg(unix)]
+    let links = {
+        let absolute = outside.join("secret.txt").to_string_lossy().to_string();
+        let links = [
+            ("docs/alias.md", "real.md".to_string()),
+            ("docs/dangling.md", "missing.md".to_string()),
+            ("folder", "docs".to_string()),
+            ("outside-abs.md", absolute),
+            (
+                "outside-rel.md",
+                "../../../../elsewhere/secret.txt".to_string(),
+            ),
+        ];
+        for (path, target) in &links {
+            std::os::unix::fs::symlink(target, content.join(path)).unwrap();
+        }
+        links
+    };
+    #[cfg(windows)]
+    {
+        let link = content.join("folder");
+        let output = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &outside])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "建立目录联接失败");
+    }
+
+    let verified = verify_manual_passed(&iso, draft_id, "cursor");
+    let show = json_stdout(
+        &run(&["draft-show", draft_id, "--json"], &iso),
+        "draft-show",
+    );
+    assert_eq!(show["promotable"], true, "{show}");
+    assert_eq!(show["fingerprint"], verified["revision"]);
+    let before = full_snapshot(&iso, &[]);
+    let args = ["draft-promote", draft_id, "--json"];
+    let preview = run(&args, &iso);
+    assert_eq!(full_snapshot(&iso, &[]), before, "预览不得改动任何内容");
+
+    #[cfg(unix)]
+    {
+        json_stdout(&preview, "draft-promote 预览");
+        let code = confirm::code_of(&preview);
+        let output = run(&confirm::with_code(&args, &code), &iso);
+        let promoted = json_stdout(&output, "draft-promote 执行");
+        assert_eq!(promoted["revision"], verified["revision"]);
+        let revision = iso
+            .join("data/library/revisions")
+            .join(revision_hex(promoted["revision"].as_str().unwrap()))
+            .join("content");
+        for (path, target) in &links {
+            let stored = fs::read_link(revision.join(path)).unwrap();
+            assert_eq!(stored.to_string_lossy(), target.as_str(), "{path}");
+        }
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(preview.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&preview.stderr);
+        assert!(stderr.contains("符号链接：folder"), "stderr：{stderr}");
+        assert!(!stderr.contains("需要重新验证"), "stderr：{stderr}");
+    }
+    assert_eq!(
+        fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "目录外内容\n"
+    );
+
+    // 正文目录本身被换成链接：影子执行不跟过去，仍然拒绝。
+    let moved = iso.join("moved-content");
+    fs::rename(&content, &moved).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&moved, &content).unwrap();
+    #[cfg(windows)]
+    assert!(Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([&content, &moved])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let before = full_snapshot(&iso, &[]);
+    let refused = run(&args, &iso);
+    assert_eq!(refused.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("草稿内容缺失"), "stderr：{stderr}");
+    assert_eq!(full_snapshot(&iso, &[]), before);
+}

@@ -303,6 +303,7 @@ impl Drop for Shadow {
     }
 }
 
+/// 复制元数据目录；其中的链接不复制，影子执行就不会经它写到副本之外。
 fn copy_tree(from: &Path, to: &Path, skip: Option<&str>) -> AppResult<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
@@ -317,6 +318,17 @@ fn copy_tree(from: &Path, to: &Path, skip: Option<&str>) -> AppResult<()> {
         } else if kind.is_file() {
             fs::copy(entry.path(), to.join(&name))?;
         }
+    }
+    Ok(())
+}
+
+/// 复制一个草稿。正文与建草稿、入库走同一个复制函数：链接要么原样保留，要么明确报错，
+/// 不能悄悄丢掉，否则影子里重算的指纹会与验证时不同。
+fn copy_draft(from: &Path, to: &Path) -> AppResult<()> {
+    copy_tree(from, to, Some("content"))?;
+    let content = from.join("content");
+    if fs::symlink_metadata(&content).is_ok_and(|meta| meta.is_dir()) {
+        crate::library::copy_content_tree(&content, &to.join("content"))?;
     }
     Ok(())
 }
@@ -369,8 +381,9 @@ impl Shadow {
         for relative in extra {
             let from = real.data_dir.join(relative);
             let to = shadow.dir.join(relative);
+            // 目前只有草稿是目录，其余都是单个文件。
             if from.is_dir() {
-                copy_tree(&from, &to, None)?;
+                copy_draft(&from, &to)?;
             } else if from.is_file() {
                 fs::create_dir_all(to.parent().unwrap_or(&shadow.dir))?;
                 fs::copy(&from, &to)?;
