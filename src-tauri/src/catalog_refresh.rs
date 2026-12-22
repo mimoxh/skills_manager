@@ -5,7 +5,7 @@ use crate::{
     hash::copy_dir_all,
     models::{CatalogRefreshStatus, CatalogSafetyMode, CatalogSkill, CatalogSource, CatalogSourceKind},
     service::AppService,
-    util::{safe_label, sanitize_zip_path},
+    util::{reject_unstorable_names, safe_label, sanitize_zip_path},
 };
 use std::{
     fs,
@@ -282,9 +282,6 @@ impl AppService {
     }
 
     pub(crate) fn unpack_zip_bytes(&self, bytes: &[u8], label: &str) -> AppResult<PathBuf> {
-        let workspace = self.import_workspace(label)?;
-        let extracted = workspace.join("expanded");
-        fs::create_dir_all(&extracted)?;
         let mut archive = ZipArchive::new(Cursor::new(bytes))?;
 
         let mut extracted_count = 0u32;
@@ -300,6 +297,10 @@ impl AppService {
                 MAX_ZIP_ENTRIES
             )));
         }
+        reject_unstorable_names(archive.file_names())?;
+        let workspace = self.import_workspace(label)?;
+        let extracted = workspace.join("expanded");
+        fs::create_dir_all(&extracted)?;
 
         for index in 0..archive.len() {
             let mut file = archive.by_index(index)?;

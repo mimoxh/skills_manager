@@ -88,11 +88,12 @@ pub fn unpack_zip_to_dir(bytes: &[u8], target: &Path) -> AppResult<()> {
     const MAX_ZIP_FILE_SIZE: u64 = 50 * 1024 * 1024;
     const MAX_ZIP_TOTAL_SIZE: u64 = 500 * 1024 * 1024;
 
-    fs::create_dir_all(target)?;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
     if archive.len() > MAX_ZIP_ENTRIES {
         return Err(AppError::Message("zip 条目数量超过上限，疑似 zip bomb。".to_string()));
     }
+    crate::util::reject_unstorable_names(archive.file_names())?;
+    fs::create_dir_all(target)?;
     let mut total: u64 = 0;
     for index in 0..archive.len() {
         let mut file = archive.by_index(index)?;
@@ -398,4 +399,42 @@ mod tests {
         assert!(!bytes.is_empty());
         assert_eq!(sha256_hex(&bytes), skill_zip_hash(source.path()).unwrap());
     }
+
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in entries {
+            if name.ends_with('/') {
+                writer.add_directory(*name, SimpleFileOptions::default()).unwrap();
+            } else {
+                writer.start_file(*name, SimpleFileOptions::default()).unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    /// Windows 会把 `a:b.txt` 写进 `a` 的备用数据流，目录里只剩一个空的 `a`。
+    #[test]
+    fn colon_names_are_refused_whole_on_windows_and_kept_elsewhere() {
+        for name in ["demo/notes/a:b.txt", "demo/ab:c/d.txt", "demo/ab:c/", "ab:c.txt", "a:b.txt", "a:/b.txt"] {
+            let temp = tempfile::tempdir().unwrap();
+            let out = temp.path().join("out");
+            let bytes = zip_of(&[("demo/SKILL.md", b"body"), (name, b"data")]);
+            let result = unpack_zip_to_dir(&bytes, &out);
+            if cfg!(windows) {
+                let error = result.expect_err(name).to_string();
+                assert!(error.contains(name) && error.contains("冒号"), "{error}");
+                assert!(!out.exists(), "{name}：拒绝时不应留下任何文件");
+            } else {
+                result.unwrap();
+                assert_eq!(fs::read(out.join("demo/SKILL.md")).unwrap(), b"body");
+                if name.ends_with('/') {
+                    assert!(out.join(name).is_dir(), "{name}");
+                } else {
+                    assert_eq!(fs::read(out.join(name)).unwrap(), b"data", "{name}");
+                }
+            }
+        }
+    }
+
 }

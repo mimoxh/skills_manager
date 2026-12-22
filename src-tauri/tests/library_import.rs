@@ -1119,6 +1119,51 @@ fn zip_with_traversal_or_absolute_entries_is_refused_without_writing_files() {
     }
 }
 
+/// 带冒号的文件名在 macOS/Linux 合法；Windows 存不下，必须整体拒绝，不能入库一份残缺内容。
+#[test]
+fn colon_file_names_are_refused_on_windows_and_imported_elsewhere() {
+    let fix = three_skill_fixture();
+    json_stdout(&run(&["library-list", "--json"], &fix.iso), "首次 library-list");
+    let zip_md = "---\nname: colon\nversion: \"1.0.0\"\n---\n\n正文。\n";
+    let zip_path = native(fix.iso.join("inbox/colon.zip"));
+    write_zip_file(
+        &zip_path,
+        &[("colon/SKILL.md", zip_md.as_bytes()), ("colon/notes/ab:c.txt", b"data\n")],
+    );
+
+    // Windows 上写不出这个文件，直接用 Git 对象造出同样的提交。
+    let git_home = fix.iso.join("githome");
+    let repo = native(fix.iso.join("inbox/colon-repo"));
+    init_git_repo(&repo, &git_home);
+    write_repo_file(&repo, "colon-git/SKILL.md", &zip_md.replace("name: colon", "name: colon-git"));
+    let repo_arg = repo.to_string_lossy().to_string();
+    let git = |args: &[&str]| git_ok(&[&["-C", &repo_arg, "-c", "core.protectNTFS=false"], args].concat(), &git_home);
+    let blob = git(&["hash-object", "-w", "colon-git/SKILL.md"]);
+    git(&["add", "."]);
+    git(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},colon-git/notes/ab:c.txt")]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "fixture"]);
+
+    let zip_arg = zip_path.to_string_lossy().to_string();
+    for (source, name) in [(zip_arg, "colon"), (file_url(&repo), "colon-git")] {
+        let before = full_snapshot(&fix.iso, &[]);
+        let scan = run(&["library-scan", &source, "--json"], &fix.iso);
+        let args = ["library-import", source.as_str(), "--select", name, "--json"];
+        if cfg!(windows) {
+            for output in [scan, run(&args, &fix.iso)] {
+                assert_eq!(output.status.code(), Some(1), "{source} 应拒绝");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(stderr.contains("ab:c.txt"), "{source}：{stderr}");
+            }
+            assert_eq!(before, full_snapshot(&fix.iso, &[]), "{source}：拒绝时不得改动任何文件");
+        } else {
+            json_stdout(&scan, "library-scan");
+            json_stdout(&confirm::write(|| run(&args, &fix.iso)), "library-import");
+            let show = json_stdout(&run(&["library-show", name, "--json"], &fix.iso), "library-show");
+            assert!(show.to_string().contains("notes/ab:c.txt"), "{source}：{show}");
+        }
+    }
+}
+
 #[test]
 fn git_failure_or_no_skills_leaves_library_unchanged_with_reason() {
     let fix = three_skill_fixture();

@@ -193,9 +193,9 @@ impl RemoteFetcher {
 
         // 尝试 2: GitHub Archive Zip 兜底
         if parsed.is_github {
-            let zip_result = self.try_github_zip_download(parsed, &target_dir);
-            if let Ok(extracted_dir) = zip_result {
-                return Ok(extracted_dir);
+            match self.try_github_zip_download(parsed, &target_dir) {
+                Err(error) if !matches!(error, AppError::UnstorableName(_)) => {}
+                result => return result,
             }
         }
 

@@ -33,7 +33,7 @@ use crate::{
     util::{
         catalog_matches_filters, catalog_matches_query, catalog_skill_is_installed,
         command_no_window, expand_user_path, is_universal_skills_path, normalize_title,
-        page_catalog_skills, safe_label, safe_relative_path,
+        page_catalog_skills, reject_unstorable_names, safe_label, safe_relative_path,
     },
 };
 #[cfg(not(test))]
@@ -1873,9 +1873,15 @@ impl AppService {
     }
 
     fn write_uploaded_files(&self, files: &[ImportSkillFile]) -> AppResult<PathBuf> {
+        // 先检查全部路径再写，避免中途拒绝时留下半份内容。
+        reject_unstorable_names(files.iter().map(|file| file.relative_path.as_str()))?;
+        let paths = files
+            .iter()
+            .map(|file| safe_relative_path(&file.relative_path))
+            .collect::<AppResult<Vec<_>>>()?;
         let workspace = self.import_workspace("folder")?;
-        for file in files {
-            let destination = workspace.join(safe_relative_path(&file.relative_path)?);
+        for (file, path) in files.iter().zip(paths) {
+            let destination = workspace.join(path);
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -2110,6 +2116,12 @@ impl AppService {
             }
             self.reconcile_from_hub(&pull.applied_dirs)?;
             self.remove_deleted_managed(&pull.deleted_dirs, Path::new(&hub.skills_path))?;
+            if !pull.rejected.is_empty() {
+                return Err(AppError::Message(format!(
+                    "以下技能没有拉取，其余已同步。{}",
+                    pull.rejected.join("；")
+                )));
+            }
             Ok(())
         })();
 
@@ -4352,6 +4364,125 @@ mod tests {
             let after = service_b.sync_list_conflicts().unwrap();
             assert!(after.iter().all(|c| c.skill_id != skill_id));
         }
+    }
+
+    /// 上传 ZIP 或文件夹：Windows 拒绝带冒号的文件名，原有技能不变，也不留下半份内容。
+    #[test]
+    fn uploads_with_colon_names_never_replace_the_existing_skill_on_windows() {
+        let entries = [("demo/SKILL.md", "---\nname: demo\n---\nnew\n"), ("demo/notes/ab:c.txt", "data")];
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, content) in entries {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(content.as_bytes()).unwrap();
+        }
+        let zip = vec![ImportSkillFile {
+            relative_path: "demo.zip".into(),
+            bytes: writer.finish().unwrap().into_inner(),
+        }];
+        let folder: Vec<_> = entries
+            .iter()
+            .map(|(name, content)| ImportSkillFile {
+                relative_path: name.to_string(),
+                bytes: content.as_bytes().to_vec(),
+            })
+            .collect();
+
+        for (label, files) in [("demo.zip", zip), ("demo", folder)] {
+            let agent_dir = tempfile::tempdir().unwrap();
+            let service = test_service_with_agent(agent_dir.path());
+            let hub = PathBuf::from(service.ensure_hub_agent().unwrap().skills_path);
+            fs::create_dir_all(hub.join("demo")).unwrap();
+            fs::write(hub.join("demo/SKILL.md"), "---\nname: demo\n---\nold\n").unwrap();
+
+            let result = service.import_uploaded_files(label, &files, &[], ConflictPolicy::BackupOverwrite, true);
+            let skill = fs::read_to_string(hub.join("demo/SKILL.md")).unwrap();
+            if cfg!(windows) {
+                let error = result.map(|done| done.message).expect_err(label).to_string();
+                assert!(error.contains("demo/notes/ab:c.txt") && error.contains("冒号"), "{error}");
+                assert!(skill.contains("old"), "{label}：原有技能应保持不变");
+                assert!(!hub.join("demo/notes").exists(), "{label}");
+                let imports = fs::read_dir(service.import_root()).map(|dir| dir.count()).unwrap_or(0);
+                assert_eq!(imports, 0, "{label}：不应留下导入残留");
+            } else {
+                assert_eq!(result.unwrap().imported, 1, "{label}");
+                assert!(skill.contains("new"), "{label}");
+                assert_eq!(fs::read_to_string(hub.join("demo/notes/ab:c.txt")).unwrap(), "data");
+            }
+        }
+    }
+
+    /// 合成一台 macOS 设备发布的内容，直接写进同步目录（Windows 本机造不出这种文件名）。
+    fn publish_from_mac(bucket: &crate::sync::LocalDirTransport, time: &str, skills: &[(&str, &[(&str, &str)])]) {
+        use crate::sync::SyncTransport as _;
+        let mut entries = serde_json::Map::new();
+        for (dir, files) in skills {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (name, content) in *files {
+                writer.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                writer.write_all(content.as_bytes()).unwrap();
+            }
+            let bytes = writer.finish().unwrap().into_inner();
+            let hash = crate::sync::sha256_hex(&bytes);
+            bucket.put(&format!("blobs/{hash}.bin"), &bytes).unwrap();
+            entries.insert(dir.to_string(), serde_json::json!({
+                "name": dir, "dirName": dir, "hash": hash, "blob": format!("blobs/{hash}.bin"), "updatedAt": time,
+            }));
+        }
+        let manifest = serde_json::json!({
+            "schemaVersion": 1, "deviceId": "mac", "deviceName": "mac", "updatedAt": time, "skills": entries,
+        });
+        bucket.put("devices/mac.json", manifest.to_string().as_bytes()).unwrap();
+    }
+
+    /// 另一台设备同步来的技能含冒号文件名：Windows 只跳过这一个，本机旧版与远端原件都不变，
+    /// 下一轮也不会把残缺内容发布回去。
+    #[test]
+    fn hub_sync_skips_only_the_skill_windows_cannot_store() {
+        let bucket_dir = tempfile::tempdir().unwrap();
+        let bucket = crate::sync::LocalDirTransport::new(bucket_dir.path()).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let hub = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(crate::sync::MemorySecretStore::new());
+        let service = make_device(data.path(), hub.path(), secrets, bucket_dir.path());
+        let config = SyncConfig { encrypt: false, ..local_sync_config(bucket_dir.path()) };
+        let own_manifest = || {
+            let id = service.sync_status().unwrap().device_id;
+            fs::read_to_string(bucket_dir.path().join(format!("devices/{id}.json"))).unwrap()
+        };
+
+        let v1: &[(&str, &str)] = &[("SKILL.md", "v1")];
+        publish_from_mac(&bucket, "2026-01-01T00:00:00Z", &[("demo", v1)]);
+        service.sync_run_with(&bucket, &config).unwrap();
+        service.sync_run_with(&bucket, &config).unwrap();
+        let published_v1 = own_manifest();
+
+        let v2: &[(&str, &str)] = &[("SKILL.md", "v2"), ("notes/ab:c.txt", "data")];
+        let good: &[(&str, &str)] = &[("SKILL.md", "good")];
+        publish_from_mac(&bucket, "2026-01-02T00:00:00Z", &[("demo", v2), ("good", good), ("odd:name", good)]);
+        let mac_manifest = fs::read(bucket_dir.path().join("devices/mac.json")).unwrap();
+        let first = service.sync_run_with(&bucket, &config).map(|_| ());
+        let skill = fs::read_to_string(hub.path().join("demo/SKILL.md")).unwrap();
+        assert_eq!(fs::read_to_string(hub.path().join("good/SKILL.md")).unwrap(), "good");
+        if cfg!(windows) {
+            assert_eq!(skill, "v1", "本机旧版应保持不变");
+            assert!(!hub.path().join("demo/notes").exists());
+            let error = first.unwrap_err().to_string();
+            assert!(error.contains("notes/ab:c.txt") && error.contains("odd:name") && error.contains("冒号"), "{error}");
+            assert_eq!(service.sync_status().unwrap().last_error, Some(error));
+            let mut names: Vec<_> = fs::read_dir(hub.path()).unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
+            names.sort();
+            assert_eq!(names, ["demo", "good"], "不应留下临时目录或残缺目录");
+            service.sync_run_with(&bucket, &config).unwrap_err();
+            let demo = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap()["skills"]["demo"].clone();
+            assert_eq!(demo(&own_manifest()), demo(&published_v1), "不得把残缺内容当成本机修改发布");
+        } else {
+            first.unwrap();
+            assert_eq!(skill, "v2");
+            assert_eq!(fs::read_to_string(hub.path().join("demo/notes/ab:c.txt")).unwrap(), "data");
+            assert_eq!(fs::read_to_string(hub.path().join("odd:name/SKILL.md")).unwrap(), "good");
+        }
+        assert_eq!(fs::read(bucket_dir.path().join("devices/mac.json")).unwrap(), mac_manifest);
     }
 
     #[test]

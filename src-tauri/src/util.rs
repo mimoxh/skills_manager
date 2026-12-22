@@ -90,6 +90,34 @@ pub fn safe_relative_path(relative_path: &str) -> AppResult<PathBuf> {
     Ok(safe)
 }
 
+/// 写入前检查整批文件名：Windows 会把 `a:b` 写进 `a` 的备用数据流，目录里只剩空文件，
+/// 所以有一个就整批拒绝。macOS/Linux 上冒号合法，恒为通过。
+pub(crate) fn reject_unstorable_names<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> AppResult<()> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let mut bad: Vec<&str> = names
+        .into_iter()
+        .filter(|name| name.contains(':'))
+        .collect();
+    if bad.is_empty() {
+        return Ok(());
+    }
+    bad.sort_unstable();
+    let more = if bad.len() > 5 {
+        format!(" 等 {} 个", bad.len())
+    } else {
+        String::new()
+    };
+    bad.truncate(5);
+    Err(AppError::UnstorableName(format!(
+        "Windows 存不下带冒号的文件名：{}{more}；未写入任何内容，来源未改动，请在来源处改名后重试",
+        bad.join("、")
+    )))
+}
+
 /// 将任意字符串转换为安全的目录名：保留字母数字（含 CJK 等 Unicode）与 _ -，其余替换为 -，并截断长度；
 /// 避免中文名被全部映射成 ---- 导致不同技能的备份路径互相冲突。
 pub(crate) fn safe_label(label: &str) -> String {

@@ -67,6 +67,8 @@ pub struct PullOutcome {
     pub new_dirs: Vec<String>,
     /// 已从中枢删除的 (skill key, 目录名)，供上层安全移除管理器链接。
     pub deleted_dirs: Vec<(String, String)>,
+    /// 本机存不下而跳过的技能及原因；本机旧版、基准与远端都不变。
+    pub rejected: Vec<String>,
 }
 
 pub struct SyncRuntime<'a> {
@@ -377,7 +379,13 @@ impl<'a> SyncRuntime<'a> {
                 MergeDecision::ApplyRemote { device_id, hash, .. } => {
                     if let Some(entry) = remote_entries.get(&device_id).copied() {
                         let is_new = !local_by_key.contains_key(&key);
-                        self.apply_remote_entry(entry)?;
+                        match self.apply_remote_entry(entry) {
+                            Err(AppError::UnstorableName(reason)) => {
+                                outcome.rejected.push(format!("{}：{reason}", entry.name));
+                                continue;
+                            }
+                            result => result?,
+                        }
                         self.update_baseline(&key, Some(hash))?;
                         outcome.applied += 1;
                         outcome.applied_dirs.push(entry.dir_name.clone());
@@ -459,6 +467,7 @@ impl<'a> SyncRuntime<'a> {
 
     /// 按 hash 下载 blob、校验并落中枢指定目录（覆盖）。冲突解决复用。
     pub fn apply_remote_blob(&self, dir_name: &str, hash: &str) -> AppResult<()> {
+        crate::util::reject_unstorable_names([dir_name])?;
         validate_skill_dir_name(dir_name)?;
         validate_sha256_hex(hash)?;
         let blob_key = format!("{BLOBS_PREFIX}{hash}.bin");

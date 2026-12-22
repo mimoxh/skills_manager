@@ -4,6 +4,9 @@ use thiserror::Error;
 pub enum AppError {
     #[error("{0}")]
     Message(String),
+    /// 本机文件系统存不下的文件名；写入前就拒绝，调用方可以只跳过这一项。
+    #[error("{0}")]
+    UnstorableName(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("JSON error: {0}")]
