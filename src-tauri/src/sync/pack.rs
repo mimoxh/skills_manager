@@ -524,18 +524,50 @@ mod tests {
         }
     }
 
-    /// 能原样保存的名字不受影响：大写、内部的点和空格、形似设备名，以及 NTFS 视为不同的大小写。
+    /// 能原样保存的名字不受影响：大写、内部的点和空格、形似设备名。
+    /// 特殊字母单独出现时同样保留；成对出现时是否撞名因磁盘而异（`ß` 与 `SS` 在 NTFS 上不同，
+    /// 在 macOS 默认磁盘上相同），由用例自己在同一卷上写文件判断，不借用被测的检查。
     #[test]
     fn names_every_platform_keeps_are_still_unpacked() {
         let names = [
             "demo/README.MD", "demo/a. b.txt", "demo/ lead", "demo/.hidden", "demo/null", "demo/console.md",
-            "demo/COM10", "demo/ß.md", "demo/SS.md", "demo/ı.md", "demo/I.md", "demo/x/a.md", "demo/y/A.md",
+            "demo/COM10", "demo/x/a.md", "demo/y/A.md",
         ];
-        let temp = tempfile::tempdir().unwrap();
-        let entries: Vec<(&str, &[u8])> = names.iter().map(|name| (*name, name.as_bytes())).collect();
-        unpack_zip_to_dir(&zip_of(&entries), temp.path()).unwrap();
-        for name in names {
-            assert_eq!(fs::read(temp.path().join(name)).unwrap(), name.as_bytes(), "{name}");
+        let pairs = [
+            ("ß.md", "SS.md"),
+            ("ı.md", "I.md"),
+            ("\u{e9}.md", "e\u{301}.md"),
+            ("\u{c4}.md", "\u{e4}.md"),
+        ];
+        // 把正常名字和 extra 一起解包；返回解包结果，成功时逐个核对内容。
+        let unpack = |temp: &Path, extra: &[&str]| {
+            let extra: Vec<String> = extra.iter().map(|name| format!("demo/{name}")).collect();
+            let all: Vec<&str> = names.into_iter().chain(extra.iter().map(String::as_str)).collect();
+            let entries: Vec<(&str, &[u8])> = all.iter().map(|name| (*name, name.as_bytes())).collect();
+            let out = temp.join("out");
+            unpack_zip_to_dir(&zip_of(&entries), &out).map(|()| {
+                for name in all {
+                    assert_eq!(fs::read(out.join(name)).unwrap(), name.as_bytes(), "{name}（同包 {extra:?}）");
+                }
+            })
+        };
+        unpack(tempfile::tempdir().unwrap().path(), &[]).unwrap();
+        for (a, b) in pairs {
+            for single in [a, b] {
+                unpack(tempfile::tempdir().unwrap().path(), &[single]).unwrap();
+            }
+            for (first, second) in [(a, b), (b, a)] {
+                let temp = tempfile::tempdir().unwrap();
+                let same = share_a_place(temp.path(), first, second);
+                let result = unpack(temp.path(), &[first, second]);
+                if same {
+                    let error = result.expect_err(&format!("{first} 与 {second} 是同一个位置，必须拒绝")).to_string();
+                    assert!(error.contains(first) && error.contains(second), "{error}");
+                    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0, "拒绝时不应写入任何内容");
+                } else {
+                    result.unwrap_or_else(|error| panic!("{first} 与 {second} 是不同位置，应都保留：{error}"));
+                }
+            }
         }
     }
 
