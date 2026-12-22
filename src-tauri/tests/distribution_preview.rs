@@ -1005,11 +1005,13 @@ fn install_confirmed_with_fail_point(
     let preview = json_stdout(&preview_output, "S5 install preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let confirm = confirm_install_args(args, preview_id);
-    let output = if let Some(fail_point) = fail_point {
-        run_owned_with_fail_point(&confirm, iso, fail_point)
-    } else {
-        run_owned(&confirm, iso)
-    };
+    let output = confirm::write(|| {
+        if let Some(fail_point) = fail_point {
+            run_owned_with_fail_point(&confirm, iso, fail_point)
+        } else {
+            run_owned(&confirm, iso)
+        }
+    });
     json_stdout(&output, "S5 install confirm")
 }
 
@@ -1191,9 +1193,13 @@ fn real_harness_fixture() -> Fixture {
 fn find_on_path(name: &str) -> Option<PathBuf> {
     let paths = env::var_os("PATH")?;
     for dir in env::split_paths(&paths) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
+        // npm 在 Windows 上会放一个同名、无扩展名的 sh 脚本，不能选它。
+        #[cfg(not(windows))]
+        {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
         #[cfg(windows)]
         if let Some(pathext) = env::var_os("PATHEXT") {
@@ -1388,10 +1394,12 @@ fn real_codex_and_claude_code_recognize_linked_distribution() {
     migrate(&fix.iso);
     let revision = general_revision(&fix.iso, "pdf-tools");
     for target in ["codex", "claudeCode"] {
-        let output = run(
-            &["library-verify", &revision, "--target", target, "--json"],
-            &fix.iso,
-        );
+        let output = confirm::write(|| {
+            run(
+                &["library-verify", &revision, "--target", target, "--json"],
+                &fix.iso,
+            )
+        });
         assert_eq!(
             json_stdout(&output, "library-verify real harness")["status"],
             "passed"
@@ -1404,7 +1412,12 @@ fn real_codex_and_claude_code_recognize_linked_distribution() {
         ("claudeCode", fix.iso.join("home/.claude/skills/pdf-tools")),
     ] {
         let record = install_record(&fix.iso, target);
-        assert_eq!(record["method"], "link", "T4 需要验证链接安装：{record}");
+        // Windows 账户没有符号链接权限时改用目录联接，同样是链接安装。
+        let method = record["method"].as_str().unwrap();
+        assert!(
+            method == "link" || (cfg!(windows) && method == "junction"),
+            "T4 需要验证链接安装：{record}"
+        );
         assert_eq!(
             fs::canonicalize(&path).expect("canonical linked install"),
             fs::canonicalize(revision_content_dir(&fix.iso, &revision))

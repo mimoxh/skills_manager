@@ -291,9 +291,13 @@ fn revision_hex(revision: &str) -> &str {
 fn find_on_path(name: &str) -> Option<PathBuf> {
     let paths = env::var_os("PATH")?;
     for dir in env::split_paths(&paths) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
+        // npm 在 Windows 上会放一个同名、无扩展名的 sh 脚本，不能选它。
+        #[cfg(not(windows))]
+        {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
         #[cfg(windows)]
         if let Some(pathext) = env::var_os("PATHEXT") {
@@ -492,14 +496,17 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
     }
 
     let general = general_revision(&fix.iso, "pdf-tools");
-    let verify_output = run(
-        &["library-verify", &general, "--target", "codex", "--json"],
-        &fix.iso,
-    );
+    let verify_output = confirm::write(|| {
+        run(
+            &["library-verify", &general, "--target", "codex", "--json"],
+            &fix.iso,
+        )
+    });
     let verified = json_stdout(&verify_output, "library-verify codex");
     assert_eq!(verified["status"], "passed");
 
-    let create_output = run(&["draft-create", "--from", &general, "--json"], &fix.iso);
+    let create_output =
+        confirm::write(|| run(&["draft-create", "--from", &general, "--json"], &fix.iso));
     let created = json_stdout(&create_output, "draft-create");
     let draft_id = created["id"].as_str().expect("draft id").to_string();
     let draft_path = PathBuf::from(created["path"].as_str().expect("draft path"));
@@ -509,16 +516,18 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
     skill_md.push_str(&format!("\n{marker}\n"));
     fs::write(&skill_md_path, skill_md).unwrap();
 
-    let draft_verify_output = run(
-        &[
-            "draft-verify",
-            &draft_id,
-            "--target",
-            "claudeCode",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let draft_verify_output = confirm::write(|| {
+        run(
+            &[
+                "draft-verify",
+                &draft_id,
+                "--target",
+                "claudeCode",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let draft_verified = json_stdout(&draft_verify_output, "draft-verify claudeCode");
     assert_eq!(draft_verified["status"], "passed");
 
@@ -531,7 +540,7 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
         "claudeCode".to_string(),
         "--json".to_string(),
     ];
-    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promote_output = confirm::write(|| run_owned(&promote_args, &fix.iso));
     let promoted = json_stdout(&promote_output, "draft-promote claude-code");
     assert_eq!(promoted["status"], "added");
     let dedicated_revision = promoted["revision"]
