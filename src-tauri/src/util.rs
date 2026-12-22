@@ -49,10 +49,18 @@ pub fn effective_supports_universal(agent_type_is_universal: bool, skills_path: 
     agent_type_is_universal || is_universal_skills_path(skills_path)
 }
 
+/// 是否是 Windows 写法的绝对路径：盘符加分隔符，或双反斜杠开头。
+/// `Path` 只认当前系统的写法，macOS/Linux 会把它们当成普通文件名，所以按文本判断。
+/// `a:b.txt`、`\x` 这类 macOS/Linux 上的合法文件名不算。
+fn is_windows_absolute(raw: &str) -> bool {
+    raw.starts_with("\\\\")
+        || matches!(raw.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+}
+
 /// 校验相对路径不含目录穿越与绝对路径，防止文件操作逃逸出预期目录。
 pub fn safe_relative_path(relative_path: &str) -> AppResult<PathBuf> {
     let path = Path::new(relative_path);
-    if path.is_absolute() {
+    if path.is_absolute() || is_windows_absolute(relative_path) {
         return Err(AppError::Message(format!(
             "路径必须是相对路径: {}",
             relative_path
@@ -102,6 +110,9 @@ pub(crate) fn normalize_title(title: &str) -> String {
 /// Sanitize a raw zip entry path for safe extraction.
 /// Returns None if the path is unsafe (absolute, contains traversal, or empty).
 pub(crate) fn sanitize_zip_path(raw: &str) -> Option<PathBuf> {
+    if is_windows_absolute(raw) {
+        return None;
+    }
     let path = Path::new(raw);
     let mut safe = PathBuf::new();
     let mut depth = 0i32;
@@ -305,6 +316,26 @@ mod tests {
         // 合法相对路径应通过（含 CJK 目录名）
         for ok in ["a", "a/b/c.txt", "中文/技能/子目录"] {
             assert!(safe_relative_path(ok).is_ok(), "should accept: {ok}");
+        }
+    }
+
+    /// 判断不依赖当前系统，三个平台结果相同。
+    #[test]
+    fn windows_absolute_paths_are_recognized_on_every_platform() {
+        for path in ["C:\\x", "C:/x", "z:/", "\\\\server\\share", "\\\\?\\C:\\x"] {
+            assert!(is_windows_absolute(path), "应识别为绝对路径：{path}");
+        }
+        let names = [
+            "a:b.txt", "C:", "C:x", "\\x", "a\\b", "a/C:/x", "1:/x", "中:/x", "a/b", "",
+        ];
+        for path in names {
+            assert!(!is_windows_absolute(path), "不应识别为绝对路径：{path}");
+        }
+        // macOS/Linux 上合法的文件名仍可导入。
+        #[cfg(unix)]
+        for path in names.into_iter().filter(|path| !path.is_empty()) {
+            assert!(safe_relative_path(path).is_ok(), "应接受：{path}");
+            assert!(sanitize_zip_path(path).is_some(), "应接受：{path}");
         }
     }
 
