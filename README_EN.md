@@ -56,7 +56,7 @@ npm run native:build
 
 ### Where data lives
 
-The library and local records are kept in the data directory. The desktop app no longer manages the old Skills hub (`skills/` beside `SkillsManager.exe`). Migration leaves it as it was, and the CLI `install` command and MCP `install_skill` still use it. The old repository catalog, the "no full coverage needed" marks and exemptions are gone: their data stays on disk, is no longer used, and is never deleted.
+The library and local records are kept in the data directory. The desktop app no longer manages the old Skills hub (`skills/` beside `SkillsManager.exe`). Migration leaves it as it was. The CLI commands `install` and `uninstall` and the MCP tools `install_skill` and `uninstall_skill` keep their names but no longer change it (see "Confirming changes from the CLI and MCP"). The old repository catalog, the "no full coverage needed" marks and exemptions are gone: their data stays on disk, is no longer used, and is never deleted.
 
 To self-update, the portable version needs a program directory the current user can write to, so keep it out of protected folders such as `Program Files`.
 
@@ -188,7 +188,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - Executable removals are still unchecked by default; confirm them explicitly with `--select <Skill>@<target>`. Use `--deselect` to cancel a default-selected install or update.
 - When executable items from several Harnesses point at the same target directory they appear in `conflicts` and are all unchecked by default. Confirmation must choose exactly one source per directory; otherwise it exits with code 1 and writes nothing.
 - There is a single rule for escaping symlinks, shared by install, update, and the content check (the "outside symlink" flag of `library-verify` and `draft-verify`): any absolute target counts as escaping (revisions are copied and synchronized to other machines, where an absolute path is meaningless), and so does a relative target that leaves the revision root when resolved segment by segment from the link's directory (following other links inside the revision). An install or update item with escaping links is blocked and cannot be selected; the reason lists the links, JSON reports them in `outsideLinks` (`path`, `target`), confirmation writes nothing for it, and other items in the same distribution proceed as usual. Links that stay inside the revision (including ones that pass through `..` but remain inside) distribute normally.
-- Copies pending takeover confirmation (see "Discover and take over existing skills") are listed in the same skill's distribution preview as registration items (action `register`, id `<Skill>@<target>#<directory name>`), unchecked by default. Only after selecting one with `--select` and confirming is the copy registered as managed by this program; no install record is written. Left unchecked, the copy stays pending. If the copy changed after takeover, the item is blocked and cannot be selected.
+- Copies pending takeover confirmation (see "Discover and take over existing skills") are listed in the same skill's distribution preview as registration items (action `register`, id `<Skill>@<target>#<directory name>`), unchecked by default. Only after selecting one with `--select` and confirming is the copy registered as managed by this program: the original stays as it is and an install record is written, so it can later be updated, pinned or uninstalled like any other install (it follows the recommended version by default). If the record cannot be written, the copy goes back to pending. Left unchecked, the copy stays pending. If the copy changed after takeover, is a link, or has a directory name that differs from the skill name, the item is blocked, cannot be selected, and says why it was not taken over.
 - Confirmation must pass the preview's `--preview-id`. The id binds the request, library revisions, and observed target-directory state. If either changes after the preview, the program recomputes the preview, refuses execution, and reports the new preview id; a forged id is refused with zero writes as well.
 - Distribution prefers a symlink, tries a junction only on Windows, and falls back to a copy. Links, junctions, and copies are first created in temporary staging and verified against the revision fingerprint. The record's `method` is the actual `link`/`junction`/`copy`, `fingerprint` is the content fingerprint verified at install time, and `linkTarget` stores the exact target string used to create the link or junction. A link or junction install points at the library revision itself, and revisions are read-only: editing those files inside the Harness fails. Create a draft or import a new revision instead (see the local-edit protection section).
 - MCP is read-only: `list_library_installs` queries local install records, `preview_distribution` returns exactly the same preview as CLI `library-distribute --json`, and `match_library_variants` remains a read-only install/update preview entry point. The CLI preview additionally carries `status` and confirmation details. Run the change with `distribute_library_skill`; see "Confirming changes from the CLI and MCP".
@@ -350,6 +350,7 @@ The desktop app, CLI and MCP share the same checks, so the same invalid input is
 - The code is shown only to the caller. Only a digest is stored on disk, and it never appears in logs, synced content or migration backups. `--yes`, `-y` and `--preview-id` do not replace it.
 - Changes that involve executable files, MCP launch commands or connection details, or permission declarations in `SKILL.md` never get a code. The CLI and MCP can only file a request (`pendingApproval`), and you must approve it under **待批准** (pending approval) on the desktop workbench, which shows the reasons, the list of changes and the launch command. A request whose content changed afterwards becomes invalid and is not executed.
 - For CLI commands that use preview ids, the first run of such a change only shows the preview (`needsApproval`); run it again with `--preview-id` to file the request.
+- The old commands `install` and `uninstall` and the old tools `install_skill` and `uninstall_skill` only translate their arguments into a library import or distribution, with the same confirmation, approval and local-edit protection. Whatever has no clear equivalent is refused with the new command to use, and nothing changes: same name with different content, a source that is not the recommended version, a multi-skill source with a target, an unknown target or the old hub, or a copy this program did not install. `--conflict` and `conflict_policy` no longer have any effect, and install or uninstall requests left over from before the upgrade can't be approved any more.
 - To look up requests, use `change-requests` and `change-request <id>` in the CLI, or `list_change_requests` and `get_change_request` in MCP. Neither can approve.
 - Writes that need no code: creating, importing and verifying drafts, saving a local edit or a modified revision as a draft, running a sync manually, and category suggestions (which only enter the review queue).
 - When a tool, source or the library is unavailable, the operation stops with a reason and leaves no partial writes. Only one change runs at a time, including changes made in the desktop app.
@@ -402,8 +403,8 @@ Add to your agent's MCP configuration file:
 - `list_harness_presets`: list detection, addition, and abnormal states for the 8 preset Harnesses.
 - `list_skills`: list installed skills and their agent coverage.
 - `inspect_source`: inspect a GitHub/Git URL or local folder for skills and MCP servers.
-- `install_skill`: install a skill; returns a preview and a confirmation code first (pass `target_agent_ids: []` for hub only; omitting the field returns candidate agents for confirmation).
-- `uninstall_skill`: uninstall a skill from specified agents; returns a preview and a confirmation code first. Omitting `agent_ids` lists targets and asks for confirmation without deleting anything.
+- `install_skill`: old tool name that now follows the library flow; returns a preview and a confirmation code first. `target_agent_ids: []` only adds the skill to the library; agent IDs distribute the same content from the library (it must already be there and verified). Omitting the field returns the source contents and available agents.
+- `uninstall_skill`: old tool name that only removes copies installed by this program; returns a preview and a confirmation code first. Omitting `agent_ids` lists the install locations and deletes nothing.
 - `list_mcp_servers`: list configured MCP servers across agents. Secrets are replaced with `<secret:field>` placeholders and the raw configuration is left out.
 - `scan_mcp_import`: read-only scan of the harnesses for MCP servers that can be imported into the library, also without secrets; the result matches CLI `scan-mcp --json`.
 - `list_library_mcp_servers`: list servers in the MCP library (same as `list-library-mcp --json`).
@@ -464,11 +465,14 @@ Add to your agent's MCP configuration file:
 # Inspect a GitHub / Git repository or subpath
 .\SkillsManager.exe inspect https://github.com/owner/repo
 
-# Install skills to specified agents
+# Old command: add a Git / local skill to the library (preview first, then add --confirm-code)
+.\SkillsManager.exe install https://github.com/owner/repo
+
+# Old command: once it is in the library and verified, install it to an agent
 .\SkillsManager.exe install https://github.com/owner/repo --target "<Agent ID copied from list-agents>"
 
-# Save in the hub without distributing
-.\SkillsManager.exe install https://github.com/owner/repo -y
+# Old command: remove copies installed by this program
+.\SkillsManager.exe uninstall <Skill> --target "<Agent ID>"
 
 # Launch stdio MCP server (invoked by external agents)
 .\SkillsManager.exe mcp

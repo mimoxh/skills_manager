@@ -1,11 +1,8 @@
 use crate::{
     error::{AppError, AppResult},
     external_view,
-    models::{ConflictPolicy, RemoteInstallOptions},
     service::AppService,
 };
-use std::io::{self, BufRead, Write};
-
 #[cfg(windows)]
 pub fn attach_console_if_needed(cmd: Option<&str>) {
     // MCP 服务使用标准 I/O 管道通信，禁止附加到父控制台
@@ -289,6 +286,46 @@ pub fn change_request(args: &[String]) -> AppResult<()> {
         println!("  结果：{}", external_view::error_text(error));
     }
     Ok(())
+}
+
+/// 旧命令的 `--target a b c`：取到下一个参数为止，返回接着解析的位置。
+fn take_targets(rest: &[String], at: usize, targets: &mut Vec<String>) -> AppResult<usize> {
+    let values = rest[at + 1..]
+        .iter()
+        .take_while(|value| !value.starts_with('-'));
+    let before = targets.len();
+    targets.extend(values.cloned());
+    if targets.len() == before {
+        return Err(AppError::Message("缺少 --target 的值".into()));
+    }
+    Ok(at + 1 + targets.len() - before)
+}
+
+/// 旧命令转成的分发：有失败项时以非零退出，不当作成功。
+fn run_legacy_distribution(
+    ctx: &crate::change_gate::Ctx,
+    op: &crate::maintenance::Distribute,
+    json: bool,
+) -> AppResult<()> {
+    let show = || {
+        print_distribution_preview(&op.preview(ctx)?);
+        Ok(())
+    };
+    let Some(done) = submit_with(ctx, op, json, show)? else {
+        return Ok(());
+    };
+    if json {
+        print_json(&done)?;
+    } else {
+        print_distribution_preview(&done);
+    }
+    match &done.summary {
+        Some(summary) if summary.failed > 0 => Err(AppError::Message(format!(
+            "有 {} 项没有完成，原因见上面的结果",
+            summary.failed
+        ))),
+        _ => Ok(()),
+    }
 }
 
 pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
@@ -619,108 +656,43 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             }
         }
         "install" => {
-            if rest.is_empty() {
-                return Err(AppError::Message("用法: skills-manager install <source> [--target <agent_id...>]".into()));
-            }
-            let source = &rest[0];
-            let mut target_agents = Vec::new();
-            let mut conflict_policy = ConflictPolicy::BackupOverwrite;
-            let mut non_interactive = false;
-
-            let mut idx = 1;
+            const USAGE: &str = "用法: skills-manager install <来源> [--target <Agent ID>...] [--json]；不带 --target 只入库";
+            let mut source = None;
+            let mut targets = Vec::new();
+            let mut json = false;
+            let mut idx = 0;
             while idx < rest.len() {
                 match rest[idx].as_str() {
                     "--target" | "-t" => {
-                        idx += 1;
-                        while idx < rest.len() && !rest[idx].starts_with('-') {
-                            target_agents.push(rest[idx].clone());
-                            idx += 1;
-                        }
+                        idx = take_targets(rest, idx, &mut targets)?;
                         continue;
                     }
-                    "--to-hub" => {}
                     "--no-hub" => {
-                        return Err(AppError::Message("已取消仅本机安装；Skill 必须保存到中枢。".into()));
+                        return Err(AppError::Message("已取消仅本机安装；Skill 必须先入库。".into()));
                     }
-                    "--conflict" => {
-                        idx += 1;
-                        if idx < rest.len() {
-                            conflict_policy = match rest[idx].as_str() {
-                                "skip" => ConflictPolicy::Skip,
-                                "rename" => ConflictPolicy::Rename,
-                                _ => ConflictPolicy::BackupOverwrite,
-                            };
-                        }
+                    // 旧参数：入库总会发生、不再交互提问；同名不同内容一律拒绝，不再按策略覆盖或改名。
+                    "--to-hub" | "--non-interactive" | "-y" => {}
+                    "--conflict" => idx += 1,
+                    "--json" => json = true,
+                    value if value.starts_with('-') || source.is_some() => {
+                        return Err(AppError::Message(format!("未知参数：{value}；{USAGE}")));
                     }
-                    "--non-interactive" | "-y" => {
-                        non_interactive = true;
-                    }
-                    _ => {}
+                    value => source = Some(value),
                 }
                 idx += 1;
             }
-
-            // 如果未指定 target_agent_ids，进行终端提问或探测
-            if target_agents.is_empty() {
-                let inspection = service.inspect_remote_source(source)?;
-                println!("已识别到来自 '{}' 的技能:", source);
-                for s in &inspection.skills {
-                    println!("  - {} (v{})", s.title, s.version.as_deref().unwrap_or("1.0.0"));
-                }
-
-                if non_interactive {
-                    println!("未指定目标 Agent：仅保存到中枢。补充 --target 可创建 Agent 链接。");
-                } else {
-                    println!("\n请选择要安装到的 Agent 目录：");
-                    for (i, a) in inspection.available_agents.iter().enumerate() {
-                        let hint = if a.is_hub { " [推荐: Universal 中枢]" } else { "" };
-                        println!("  [{}] {} ({}){}", i + 1, a.name, a.id, hint);
-                    }
-                    print!("输入序号 (多个以逗号分隔，直接回车仅保存到中枢): ");
-                    io::stdout().flush().ok();
-
-                    let mut input = String::new();
-                    let stdin = io::stdin();
-                    stdin.lock().read_line(&mut input).ok();
-                    let input_trimmed = input.trim();
-
-                    if !input_trimmed.is_empty() {
-                        for part in input_trimmed.split(',') {
-                            if let Ok(num) = part.trim().parse::<usize>() {
-                                if num >= 1 && num <= inspection.available_agents.len() {
-                                    target_agents.push(inspection.available_agents[num - 1].id.clone());
-                                }
-                            } else {
-                                // 允许直接输入 agent id
-                                target_agents.push(part.trim().to_string());
-                            }
-                        }
+            let Some(source) = source else {
+                return Err(AppError::Message(USAGE.into()));
+            };
+            match crate::legacy_entry::install(&ctx, source, &targets, None)? {
+                crate::legacy_entry::Install::Import(op) => {
+                    if run_library_import(&ctx, &op, json)? && !json {
+                        println!("只加入了资源库，没有装到任何 Harness；验证后加 --target <Agent ID> 再运行即可安装");
                     }
                 }
-            }
-
-            let op = crate::maintenance::SkillInstall {
-                options: RemoteInstallOptions {
-                    url: source.to_string(),
-                    target_agent_ids: target_agents,
-                    conflict_policy,
-                    to_hub: Some(true),
-                    selected_skills: vec![],
-                },
-            };
-            let Some(res) = submit_with(&ctx, &op, false, || Ok(()))? else {
-                return Ok(());
-            };
-
-            println!("✓ {}", res.message);
-            for r in res.results {
-                let method = r
-                    .distribution_method
-                    .as_deref()
-                    .map(|value| format!(" / {value}"))
-                    .unwrap_or_default();
-                println!("  [{}{}] {} -> {}", r.action, method, r.skill_id, r.target_path);
-                println!("    {}", r.message);
+                crate::legacy_entry::Install::Distribute(op) => {
+                    run_legacy_distribution(&ctx, &op, json)?
+                }
             }
         }
         "verify-harness" | "verify" => {
@@ -800,75 +772,35 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             }
         }
         "uninstall" => {
-            if rest.is_empty() {
-                return Err(AppError::Message(
-                    "用法: skills-manager uninstall <skill_id> [--target <agent_id...>] [--all]".into(),
-                ));
-            }
-            let skill_id = &rest[0];
-            let mut explicit_targets = Vec::new();
-            let mut include_hub = false;
-            let mut idx = 1;
+            const USAGE: &str = "用法: skills-manager uninstall <Skill> [--target <Agent ID>...] [--all] [--json]";
+            let mut skill = None;
+            let mut targets = Vec::new();
+            let mut all = false;
+            let mut json = false;
+            let mut idx = 0;
             while idx < rest.len() {
                 match rest[idx].as_str() {
                     "--target" | "-t" => {
-                        idx += 1;
-                        while idx < rest.len() && !rest[idx].starts_with('-') {
-                            explicit_targets.push(rest[idx].clone());
-                            idx += 1;
-                        }
+                        idx = take_targets(rest, idx, &mut targets)?;
                         continue;
                     }
-                    "--all" => {
-                        include_hub = true;
+                    "--all" => all = true,
+                    "--json" => json = true,
+                    value if value.starts_with('-') || skill.is_some() => {
+                        return Err(AppError::Message(format!("未知参数：{value}；{USAGE}")));
                     }
-                    _ => {}
+                    value => skill = Some(value),
                 }
                 idx += 1;
             }
-
-            let skills = service.scan_agent_skills()?;
-            let target_norm = crate::util::normalize_title(skill_id);
-            let matching = skills
-                .into_iter()
-                .find(|s| crate::util::normalize_title(&s.title) == target_norm);
-            if let Some(s) = matching {
-                let targets = if !explicit_targets.is_empty() {
-                    explicit_targets
-                } else if include_hub {
-                    s.installed_agent_ids.clone()
-                } else {
-                    let non_hub: Vec<String> = s
-                        .installed_agent_ids
-                        .iter()
-                        .filter(|id| !id.starts_with("universal:"))
-                        .cloned()
-                        .collect();
-                    if non_hub.is_empty() {
-                        s.installed_agent_ids.clone()
-                    } else {
-                        non_hub
-                    }
-                };
-                let op = crate::maintenance::SkillUninstall {
-                    skill: s.title.clone(),
-                    targets: targets.clone(),
-                };
-                if submit_with(&ctx, &op, false, || Ok(()))?.is_none() {
-                    return Ok(());
-                }
-                println!(
-                    "✓ 已从 {} 个 Agent 中卸载技能 '{}'{}",
-                    targets.len(),
-                    s.title,
-                    if targets.len() < s.installed_agent_ids.len() {
-                        "（中枢原件已保留，使用 --all 可一并移除）"
-                    } else {
-                        ""
-                    }
-                );
-            } else {
-                println!("未找到技能 '{}'，可能未安装或已卸载。", skill_id);
+            let Some(skill) = skill else {
+                return Err(AppError::Message(USAGE.into()));
+            };
+            let targets = (!targets.is_empty()).then_some(targets.as_slice());
+            match crate::legacy_entry::uninstall(&ctx, skill, targets, all)? {
+                Some(op) => run_legacy_distribution(&ctx, &op, json)?,
+                None if json => print_json(&serde_json::json!({"skill": skill, "status": "notFound"}))?,
+                None => println!("未找到技能 '{}'，可能未安装或已卸载。", skill),
             }
         }
         "sync" => {
@@ -1210,12 +1142,12 @@ pub fn print_help() {
     println!("  skills-manager verify-harness <id> 显示或记录自定义 Harness 人工验收（别名 verify，支持 --json）");
     println!("  skills-manager list-skills      列出所有已安装技能及状态");
     println!("  skills-manager inspect <source> 探测 GitHub 仓库或本地目录中的 Skills/MCP");
-    println!("  skills-manager install <source> 安装技能（默认交互式提问目标目录，支持 GitHub URL）");
+    println!("  skills-manager install <来源>   旧命令：把技能入库；加 --target <Agent ID> 时分发已入库的同一份内容（先预览再确认）");
     println!("    --target <id...>              指定目标 Agent ID（先用 list-agents 查询）");
     println!("    --to-hub                      兼容旧用法；Skill 始终先保存到中枢");
     println!("    --conflict <overwrite|skip|rename> 冲突策略");
     println!("    --non-interactive, -y         非交互模式");
-    println!("  skills-manager uninstall <name> 从 Agent 中卸载指定技能");
+    println!("  skills-manager uninstall <Skill> 旧命令：移除本程序安装的副本（先预览再确认）");
     println!("  skills-manager sync             立即触发多设备技能云同步");
     println!("  skills-manager migration-preview 备份旧版数据并显示迁移预览（不做任何改动）");
     println!("    --json                        以 JSON 输出预览");
@@ -2388,17 +2320,22 @@ pub fn library_import(args: &[String]) -> AppResult<()> {
         ));
     };
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
-    let Some(outcome) = submit(
-        &locations,
-        &crate::maintenance::LibraryImport {
-            source,
-            selected,
-            decisions,
-        },
-        json,
-    )?
-    else {
-        return Ok(());
+    let op = crate::maintenance::LibraryImport {
+        source,
+        selected,
+        decisions,
+    };
+    run_library_import(&crate::change_gate::Ctx::new(&locations, None), &op, json).map(|_| ())
+}
+
+/// 提交入库并打印结果；只给出预览时返回 `false`。
+fn run_library_import(
+    ctx: &crate::change_gate::Ctx,
+    op: &crate::maintenance::LibraryImport,
+    json: bool,
+) -> AppResult<bool> {
+    let Some(outcome) = submit_with(ctx, op, json, || Ok(()))? else {
+        return Ok(false);
     };
     if json {
         print_json(&outcome)?;
@@ -2439,7 +2376,7 @@ pub fn library_import(args: &[String]) -> AppResult<()> {
             "同名 Skill 待确认：{paths}；不会自动合并同名技能。请用 library-compare 查看差异，并用 library-import --decide <路径>=<history|variant|separate> 确认"
         )));
     }
-    Ok(())
+    Ok(true)
 }
 
 fn print_delete_impact(category: &str, impact: &serde_json::Value) {
@@ -4178,12 +4115,6 @@ fn print_distribution_preview(preview: &crate::distribution::DistributionPreview
             }
         }
     }
-    if !preview.executed {
-        println!(
-            "确认：重新运行同一命令并加 --preview-id {}；可用 --select <项> 勾选，--deselect <项> 取消勾选。",
-            preview.preview_id
-        );
-    }
     if let Some(summary) = &preview.summary {
         println!(
             "汇总：成功 {}，跳过 {}，失败 {}",
@@ -4224,7 +4155,12 @@ fn run_distribution_cli(args: &[String], install_command: bool) -> AppResult<()>
     };
     let ctx = crate::change_gate::Ctx::new(&locations, None);
     let show = || {
-        print_distribution_preview(&op.preview(&ctx)?);
+        let preview = op.preview(&ctx)?;
+        print_distribution_preview(&preview);
+        println!(
+            "确认：重新运行同一命令并加 --preview-id {}；可用 --select <项> 勾选，--deselect <项> 取消勾选。",
+            preview.preview_id
+        );
         Ok(())
     };
     let Some(preview) = submit_with(&ctx, &op, parsed.json, show)? else {

@@ -730,6 +730,41 @@ pub fn scan_import(loc: &LegacyLocations, input: &str) -> AppResult<ImportScan> 
     Ok(scan_prepared(loc, input)?.0)
 }
 
+/// 来源里的一个技能，以及资源库是否已有同样的内容。
+pub(crate) struct SourceSkill {
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) folder: String,
+    pub(crate) revision: String,
+    pub(crate) existing_skill: Option<String>,
+    pub(crate) in_library: bool,
+}
+
+/// 只读扫描来源，并核对每个技能的内容指纹。
+pub(crate) fn identify_source(loc: &LegacyLocations, input: &str) -> AppResult<Vec<SourceSkill>> {
+    let (scan, _prepared) = scan_prepared(loc, input)?;
+    let index = read_index(loc)?;
+    scan.skills
+        .iter()
+        .map(|candidate| {
+            let revision = crate::legacy_migration::revision_fingerprint(&candidate.real_dir)?;
+            let in_library = index
+                .skills
+                .iter()
+                .filter(|skill| Some(&skill.name) == candidate.existing_skill.as_ref())
+                .any(|skill| find_revision_in_skill(skill, &revision).is_some());
+            Ok(SourceSkill {
+                path: candidate.path.clone(),
+                name: candidate.name.clone(),
+                folder: leaf_name(candidate),
+                revision,
+                existing_skill: candidate.existing_skill.clone(),
+                in_library,
+            })
+        })
+        .collect()
+}
+
 fn origin_for(candidate: &ImportCandidate, source: &ImportSource) -> LibraryOrigin {
     match source.kind.as_str() {
         "zip" => LibraryOrigin {

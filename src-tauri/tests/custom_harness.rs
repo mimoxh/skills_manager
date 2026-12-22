@@ -166,6 +166,25 @@ fn write_skill_source(root: &Path) -> PathBuf {
     dir
 }
 
+/// 旧命令 `install` 的完整用法：先入库，人工验收后再带目标安装。
+fn install_demo(root: &Path, source: &str, id: &str) {
+    let added = confirm::write(|| cli_json(root, &["install", source, "-y"]));
+    let revision = added["imported"][0]["revision"].as_str().unwrap();
+    let target = format!("custom:{id}");
+    let verify = [
+        "library-verify",
+        revision,
+        "--target",
+        &target,
+        "--manual",
+        "passed",
+    ];
+    confirm::write(|| cli_json(root, &verify));
+    let (ok, stdout, stderr) =
+        confirm::write(|| cli(root, &["install", source, "--target", id, "-y"]));
+    assert!(ok, "CLI install 到自定义 Harness 失败：\n{stdout}{stderr}");
+}
+
 fn add_custom(root: &Path, name: &str, skills_dir: &Path, extra: &[&str]) -> String {
     let path = text(skills_dir);
     let mut args = vec!["add-agent", "custom", "--name", name, "--path", &path];
@@ -244,9 +263,7 @@ fn custom_harness_with_only_name_and_dir_is_a_distribution_target_but_not_an_mcp
         "未填写 MCP 设置的自定义 Harness 不应成为 MCP 写入目标：{reason}"
     );
 
-    let (ok, stdout, stderr) =
-        confirm::write(|| cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]));
-    assert!(ok, "CLI install 到自定义 Harness 失败：\n{stdout}{stderr}");
+    install_demo(&sb.root, &source_text, &id);
     assert!(
         skills_dir.join("demo-skill").join("SKILL.md").is_file(),
         "技能文件应落入自定义 Harness 目录"
@@ -358,9 +375,7 @@ fn custom_harness_verification_shows_manual_steps_and_records_manual_result() {
     let source = write_skill_source(&sb.root);
     let source_text = text(&source);
     let id = add_custom(&sb.root, "Acme Verify", &skills_dir, &[]);
-    let (ok, stdout, stderr) =
-        confirm::write(|| cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]));
-    assert!(ok, "安装验收技能失败：\n{stdout}{stderr}");
+    install_demo(&sb.root, &source_text, &id);
 
     let (ok, stdout, stderr) = cli(&sb.root, &["verify-harness", &id, "--skill", "Demo Skill"]);
     assert!(ok, "verify-harness 显示步骤失败：\n{stdout}{stderr}");
@@ -515,9 +530,7 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
     let source = write_skill_source(&sb.root);
     let source_text = text(&source);
     let id = add_custom(&sb.root, "Acme Remove", &skills_dir, &[]);
-    let (ok, stdout, stderr) =
-        confirm::write(|| cli(&sb.root, &["install", &source_text, "--target", &id, "-y"]));
-    assert!(ok, "安装技能失败：\n{stdout}{stderr}");
+    install_demo(&sb.root, &source_text, &id);
     let recorded = confirm::write(|| {
         cli_json(
             &sb.root,

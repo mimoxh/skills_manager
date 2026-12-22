@@ -1,7 +1,6 @@
 use crate::{
     external_view,
     error::{AppError, AppResult},
-    models::{ConflictPolicy, RemoteInstallOptions},
     service::{AppService, LEGACY_MCP_WRITE_RETIRED_MESSAGE, LEGACY_SYNC_RETIRED_MESSAGE},
 };
 use serde::{Deserialize, Serialize};
@@ -293,7 +292,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "install_skill",
-            "description": "安装技能到指定 Agent 目录或 Universal 中枢。注意：如果未指定 target_agent_ids，工具会自动探测来源并返回候选目录与确认指引，请在向用户提问确认后再携带 target_agent_ids 参数调用！",
+            "description": "旧工具名，按新版流程执行：target_agent_ids 传空数组时把技能加入资源库；传 Agent ID 时把资源库里同一份内容分发过去（要先入库并通过验证）。同名但内容不同、来源含多个技能等不能确定的情况会拒绝，请改用 import_library_skills 与 distribute_library_skill。未提供 target_agent_ids 时只返回来源内容与可选 Agent，请先问用户",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -304,16 +303,16 @@ fn get_tool_definitions() -> Vec<Value> {
                     "target_agent_ids": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "目标 Agent ID 数组；传空数组表示仅保存到中枢，未提供则返回确认指引"
+                        "description": "目标 Agent ID 数组；传空数组表示只加入资源库，未提供则返回确认指引"
                     },
                     "to_hub": {
                         "type": "boolean",
-                        "description": "兼容旧调用；仅允许 true，Skill 始终保存到中枢"
+                        "description": "兼容旧调用；仅允许 true，Skill 总是先进入资源库"
                     },
                     "conflict_policy": {
                         "type": "string",
                         "enum": ["backupOverwrite", "skip", "rename"],
-                        "description": "冲突解决策略，默认为 backupOverwrite"
+                        "description": "兼容旧调用，不再起作用：同名但内容不同一律拒绝，不会覆盖或改名"
                     },
                     "skill_name": {
                         "type": "string",
@@ -325,7 +324,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "uninstall_skill",
-            "description": "从指定位置卸载技能。省略 agent_ids 时先请求确认，不卸载",
+            "description": "旧工具名，按新版分发流程移除本程序安装的技能；不是本程序安装的副本和旧中枢原件不会删除。省略 agent_ids 时列出安装位置，不卸载",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -336,7 +335,7 @@ fn get_tool_definitions() -> Vec<Value> {
                     "agent_ids": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "目标 Agent ID 数组，[] 不卸载；省略时列出安装位置，向用户确认后再传入目标 ID。指定中枢会删除原件"
+                        "description": "目标 Agent ID 数组，[] 不卸载；省略时列出安装位置，向用户确认后再传入目标 ID"
                     }
                 },
                 "required": ["skill_id"]
@@ -843,26 +842,26 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| invalid_params("缺失必填参数 'source'"))?;
 
-            // 未提供参数才进入确认；显式 [] 表示只保存到中枢。
+            // 未提供参数才进入确认；显式 [] 表示只入库。
             let Some(target_agent_ids) = parse_targets(args, "target_agent_ids")? else {
                 let inspection = service
                     .inspect_remote_source(source)
                     .map_err(to_jsonrpc_err)?;
 
+                // 旧中枢不再写入，不作为可选目标。
+                let agents: Vec<_> = inspection
+                    .available_agents
+                    .iter()
+                    .filter(|agent| !agent.is_hub)
+                    .collect();
                 let mut agent_list_text = String::new();
-                for (idx, agent) in inspection.available_agents.iter().enumerate() {
-                    let tag = if agent.is_hub {
-                        " [推荐: Universal 中枢，多端同步]"
-                    } else {
-                        ""
-                    };
+                for (idx, agent) in agents.iter().enumerate() {
                     agent_list_text.push_str(&format!(
-                        "{}. {} (ID: \"{}\", 目录: \"{}\"){}\n",
+                        "{}. {} (ID: \"{}\", 目录: \"{}\")\n",
                         idx + 1,
                         agent.name,
                         agent.id,
-                        agent.skills_dir,
-                        tag
+                        agent.skills_dir
                     ));
                 }
 
@@ -876,46 +875,30 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                     "【需要向用户确认安装目录】\n\
                     已识别到仓库中的技能：{}\n\n\
                     本机当前可安装的目标目录如下：\n{}\n\
-                    请向用户提问：“要链接到哪些 Agent？也可以只保存到中枢。”\n\
-                    在用户确认后，请再次调用 `install_skill`，并将用户选择的 ID 填入 `target_agent_ids` 参数（如 target_agent_ids: [\"{}\"]）。",
+                    请向用户提问：“要安装到哪些 Agent？也可以只加入资源库。”\n\
+                    还没入库的技能要先传 target_agent_ids: [] 加入资源库并通过验证（verify_library_revision），再次调用 `install_skill` 时把用户选择的 ID 填入 `target_agent_ids`。",
                     if skill_names.is_empty() { "待解析技能".to_string() } else { skill_names.join(", ") },
-                    agent_list_text,
-                    inspection.recommended_agent_ids.first().map(String::as_str).unwrap_or("universal")
+                    agent_list_text
                 );
 
                 return Ok(tool_confirmation(confirmation_text, json!({
                     "status": "needs_confirmation",
                     "source": source,
                     "skills": inspection.skills,
-                    "availableAgents": inspection.available_agents,
-                    "recommendedAgentIds": inspection.recommended_agent_ids
+                    "availableAgents": agents,
+                    "recommendedAgentIds": inspection
+                        .recommended_agent_ids
+                        .iter()
+                        .filter(|id| !id.starts_with("universal"))
+                        .collect::<Vec<_>>()
                 })));
             };
 
-            let to_hub = args.get("to_hub").and_then(|v| v.as_bool()).unwrap_or(true);
-            let conflict_policy = parse_conflict_policy(args.get("conflict_policy"));
+            if args.get("to_hub").and_then(|v| v.as_bool()) == Some(false) {
+                return Ok(tool_error("已取消仅本机安装；Skill 必须先入库。".to_string()));
+            }
             let skill_name = args.get("skill_name").and_then(|v| v.as_str());
-
-            let selected_skills = skill_name
-                .map(|s| vec![s.to_string()])
-                .unwrap_or_default();
-
-            let op = crate::maintenance::SkillInstall {
-                options: RemoteInstallOptions {
-                    url: source.to_string(),
-                    target_agent_ids,
-                    conflict_policy,
-                    to_hub: Some(to_hub),
-                    selected_skills,
-                },
-            };
-            write_tools::change_text(service, args, &op, |res| {
-                format!(
-                    "安装完成！{}\n详细结果: {}",
-                    res.message,
-                    serde_json::to_string_pretty(&res.results).unwrap_or_default()
-                )
-            })
+            write_tools::legacy_install(service, args, source, &target_agent_ids, skill_name)
         }
         "uninstall_skill" => {
             let skill_id = args
@@ -924,14 +907,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                 .ok_or_else(|| invalid_params("缺失必填参数 'skill_id'"))?;
 
             if let Some(ids) = parse_targets(args, "agent_ids")? {
-                let count = ids.len();
-                let op = crate::maintenance::SkillUninstall {
-                    skill: skill_id.to_string(),
-                    targets: ids,
-                };
-                write_tools::change_text(service, args, &op, |_| {
-                    format!("已从指定的 {count} 个 Agent 中卸载技能 '{skill_id}'")
-                })
+                write_tools::legacy_uninstall(service, args, skill_id, &ids)
             } else {
                 let skills = service.scan_agent_skills().map_err(to_jsonrpc_err)?;
                 let target_norm = crate::util::normalize_title(skill_id);
@@ -960,7 +936,7 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
                         json!({"id": id, "name": name, "isHub": is_hub})
                     }).collect::<Vec<_>>();
                     let prompt = format!(
-                        "技能 '{}' 安装在以下位置：\n{}\n卸载中枢副本会删除原件。请向用户确认卸载位置后，带上 agent_ids 再调用 uninstall_skill。",
+                        "技能 '{}' 安装在以下位置：\n{}\n只会移除本程序安装的副本，其他来源的副本和旧中枢原件不会删除。请向用户确认卸载位置后，带上 agent_ids 再调用 uninstall_skill。",
                         s.title, locations.join("\n")
                     );
                     Ok(tool_confirmation(prompt, json!({
@@ -1485,14 +1461,6 @@ fn tool_confirmation(prompt: String, meta: Value) -> Value {
         "metadata": meta,
         "isError": false
     })
-}
-
-fn parse_conflict_policy(val: Option<&Value>) -> ConflictPolicy {
-    match val.and_then(|v| v.as_str()) {
-        Some("skip") => ConflictPolicy::Skip,
-        Some("rename") => ConflictPolicy::Rename,
-        _ => ConflictPolicy::BackupOverwrite,
-    }
 }
 
 fn to_jsonrpc_err(err: AppError) -> JsonRpcError {

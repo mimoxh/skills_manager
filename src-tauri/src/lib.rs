@@ -17,6 +17,7 @@ pub mod harness;
 pub mod harness_category_links;
 pub mod harness_takeover;
 pub mod isolation;
+mod legacy_entry;
 pub mod legacy_links;
 pub mod legacy_migration;
 pub mod library;

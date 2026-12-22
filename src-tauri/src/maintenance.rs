@@ -1132,130 +1132,6 @@ impl ChangeOp for MigrationRollback {
 
 // ── 旧版入口（直接写中枢与 Harness） ──────────────────────────────────
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct SkillInstall {
-    pub(crate) options: crate::models::RemoteInstallOptions,
-}
-
-impl ChangeOp for SkillInstall {
-    const NAME: &'static str = "install-skill";
-    type Out = crate::models::RemoteInstallResult;
-
-    fn title(&self) -> String {
-        format!("从 {} 安装 Skill 到中枢与所选 Harness", self.options.url)
-    }
-
-    fn apply(&self, ctx: &Ctx, token: &str) -> AppResult<Self::Out> {
-        ctx.with_service(|service| {
-            service.install_remote_source_checked(self.options.clone(), Some(token))
-        })
-    }
-
-    fn plan(&self, ctx: &Ctx) -> AppResult<Plan<Self::Out>> {
-        ctx.with_service(|service| {
-            let sources = service.remote_skill_sources(&self.options)?;
-            let agents = service.list_agents()?;
-            let hub = service.hub_skills_dir()?;
-            let mut risks = Vec::new();
-            let mut skills = Vec::new();
-            for source in &sources.skills {
-                let name = source.dir.file_name().unwrap_or_default();
-                let mut places = vec![hub.join(name)];
-                places.extend(
-                    agents
-                        .iter()
-                        .filter(|agent| self.options.target_agent_ids.contains(&agent.id))
-                        .map(|agent| Path::new(&agent.skills_path).join(name)),
-                );
-                // 每个会写入的位置单独比较，任何一处发生可执行文件变化都算。
-                for place in &places {
-                    risks.extend(content_risks(
-                        &format!("写入 {} ", place.display()),
-                        std::slice::from_ref(place),
-                        Some(&source.dir),
-                        true,
-                    )?);
-                }
-                let states: Vec<Value> = places
-                    .iter()
-                    .map(|path| {
-                        json!({
-                            "path": path.to_string_lossy(),
-                            "state": crate::distribution::observed_state(path),
-                        })
-                    })
-                    .collect();
-                skills.push(json!({"name": source.title, "places": states}));
-            }
-            let preview = json!({
-                "source": self.options.url,
-                "targets": self.options.target_agent_ids,
-                "skills": skills,
-            });
-            Ok(
-                Plan::from_preview(preview.clone(), sources.fingerprint, preview)
-                    .nested()
-                    .needs_approval(risks),
-            )
-        })
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub(crate) struct SkillUninstall {
-    pub(crate) skill: String,
-    pub(crate) targets: Vec<String>,
-}
-
-impl ChangeOp for SkillUninstall {
-    const NAME: &'static str = "uninstall-skill";
-    type Out = Value;
-
-    fn title(&self) -> String {
-        format!(
-            "从 {} 个位置卸载 Skill「{}」",
-            self.targets.len(),
-            self.skill
-        )
-    }
-
-    fn apply(&self, ctx: &Ctx, _token: &str) -> AppResult<Self::Out> {
-        ctx.with_service(|service| {
-            service.uninstall_skill_from_agents(&self.skill, &self.targets)?;
-            Ok(json!({"skill": self.skill, "targets": self.targets}))
-        })
-    }
-
-    fn plan(&self, ctx: &Ctx) -> AppResult<Plan<Self::Out>> {
-        if self.targets.is_empty() {
-            return Ok(nothing_to_do(json!({"skill": self.skill, "targets": []})));
-        }
-        ctx.with_service(|service| {
-            let mut places = Vec::new();
-            let mut risks = Vec::new();
-            for target in &self.targets {
-                let (agent, path) = service.uninstall_target(&self.skill, target)?;
-                risks.extend(content_risks(
-                    &format!("从 {} 卸载 Skill「{}」", agent.name, self.skill),
-                    std::slice::from_ref(&path),
-                    None,
-                    true,
-                )?);
-                places.push(json!({
-                    "target": target,
-                    "targetName": agent.name,
-                    "path": path.to_string_lossy(),
-                    "state": crate::distribution::observed_state(&path),
-                }));
-            }
-            let preview = json!({"skill": self.skill, "remove": places});
-            Ok(Plan::from_preview(preview.clone(), String::new(), preview)
-                .nested()
-                .needs_approval(risks))
-        })
-    }
-}
-
 // ── 桌面批准时按名字还原 ──────────────────────────────────────────────
 
 macro_rules! registry {
@@ -1268,6 +1144,11 @@ macro_rules! registry {
                 "install-mcp-server" | "remove-mcp-server" => Ok(Box::new(|_, _| {
                     crate::change_gate::Replayed::Refused(AppError::Message(
                         crate::service::LEGACY_MCP_WRITE_RETIRED_MESSAGE.to_string(),
+                    ))
+                })),
+                "install-skill" | "uninstall-skill" => Ok(Box::new(|_, _| {
+                    crate::change_gate::Replayed::Refused(AppError::Message(
+                        crate::legacy_entry::LEGACY_SKILL_WRITE_RETIRED_MESSAGE.to_string(),
                     ))
                 })),
                 other => Err(AppError::Message(format!(
@@ -1329,8 +1210,6 @@ registry!(
     RevisionRestore,
     MigrationConfirm,
     MigrationRollback,
-    SkillInstall,
-    SkillUninstall,
 );
 
 #[cfg(test)]

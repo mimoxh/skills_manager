@@ -153,15 +153,9 @@ pub struct AppService {
 }
 
 /// 旧版安装入口解析出的一项来源。
-pub(crate) struct RemoteSkillSource {
-    pub(crate) title: String,
-    pub(crate) dir: PathBuf,
+struct RemoteSkillSource {
+    dir: PathBuf,
     info: crate::models::DetectedSkillInfo,
-}
-
-pub(crate) struct RemoteSkillSources {
-    pub(crate) skills: Vec<RemoteSkillSource>,
-    pub(crate) fingerprint: String,
 }
 
 impl AppService {
@@ -2453,98 +2447,9 @@ impl AppService {
         &self,
         options: crate::models::RemoteInstallOptions,
     ) -> AppResult<crate::models::RemoteInstallResult> {
-        self.install_remote_source_checked(options, None)
-    }
-
-    /// 中枢技能目录的位置；只算路径，不创建也不登记。
-    pub(crate) fn hub_skills_dir(&self) -> AppResult<PathBuf> {
-        match &self.demo_hub_path {
-            Some(path) => Ok(path.clone()),
-            None => crate::util::program_skills_path(),
-        }
-    }
-
-    /// 解析来源并列出这次会安装的 Skill 及其内容指纹；只写来源缓存。
-    pub(crate) fn remote_skill_sources(
-        &self,
-        options: &crate::models::RemoteInstallOptions,
-    ) -> AppResult<RemoteSkillSources> {
-        if options.to_hub == Some(false) { return Err(AppError::Message("Skills Manager 添加的 Skill 必须先保存到中枢；已取消仅本机安装。".into())); }
-
-        let trimmed = options.url.trim();
-        let local_path = Path::new(trimmed);
-
-        let (target_dir, subpath) = if local_path.is_dir() {
-            (local_path.to_path_buf(), None)
-        } else {
-            let parsed = crate::remote_source::parse_git_url(trimmed)?;
-            let fetcher = crate::remote_source::RemoteFetcher::new(self.remote_cache_root());
-            let fetched_dir = fetcher.fetch(&parsed)?;
-            (fetched_dir, parsed.subpath)
-        };
-
-        let (detected_skills, _, _) =
-            crate::remote_source::inspect_directory(&target_dir, subpath.as_deref())?;
-
-        if detected_skills.is_empty() {
-            return Err(AppError::Message(
-                "在指定的仓库或目录中未发现可识别的 Skill (未找到 SKILL.md 或 skill.json/yaml)".into(),
-            ));
-        }
-
-        let base_dir = if let Some(sub) = &subpath {
-            target_dir.join(sub)
-        } else {
-            target_dir.clone()
-        };
-
-        let mut skills = Vec::new();
-        let mut content = Vec::new();
-        for skill_info in detected_skills {
-            if !options.selected_skills.is_empty()
-                && !options.selected_skills.contains(&skill_info.name)
-                && !options.selected_skills.contains(&skill_info.title)
-                && !options.selected_skills.contains(&skill_info.relative_path)
-            {
-                continue;
-            }
-
-            let skill_source_dir = if skill_info.relative_path.is_empty() {
-                base_dir.clone()
-            } else {
-                base_dir.join(&skill_info.relative_path)
-            };
-            content.push(serde_json::json!([
-                skill_info.relative_path,
-                crate::legacy_migration::revision_fingerprint(&skill_source_dir)?
-            ]));
-            skills.push(RemoteSkillSource {
-                title: skill_info.title.clone(),
-                dir: skill_source_dir,
-                info: skill_info,
-            });
-        }
-        Ok(RemoteSkillSources {
-            fingerprint: crate::hash::stable_fingerprint(&serde_json::json!(content))?,
-            skills,
-        })
-    }
-
-    /// 同上，但来源内容必须与预览时一致（`expected` 为预览给出的指纹）。
-    pub(crate) fn install_remote_source_checked(
-        &self,
-        options: crate::models::RemoteInstallOptions,
-        expected: Option<&str>,
-    ) -> AppResult<crate::models::RemoteInstallResult> {
-        let sources = self.remote_skill_sources(&options)?;
-        if expected.is_some_and(|expected| expected != sources.fingerprint) {
-            return Err(AppError::Message(
-                "来源内容在预览之后发生了变化，未安装；请重新预览".to_string(),
-            ));
-        }
         let mut results = Vec::new();
         let mut installed_count = 0;
-        for source in sources.skills {
+        for source in self.remote_skill_sources(&options)? {
             let RemoteSkillSource {
                 info: skill_info,
                 dir: skill_source_dir,
@@ -2623,6 +2528,63 @@ impl AppService {
             results,
             message: format!("成功安装 {} 个技能", installed_count),
         })
+    }
+
+    /// 解析来源并列出这次会安装的 Skill；只写来源缓存。
+    fn remote_skill_sources(
+        &self,
+        options: &crate::models::RemoteInstallOptions,
+    ) -> AppResult<Vec<RemoteSkillSource>> {
+        if options.to_hub == Some(false) { return Err(AppError::Message("Skills Manager 添加的 Skill 必须先保存到中枢；已取消仅本机安装。".into())); }
+
+        let trimmed = options.url.trim();
+        let local_path = Path::new(trimmed);
+
+        let (target_dir, subpath) = if local_path.is_dir() {
+            (local_path.to_path_buf(), None)
+        } else {
+            let parsed = crate::remote_source::parse_git_url(trimmed)?;
+            let fetcher = crate::remote_source::RemoteFetcher::new(self.remote_cache_root());
+            let fetched_dir = fetcher.fetch(&parsed)?;
+            (fetched_dir, parsed.subpath)
+        };
+
+        let (detected_skills, _, _) =
+            crate::remote_source::inspect_directory(&target_dir, subpath.as_deref())?;
+
+        if detected_skills.is_empty() {
+            return Err(AppError::Message(
+                "在指定的仓库或目录中未发现可识别的 Skill (未找到 SKILL.md 或 skill.json/yaml)".into(),
+            ));
+        }
+
+        let base_dir = if let Some(sub) = &subpath {
+            target_dir.join(sub)
+        } else {
+            target_dir.clone()
+        };
+
+        let mut skills = Vec::new();
+        for skill_info in detected_skills {
+            if !options.selected_skills.is_empty()
+                && !options.selected_skills.contains(&skill_info.name)
+                && !options.selected_skills.contains(&skill_info.title)
+                && !options.selected_skills.contains(&skill_info.relative_path)
+            {
+                continue;
+            }
+
+            let skill_source_dir = if skill_info.relative_path.is_empty() {
+                base_dir.clone()
+            } else {
+                base_dir.join(&skill_info.relative_path)
+            };
+            skills.push(RemoteSkillSource {
+                dir: skill_source_dir,
+                info: skill_info,
+            });
+        }
+        Ok(skills)
     }
 
     /// 手填 JSON 添加 MCP 服务到资源库；全部合法才写入（#24）。

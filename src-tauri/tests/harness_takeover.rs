@@ -275,22 +275,40 @@ fn scan_lists_unmanaged_skills_per_harness_with_name_description_and_harness() {
     fs::create_dir_all(iso.join("home/.codex/skills/notes")).unwrap();
     fs::write(iso.join("home/.codex/skills/notes/readme.txt"), "不是技能").unwrap();
 
-    let managed_source = native(iso.join("inbox/managed-skill"));
-    write_skill(&managed_source, "managed-skill", "受管技能", "受管正文。");
-    let managed_source_text = managed_source.to_string_lossy().to_string();
+    // 受管副本：接管入库，再在分发预览里勾选登记。
     let codex_skills = native(iso.join("home/.codex/skills"));
-    let codex_id = format!("codex:{}", codex_skills.to_string_lossy());
-    let output = confirm::write(|| {
-        run(
-            &["install", &managed_source_text, "--target", &codex_id, "-y"],
-            &iso,
-        )
-    });
-    assert!(
-        output.status.success(),
-        "install 受管副本应成功：{}",
-        String::from_utf8_lossy(&output.stderr)
+    let managed = write_codex_skill(
+        &iso,
+        "managed-skill",
+        "managed-skill",
+        "受管技能",
+        "受管正文。",
     );
+    let id = scanned_skill(&scan_json(&iso), "managed-skill")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    confirm::write(|| run(&["harness-takeover", "--select", &id, "--json"], &iso));
+    let register = [
+        "library-distribute",
+        "managed-skill",
+        "--target",
+        "codex",
+        "--json",
+    ];
+    let preview = json_stdout(&run(&register, &iso), "登记预览");
+    let register = [
+        &register[..],
+        &[
+            "--preview-id",
+            preview["previewId"].as_str().unwrap(),
+            "--select",
+            "managed-skill@codex#managed-skill",
+        ],
+    ]
+    .concat();
+    confirm::write(|| run(&register, &iso));
+    assert!(managed.join("SKILL.md").is_file());
 
     let before = full_snapshot(&iso.join("home"), &[]);
     let scan = scan_json(&iso);

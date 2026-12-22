@@ -229,6 +229,15 @@ impl Iso {
             .collect()
     }
 
+    fn library_skill(&self, name: &str) -> Option<Value> {
+        self.json(&["library-list", "--json"])["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|skill| skill["name"] == name)
+            .cloned()
+    }
+
     fn agent(&self, kind: &str) -> String {
         let skills = self.root.join(format!("home/.{kind}/skills"));
         format!("{kind}:{}", skills.display())
@@ -774,9 +783,11 @@ fn every_cli_write_command_stops_for_confirmation() {
     let plain_source = iso.source("notes", &PLAIN.replace("pdf-tools", "notes"), &[]);
     let source = plain_source.to_str().unwrap();
     let hub = iso.root.join("hub");
-    let install = ["install", source, "--target", &iso.agent("cursor")];
+    // 旧命令名保留，但只走资源库：确认前不写，确认后也不再写旧中枢。
+    let memo = iso.source("memo", &PLAIN.replace("pdf-tools", "memo"), &[]);
+    let install = ["install", memo.to_str().unwrap(), "-y"];
     let asked = stdout(&iso.run(&install));
-    assert!(!hub.join("notes").exists(), "未确认前不写入中枢");
+    assert!(iso.library_skill("memo").is_none(), "未确认前不入库");
     let code = asked
         .split_whitespace()
         .find(|word| word.len() == 14 && word.matches('-').count() == 2 && !word.starts_with('-'))
@@ -784,10 +795,15 @@ fn every_cli_write_command_stops_for_confirmation() {
         .to_string();
     let done = iso.run(&[&install[..], &["--confirm-code", &code]].concat());
     assert!(done.status.success(), "{}", stderr(&done));
-    assert!(
-        hub.join("notes/SKILL.md").is_file(),
-        "旧版安装确认后应写入中枢"
-    );
+    assert!(iso.library_skill("memo").is_some(), "确认后应已入库");
+    assert!(!hub.join("memo").exists(), "不再写入旧中枢");
+    iso.confirmed(&[
+        "library-distribute",
+        "pdf-tools",
+        "--target",
+        "trae",
+        "--json",
+    ]);
 
     write_files(
         &iso.root.join("home/.trae/skills/loose"),
@@ -843,8 +859,8 @@ fn every_cli_write_command_stops_for_confirmation() {
         vec!["edit-agent", &custom_id, "--name", "改名"],
         vec!["remove-agent", &custom_id, "--yes"],
         vec!["remove-agent", &custom_id, "-y"],
-        vec!["uninstall", "notes"],
-        vec!["uninstall", "notes", "--all"],
+        vec!["uninstall", "pdf-tools"],
+        vec!["uninstall", "pdf-tools", "--all"],
         vec!["install", source, "-y", "--conflict", "rename"],
         vec!["migration-rollback", "--yes"],
     ];
@@ -1128,10 +1144,10 @@ fn mcp_writes_touch_only_the_confirmed_target() {
         "写作",
         "--json",
     ]);
+    iso.add_skill("loose", &PLAIN.replace("pdf-tools", "loose"), &[]);
     for target in ["cursor", "trae"] {
         iso.confirmed(&["harness-category-link", target, "写作", "--json"]);
-        let copy = iso.root.join(format!("home/.{target}/skills/loose"));
-        write_files(&copy, &PLAIN.replace("pdf-tools", "loose"), &[]);
+        iso.confirmed(&["library-distribute", "loose", "--target", target, "--json"]);
     }
     let mut mcp = McpSession::start(&iso);
 
@@ -1166,8 +1182,9 @@ fn mcp_writes_touch_only_the_confirmed_target() {
     fs::write(&notes, "预览之后加的内容").unwrap();
     let changed = iso.snapshot();
     let reason = mcp.refused("uninstall_skill", request("cursor", Some(&first)));
-    assert!(reason.contains("变化"), "{reason}");
+    assert!(reason.contains("本机已修改"), "{reason}");
     assert_eq!(iso.snapshot(), changed, "没预览过的内容不得被删");
+    fs::remove_file(&notes).unwrap();
 
     let again = code(&mcp.ok("uninstall_skill", request("cursor", None)));
     mcp.ok("uninstall_skill", request("cursor", Some(&again)));
@@ -1176,8 +1193,333 @@ fn mcp_writes_touch_only_the_confirmed_target() {
     assert!(iso.installed("cursor", "pdf-tools"), "别的 Skill 不受影响");
     let done = iso.snapshot();
     let reason = mcp.refused("uninstall_skill", request("cursor", Some(&again)));
-    assert!(reason.contains("已使用"), "{reason}");
+    assert!(
+        reason.contains("没有"),
+        "已经卸载，没有可卸载的安装：{reason}"
+    );
     assert_eq!(iso.snapshot(), done);
+}
+
+/// 旧入口（CLI install/uninstall，MCP install_skill/uninstall_skill）：入口名、参数写法与返回方式不同，规则相同。
+fn legacy(
+    iso: &Iso,
+    mcp: &mut Option<McpSession>,
+    install: bool,
+    what: &str,
+    targets: Option<&[&str]>,
+) -> Result<Value, String> {
+    let ids: Option<Vec<String>> = targets.map(|list| {
+        list.iter()
+            .map(|kind| {
+                if kind.contains(':') {
+                    kind.to_string()
+                } else {
+                    iso.agent(kind)
+                }
+            })
+            .collect()
+    });
+    if let Some(mcp) = mcp {
+        let (tool, name, list) = if install {
+            ("install_skill", "source", "target_agent_ids")
+        } else {
+            ("uninstall_skill", "skill_id", "agent_ids")
+        };
+        // MCP 省略目标是「先问」，入库要显式传空数组。
+        let request = json!({(name): what, (list): ids.unwrap_or_default()});
+        let first = mcp.call(tool, request.clone());
+        if first["result"]["isError"] != false {
+            return Err(first.to_string());
+        }
+        let text = first["result"]["content"][0]["text"].as_str().unwrap();
+        return Ok(serde_json::from_str(text).unwrap_or_else(|_| json!(text)));
+    }
+    let mut args = vec![if install { "install" } else { "uninstall" }, what];
+    if install {
+        args.push("-y");
+    }
+    if let Some(ids) = &ids {
+        args.push("--target");
+        args.extend(ids.iter().map(String::as_str));
+    }
+    args.push("--json");
+    let output = iso.run(&args);
+    if !output.status.success() {
+        return Err(stderr(&output));
+    }
+    Ok(serde_json::from_slice(&output.stdout).unwrap())
+}
+
+/// 回传确认码执行旧入口。
+fn legacy_confirmed(
+    iso: &Iso,
+    mcp: &mut Option<McpSession>,
+    install: bool,
+    what: &str,
+    targets: Option<&[&str]>,
+) -> Value {
+    let before = iso.snapshot();
+    let first = legacy(iso, mcp, install, what, targets).unwrap();
+    assert_eq!(iso.snapshot(), before, "未确认前不得改动");
+    let code = code(&first);
+    let ids: Vec<String> = targets
+        .unwrap_or_default()
+        .iter()
+        .map(|kind| iso.agent(kind))
+        .collect();
+    if let Some(mcp) = mcp {
+        return if install {
+            mcp.ok(
+                "install_skill",
+                json!({"source": what, "target_agent_ids": ids, "confirm_code": code}),
+            )
+        } else {
+            mcp.ok(
+                "uninstall_skill",
+                json!({"skill_id": what, "agent_ids": ids, "confirm_code": code}),
+            )
+        };
+    }
+    let mut args = vec![if install { "install" } else { "uninstall" }, what];
+    if install {
+        args.push("-y");
+    }
+    if targets.is_some() {
+        args.push("--target");
+        args.extend(ids.iter().map(String::as_str));
+    }
+    args.extend(["--json", "--confirm-code", &code]);
+    iso.json(&args)
+}
+
+#[test]
+fn old_install_and_uninstall_names_go_through_the_library() {
+    for by_mcp in [false, true] {
+        let iso = Iso::empty();
+        let mut mcp = by_mcp.then(|| McpSession::start(&iso));
+        let source = iso.source("notes", &PLAIN.replace("pdf-tools", "notes"), &[]);
+        let source = source.to_str().unwrap();
+
+        // 还没入库就要求装到 Harness：说明先入库，什么都不写。
+        let before = iso.snapshot();
+        let reason = legacy(&iso, &mut mcp, true, source, Some(&["cursor"])).unwrap_err();
+        assert!(reason.contains("还没有入库"), "{reason}");
+        assert_eq!(iso.snapshot(), before);
+
+        let added = legacy_confirmed(&iso, &mut mcp, true, source, by_mcp.then_some(&[]));
+        assert_eq!(added["imported"][0]["skill"], "notes", "{added}");
+        let revision = added["imported"][0]["revision"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(iso.library_skill("notes").is_some());
+        assert!(!iso.root.join("hub/notes").exists(), "不再写旧中枢");
+        assert!(!iso.installed("cursor", "notes") && !iso.installed("trae", "notes"));
+
+        // 入库后仍要通过验证才能分发，与新版入口一致。
+        let before = iso.snapshot();
+        let reason = legacy(&iso, &mut mcp, true, source, Some(&["cursor"])).unwrap_err();
+        assert!(reason.contains("验证"), "{reason}");
+        assert_eq!(iso.snapshot(), before);
+        for target in ["cursor", "trae"] {
+            iso.confirmed(&[
+                "library-verify",
+                &revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ]);
+        }
+        let done = legacy_confirmed(&iso, &mut mcp, true, source, Some(&["cursor", "trae"]));
+        assert_eq!(done["summary"]["succeeded"], 2, "{done}");
+        assert!(iso.installed("cursor", "notes") && iso.installed("trae", "notes"));
+        let records = iso.json(&["library-installs", "--json"])["installs"].clone();
+        assert_eq!(
+            records.as_array().unwrap().len(),
+            2,
+            "要有安装记录：{records}"
+        );
+
+        let done = legacy_confirmed(&iso, &mut mcp, false, "notes", Some(&["cursor"]));
+        assert_eq!(done["summary"]["succeeded"], 1, "{done}");
+        assert!(!iso.installed("cursor", "notes"));
+        assert!(iso.installed("trae", "notes"), "没指定的那份要保留");
+        let records = iso.json(&["library-installs", "--json"])["installs"].clone();
+        assert_eq!(records.as_array().unwrap().len(), 1, "{records}");
+        assert!(iso.library_skill("notes").is_some(), "卸载不动资源库");
+    }
+}
+
+/// 对应不上新版操作时一律拒绝：说明原因和新版怎么做，不写任何内容、不登记申请。
+#[test]
+fn old_install_and_uninstall_names_refuse_whatever_is_ambiguous() {
+    for by_mcp in [false, true] {
+        let iso = Iso::new();
+        let mut mcp = by_mcp.then(|| McpSession::start(&iso));
+        let same = iso.source("same", PLAIN, &[]);
+        let differs = iso.source("differs", &format!("{PLAIN}另一份内容\n"), &[]);
+        let many = iso.root.join("src/many");
+        for name in ["one", "two"] {
+            write_files(&many.join(name), &PLAIN.replace("pdf-tools", name), &[]);
+        }
+        iso.confirmed(&[
+            "library-import",
+            many.to_str().unwrap(),
+            "--select",
+            "one",
+            "--select",
+            "two",
+            "--json",
+        ]);
+        // pdf-tools 的推荐版本换成新的，旧来源就不再是会装上去的内容。
+        let newer = iso.add_skill("pdf-tools", &PLAIN.replace("1.2.0", "1.3.0"), &[]);
+        iso.confirmed(&[
+            "library-recommend",
+            "pdf-tools",
+            "--version",
+            "1.3.0",
+            "--json",
+        ]);
+        assert!(newer.starts_with("sha256:"));
+        write_files(
+            &iso.root.join("home/.cursor/skills/loose"),
+            &PLAIN.replace("pdf-tools", "loose"),
+            &[],
+        );
+        write_files(
+            &iso.root.join("hub/hubbed"),
+            &PLAIN.replace("pdf-tools", "hubbed"),
+            &[],
+        );
+        let hub = format!("universal:{}", iso.root.join("hub").display());
+        let in_hub = [hub.as_str()];
+        // 首次列出 Harness 会把中枢登记进 state.json，不算进后面的比较。
+        iso.json(&["list-agents", "--json"]);
+        let before = iso.snapshot();
+        let cases: Vec<(bool, &str, &[&str], &[&str])> = vec![
+            (
+                true,
+                differs.to_str().unwrap(),
+                &[],
+                &["library-compare", "--decide"],
+            ),
+            (
+                true,
+                differs.to_str().unwrap(),
+                &["cursor"],
+                &["library-compare", "--decide"],
+            ),
+            (
+                true,
+                same.to_str().unwrap(),
+                &["cursor"],
+                &["1.3.0", "library-recommend"],
+            ),
+            (
+                true,
+                many.to_str().unwrap(),
+                &["cursor"],
+                &["one", "two", "library-distribute"],
+            ),
+            (
+                true,
+                same.to_str().unwrap(),
+                &["cursor:nowhere"],
+                &["list-agents"],
+            ),
+            (true, same.to_str().unwrap(), &in_hub, &["中枢"]),
+            (false, "loose", &["cursor"], &["harness-takeover"]),
+            (false, "pdf-tools", &["cursor"], &["没有"]),
+            (false, "hubbed", &in_hub, &["中枢"]),
+            (false, "pdf-tools", &["cursor:nowhere"], &["list-agents"]),
+        ];
+        for (install, what, targets, expected) in cases {
+            let targets = (by_mcp || !targets.is_empty()).then_some(targets);
+            let reason = legacy(&iso, &mut mcp, install, what, targets).unwrap_err();
+            for word in expected {
+                assert!(
+                    reason.contains(word),
+                    "{install} {what} {targets:?} 缺「{word}」：{reason}"
+                );
+            }
+            assert_eq!(iso.snapshot(), before, "{install} {what} {targets:?}");
+        }
+        assert_eq!(
+            iso.json(&["change-requests", "--json"])["requests"],
+            json!([])
+        );
+    }
+}
+
+/// 不指明位置时，只有全部副本都由本程序安装才算没有歧义；旧中枢原件不会被删除。
+#[test]
+fn cli_uninstall_without_targets_needs_every_copy_to_be_ours() {
+    let iso = Iso::new();
+    for target in ["cursor", "trae"] {
+        iso.confirmed(&[
+            "library-distribute",
+            "pdf-tools",
+            "--target",
+            target,
+            "--json",
+        ]);
+    }
+    let foreign = iso.root.join("home/.codex/skills/pdf-tools");
+    write_files(&foreign, PLAIN, &[]);
+    iso.json(&["list-agents", "--json"]);
+    let before = iso.snapshot();
+    let reason = iso.refused(&["uninstall", "pdf-tools"]);
+    assert!(
+        reason.contains("Codex") && reason.contains("--target"),
+        "{reason}"
+    );
+    assert_eq!(iso.snapshot(), before);
+    fs::remove_dir_all(&foreign).unwrap();
+
+    let original = iso.root.join("hub/pdf-tools");
+    write_files(&original, PLAIN, &[]);
+    let before = iso.snapshot();
+    let reason = iso.refused(&["uninstall", "pdf-tools", "--all"]);
+    assert!(
+        reason.contains("中枢") && reason.contains("library-delete"),
+        "{reason}"
+    );
+    for bad in [
+        vec!["uninstall", "pdf-tools", "--force"],
+        vec!["install", "src", "--force"],
+        vec!["install", "src", "--no-hub"],
+    ] {
+        iso.refused(&bad);
+    }
+    assert_eq!(iso.snapshot(), before);
+
+    let done = iso.confirmed(&["uninstall", "pdf-tools", "--json"]);
+    assert_eq!(done["summary"]["succeeded"], 2, "{done}");
+    assert!(!iso.installed("cursor", "pdf-tools") && !iso.installed("trae", "pdf-tools"));
+    assert!(original.join("SKILL.md").is_file(), "旧中枢原件保留");
+    let gone = stdout(&iso.run(&["uninstall", "never-there"]));
+    assert!(gone.contains("未找到技能 'never-there'"), "{gone}");
+}
+
+/// 含脚本的来源不能靠确认码入库：和新版入口一样，只能由本人在桌面批准。
+#[test]
+fn old_install_name_still_needs_the_desktop_for_executables() {
+    let iso = Iso::empty();
+    let source = iso.source("runner", &PLAIN.replace("pdf-tools", "runner"), SCRIPT);
+    let mut mcp = McpSession::start(&iso);
+    let before = iso.snapshot();
+    let pending = mcp.ok(
+        "install_skill",
+        json!({"source": source, "target_agent_ids": []}),
+    );
+    assert_eq!(pending["status"], "pendingApproval", "{pending}");
+    assert_eq!(iso.snapshot(), before);
+    let done = iso.desktop("approve", pending["approval"]["id"].as_str().unwrap());
+    assert_eq!(done["status"], "approved", "{done}");
+    assert!(iso.library_skill("runner").is_some());
+    assert!(!iso.root.join("hub/runner").exists());
 }
 
 /// 高风险变更：申请编号、别的操作的有效确认码、--yes 和各种命令名都不能代替本人批准。
@@ -1588,7 +1930,7 @@ fn retired_mcp_writers_only_point_to_library_distribution() {
 
 /// 升级前由旧版本登记、还没处理的申请：批准时同样拒绝，配置不变，申请作废后不能再批准。
 #[test]
-fn requests_left_by_the_retired_mcp_writers_can_no_longer_run() {
+fn requests_left_by_the_retired_writers_can_no_longer_run() {
     use chacha20poly1305::{aead::Aead, ChaCha20Poly1305, KeyInit};
     let iso = Iso::new();
     let codex = iso.root.join("home/.codex/config.toml");
@@ -1602,7 +1944,23 @@ fn requests_left_by_the_retired_mcp_writers_can_no_longer_run() {
     let mut secrets: Value = fs::read_to_string(&store)
         .map(|text| serde_json::from_str(&text).unwrap())
         .unwrap_or_else(|_| json!({}));
+    let source = iso.source("notes", &PLAIN.replace("pdf-tools", "notes"), &[]);
+    write_files(
+        &iso.root.join("home/.codex/skills/loose"),
+        &PLAIN.replace("pdf-tools", "loose"),
+        &[],
+    );
     let old = [
+        (
+            "aaaaaaaaaaa3",
+            "install-skill",
+            json!({"options": {"url": source, "targetAgentIds": [iso.agent("codex")], "conflictPolicy": "backupOverwrite", "toHub": true, "selectedSkills": []}}),
+        ),
+        (
+            "aaaaaaaaaaa4",
+            "uninstall-skill",
+            json!({"skill": "loose", "targets": [iso.agent("codex")]}),
+        ),
         (
             "aaaaaaaaaaa1",
             "install-mcp-server",
@@ -1633,14 +1991,22 @@ fn requests_left_by_the_retired_mcp_writers_can_no_longer_run() {
     fs::create_dir_all(store.parent().unwrap()).unwrap();
     fs::write(&store, secrets.to_string()).unwrap();
     let before = iso.snapshot();
-    for (id, _, _) in &old {
+    for (id, operation, _) in &old {
         let result = iso.desktop("approve", id);
         let reason = result["error"].as_str().unwrap_or_default();
-        assert!(reason.contains("library-mcp-distribute"), "{result}");
+        let instead = if operation.ends_with("-skill") {
+            "library-distribute"
+        } else {
+            "library-mcp-distribute"
+        };
+        assert!(reason.contains(instead), "{result}");
         let closed = iso.json(&["change-request", id, "--json"]);
         assert_eq!(closed["status"], "invalid", "{closed}");
         let again = iso.desktop("approve", id);
-        assert!(again["error"].as_str().unwrap().contains("已经处理过"), "{again}");
+        assert!(
+            again["error"].as_str().unwrap().contains("已经处理过"),
+            "{again}"
+        );
     }
     assert_eq!(iso.snapshot(), before);
     assert_eq!(fs::read_to_string(&codex).unwrap(), original);
@@ -1674,7 +2040,10 @@ fn mcp_removals_touch_only_the_named_harness() {
 
     let before = iso.snapshot();
     let nothing = mcp.call("distribute_library_mcp", json!({}));
-    assert!(!nothing.to_string().contains("pendingApproval"), "{nothing}");
+    assert!(
+        !nothing.to_string().contains("pendingApproval"),
+        "{nothing}"
+    );
     let listed = mcp.ok(
         "distribute_library_mcp",
         json!({"removes": ["demo=codex", "demo=trae"]}),

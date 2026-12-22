@@ -56,7 +56,7 @@ npm run native:build
 
 ### 数据位置
 
-资源库与本机记录保存在数据目录。旧版的 Skills 中枢（`SkillsManager.exe` 旁的 `skills/`）不再由桌面管理，迁移后原样保留；命令行 `install` 与 MCP `install_skill` 仍使用它。旧版的仓库目录、「不需要全覆盖」标记和豁免已移除：旧数据留在原处，不再使用，也不会被删除。
+资源库与本机记录保存在数据目录。旧版的 Skills 中枢（`SkillsManager.exe` 旁的 `skills/`）不再由桌面管理，迁移后原样保留；命令行 `install`、`uninstall` 与 MCP `install_skill`、`uninstall_skill` 只保留名字，不再改动它（见「CLI 与 MCP 的变更确认」）。旧版的仓库目录、「不需要全覆盖」标记和豁免已移除：旧数据留在原处，不再使用，也不会被删除。
 
 便携版要自更新，程序目录必须允许当前用户写入，不要放在受保护的 `Program Files` 下。
 
@@ -350,6 +350,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 确认码只显示给调用方；磁盘上只存它的摘要，不进入日志、同步内容或迁移备份。`--yes`、`-y` 与 `--preview-id` 都不能代替确认码。
 - 涉及可执行文件、MCP 启动命令或连接信息、`SKILL.md` 权限声明变化的操作没有确认码：CLI 与 MCP 只登记申请（`pendingApproval`），必须由本人在桌面「工作台」的「待批准」里批准。那里会显示原因、改动清单与启动命令。申请之后内容变过就会失效，不执行。
 - CLI 带预览编号的命令遇到这类变更时，第一次只显示预览（`needsApproval`），加 `--preview-id` 再运行才登记申请。
+- 旧命令 `install`、`uninstall` 与旧工具 `install_skill`、`uninstall_skill` 只把参数换成新版的入库或分发，确认、批准与本机修改保护都一样。对应不上时拒绝并说明新版怎么做，不做任何改动：同名但内容不同、来源不是推荐版本、多技能来源带目标、目标不明或是旧中枢、要卸载的副本不是本程序安装的。`--conflict`、`conflict_policy` 不再起作用；升级前留下的旧安装、卸载申请不能再批准。
 - 查看申请：CLI `change-requests`、`change-request <编号>`；MCP `list_change_requests`、`get_change_request`。两者都不能批准。
 - 不需要确认码的写操作：新建、导入与验证草稿，把本机修改或被改动的修订存成草稿，手动运行同步，以及分类建议（只进入待审）。
 - 工具、来源或资源库不可用时停止并说明原因，不留下部分写入。同一时间只执行一个变更，桌面操作也遵守。
@@ -402,8 +403,8 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `list_harness_presets`: 查询 8 个预设 Harness 的检测、添加与异常状态。
 - `list_skills`: 查询已安装的 Skills 及其在各 Agent 的覆盖分布。
 - `inspect_source`: 解析 GitHub / Git URL 或本地路径，预检其中的 Skills 与 MCP。
-- `install_skill`: 安装技能，先返回预览和确认码（显式传 `target_agent_ids: []` 表示只保存到中枢；省略该字段时返回候选 Agent 供确认）。
-- `uninstall_skill`: 从指定 Agent 卸载技能，先返回预览和确认码。省略 `agent_ids` 时列出目标并请求确认，不执行删除。
+- `install_skill`: 旧工具名，按新版流程执行，先返回预览和确认码。`target_agent_ids: []` 只加入资源库；传 Agent ID 时把资源库里同一份内容分发过去（要先入库并通过验证）；省略该字段时返回来源内容与可选 Agent。
+- `uninstall_skill`: 旧工具名，只移除本程序安装的副本，先返回预览和确认码。省略 `agent_ids` 时列出安装位置，不执行删除。
 - `list_mcp_servers`: 查看所有 Agent 已配置的 MCP 服务器；密钥换成 `<secret:字段名>` 占位，不附配置原文。
 - `scan_mcp_import`: 只读扫描各 Harness 中可导入资源库的 MCP 服务，同样不含密钥；结果与 CLI `scan-mcp --json` 一致。
 - `list_library_mcp_servers`: 列出 MCP 资源库中的服务（与 `list-library-mcp --json` 相同）。
@@ -464,11 +465,14 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 探测 GitHub / Git 仓库或子目录中的 Skills 与 MCP
 .\SkillsManager.exe inspect https://github.com/owner/repo
 
-# 安装 Git / 本地技能至指定 Agent
+# 旧命令：把 Git / 本地技能加入资源库（先预览，再加 --confirm-code 执行）
+.\SkillsManager.exe install https://github.com/owner/repo
+
+# 旧命令：入库并通过验证后，安装到指定 Agent
 .\SkillsManager.exe install https://github.com/owner/repo --target "<从 list-agents 复制的 Agent ID>"
 
-# 只保存到中枢
-.\SkillsManager.exe install https://github.com/owner/repo -y
+# 旧命令：移除本程序安装的副本
+.\SkillsManager.exe uninstall <Skill> --target "<Agent ID>"
 
 # 启动 MCP 服务端（通常由外部 Agent 进程唤起）
 .\SkillsManager.exe mcp

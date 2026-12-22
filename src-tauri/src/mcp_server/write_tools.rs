@@ -64,21 +64,38 @@ pub(super) fn change<T: ChangeOp>(service: &AppService, args: &Value, op: &T) ->
     }))
 }
 
-/// 旧工具执行后返回原来的文字说明；未执行时与其他写工具一致。
-pub(super) fn change_text<T: ChangeOp>(
+/// 旧工具 install_skill：换成新版入库或分发后提交。
+pub(super) fn legacy_install(
     service: &AppService,
     args: &Value,
-    op: &T,
-    done: impl FnOnce(T::Out) -> String,
+    source: &str,
+    targets: &[String],
+    only: Option<&str>,
 ) -> Reply {
-    match gated(service, args, op)? {
-        Ok(Outcome::Done(out)) => Ok(tool_success(done(out))),
-        Ok(Outcome::Pending(value)) => {
-            let mut response =
-                tool_success(serde_json::to_string_pretty(&value).unwrap_or_default());
-            response["metadata"] = value;
-            Ok(response)
-        }
+    use crate::legacy_entry::{install, Install};
+    let op = locations(service)
+        .and_then(|loc| install(&Ctx::new(&loc, Some(service)), source, targets, only));
+    match op {
+        Ok(Install::Import(op)) => change(service, args, &op),
+        Ok(Install::Distribute(op)) => change(service, args, &op),
+        Err(error) => Ok(tool_error(error.to_string())),
+    }
+}
+
+/// 旧工具 uninstall_skill：换成新版分发的移除后提交。
+pub(super) fn legacy_uninstall(
+    service: &AppService,
+    args: &Value,
+    skill: &str,
+    targets: &[String],
+) -> Reply {
+    let op = locations(service).and_then(|loc| {
+        let ctx = Ctx::new(&loc, Some(service));
+        crate::legacy_entry::uninstall(&ctx, skill, Some(targets), false)
+    });
+    match op {
+        Ok(Some(op)) => change(service, args, &op),
+        Ok(None) => Ok(tool_success("没有指定卸载位置，未删除任何内容".to_string())),
         Err(error) => Ok(tool_error(error.to_string())),
     }
 }

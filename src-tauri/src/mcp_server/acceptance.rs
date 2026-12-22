@@ -25,19 +25,6 @@ fn call(service: &AppService, name: &str, arguments: Value) -> Value {
     resp.result.unwrap()
 }
 
-fn pending(result: &Value) -> Value {
-    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
-}
-
-/// 普通删除：首次调用不删任何副本，原入口回传确认码后才执行。
-fn uninstall_confirmed(service: &AppService, temp: &Path, mut arguments: Value) -> Value {
-    let first = pending(&call(service, "uninstall_skill", arguments.clone()));
-    assert_eq!(first["status"], "needsConfirmation", "{first}");
-    assert!(AGENTS.iter().all(|id| skill_kept(temp, id)), "确认前不得删除");
-    arguments["confirm_code"] = first["confirmation"]["code"].clone();
-    call(service, "uninstall_skill", arguments)
-}
-
 /// 旧版 MCP 移除工具已停用（负责人决定，协调者批准改这里的断言）：一律拒绝并指向资源库分发。
 /// 「先问目标、只删指定目标、空目标不删」转由 tests/mcp_distribution.rs 对新入口验收。
 fn assert_retired(res: &Value) {
@@ -122,12 +109,14 @@ fn uninstall_skill_without_targets_asks_first_and_keeps_every_copy() {
 }
 
 #[test]
-fn uninstall_skill_explicit_targets_remove_only_those() {
+/// 负责人决定、协调者批准改这里的断言：旧工具只移除本程序安装的副本，手工放入的一律拒绝。
+/// 「只删指定目标」转由 tests/change_approval.rs 对有安装记录的副本验收。
+fn uninstall_skill_explicit_targets_refuse_copies_we_did_not_install() {
     let (service, temp) = with_skill();
-    let res = uninstall_confirmed(&service, temp.path(), json!({ "skill_id": SKILL, "agent_ids": [AGENTS[0]] }));
-    assert_ne!(res["metadata"]["status"], "needs_confirmation");
-    assert!(!skill_kept(temp.path(), AGENTS[0]));
-    assert!(skill_kept(temp.path(), AGENTS[1]));
+    let res = call(&service, "uninstall_skill", json!({ "skill_id": SKILL, "agent_ids": [AGENTS[0]] }));
+    assert_eq!(res["isError"], true, "{res}");
+    assert!(res["content"][0]["text"].as_str().unwrap().contains("harness-takeover"), "{res}");
+    assert!(AGENTS.iter().all(|id| skill_kept(temp.path(), id)));
 }
 
 #[test]
