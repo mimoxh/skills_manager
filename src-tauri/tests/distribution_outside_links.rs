@@ -1,6 +1,10 @@
 //! 工单 16/17/10：安装、更新与内容检查对越界链接的判定一致，字段统一为 outsideLinks。
 #![cfg(unix)]
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -53,6 +57,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
@@ -79,14 +86,14 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
-    Command::new(BIN)
+    let mut command = Command::new(BIN);
+    command
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .env_remove("SKILLS_MANAGER_TEST_NOW")
-        .output()
-        .expect("启动程序失败")
+        .env_remove("SKILLS_MANAGER_TEST_NOW");
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run_owned(args: &[String], iso: &Path) -> Output {
@@ -148,10 +155,12 @@ fn migrate(iso: &Path) {
     let output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     assert_eq!(
         json_stdout(&output, "migration-confirm")["status"],
         "migrated"
@@ -159,18 +168,20 @@ fn migrate(iso: &Path) {
 }
 
 fn verify_revision(iso: &Path, revision: &str, target: &str) {
-    let output = run(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        )
+    });
     assert_eq!(json_stdout(&output, "library-verify")["status"], "passed");
 }
 
@@ -211,7 +222,7 @@ fn add_source_skill(iso: &Path, source: &Path, merge: bool) -> Value {
         args.push("chain");
     }
     args.push("--json");
-    let output = run(&args, iso);
+    let output = confirm::write(|| run(&args, iso));
     json_stdout(&output, "library-add chain source")
 }
 
@@ -237,7 +248,8 @@ fn install_confirmed(iso: &Path, targets: &[&str]) -> Value {
     let preview_output = run_owned(&args, iso);
     let preview = json_stdout(&preview_output, "chain distribute preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let confirm = run_owned(&confirm_args(args, preview_id, &[]), iso);
+    let args = confirm_args(args, preview_id, &[]);
+    let confirm = confirm::write(|| run_owned(&args, iso));
     json_stdout(&confirm, "chain distribute confirm")
 }
 
@@ -278,18 +290,20 @@ fn install_update_and_content_check_share_one_outside_link_rule() {
     assert_eq!(add2["status"], "added");
     let rev2 = add2["revision"].as_str().expect("v2 修订").to_string();
     assert_ne!(rev1, rev2);
-    let output = run(
-        &[
-            "library-recommend",
-            "chain",
-            "--variant",
-            "general",
-            "--revision",
-            &rev2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "chain",
+                "--variant",
+                "general",
+                "--revision",
+                &rev2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&output, "library-recommend v2");
     verify_revision(&fix.iso, &rev2, "trae");
     verify_revision(&fix.iso, &rev2, "cursor");
@@ -299,10 +313,12 @@ fn install_update_and_content_check_share_one_outside_link_rule() {
         {"path": "x", "target": "d/../SKILL.md"},
     ]);
 
-    let output = run(
-        &["library-verify", &rev2, "--target", "trae", "--json"],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["library-verify", &rev2, "--target", "trae", "--json"],
+            &fix.iso,
+        )
+    });
     let verified = json_stdout(&output, "library-verify v2 content check");
     let outside_flags: Vec<&Value> = verified["content"]["flags"]
         .as_array()

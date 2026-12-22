@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/harness_program.rs"]
+mod harness_program;
+use harness_program::on_path;
+
 #[path = "support/confirm.rs"]
 mod confirm;
 use confirm::Entry;
@@ -244,7 +248,10 @@ fn codex_verification_runs_the_windows_launcher_and_records_only_the_isolated_sk
 
     let out = verify_revision_with_env(&fix.iso, &revision, "codex", &[("PATH", path.as_str())]);
 
-    assert_eq!(out["load"]["harnessVersion"], "codex-cli 0.0.0-fake", "{out}");
+    assert_eq!(
+        out["load"]["harnessVersion"], "codex-cli 0.0.0-fake",
+        "{out}"
+    );
     assert_eq!(out["load"]["status"], "recognized", "{out}");
     assert_eq!(out["status"], "passed", "{out}");
     assert_eq!(out["load"]["skills"], json!(["lonely-skill"]));
@@ -256,7 +263,10 @@ fn codex_verification_runs_the_windows_launcher_and_records_only_the_isolated_sk
             }
         }
     }
-    assert!(stored.is_empty(), "本人其他技能的名称不应留在数据目录：{stored:?}");
+    assert!(
+        stored.is_empty(),
+        "本人其他技能的名称不应留在数据目录：{stored:?}"
+    );
 }
 
 /// Claude Code 会从工作目录逐级向上找项目技能，而验证目录就在用户主目录下面：
@@ -270,7 +280,9 @@ fn claude_verification_ignores_skills_found_above_the_isolated_run() {
     let bin = fix.iso.join("claude-bin");
     fs::create_dir_all(&bin).unwrap();
     let line = |skills: &str| {
-        format!(r#"echo {{"type":"system","subtype":"init","claude_code_version":"0.0.0-fake","skills":[{skills}]}}"#)
+        format!(
+            r#"echo {{"type":"system","subtype":"init","claude_code_version":"0.0.0-fake","skills":[{skills}]}}"#
+        )
     };
     let script = format!(
         "@echo off\r\nif \"%~1\"==\"--version\" (echo 0.0.0-fake& exit /b 0)\r\necho %* | \"%SystemRoot%\\System32\\findstr.exe\" /c:\"--setting-sources user\" >nul && ({}) || ({})\r\n",
@@ -297,11 +309,6 @@ fn claude_verification_ignores_skills_found_above_the_isolated_run() {
 }
 
 /// 只检查 PATH 项中是否存在这个文件，绝不执行它。
-fn on_path(name: &str) -> bool {
-    env::var_os("PATH")
-        .is_some_and(|paths| env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
-}
-
 #[test]
 fn codex_verification_flags_executable_does_not_run_script_and_records_result() {
     let fix = fixture();

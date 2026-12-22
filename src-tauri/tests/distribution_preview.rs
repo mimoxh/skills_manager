@@ -1,5 +1,9 @@
 //! 工单 17 S1：统一分发预览按 Harness 分组，确认时只执行勾选项。
 
+#[path = "support/harness_program.rs"]
+mod harness_program;
+use harness_program::find_on_path;
+
 #[path = "support/confirm.rs"]
 mod confirm;
 use confirm::Entry;
@@ -902,7 +906,7 @@ fn assert_s4_json_result() {
             "pdf-tools@cursor",
         ],
     );
-    let output = run_owned(&args, &fix.iso);
+    let output = confirm::write(|| run_owned(&args, &fix.iso));
     let result = json_stdout(&output, "S4 confirm");
     assert_eq!(result["executed"], true);
     assert_eq!(item(&result, "pdf-tools@opencode")["result"], "succeeded");
@@ -942,7 +946,7 @@ fn assert_s4_human_output() {
         "--select".to_string(),
         "pdf-tools@cursor".to_string(),
     ]);
-    let output = run_owned(&args, &fix.iso);
+    let output = confirm::write(|| run_owned(&args, &fix.iso));
     assert!(
         output.status.success(),
         "逐项失败不应让确认命令失败：{}",
@@ -1109,18 +1113,20 @@ fn distribution_update_replaces_copy_install_with_link() {
     );
 
     let r2 = make_r2(&fix.iso, &r1);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "library-recommend R2");
     verify_revision(&fix.iso, &r2, "trae");
 
@@ -1129,7 +1135,7 @@ fn distribution_update_replaces_copy_install_with_link() {
     let preview = json_stdout(&preview_output, "copy update preview");
     assert_eq!(item(&preview, "pdf-tools@trae")["action"], "update");
     let confirm = confirm_install_args(args, preview["previewId"].as_str().expect("previewId"));
-    let output = run_owned(&confirm, &fix.iso);
+    let output = confirm::write(|| run_owned(&confirm, &fix.iso));
     let updated = json_stdout(&output, "copy update confirm");
     assert_eq!(item(&updated, "pdf-tools@trae")["method"], "link");
     let meta = fs::symlink_metadata(&path).expect("updated metadata");
@@ -1188,30 +1194,6 @@ fn real_harness_fixture() -> Fixture {
     )
     .unwrap();
     Fixture { iso, _temp: temp }
-}
-
-fn find_on_path(name: &str) -> Option<PathBuf> {
-    let paths = env::var_os("PATH")?;
-    for dir in env::split_paths(&paths) {
-        // npm 在 Windows 上会放一个同名、无扩展名的 sh 脚本，不能选它。
-        #[cfg(not(windows))]
-        {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        #[cfg(windows)]
-        if let Some(pathext) = env::var_os("PATHEXT") {
-            for extension in pathext.to_string_lossy().split(';') {
-                let candidate = dir.join(format!("{name}{extension}"));
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-    None
 }
 
 struct Captured {
@@ -1577,7 +1559,7 @@ fn distribution_item_failure_preserves_that_item_and_does_not_stop_others() {
     let trae_skills = fix.iso.join("home/.trae/skills");
     let _guard = make_read_only(&trae_skills);
     let args = confirm_args(s7_args(), preview_id, &[]);
-    let output = run_owned(&args, &fix.iso);
+    let output = confirm::write(|| run_owned(&args, &fix.iso));
     let result = json_stdout(&output, "S7 confirm");
 
     let trae = item(&result, "pdf-tools@trae");
@@ -1925,7 +1907,7 @@ fn confirm_distribution_preview(fix: &Fixture, args: Vec<String>, extra: &[&str]
     let preview = json_stdout(&preview_output, "F1 preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let confirm = confirm_args(args, preview_id, extra);
-    let output = run_owned(&confirm, &fix.iso);
+    let output = confirm::write(|| run_owned(&confirm, &fix.iso));
     json_stdout(&output, "F1 confirm")
 }
 
@@ -1935,18 +1917,20 @@ fn cleanup_failure_after_update_or_remove_keeps_new_state_and_reports_leftover()
     let (fix, r1, skills_dir, install_path, _guard) =
         prepare_copy_install_with_readonly_scripts("trae");
     let r2 = make_r2(&fix.iso, &r1);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "F1 library-recommend R2");
     verify_revision(&fix.iso, &r2, "trae");
     let result = confirm_distribution_preview(
@@ -2047,7 +2031,7 @@ fn distribute_skill_args(skill: &str, targets: &[&str]) -> Vec<String> {
 #[cfg(unix)]
 fn add_source_skill(iso: &Path, source: &Path) -> Value {
     let source = source.to_string_lossy().to_string();
-    let output = run(&["library-add", &source, "--json"], iso);
+    let output = confirm::write(|| run(&["library-add", &source, "--json"], iso));
     json_stdout(&output, "library-add symlink source")
 }
 
@@ -2177,7 +2161,7 @@ fn revision_with_escaping_symlinks_is_blocked_but_internal_links_distribute() {
     );
 
     let default_args = confirm_args(escape_args, preview_id, &[]);
-    let default_output = run_owned(&default_args, &fix.iso);
+    let default_output = confirm::write(|| run_owned(&default_args, &fix.iso));
     let default_confirm = json_stdout(&default_output, "link-escape default confirm");
     for target in ["trae", "cursor"] {
         let entry = item(&default_confirm, &format!("link-escape@{target}"));
@@ -2220,7 +2204,7 @@ fn revision_with_escaping_symlinks_is_blocked_but_internal_links_distribute() {
     assert_eq!(ok_item["selectable"], true);
     let ok_preview_id = ok_preview["previewId"].as_str().expect("ok previewId");
     let ok_confirm_args = confirm_args(ok_args, ok_preview_id, &[]);
-    let ok_confirm_output = run_owned(&ok_confirm_args, &fix.iso);
+    let ok_confirm_output = confirm::write(|| run_owned(&ok_confirm_args, &fix.iso));
     let ok_confirm = json_stdout(&ok_confirm_output, "link-ok confirm");
     let installed = item(&ok_confirm, "link-ok@trae");
     assert_eq!(

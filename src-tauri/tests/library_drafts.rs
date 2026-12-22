@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；子进程只设置隔离根目录。
 
+#[path = "support/harness_program.rs"]
+mod harness_program;
+use harness_program::on_path;
+
 #[path = "support/confirm.rs"]
 mod confirm;
 use confirm::Entry;
@@ -226,11 +230,6 @@ fn migrate(iso: &Path) {
 }
 
 /// 只检查 PATH 项中是否存在这个文件，绝不执行它。
-fn on_path(name: &str) -> bool {
-    env::var_os("PATH")
-        .is_some_and(|paths| env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
-}
-
 fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty()
         && haystack
@@ -2153,7 +2152,7 @@ fn draft_from_revision_verified_for_claude_code_promotes_as_dedicated_variant() 
         "claudeCode".to_string(),
         "--json".to_string(),
     ];
-    let promote_output = run_owned(&promote_args, &fix.iso);
+    let promote_output = confirm::write(|| run_owned(&promote_args, &fix.iso));
     let promoted = json_stdout(&promote_output, "draft-promote");
     assert_eq!(promoted["status"], "added");
     assert_eq!(promoted["skill"], "pdf-tools");

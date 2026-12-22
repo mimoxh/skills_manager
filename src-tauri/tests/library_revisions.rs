@@ -988,10 +988,9 @@ fn add_fails_cleanly_when_revisions_dir_is_not_writable() {
     let _guard = PermissionsGuard::set_readonly(revisions);
 
     let before = full_snapshot(&library, &[]);
-    let output = run(
-        &["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"],
-        &fix.iso,
-    );
+    let args = ["library-add", &pdf_b_arg, "--skill", "pdf-tools", "--json"];
+    let code = confirm::code_of(&run(&args, &fix.iso));
+    let output = run(&confirm::with_code(&args, &code), &fix.iso);
     assert!(!output.status.success(), "revisions 只读时入库应失败");
     assert_eq!(
         full_snapshot(&library, &[]),

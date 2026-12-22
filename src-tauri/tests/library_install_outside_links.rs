@@ -1,5 +1,9 @@
 //! P4 #16：含越界符号链接的修订不得安装；同一计划中的其他目标不受影响。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -59,6 +63,9 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if confirm::is_registry(&path) {
+                continue;
+            }
             if exclude
                 .iter()
                 .any(|excluded| rel == *excluded || rel.starts_with(&format!("{excluded}/")))
@@ -85,14 +92,14 @@ fn full_snapshot(root: &Path, exclude: &[&str]) -> BTreeMap<String, SnapEntry> {
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
-    Command::new(BIN)
+    let mut command = Command::new(BIN);
+    command
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .env_remove("SKILLS_MANAGER_TEST_NOW")
-        .output()
-        .expect("启动程序失败")
+        .env_remove("SKILLS_MANAGER_TEST_NOW");
+    command.entry_output().expect("启动程序失败")
 }
 
 fn run_owned(args: &[String], iso: &Path) -> Output {
@@ -127,7 +134,7 @@ fn run_install_confirmed(args: &[&str], iso: &Path) -> Output {
     confirmed.insert(json_position, "--preview-id".to_string());
     confirmed.insert(json_position + 1, preview_id);
     let refs: Vec<&str> = confirmed.iter().map(String::as_str).collect();
-    run(&refs, iso)
+    confirm::write(|| run(&refs, iso))
 }
 
 struct Fixture {
@@ -174,10 +181,12 @@ fn migrate(iso: &Path) {
     let output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -213,18 +222,20 @@ fn install_item<'a>(plan: &'a Value, target: &str) -> &'a Value {
 }
 
 fn verify_library_manual(iso: &Path, revision: &str, target: &str) {
-    let output = run(
-        &[
-            "library-verify",
-            revision,
-            "--target",
-            target,
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                revision,
+                "--target",
+                target,
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            iso,
+        )
+    });
     let outcome = json_stdout(&output, "library-verify manual");
     assert_eq!(outcome["status"], "passed");
 }
@@ -312,7 +323,7 @@ fn install_refuses_revision_with_outside_links_and_installs_other_items() {
         "trae".to_string(),
         "--json".to_string(),
     ];
-    let output = run_owned(&args, &fix.iso);
+    let output = confirm::write(|| run_owned(&args, &fix.iso));
     let promoted = json_stdout(&output, "draft-promote trae-only");
     assert_eq!(promoted["status"], "added");
     let trae_revision = promoted["revision"]

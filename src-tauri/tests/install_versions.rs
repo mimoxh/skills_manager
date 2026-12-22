@@ -1373,7 +1373,8 @@ fn install_confirmed_with_fail_point(iso: &Path, targets: &[&str], fail_point: &
         .expect("library-install 预览应含 previewId")
         .to_string();
     let confirm_args = confirm_args(args, &preview_id);
-    let confirm_output = run_owned_with_fail_point(&confirm_args, iso, fail_point);
+    let confirm_output =
+        confirm::write(|| run_owned_with_fail_point(&confirm_args, iso, fail_point));
     json_stdout(&confirm_output, "library-install fail-point confirm")
 }
 
@@ -1415,18 +1416,20 @@ fn update_failure_restores_previous_link_and_copy_installs() {
     assert_eq!(item(&link_installed, "pdf-tools@trae")["method"], "link");
 
     let r2 = make_r2(&fix.iso, &r1, &["opencode", "trae"]);
-    let recommend_output = run(
-        &[
-            "library-recommend",
-            "pdf-tools",
-            "--variant",
-            "general",
-            "--revision",
-            &r2,
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let recommend_output = confirm::write(|| {
+        run(
+            &[
+                "library-recommend",
+                "pdf-tools",
+                "--variant",
+                "general",
+                "--revision",
+                &r2,
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     json_stdout(&recommend_output, "library-recommend R2");
     let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
 
@@ -1441,8 +1444,9 @@ fn update_failure_restores_previous_link_and_copy_installs() {
         .expect("update previewId")
         .to_string();
     let swap_confirm_args = confirm_args(update_args.clone(), &update_preview_id);
-    let swap_output =
-        run_owned_with_fail_point(&swap_confirm_args, &fix.iso, "distribution:update-swap");
+    let swap_output = confirm::write(|| {
+        run_owned_with_fail_point(&swap_confirm_args, &fix.iso, "distribution:update-swap")
+    });
     assert!(
         swap_output.status.success(),
         "交换失败也应退出 0 并逐项报告：{}",
@@ -1480,8 +1484,9 @@ fn update_failure_restores_previous_link_and_copy_installs() {
         "失败恢复后重新预览编号应相同"
     );
     let write_confirm_args = confirm_args(update_args.clone(), &update_preview_id);
-    let write_output =
-        run_owned_with_fail_point(&write_confirm_args, &fix.iso, "library-installs:write");
+    let write_output = confirm::write(|| {
+        run_owned_with_fail_point(&write_confirm_args, &fix.iso, "library-installs:write")
+    });
     assert!(
         write_output.status.success(),
         "记录写入失败也应退出 0 并逐项报告：{}",

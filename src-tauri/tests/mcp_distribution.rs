@@ -4,6 +4,10 @@
 //! 每个测试新建带隔离标记的根目录，Harness 配置都在隔离用户目录里合成；需要「对端同步来的
 //! 服务」时用进程内回环 S3（127.0.0.1）。密钥一律是明显虚构的值，子进程 PATH 不含真实 Harness。
 
+#[path = "support/harness_program.rs"]
+mod harness_program;
+use harness_program::find_on_path;
+
 #[path = "support/confirm.rs"]
 mod confirm;
 use confirm::Entry;
@@ -1505,13 +1509,6 @@ fn scan_reads_back_codex_headers_bearer_and_claude_project_servers_and_written_e
             matches[0]
         );
     }
-}
-
-fn find_on_path(name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
 }
 
 /// 在产品的隔离命令（清空环境变量 + macOS sandbox-exec 禁网、只允许写隔离根）里运行真实 Harness，

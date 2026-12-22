@@ -1,6 +1,9 @@
 //! 工单 29：内置维护 Skill（创建变体、导入归并）的安装、升级与引导流程。
 //! 全部经真实程序操作，只用临时隔离根里的合成数据。
 
+#[path = "support/harness_program.rs"]
+mod harness_program;
+
 #[path = "support/confirm.rs"]
 mod confirm;
 #[path = "support/local_s3.rs"]
@@ -194,17 +197,7 @@ fn assert_same(before: &BTreeMap<String, Vec<u8>>, after: &BTreeMap<String, Vec<
 
 /// 真实 Claude Code 在隔离用户目录里实际加载到的 Skill 名；本机没有时返回 None。
 fn claude_skills(iso: &Iso) -> Option<Vec<String>> {
-    let name = if cfg!(windows) {
-        "claude.exe"
-    } else {
-        "claude"
-    };
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let paths = std::env::var_os("SM_TEST_CLAUDE")
-        .map(PathBuf::from)
-        .into_iter()
-        .chain(std::env::split_paths(&path).map(|dir| dir.join(name)));
-    let binary = paths.into_iter().find(|path| path.is_file())?;
+    let binary = harness_program::find_on_path("claude")?;
     let args = [
         "-p",
         "--output-format",
@@ -1455,7 +1448,10 @@ fn requests_show_the_launch_command_and_expire_when_it_changes() {
     let config = json!({"mcpServers": {"direct": {"command": "C:/tools/direct.exe", "args": ["C:/data/x", "--api-key", SECRET]}}});
     for (tool, arguments) in [
         ("add_library_mcp_servers", json!({"config": config})),
-        ("distribute_library_mcp", json!({"targets": ["direct=trae"]})),
+        (
+            "distribute_library_mcp",
+            json!({"targets": ["direct=trae"]}),
+        ),
     ] {
         let request = only_requested(&iso, &mut mcp, tool, arguments);
         let text = request["content"][0]["text"].as_str().unwrap();
@@ -1464,7 +1460,11 @@ fn requests_show_the_launch_command_and_expire_when_it_changes() {
             "distribute_library_mcp" => view["items"][0]["launch"]["after"].clone(),
             _ => view["mcpServers"][0]["after"].clone(),
         };
-        let shown = after(if pending["preview"].is_null() { &pending } else { &pending["preview"] });
+        let shown = after(if pending["preview"].is_null() {
+            &pending
+        } else {
+            &pending["preview"]
+        });
         assert_eq!(shown["command"], "C:/tools/direct.exe", "{tool}：{pending}");
         assert_eq!(shown["args"][0], "<local:args[0]>", "{tool}：{pending}");
         assert!(!text.contains("C:/data/x"), "{tool}：{text}");
@@ -1473,7 +1473,11 @@ fn requests_show_the_launch_command_and_expire_when_it_changes() {
         assert!(own.contains("C:/data/x"), "本人看不到真实参数：{own}");
         assert!(!own.contains(SECRET), "密钥对本人也只给占位：{own}");
         let cli = iso.json(&["change-request", id, "--json"]);
-        assert_eq!(after(&cli["preview"])["args"][0], "<local:args[0]>", "{cli}");
+        assert_eq!(
+            after(&cli["preview"])["args"][0],
+            "<local:args[0]>",
+            "{cli}"
+        );
         approve(&iso, &request);
     }
     let written: Value = serde_json::from_str(&trae_mcp_config(&iso)).unwrap();

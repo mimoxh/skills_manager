@@ -1,5 +1,9 @@
 //! P4 #10：内容检查标出越界符号链接，且不跟随链接读取外部内容。
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -39,14 +43,14 @@ fn isolated_instance(root: &Path, name: &str) -> PathBuf {
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
-    Command::new(BIN)
+    let mut command = Command::new(BIN);
+    command
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
         .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .env_remove("SKILLS_MANAGER_TEST_NOW")
-        .output()
-        .expect("启动程序失败")
+        .env_remove("SKILLS_MANAGER_TEST_NOW");
+    command.entry_output().expect("启动程序失败")
 }
 
 fn json_stdout(output: &Output, label: &str) -> Value {
@@ -102,10 +106,12 @@ fn migrate(iso: &Path) {
     let output = run(&["migration-preview", "--json"], iso);
     let preview = json_stdout(&output, "migration-preview");
     let preview_id = preview["previewId"].as_str().expect("previewId");
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     let confirm = json_stdout(&output, "migration-confirm");
     assert_eq!(confirm["status"], "migrated");
 }
@@ -162,18 +168,20 @@ fn link_skill_fixture() -> (Fixture, String, String) {
 #[test]
 fn content_check_flags_outside_links_without_following_them() {
     let (fix, revision, absolute_target) = link_skill_fixture();
-    let output = run(
-        &[
-            "library-verify",
-            &revision,
-            "--target",
-            "cursor",
-            "--manual",
-            "passed",
-            "--json",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &revision,
+                "--target",
+                "cursor",
+                "--manual",
+                "passed",
+                "--json",
+            ],
+            &fix.iso,
+        )
+    });
     let verified = json_stdout(&output, "library-verify outside links");
     assert!(verified["status"].is_string());
     assert!(verified["structure"].is_object());
@@ -188,17 +196,19 @@ fn content_check_flags_outside_links_without_following_them() {
         ])
     );
 
-    let output = run(
-        &[
-            "library-verify",
-            &revision,
-            "--target",
-            "cursor",
-            "--manual",
-            "passed",
-        ],
-        &fix.iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &[
+                "library-verify",
+                &revision,
+                "--target",
+                "cursor",
+                "--manual",
+                "passed",
+            ],
+            &fix.iso,
+        )
+    });
     assert!(
         output.status.success(),
         "人类输出 library-verify 应成功：{}",

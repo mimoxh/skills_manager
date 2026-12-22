@@ -4,6 +4,10 @@
 
 #![cfg(unix)]
 
+#[path = "support/confirm.rs"]
+mod confirm;
+use confirm::Entry;
+
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -84,13 +88,13 @@ fn full_snapshot(root: &Path) -> BTreeMap<String, SnapEntry> {
 }
 
 fn run(args: &[&str], iso: &Path) -> Output {
-    Command::new(BIN)
+    let mut command = Command::new(BIN);
+    command
         .args(args)
         .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
         .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .output()
-        .expect("启动程序失败")
+        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT");
+    command.entry_output().expect("启动程序失败")
 }
 
 fn json_stdout(output: &Output, label: &str) -> Value {
@@ -161,10 +165,12 @@ fn migration_preview(iso: &Path) -> Value {
 }
 
 fn confirm_migration(iso: &Path, preview_id: &str) -> Value {
-    let output = run(
-        &["migration-confirm", "--preview-id", preview_id, "--json"],
-        iso,
-    );
+    let output = confirm::write(|| {
+        run(
+            &["migration-confirm", "--preview-id", preview_id, "--json"],
+            iso,
+        )
+    });
     json_stdout(&output, "migration-confirm")
 }
 
@@ -237,12 +243,12 @@ fn migrated_revision_keeps_skill_internal_symlinks_and_rollback_restores_them() 
     let inbox_skill = other.iso.join("inbox/linked-skill");
     write_linked_skill(&inbox_skill);
     let inbox_arg = inbox_skill.to_string_lossy().to_string();
-    let output = run(&["library-add", &inbox_arg, "--json"], &other.iso);
+    let output = confirm::write(|| run(&["library-add", &inbox_arg, "--json"], &other.iso));
     let added = json_stdout(&output, "library-add linked-skill");
     assert_eq!(added["status"], "added");
     assert_eq!(added["revision"], expected);
 
-    let output = run(&["migration-rollback", "--yes", "--json"], &fixture.iso);
+    let output = confirm::write(|| run(&["migration-rollback", "--yes", "--json"], &fixture.iso));
     let rolled = json_stdout(&output, "migration-rollback");
     assert_eq!(rolled["status"], "rolledBack");
     assert_eq!(full_snapshot(&fixture.iso.join("hub")), before_hub);
@@ -342,7 +348,7 @@ fn links_pointing_outside_the_skill_are_recorded_not_followed() {
     }
     assert_eq!(full_snapshot(&outside), before_outside);
 
-    let output = run(&["migration-rollback", "--yes", "--json"], &fixture.iso);
+    let output = confirm::write(|| run(&["migration-rollback", "--yes", "--json"], &fixture.iso));
     let rolled = json_stdout(&output, "migration-rollback");
     assert_eq!(rolled["status"], "rolledBack");
     assert_eq!(full_snapshot(&fixture.iso.join("hub")), before_hub);
@@ -490,7 +496,7 @@ fn manifest_symlink_inside_the_skill_is_followed_and_migrated() {
     fs::write(inbox_inner.join("docs/SKILL.md"), INNER_MD).unwrap();
     symlink("docs/SKILL.md", inbox_inner.join("SKILL.md")).unwrap();
     let inbox_arg = inbox_inner.to_string_lossy().to_string();
-    let output = run(&["library-add", &inbox_arg, "--json"], &other.iso);
+    let output = confirm::write(|| run(&["library-add", &inbox_arg, "--json"], &other.iso));
     let added = json_stdout(&output, "library-add inner-manifest");
     assert_eq!(added["status"], "added");
     assert_eq!(added["skill"], "inner-manifest");
@@ -507,7 +513,7 @@ fn manifest_symlink_inside_the_skill_is_followed_and_migrated() {
     }
     assert_eq!(full_snapshot(&outside), before_outside);
 
-    let output = run(&["migration-rollback", "--yes", "--json"], &fixture.iso);
+    let output = confirm::write(|| run(&["migration-rollback", "--yes", "--json"], &fixture.iso));
     let rolled = json_stdout(&output, "migration-rollback");
     assert_eq!(rolled["status"], "rolledBack");
     assert_eq!(full_snapshot(&fixture.iso.join("hub")), before_hub);
@@ -611,7 +617,7 @@ fn top_level_hub_symlink_is_listed_as_linked_skill_not_migrated() {
     );
     assert_symlink(&fixture.iso.join("hub/ext-skill"), &ext_target);
 
-    let output = run(&["migration-rollback", "--yes", "--json"], &fixture.iso);
+    let output = confirm::write(|| run(&["migration-rollback", "--yes", "--json"], &fixture.iso));
     let rolled = json_stdout(&output, "migration-rollback");
     assert_eq!(rolled["status"], "rolledBack");
     assert_eq!(full_snapshot(&fixture.iso.join("hub")), before_hub);

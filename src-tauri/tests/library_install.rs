@@ -2,6 +2,10 @@
 //!
 //! 只通过真实程序调用；真实 Harness 只经产品的隔离命令启动。
 
+#[path = "support/harness_program.rs"]
+mod harness_program;
+use harness_program::{find_on_path, on_path};
+
 #[path = "support/confirm.rs"]
 mod confirm;
 use confirm::Entry;
@@ -288,34 +292,6 @@ fn revision_hex(revision: &str) -> &str {
 }
 
 /// 只检查 PATH 项中是否存在这个文件，绝不执行它。
-fn find_on_path(name: &str) -> Option<PathBuf> {
-    let paths = env::var_os("PATH")?;
-    for dir in env::split_paths(&paths) {
-        // npm 在 Windows 上会放一个同名、无扩展名的 sh 脚本，不能选它。
-        #[cfg(not(windows))]
-        {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        #[cfg(windows)]
-        if let Some(pathext) = env::var_os("PATHEXT") {
-            for extension in pathext.to_string_lossy().split(';') {
-                let candidate = dir.join(format!("{name}{extension}"));
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn on_path(name: &str) -> bool {
-    find_on_path(name).is_some()
-}
-
 struct Captured {
     stdout: String,
     stderr: String,
