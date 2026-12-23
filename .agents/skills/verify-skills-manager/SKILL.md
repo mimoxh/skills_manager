@@ -1,6 +1,6 @@
 ---
 name: verify-skills-manager
-description: "Verify Skills Manager React UI in isolated Chrome on macOS when checking appearance persistence or sidebar behavior in the Vite preview."
+description: "Verify Skills Manager React UI in isolated Chrome on macOS when checking appearance persistence or the search palette in the Vite preview."
 ---
 
 ## Launch
@@ -20,15 +20,15 @@ The primary product is Windows Tauri (npm run desktop:dev). This preview exercis
 
 ## Doctor
 
-Run `"$V/run.mjs" doctor` first on trouble. Every journey repeats this read-only gate on its own server. Require the bound origin, Skills Manager title, actionable 设置 navigation (trial click), empty storage, light rendering and default neutral palette. Wait for PASS after teardown. Inspect events on failure.
+Run `"$V/run.mjs" doctor` first on trouble. Every journey repeats this read-only gate on its own server. Require the bound origin, Skills Manager title, actionable 设置 navigation (trial click), empty storage, light rendering and default indigo accent. Wait for PASS after teardown. Inspect events on failure.
 
 ## Drive
 
-Read [the map](features/README.md). Run `"$V/run.mjs" mode`, `"$V/run.mjs" palette` or `"$V/run.mjs" sidebar`. Use Playwright visible controls at every mapped entry. Never inject state or fake IPC.
+Read [the map](features/README.md). Run `"$V/run.mjs" mode`, `"$V/run.mjs" palette` or `"$V/run.mjs" search`. Use Playwright visible controls at every mapped entry. Never inject state or fake IPC.
 
 ## Evidence
 
-Keep the printed .temp/proof/<task>-<unique>/ directory. Pair events.jsonl locator records with doctor.png, intermediate PNGs and end.png. Inspect before/after rendering and compare stored values and root attributes across reload. Check errors and blocked requests before claiming coverage. A skipped entry or missing prerequisite fails that journey. Sidebar proves a visible layout change only. Mock only at existing external boundaries.
+Keep the printed .temp/proof/<task>-<unique>/ directory. Pair events.jsonl locator records with doctor.png, intermediate PNGs and end.png. Inspect before/after rendering and compare stored values and root attributes across reload. Check errors and blocked requests before claiming coverage. A skipped entry or missing prerequisite fails that journey. Mock only at existing external boundaries. Data-dependent flows (approvals, change center, MCP, migration) run against a synthetic backend instead: `npm run build && npm run test:ui:browser`.
 
 ## Cleanup
 

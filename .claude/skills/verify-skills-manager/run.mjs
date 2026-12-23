@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import assert from 'node:assert/strict'
 const {chromium} = createRequire(process.cwd()+'/.temp/verify/package.json')('playwright-core')
 const task = process.argv[2]
-assert(['doctor','mode','palette','sidebar'].includes(task))
+assert(['doctor','mode','palette','search'].includes(task))
 mkdirSync('.temp/proof',{recursive:true})
 const out = mkdtempSync('.temp/proof/'+task+'-')
 console.log(out)
@@ -21,7 +21,7 @@ async function click(target) {
 async function inspect() {
   const state = await page.evaluate(()=>({
     url:location.origin, title:document.title, storage:{...localStorage},
-    ...document.documentElement.dataset
+    ...document.querySelector('.sm-app').dataset
   }))
   log(state)
   return state
@@ -45,28 +45,32 @@ try {
   assert.equal(initial.url,new URL(url).origin)
   assert.deepEqual(initial.storage,{})
   assert.equal(initial.theme,'light')
-  assert.equal(initial.palette,'neutral')
+  assert.equal(initial.hue,'indigo')
   await shot('doctor')
-  if(task==='sidebar'){
-    await click(page.getByTitle('收起侧栏'))
-    await page.getByTitle('展开侧栏').waitFor()
-    await shot('collapsed')
-    await click(page.getByTitle('展开侧栏'))
-    await page.getByTitle('收起侧栏').waitFor()
+  if(task==='search'){
+    await page.keyboard.press('Control+k')
+    const input = page.getByRole('combobox',{name:'搜索'})
+    await input.waitFor()
+    await shot('open')
+    await input.fill('Harness')
+    log({press:'Enter'})
+    await page.keyboard.press('Enter')
+    await input.waitFor({state:'detached'})
+    await page.locator('[data-view="agents"][aria-current="page"]').waitFor()
   } else if(task!=='doctor'){
     const mode = task==='mode'
     const key = 'skills-manager.'+(mode?'theme':'palette')
-    const field = mode?'theme':'palette'
+    const field = mode?'theme':'hue'
     for(const [entry,label,value] of [
-      ['change',mode?'深色':'莓果 · 湖青',mode?'dark':'m3-berry'],
-      ['restore',mode?'浅色':'中性',mode?'light':'neutral']
+      ['change',mode?'深色':'松绿',mode?'dark':'pine'],
+      ['restore',mode?'浅色':'靛蓝',mode?'light':'indigo']
     ]){
       await click(settings)
-      const choice = page.getByRole('group',{name:mode?'明暗':'配色',exact:true}).getByRole('button',{name:label})
+      const choice = page.getByRole('radiogroup',{name:mode?'明暗':'主色',exact:true}).getByRole('radio',{name:label})
       await choice.waitFor()
       await shot(entry+'-before')
       await click(choice)
-      await page.locator('html[data-'+field+'="'+value+'"]').waitFor()
+      await page.locator('.sm-app[data-'+field+'="'+value+'"]').waitFor()
       assert.equal((await inspect()).storage[key],value)
       await shot(entry+'-after')
       await page.reload()

@@ -12,18 +12,20 @@ Skills Manager 是一个本地 Windows 桌面工具，用于管理多个 AI 客�
 
 ## 主要功能
 
-- **本机工作台**：打开就看到同步状态、已接入的工具和待处理事项（待批准的变更、同步冲突、AI 待审、MCP 待补填、本机修改），处理完立即消失。需要执行的安装、更新和移除按 Harness 分组，逐项写明原因和文件差异，勾选后才执行；移除默认不勾选，同一目录有多个来源时由你选一个。
-- **Skills 资源库**：左侧分类、中间列表、右侧可收起的详情。文件夹、ZIP 和 Git 地址共用一个「添加」入口，也能接管各 Harness 里已有的技能。每个 Skill 保留变体、版本、来源与验证记录，可改选推荐版本、固定、回退和从回收站恢复。
-- **Harness 管理**：自动识别 Codex、Claude、Claude Code、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 8 个预设。列表只显示检测到或手动添加的 Harness，其余预设在「添加」菜单里，也可以添加自定义 Harness。给 Harness 关联分类后，该分类的 Skill 会持续出现在工作台的变更里。
+- **本机工作台**：打开就看到待批准的变更和待处理事项（同步冲突、疑似敏感内容、AI 待审、MCP 待补填、本机修改），处理完立即消失；右侧画出资源库装到了哪些工具。
+- **变更中心**：从标题栏打开。各页的开关只记下你想要的状态，和自动比对出来的安装、更新、移除一起列在这里，逐项写明原因、文件差异和启动命令，勾选后才执行；移除默认不勾选，同一目录有多个来源时由你选一个。
+- **搜索**：`Ctrl/⌘ + K` 找 Skill、工具和 MCP，或执行没有风险的操作。
+- **Skills 资源库**：分类在导航里展开，列表和详情并排。文件夹、ZIP 和 Git 地址共用一个「导入」入口，也能接管各 Harness 里已有的技能。每个 Skill 保留变体、版本、来源与验证记录，可改选推荐版本、固定、回退和从回收站恢复。
+- **Harness 管理**：自动识别 Codex、Claude、Claude Code、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 8 个预设。每个 Harness 一张卡片，只显示检测到或手动添加的，其余预设在「添加工具」里，也可以添加自定义 Harness。直接在卡片上勾选要安装的分类，该分类的 Skill 会持续出现在变更里。
 - **MCP 资源库**：从本机 Harness 勾选导入，或粘贴 JSON 添加；再逐个服务选择要写入的 Harness，预览启动命令后确认。支持 `stdio`、`http`、`sse`，密钥只存系统钥匙串。
 - **多设备同步**：通过你自己的 S3 桶同步资源库，可选客户端加密。冲突项单独暂停，其他内容照常同步；Harness 设置和安装记录只留在本机。
 - **外部 Agent 接入（MCP Server 与 CLI）**：内置 stdio MCP Server（`SkillsManager.exe mcp`）与命令行工具，另有五个维护 Skill 教 Agent 如何安全地使用它们。涉及可执行文件、MCP 启动命令或权限的变更只能由本人在桌面批准；对外输出默认遮盖用途不明的 MCP 启动参数。
 - **程序自更新**：Windows 版在「设置 → 关于与更新」检查新版本、查看版本说明并安装；下载包必须与发布页给出的 SHA-256 一致，缺少或不符都拒绝安装。macOS 版只打开发布页。
-- **外观**：默认简洁中性色，明暗跟随系统；也可以固定浅色或深色，或换用另外 7 套配色。
+- **外观**：默认浅色，也可以固定深色或跟随系统；主色有靛蓝、海蓝、松绿和石墨四种。
 
 ## 技术栈
 
-- 前端：React、TypeScript、Vite、Tailwind CSS
+- 前端：React、TypeScript、Vite
 - 桌面框架：Tauri 2
 - 后端：Rust
 - 数据处理：本地文件；同步走 S3 兼容存储
@@ -66,9 +68,18 @@ npm run native:build
 npm run test:rust
 ```
 
+运行界面规则的单元测试，以及用无头 Edge/Chrome 打开构建产物、注入合成数据的流程测试（不启动桌面，不读写本机数据）：
+
+```powershell
+npm run test:ui
+npm run build
+npm install --prefix .temp/verify --no-audit playwright-core@1.65.2
+npm run test:ui:browser
+```
+
 ### 预设 Harness 自动识别
 
-Skills Manager 只按安装痕迹读取本机目录来识别预设 Harness，识别过程不会创建或修改 Harness 目录。主列表只显示已检测到或手动添加的 Harness；未检测到的预设保留在 Harness 页的「添加」菜单中，可手动加入。某个预设目录不可读时只在主列表标记该项为「异常」，不影响其他预设识别。
+Skills Manager 只按安装痕迹读取本机目录来识别预设 Harness，识别过程不会创建或修改 Harness 目录。主列表只显示已检测到或手动添加的 Harness；未检测到的预设保留在 Harness 页的「添加工具」中，可手动加入。某个预设目录不可读时只在主列表标记该项为「异常」，不影响其他预设识别。
 
 CLI 可使用 `harness-presets [--json]`（别名 `presets`）查看同一结果，用 `add-agent <type> [--path <技能目录>]`（别名 `add-harness`）添加 8 个预设之一；MCP 工具 `list_harness_presets` 返回相同 JSON。名称和技能目录留空时由程序补默认值。
 

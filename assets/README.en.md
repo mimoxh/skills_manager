@@ -12,18 +12,20 @@ Skills Manager is a local Windows desktop tool for managing Agent Skills and MCP
 
 ## Features
 
-- **Workbench:** the first page shows sync status, connected tools, and items that need attention: changes awaiting approval, sync conflicts, AI classification reviews, MCP values to fill in, and local edits. Each item disappears once handled. Installs, updates and removals are grouped by harness with the reason and file differences, and run only when ticked. Removals are never ticked by default, and when several sources target one directory you pick one.
-- **Skills library:** categories on the left, the list in the middle, and a collapsible detail pane on the right. Folders, ZIP files and Git URLs share one Add entry, and skills already present in a harness can be taken over. Every skill keeps its variants, versions, origin and verification records, and you can change the recommended version, pin, roll back, or restore from the trash.
-- **Harness management:** auto-detects 8 presets: Codex, Claude, Claude Code, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio. The list shows only detected or manually added harnesses. Other presets stay in the Add menu, and custom harnesses are supported. Link a category to a harness and its skills keep showing up as changes on the workbench.
+- **Workbench:** the first page shows changes awaiting approval and items that need attention: sync conflicts, possibly sensitive content, AI classification reviews, MCP values to fill in, and local edits. Each item disappears once handled. A diagram shows which tools the library is installed in.
+- **Change center:** opens from the title bar. Switches on every page only record the state you want; they are listed here together with the detected installs, updates and removals, each with its reason, file differences and launch command, and run only when ticked. Removals are never ticked by default, and when several sources target one directory you pick one.
+- **Search:** `Ctrl/⌘ + K` finds skills, tools and MCP servers, or runs low-risk commands.
+- **Skills library:** categories open in the navigation, with the list and details side by side. Folders, ZIP files and Git URLs share one Import entry, and skills already present in a harness can be taken over. Every skill keeps its variants, versions, origin and verification records, and you can change the recommended version, pin, roll back, or restore from the trash.
+- **Harness management:** auto-detects 8 presets: Codex, Claude, Claude Code, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio. Each harness has a card, and only detected or manually added ones are shown. Other presets are under Add tool, and custom harnesses are supported. Tick categories on the card and their skills keep showing up as changes.
 - **MCP library:** import servers from harnesses on this computer or paste JSON, choose the harnesses for each server, and confirm after previewing the launch command. Supports `stdio`, `http` and `sse`. Secrets stay in the system keychain.
 - **Multi-device sync:** syncs the library through your own S3 bucket, with optional client-side encryption. A conflict pauses only the item involved. Harness settings and install records stay on each device.
 - **External agents (MCP server and CLI):** a built-in stdio MCP server (`SkillsManager.exe mcp`) and command line, plus five maintenance Skills that teach agents to use them safely. Changes that involve executable files, MCP launch commands or permissions can only be approved by you in the desktop app. MCP launch arguments of unknown purpose are masked in external output.
 - **App self-update:** on Windows, **设置 → 关于与更新** (Settings → About and updates) checks for a new version, shows release notes and installs it. The download must match the published SHA-256; a missing or different checksum is refused. On macOS the app only opens the releases page.
-- **Appearance:** a plain neutral look that follows the system's light or dark mode. You can also fix either mode or choose one of 7 other palettes.
+- **Appearance:** light by default; you can fix dark mode or follow the system, and pick one of four accent colors.
 
 ## Tech Stack
 
-- Frontend: React, TypeScript, Vite, Tailwind CSS
+- Frontend: React, TypeScript, Vite
 - Desktop shell: Tauri 2
 - Backend: Rust
 - Data handling: local files; sync uses S3-compatible storage
