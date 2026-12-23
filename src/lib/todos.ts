@@ -64,6 +64,7 @@ export function headline(data: WorkbenchData, changes: WorkbenchChange[], loadin
   if (ready) return `${ready} 项变更可以执行`;
   if (rest) return `还有 ${rest} 件事`;
   if (removes) return `还有 ${removes} 项移除由你决定`;
+  if (data.library?.skills.length === 0) return "从导入第一个 Skill 开始";
   return loading ? "正在读取…" : "都处理完了";
 }
 

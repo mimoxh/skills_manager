@@ -398,7 +398,7 @@
     get_harness_verification: ({ agentId, skill }) => ({ harnessId: agentId, harnessName: "团队终端", skillsPath: "", mcpConfigPath: null, skill, steps: ["打开团队终端并重新载入技能", "确认列表里有要验收的 Skill", "按说明触发一次"], records: state.verified }),
     record_harness_verification: ({ agentId, skill, result, note }) => { state.verified.unshift({ harnessId: agentId, skill, result, note, method: "manual", recordedAt: ago(0) }); return handlers.get_harness_verification({ agentId, skill }); },
     repair_claude_cowork_manifest: () => { state.registered = true; return { imported: 1, skipped: 0, message: "已把 email-draft 补登记到插件清单" }; },
-    list_library_skills: () => (options.empty ? { initialized: true, path: "", skills: [] } : { initialized: true, path: `${U}AppData\\Local\\skill-sync-manager\\library`, skills: skills.map((skill) => ({ ...skill, variants: skill.variants.map((entry) => ({ ...entry, versions: entry.versions.map((version) => ({ ...version, revisions: version.revisions.map(({ files, verifications, ...rest }) => rest) })) })) })) }),
+    list_library_skills: () => ({ initialized: true, path: `${U}AppData\\Local\\skill-sync-manager\\library`, skills: skills.map((skill) => ({ ...skill, variants: skill.variants.map((entry) => ({ ...entry, versions: entry.versions.map((version) => ({ ...version, revisions: version.revisions.map(({ files, verifications, ...rest }) => rest) })) })) })) }),
     get_library_skill: ({ name }) => skillBy(name) ?? fail(`资源库中没有名为「${name}」的 Skill`),
     get_library_skill_history: ({ name }) => ({ skill: name, variants: skillBy(name).variants.map((entry) => ({ name: entry.name, targets: entry.targets, recommended: entry.recommended, history: entry.versions.flatMap((version) => version.revisions.map((item) => ({ version: version.version, versionInferred: false, revision: item.revision, importedAt: item.importedAt, origins: item.origins, integrity: item.integrity, distributable: item.distributable, recommended: entry.recommended.revision === item.revision, verification: { status: "passed", targets: item.verifications.map((record) => ({ target: record.target, targetName: record.targetName, status: record.status, method: record.method, recordedAt: record.recordedAt, targetConfigured: true })) } }))) })) }),
     set_library_recommended: ({ name, variant: variantName, version, revision: wanted }) => { const entry = skillBy(name).variants.find((item) => item.name === variantName); entry.recommended = { version, versionInferred: false, revision: wanted, mode: "manual", setAt: ago(0) }; return { status: "changed" }; },
@@ -519,6 +519,11 @@
     "plugin:window|start_dragging": () => { state.dragged = true; },
     "plugin:dialog|open": () => `${U}Documents\\skills`,
   };
+
+  if (options.empty) {
+    for (const list of [skills, installs, mcp, mcpInstalls, requests, conflicts, reviews, drafts, trash, sync.pendingReview, localEdits.installs, localEdits.revisions]) list.length = 0;
+    for (const on of Object.values(state.maintenance)) for (const target of Object.keys(on)) delete on[target];
+  }
 
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },

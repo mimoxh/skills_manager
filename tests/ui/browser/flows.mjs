@@ -615,6 +615,7 @@ export const flows = [
     name: "空资源库给出下一步",
     async run(open) {
       const { page } = await start(open, { synthetic: { empty: true } });
+      await page.getByRole("heading", { name: "从导入第一个 Skill 开始" }).waitFor();
       await page.getByText("资源库还是空的").waitFor();
       await button(page, "导入第一个 Skill").click();
       await page.locator("[data-task=import]").waitFor();
