@@ -1,72 +1,39 @@
-import React from "react";
-import ReactDOM from "react-dom/client";
-import App from "./App";
-import { MigrationPreviewView } from "./components/views/MigrationPreviewView";
+import { StrictMode, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { api } from "./api";
+import App from "./App";
+import { MigrationPreviewView } from "./components/migration/MigrationPreviewView";
+import { Loading } from "./components/ui/Loading";
+import { useTheme } from "./hooks/useTheme";
+import { errorText } from "./lib/text";
 import type { MigrationStartup } from "./types";
-import "./index.css";
-import "./themes.css";
-import "./neutral.css";
+import "./styles/index.css";
 
-type StartupState =
-  | { phase: "pending" }
-  | { phase: "notNeeded"; notice?: string }
-  | { phase: "ready"; startup: Extract<MigrationStartup, { status: "ready" }> }
-  | { phase: "error"; error: string };
+type Startup = { phase: "pending" } | { phase: "error"; error: string } | { phase: "done"; startup: MigrationStartup };
 
-// 启动分流：先查迁移预览；ready/出错时只渲染只读预览（绝不渲染 App、绝不调 get_initial_data）。
+/** 启动分流：先查迁移预览；需要迁移或出错时只显示预览页，不加载 App，也不读取其他数据。 */
 function Root() {
-  const [state, setState] = React.useState<StartupState>({ phase: "pending" });
+  const theme = useTheme();
+  const [state, setState] = useState<Startup>({ phase: "pending" });
 
-  React.useEffect(() => {
-    let cancelled = false;
-    api
-      .getMigrationPreview()
-      .then((startup) => {
-        if (cancelled) return;
-        if (startup.status === "ready") {
-          setState({ phase: "ready", startup });
-        } else {
-          setState({ phase: "notNeeded", notice: startup.notice });
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setState({ phase: "error", error: String(error) });
-        }
-      });
+  useEffect(() => {
+    let current = true;
+    api.getMigrationPreview()
+      .then((startup) => current && setState({ phase: "done", startup }))
+      .catch((error) => current && setState({ phase: "error", error: errorText(error) }));
     return () => {
-      cancelled = true;
+      current = false;
     };
   }, []);
 
-  if (state.phase === "pending") {
-    return (
-      <div style={{ display: "flex", height: "100vh", alignItems: "center", justifyContent: "center" }}>
-        <div style={{ fontSize: 14, color: "var(--text-tertiary)" }}>正在检查旧版数据…</div>
-      </div>
-    );
-  }
-  if (state.phase === "error") {
-    return <MigrationPreviewView error={state.error} />;
-  }
-  if (state.phase === "ready") {
-    return <MigrationPreviewView preview={state.startup.preview} notice={state.startup.notice} />;
-  }
+  if (state.phase === "done" && state.startup.status === "notNeeded") return <App notice={state.startup.notice} theme={theme} />;
   return (
-    <>
-      {state.phase === "notNeeded" && state.notice && (
-        <div style={{ padding: "10px 16px", fontSize: 13, color: "var(--warning, var(--text))", background: "var(--surface)", borderBottom: "1px solid var(--border)", whiteSpace: "pre-wrap" }}>
-          {state.notice}
-        </div>
-      )}
-      <App />
-    </>
+    <div className="sm-app sm-solo" data-hue={theme.hue} data-theme={theme.resolved}>
+      {state.phase === "pending" && <Loading text="正在检查旧版数据…" />}
+      {state.phase === "error" && <MigrationPreviewView error={state.error} />}
+      {state.phase === "done" && state.startup.status === "ready" && <MigrationPreviewView notice={state.startup.notice} preview={state.startup.preview} />}
+    </div>
   );
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <Root />
-  </React.StrictMode>,
-);
+createRoot(document.getElementById("root") as HTMLElement).render(<StrictMode><Root /></StrictMode>);

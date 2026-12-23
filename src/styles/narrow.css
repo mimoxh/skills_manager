@@ -1,0 +1,66 @@
+/* 窗口最小 960×680：收窄边距，列表与详情照常并排。 */
+
+@media (max-width: 1119px) {
+  .sm-app {
+    --sm-x: 26px;
+    grid-template-columns: 184px minmax(0, 1fr);
+  }
+  .sm-bench {
+    grid-template-columns: minmax(0, 1fr) 250px;
+    gap: 26px;
+  }
+  .sm-split {
+    grid-template-columns: 318px minmax(0, 1fr);
+  }
+  .sm-detail {
+    padding: 22px var(--sm-x) 36px 24px;
+  }
+  .sm-ask {
+    padding: 18px 20px;
+  }
+  .sm-todo {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .sm-rowname {
+    width: 84px;
+  }
+  .sm-files {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .sm-files nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .sm-files nav button {
+    width: auto;
+  }
+  .sm-tabs {
+    gap: 17px;
+  }
+  .sm-cards,
+  .sm-cols,
+  .sm-cols > div {
+    gap: 14px;
+  }
+  .sm-c {
+    padding: 16px 17px;
+  }
+  .sm-hue {
+    padding: 0 8px 0 6px;
+  }
+  .sm-looks + .sm-wrap {
+    gap: 4px;
+  }
+  .sm-sub {
+    margin-left: 26px;
+  }
+  .sm-page {
+    padding-bottom: 30px;
+  }
+  .sm-has-dock {
+    padding-bottom: 96px;
+  }
+}

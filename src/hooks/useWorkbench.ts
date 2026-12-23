@@ -1,58 +1,59 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import {
+  EMPTY_INTENTS,
+  changesOf,
+  distributionBatch,
+  executeBatches,
+  isIntentPlan,
+  linkBatch,
+  maintenanceBatch,
+  mcpBatch,
+  planRequests,
+  pruneSelection,
+  selectedIds,
+  settleIntents,
+  versionBatch,
+  type Batch,
+  type ExecutionOutcome,
+  type Intents,
+  type PlanRequest,
+  type ResultItem,
+  type Selection,
+} from "../lib/changes";
+import { errorText } from "../lib/text";
 import type {
+  AiClassifyReviewEntry,
+  CategoryListing,
   ChangeRequest,
+  CleanedDraft,
   DistributionItem,
+  DraftListOutcome,
+  HarnessCategoryLink,
   InstallListing,
   LibraryListing,
   LibraryMcpServer,
   LibrarySyncConflict,
   LibrarySyncStatusView,
-  LinkDistributionPreview,
   LocalEditsListing,
-  McpDistributionItem,
-  McpDistributionOutput,
-  VersionPreview,
+  MaintenanceSkillList,
+  McpInstallView,
 } from "../types";
 
-/** 三种来源的变更统一成一行：分类关联、版本更新、MCP 写入。 */
-export interface WorkbenchChange {
-  key: string;
-  source: "link" | "version" | "mcp";
-  id: string;
-  target: string;
-  targetName: string;
-  name: string;
-  action: string;
-  cause: string;
-  reason?: string;
-  version?: string;
-  diff?: DistributionItem["diff"];
-  launch?: McpDistributionItem["launch"];
-  selectable: boolean;
-  defaultSelected: boolean;
-  conflictPath?: string;
-}
-
-interface McpPairs {
-  targets: string[];
-  removes: string[];
-}
-
-interface WorkbenchData {
+export interface WorkbenchData {
   library: LibraryListing | null;
   installs: InstallListing | null;
   sync: LibrarySyncStatusView | null;
   conflicts: LibrarySyncConflict[];
   requests: ChangeRequest[];
-  reviewCount: number;
-  mcpServers: LibraryMcpServer[];
+  reviews: AiClassifyReviewEntry[];
+  mcpServers: LibraryMcpServer[] | null;
+  mcpInstalls: McpInstallView[];
   localEdits: LocalEditsListing | null;
-  link: LinkDistributionPreview | null;
-  versions: VersionPreview | null;
-  mcp: McpDistributionOutput | null;
-  mcpPairs: McpPairs;
-  errors: string[];
+  categories: CategoryListing | null;
+  links: HarnessCategoryLink[];
+  maintenance: MaintenanceSkillList["skills"];
+  drafts: DraftListOutcome | null;
 }
 
 const EMPTY: WorkbenchData = {
@@ -61,142 +62,157 @@ const EMPTY: WorkbenchData = {
   sync: null,
   conflicts: [],
   requests: [],
-  reviewCount: 0,
-  mcpServers: [],
+  reviews: [],
+  mcpServers: null,
+  mcpInstalls: [],
   localEdits: null,
-  link: null,
-  versions: null,
-  mcp: null,
-  mcpPairs: { targets: [], removes: [] },
-  errors: [],
+  categories: null,
+  links: [],
+  maintenance: [],
+  drafts: null,
 };
 
-/** 「一键接入」写入 Harness 的本程序条目名。 */
-export const SELF_MCP_NAME = "skills-manager";
+const PLAN_NAMES: Record<string, string> = { link: "分类关联变更", update: "版本更新", mcp: "MCP 变更", maintenance: "维护 Skill" };
 
-const SETTLED = new Set(["alreadyInstalled", "unchanged", "kept"]);
-
-/** 没有动作、也没被拦下的项不显示；被拦下的要写明原因。 */
-function worthShowing(item: { action: string; status: string }) {
-  if (item.status === "blocked" || item.status === "pendingFill") return true;
-  return item.action !== "keep" && !SETTLED.has(item.status);
-}
-
-export function changesOf(data: WorkbenchData): WorkbenchChange[] {
-  const conflictPath = new Map<string, string>();
-  for (const conflict of data.link?.conflicts ?? []) {
-    for (const id of conflict.items) conflictPath.set(id, conflict.path);
+async function previewPlan(request: PlanRequest): Promise<Batch> {
+  switch (request.kind) {
+    case "skill": {
+      const { skill, targets, removes, choices } = request;
+      return distributionBatch(skill, { targets, removes, choices }, await api.previewDistribution(skill, targets, removes, choices));
+    }
+    case "version": {
+      const { operation, skill, target, version, revision } = request;
+      const preview = await api.previewInstallVersions(operation, skill ? [skill] : [], target ? [target] : [], version, revision);
+      return versionBatch(request.key, { operation, skill, target, version, revision }, preview);
+    }
+    case "link":
+      return linkBatch(await api.previewLinkDistribution([]));
+    case "mcp":
+      return mcpBatch(request.key, request, await api.previewMcpDistribution(request.targets, request.removes));
+    case "maintenance":
+      return maintenanceBatch(request.key, request, await api.previewMaintenanceSkills(request.targets, request.removes));
   }
-  const skillChange = (source: "link" | "version", item: DistributionItem, name: string): WorkbenchChange => ({
-    key: item.id,
-    source,
-    id: item.id,
-    target: item.target,
-    targetName: item.targetName,
-    name,
-    action: item.action,
-    cause: item.cause,
-    reason: item.reason,
-    version: item.version,
-    diff: item.diff,
-    selectable: item.selectable,
-    defaultSelected: item.defaultSelected,
-    conflictPath: source === "link" ? conflictPath.get(item.id) : undefined,
-  });
-  const link = (data.link?.items ?? []).filter(worthShowing).map((item) => skillChange("link", item, item.skill));
-  const shown = new Set(link.map((change) => change.id));
-  const versions = (data.versions?.items ?? [])
-    .filter((item) => worthShowing(item) && !shown.has(item.id))
-    .map((item) => skillChange("version", item, item.id.slice(0, item.id.lastIndexOf(`@${item.target}`))));
-  const mcp = (data.mcp?.items ?? []).filter(worthShowing).map((item): WorkbenchChange => ({
-    key: `mcp:${item.id}`,
-    source: "mcp",
-    id: item.id,
-    target: item.target,
-    targetName: item.targetName,
-    name: item.server,
-    action: item.action,
-    cause: item.cause,
-    reason: item.reason,
-    launch: item.launch,
-    selectable: item.selectable,
-    defaultSelected: item.defaultSelected,
-  }));
-  return [...link, ...versions, ...mcp];
 }
 
-function adjustments(items: Array<{ id: string; selectable: boolean; defaultSelected: boolean }>, wanted: Set<string>) {
-  return {
-    select: items.filter((item) => item.selectable && wanted.has(item.id) && !item.defaultSelected).map((item) => item.id),
-    deselect: items.filter((item) => item.selectable && !wanted.has(item.id) && item.defaultSelected).map((item) => item.id),
-  };
+const libraryResult = (item: DistributionItem): ResultItem => ({ id: item.id, result: item.result, reason: item.reason, backup: item.backup?.path });
+
+/** 用这一批自己的请求和预览编号确认；编号由后端核对，不符就不写入。 */
+async function confirmPlan(batch: Batch, select: string[], deselect: string[]): Promise<ResultItem[]> {
+  const { request, previewId } = batch;
+  switch (request.kind) {
+    case "skill":
+      return (await api.confirmDistribution(request.skill, request.targets, request.removes, request.choices, previewId, select, deselect)).items.map(libraryResult);
+    case "version":
+      return (await api.confirmInstallVersions(
+        request.operation, request.skill ? [request.skill] : [], request.target ? [request.target] : [],
+        request.version, request.revision, previewId, select, deselect,
+      )).items.map(libraryResult);
+    case "link":
+      return (await api.confirmLinkDistribution([], previewId, select, deselect)).items.map(libraryResult);
+    case "mcp":
+      return (await api.confirmMcpDistribution(request.targets, request.removes, previewId, select, deselect)).items
+        .map((item) => ({ id: item.id, result: item.result, reason: item.resultReason ?? item.reason }));
+    case "maintenance":
+      return (await api.confirmMaintenanceSkills(request.targets, request.removes, previewId, select, deselect)).items
+        .map((item) => ({ id: item.id, result: item.result, reason: item.reason ?? undefined, backup: item.backup }));
+  }
 }
 
-export interface ExecutionOutcome {
-  succeeded: number;
-  failures: string[];
+interface Plans {
+  batches: Batch[];
+  /** 键为请求的 key。 */
+  errors: Record<string, string>;
 }
 
+/** 资源库、待办与统一变更队列。所有页面共用这一份，改动后调用 `reload`。 */
 export function useWorkbench() {
   const [data, setData] = useState<WorkbenchData>(EMPTY);
+  const [readErrors, setReadErrors] = useState<string[]>([]);
+  const [plans, setPlansState] = useState<Plans>({ batches: [], errors: {} });
+  const plansRef = useRef(plans);
+  const [intents, setIntentsState] = useState<Intents>(EMPTY_INTENTS);
+  const [selection, setSelection] = useState<Selection>({ touched: {}, choices: {} });
   const [loading, setLoading] = useState(true);
-  const generation = useRef(0);
+  const [planning, setPlanning] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [cleanedDrafts, setCleanedDrafts] = useState<CleanedDraft[]>([]);
+  const intentsRef = useRef(intents);
+  const installsRef = useRef<McpInstallView[]>([]);
+  const readRound = useRef(0);
+  const planRound = useRef(0);
+
+  const plan = useCallback(async (intentsOnly: boolean) => {
+    const round = ++planRound.current;
+    setPlanning(true);
+    // 意图改变也会改变「已写入的 MCP 条目」那一份的范围。
+    const affected = (key: string) => !intentsOnly || isIntentPlan(key) || key === "mcp";
+    const requests = planRequests(intentsRef.current, installsRef.current);
+    const results = await Promise.all(
+      requests.map(async (request) => {
+        if (!affected(request.key)) return { key: request.key };
+        try {
+          return { key: request.key, batch: await previewPlan(request) };
+        } catch (error) {
+          return { key: request.key, error: errorText(error) };
+        }
+      }),
+    );
+    if (round !== planRound.current) return;
+    const before = plansRef.current;
+    const errors: Record<string, string> = {};
+    const batches = results.flatMap(({ key, batch, error }) => {
+      const failed = error ?? (affected(key) ? undefined : before.errors[key]);
+      if (failed) errors[key] = failed;
+      const next = batch ?? (affected(key) ? undefined : before.batches.find((kept) => kept.key === key));
+      return next ? [next] : [];
+    });
+    plansRef.current = { batches, errors };
+    setPlansState(plansRef.current);
+    setSelection((current) => pruneSelection(current, before.batches, batches));
+    setPlanning(false);
+  }, []);
 
   const reload = useCallback(async () => {
-    const current = ++generation.current;
+    const round = ++readRound.current;
     setLoading(true);
     const errors: string[] = [];
-    const read = async <T,>(what: string, task: Promise<T>, fallback: T): Promise<T> => {
+    // 哪项先读到就先显示，读不到的写明原因，保留上一次的内容。
+    const read = async <K extends keyof WorkbenchData>(what: string, key: K, task: Promise<WorkbenchData[K]>) => {
       try {
-        return await task;
+        const value = await task;
+        if (round === readRound.current) setData((current) => ({ ...current, [key]: value }));
       } catch (error) {
-        errors.push(`${what}读取失败：${String(error)}`);
-        return fallback;
+        errors.push(`${what}读取失败：${errorText(error)}`);
       }
     };
-    const mcp = async (): Promise<[McpDistributionOutput | null, McpPairs]> => {
-      const pairs: McpPairs = { targets: [], removes: [] };
-      for (const install of await api.listMcpInstalls()) {
-        const pair = `${install.server}=${install.target}`;
-        if (install.inLibrary) pairs.targets.push(pair);
-        // 资源库里已删除的服务建议移除；本程序自己的接入条目本来就不在资源库里。
-        else if (install.server !== SELF_MCP_NAME) pairs.removes.push(pair);
-      }
-      if (pairs.targets.length + pairs.removes.length === 0) return [null, pairs];
-      return [await api.previewMcpDistribution(pairs.targets, pairs.removes), pairs];
-    };
-    const [library, installs, sync, conflicts, requests, reviews, mcpServers, localEdits, link, versions, [mcpPreview, mcpPairs]] =
-      await Promise.all([
-        read("资源库", api.listLibrarySkills(), null),
-        read("安装记录", api.listLibraryInstalls(), null),
-        read("同步状态", api.getLibrarySyncStatus(), null),
-        read("同步冲突", api.listLibrarySyncConflicts(), { conflictCount: 0, conflicts: [] }),
-        read("待批准申请", api.listChangeRequests(), { requests: [] }),
-        read("AI 待审", api.listAiClassifyReviews(), { items: [] }),
-        read("MCP 资源库", api.listLibraryMcpServers(), []),
-        read("本机修改", api.listLocalEdits(), null),
-        read("分类关联变更", api.previewLinkDistribution([]), null),
-        read("版本更新", api.previewInstallVersions("update", [], []), null),
-        read<[McpDistributionOutput | null, McpPairs]>("MCP 变更", mcp(), [null, { targets: [], removes: [] }]),
-      ]);
-    if (current !== generation.current) return;
-    setData({
-      library,
-      installs,
-      sync,
-      conflicts: conflicts.conflicts,
-      requests: requests.requests,
-      reviewCount: reviews.items.length,
-      mcpServers,
-      localEdits,
-      link,
-      versions,
-      mcp: mcpPreview,
-      mcpPairs,
-      errors,
+    const mcpInstalls = api.listMcpInstalls().then((installs) => {
+      installsRef.current = installs;
+      return installs;
     });
+    await Promise.all([
+      read("资源库", "library", api.listLibrarySkills()),
+      read("安装记录", "installs", api.listLibraryInstalls()),
+      read("分类", "categories", api.listLibraryCategories()),
+      read("分类关联", "links", api.listHarnessCategoryLinks().then((listing) => listing.links)),
+      read("同步状态", "sync", api.getLibrarySyncStatus()),
+      read("同步冲突", "conflicts", api.listLibrarySyncConflicts().then((listing) => listing.conflicts)),
+      read("待批准申请", "requests", api.listChangeRequests().then((listing) => listing.requests)),
+      read("AI 待审", "reviews", api.listAiClassifyReviews().then((listing) => listing.items)),
+      read("MCP 资源库", "mcpServers", api.listLibraryMcpServers()),
+      read("MCP 写入记录", "mcpInstalls", mcpInstalls),
+      read("本机修改", "localEdits", api.listLocalEdits()),
+      read("维护 Skill", "maintenance", api.listMaintenanceSkills().then((listing) => listing.skills)),
+      read("草稿", "drafts", api.listDrafts().then((outcome) => {
+        // 清理只在发生的那一次返回，留着让本人看到。
+        if (outcome.cleaned.length > 0) setCleanedDrafts((current) => [...current, ...outcome.cleaned]);
+        return outcome;
+      })),
+    ]);
+    if (round !== readRound.current) return;
+    setReadErrors(errors);
     setLoading(false);
-  }, []);
+    await plan(false);
+  }, [plan]);
 
   /** 只刷新会被别的进程随时改动、读取又便宜的部分。 */
   const reloadPending = useCallback(async () => {
@@ -224,48 +240,43 @@ export function useWorkbench() {
     };
   }, [reload, reloadPending]);
 
-  /**
-   * 只执行勾选项。三份预览各自带编号，由后端核对后才写入；
-   * 任何一份失效就停在那里，把已经完成的如实报出来。
-   */
-  const execute = useCallback(
-    async (selected: WorkbenchChange[]): Promise<ExecutionOutcome> => {
-      const outcome: ExecutionOutcome = { succeeded: 0, failures: [] };
-      const idsOf = (source: WorkbenchChange["source"]) =>
-        new Set(selected.filter((change) => change.source === source).map((change) => change.id));
-      const collect = (items: Array<{ id: string; result?: string; reason?: string; resultReason?: string }>) => {
-        for (const item of items) {
-          if (item.result === "succeeded") outcome.succeeded += 1;
-          if (item.result === "failed") outcome.failures.push(`${item.id}：${item.resultReason ?? item.reason ?? "执行失败"}`);
-        }
-      };
-      try {
-        const versionIds = idsOf("version");
-        if (data.versions && versionIds.size > 0) {
-          const { select, deselect } = adjustments(data.versions.items, versionIds);
-          collect((await api.confirmInstallVersions("update", [], [], undefined, undefined, data.versions.previewId, select, deselect)).items);
-        }
-        const linkIds = idsOf("link");
-        if (data.link && linkIds.size > 0) {
-          const { select, deselect } = adjustments(data.link.items, linkIds);
-          collect((await api.confirmLinkDistribution([], data.link.previewId, select, deselect)).items);
-        }
-        const mcpIds = idsOf("mcp");
-        if (data.mcp && mcpIds.size > 0) {
-          const { select, deselect } = adjustments(data.mcp.items, mcpIds);
-          collect((await api.confirmMcpDistribution(data.mcpPairs.targets, data.mcpPairs.removes, data.mcp.previewId, select, deselect)).items);
-        }
-      } catch (error) {
-        const reason = String(error);
-        outcome.failures.push(
-          reason.includes("已失效") ? "执行前资源库或目标目录又变了，剩下的没有写入。清单已刷新，请重新勾选。" : reason,
-        );
-      }
+  /** 改目标意图：只记下来并重新预览，不写入。 */
+  const want = useCallback((update: (current: Intents) => Intents) => {
+    intentsRef.current = update(intentsRef.current);
+    setIntentsState(intentsRef.current);
+    void plan(true);
+  }, [plan]);
+
+  const changes = useMemo(() => changesOf(plans.batches), [plans.batches]);
+
+  /** 执行勾选项；给了 `only` 时只执行这几项。 */
+  const execute = useCallback(async (only?: Set<string>): Promise<ExecutionOutcome> => {
+    setRunning(true);
+    try {
+      const steps = plans.batches.map((batch) => ({
+        batch,
+        wanted: only
+          ? new Set(changes.filter((change) => change.batch === batch.key && change.selectable && only.has(change.key)).map((change) => change.id))
+          : selectedIds(batch, changes, selection),
+      }));
+      const outcome = await executeBatches(steps, { refresh: (batch) => previewPlan(batch.request), confirm: confirmPlan });
+      intentsRef.current = settleIntents(intentsRef.current, outcome.done);
+      setIntentsState(intentsRef.current);
+      // 执行过的项内容变了，重新读取时会自动取消勾选；没碰到的保持原样。
       await reload();
       return outcome;
-    },
-    [data, reload],
-  );
+    } finally {
+      setRunning(false);
+    }
+  }, [changes, plans.batches, reload, selection]);
 
-  return { data, loading, reload, reloadPending, execute };
+  const planErrors = Object.entries(plans.errors).map(([key, error]) => ({ key, name: PLAN_NAMES[key] ?? key.slice(key.indexOf(":") + 1), error }));
+
+  return {
+    data, readErrors, loading, planning, running, reload, reloadPending,
+    intents, want, changes, batches: plans.batches, planErrors, selection, setSelection, execute,
+    cleanedDrafts,
+  };
 }
+
+export type Workbench = ReturnType<typeof useWorkbench>;

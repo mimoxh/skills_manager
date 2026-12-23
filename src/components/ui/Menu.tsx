@@ -1,80 +1,104 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Ellipsis, type LucideIcon } from "lucide-react";
+import { cx } from "../../lib/utils";
+import { Count, Icon } from "./kit";
 
-export interface MenuEntry {
+export interface MenuItem {
+  icon: LucideIcon;
   label: string;
-  hint?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  title?: string;
+  count?: number;
   onSelect: () => void;
 }
 
-/** 按钮加下拉菜单：点外面或按 Esc 关闭，关闭后焦点回到按钮。 */
-export function Menu({ label, entries, primary = false, disabled = false }: {
-  label: string;
-  entries: MenuEntry[];
-  primary?: boolean;
+/** 图标按钮加下拉菜单：点外面或按 Esc 关闭，关闭后焦点回到按钮；靠近底部时向上展开。 */
+export function Menu({ label = "更多操作", icon = Ellipsis, items, disabled }: {
+  label?: string;
+  icon?: LucideIcon;
+  items: (MenuItem | false | null | undefined)[];
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [up, setUp] = useState(false);
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const menuRef = useRef<HTMLSpanElement>(null);
+  const shown = items.filter((item): item is MenuItem => Boolean(item));
+
+  useLayoutEffect(() => {
+    if (!open || !menuRef.current) return;
+    const frame = menuRef.current.closest(".sm-page, .sm-detail, .sm-sheet, .sm-drawer")?.getBoundingClientRect();
+    const trigger = rootRef.current!.getBoundingClientRect();
+    const height = menuRef.current.offsetHeight + 14;
+    setUp(Boolean(frame) && trigger.bottom + height > frame!.bottom && trigger.top - height > frame!.top);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    rootRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus({ preventScroll: true });
+    menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus({ preventScroll: true });
     const onPointerDown = (event: PointerEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-        triggerRef.current?.focus();
-        return;
-      }
-      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      const items = [...(rootRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])];
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      const index = items.indexOf(document.activeElement as HTMLButtonElement);
-      items[(index + step + items.length) % items.length]?.focus();
-      event.preventDefault();
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
+    return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [open]);
 
   return (
-    <div className="menu-anchor" ref={rootRef}>
+    <span
+      className="sm-pop"
+      onKeyDown={(event) => {
+        if (!open) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setOpen(false);
+          rootRef.current?.querySelector("button")?.focus();
+        }
+        const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)") ?? [])];
+        const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        buttons[(at + step + buttons.length) % buttons.length]?.focus();
+      }}
+      ref={rootRef}
+    >
       <button
         aria-expanded={open}
         aria-haspopup="menu"
-        className={`btn btn-sm ${primary ? "btn-primary" : "btn-secondary"}`}
+        aria-label={label}
+        className="sm-ico"
         disabled={disabled}
         onClick={() => setOpen((current) => !current)}
-        ref={triggerRef}
+        title={label}
         type="button"
       >
-        {label}
+        <Icon icon={icon} />
       </button>
       {open && (
-        <div className="menu" role="menu">
-          {entries.map((entry) => (
+        <span className="sm-menu" data-live={up ? "up" : "down"} ref={menuRef} role="menu">
+          {shown.map((item) => (
             <button
-              key={entry.label}
+              className={cx(item.danger && "sm-danger")}
+              disabled={item.disabled}
+              key={item.label}
               onClick={() => {
                 setOpen(false);
-                entry.onSelect();
+                // 先把焦点还给按钮，接着打开的对话框关闭后才回得来。
+                rootRef.current?.querySelector("button")?.focus();
+                item.onSelect();
               }}
               role="menuitem"
+              title={item.title}
               type="button"
             >
-              {entry.label}
-              {entry.hint && <small>{entry.hint}</small>}
+              <Icon icon={item.icon} size={15} />
+              <span>{item.label}</span>
+              {item.count ? <Count value={item.count} /> : null}
             </button>
           ))}
-        </div>
+        </span>
       )}
-    </div>
+    </span>
   );
 }

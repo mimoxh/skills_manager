@@ -1,47 +1,45 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { errorText } from "../lib/text";
 import type { AgentProfile, GroupedSkill, HarnessPreset } from "../types";
-import { useToast } from "./useToast";
-import { useUpdates } from "./useUpdates";
+import type { ShowToast } from "./useToasts";
 
-/** 应用级数据：本机 Harness 与其中已装的 Skill。各页自己的数据由各页读取。 */
-export function useAppState() {
-  const { toast, showToast, dismissToast } = useToast();
+/** 本机的工具与其中已装的 Skill。资源库与变更由 useWorkbench 读取。 */
+export function useAppState(showToast: ShowToast) {
   // 引用计数：嵌套或并发操作不会提前归零
   const busyCountRef = useRef(0);
-  const [busy, setBusyState] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [skills, setSkills] = useState<GroupedSkill[]>([]);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
-  const [harnessPresets, setHarnessPresets] = useState<HarnessPreset[]>([]);
+  const [presets, setPresets] = useState<HarnessPreset[]>([]);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
-  const updates = useUpdates({ showToast });
 
   const run = useCallback(async <T,>(task: () => Promise<T>, fallback: T): Promise<T> => {
     busyCountRef.current += 1;
-    setBusyState(true);
+    setBusy(true);
     try {
       return await task();
     } catch (error) {
-      showToast(String(error), "error");
+      showToast(errorText(error), { bad: true });
       return fallback;
     } finally {
       busyCountRef.current -= 1;
-      setBusyState(busyCountRef.current > 0);
+      setBusy(busyCountRef.current > 0);
     }
   }, [showToast]);
 
   const load = useCallback(async () => {
-    const [data, presets] = await Promise.all([api.getInitialData(), api.listHarnessPresets()]);
+    const [data, nextPresets] = await Promise.all([api.getInitialData(), api.listHarnessPresets()]);
     setSkills(data.skills);
     setAgents(data.agents);
-    setHarnessPresets(presets);
+    setPresets(nextPresets);
   }, []);
 
-  const refreshAll = useCallback(() => run(load, undefined), [run, load]);
+  const refresh = useCallback(() => run(load, undefined), [run, load]);
 
   useEffect(() => {
-    void refreshAll().finally(() => setIsInitialLoading(false));
-  }, [refreshAll]);
+    void refresh().finally(() => setIsInitialLoading(false));
+  }, [refresh]);
 
   async function saveAgent(source: AgentProfile): Promise<boolean> {
     const custom = source.type === "custom";
@@ -53,12 +51,12 @@ export function useAppState() {
       userTags: source.userTags ?? [],
     };
     if (custom && (!agent.name || !agent.skillsPath)) {
-      showToast("自定义 Harness 需要填写名称和 Skills 安装目录。", "error");
+      showToast("自定义工具需要填写名称和技能目录。", { bad: true });
       return false;
     }
-    const filled = (key: string) => String((agent.adapterConfig as Record<string, unknown> | null)?.[key] ?? "").trim() !== "";
+    const filled = (key: string) => String(agent.adapterConfig?.[key] ?? "").trim() !== "";
     if (custom && filled("mcpFormat") !== filled("mcpConfigPath")) {
-      showToast("MCP 配置文件和格式要么都填，要么都不填。", "error");
+      showToast("MCP 配置文件和格式要么都填，要么都不填。", { bad: true });
       return false;
     }
     return run(async () => {
@@ -66,53 +64,35 @@ export function useAppState() {
       const before = agents.find((item) => item.id === source.id)?.userTags ?? [];
       if (agent.userTags.join("\n") !== before.join("\n")) await api.setAgentTags(saved.id, agent.userTags);
       await load();
-      showToast(`已保存 ${saved.name || agent.name}。`, "success");
+      showToast(`已保存 ${saved.name || agent.name}`);
       return true;
     }, false);
   }
 
   const addPreset = (preset: HarnessPreset) =>
     run(async () => {
-      const saved = await api.addAgent({
-        id: "",
-        name: "",
-        type: preset.type,
-        skillsPath: "",
-        adapterConfig: null,
-        userTags: [],
-      });
+      const saved = await api.addAgent({ id: "", name: "", type: preset.type, skillsPath: "", adapterConfig: null, userTags: [] });
       await load();
-      showToast(`已添加 ${saved.name}。`, "success");
-    }, undefined);
+      showToast(`已添加 ${saved.name}，勾选分类后就能安装`);
+      return true;
+    }, false);
 
   const deleteAgent = (agentId: string) =>
     run(async () => {
       await api.removeAgent(agentId);
       await load();
-      showToast("已从列表删除，目录和文件没有改动。", "success");
-    }, undefined);
+      showToast("已从列表移除，目录和文件没有改动");
+      return true;
+    }, false);
 
-  const repairClaudeCoworkManifest = (agentId: string) =>
+  const repairCowork = (agentId: string) =>
     run(async () => {
       const result = await api.repairClaudeCoworkManifest(agentId);
       await load();
-      showToast(result.message, "success");
+      showToast(result.message);
     }, undefined);
 
-  return {
-    skills,
-    agents,
-    harnessPresets,
-    toast,
-    showToast,
-    dismissToast,
-    busy,
-    isInitialLoading,
-    refreshAll,
-    saveAgent,
-    addPreset,
-    deleteAgent,
-    repairClaudeCoworkManifest,
-    updates,
-  };
+  return { skills, agents, presets, busy, isInitialLoading, refresh, saveAgent, addPreset, deleteAgent, repairCowork };
 }
+
+export type AppState = ReturnType<typeof useAppState>;

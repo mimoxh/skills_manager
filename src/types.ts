@@ -56,6 +56,8 @@ export interface HarnessPreset {
   agentIds: string[];
   skillsPath: string | null;
   mcpConfigPath: string | null;
+  /** 能否作为 MCP 写入目标；有配置文件不代表能写。 */
+  mcpWritable: boolean;
   message: string | null;
 }
 
@@ -105,6 +107,8 @@ export interface LibraryMcpServer {
   missingSecrets: string[];
   missingLocalPaths: string[];
   writable: boolean;
+  /** 本机已填写的路径，只有桌面界面拿得到；资源库里只存占位，不同步。 */
+  localPathValues: Record<string, string>;
 }
 
 export interface FillOutcome {
@@ -402,6 +406,8 @@ export interface LibraryCategoryEntry {
 
 export interface LibrarySkillEntry {
   name: string;
+  /** 推荐修订里 SKILL.md 的简介；没有时为 null。 */
+  description: string | null;
   categories: LibraryCategoryEntry[];
   categoriesLocked: boolean;
   variants: LibraryVariantEntry[];
@@ -996,12 +1002,36 @@ export interface ChangeRequestMcpDefinition {
   args?: string[];
   env?: Record<string, string>;
   url?: string | null;
+  headers?: Record<string, string>;
+}
+
+/** 导入会带来的内容：权限声明前后对照与 Skill 里的每个文件。像密钥的片段已换成占位。 */
+export interface ChangeRequestContent {
+  skill: string;
+  variant: string;
+  version: string;
+  newSkill: boolean;
+  permissions: {
+    before: Record<string, unknown> | null;
+    after: Record<string, unknown> | null;
+  };
+  files: {
+    path: string;
+    change: "added" | "removed" | "modified" | "unchanged";
+    executable: boolean;
+    size: number | null;
+  }[];
+  /** 清单过长时只给前一部分，这里是总数。 */
+  fileCount: number;
 }
 
 export interface ChangeRequestPreview {
   items?: {
     id: string;
     cause?: string;
+    configPath?: string;
+    path?: string;
+    diff?: RevisionDiff;
     launch?: { before: ChangeRequestMcpDefinition | null; after: ChangeRequestMcpDefinition | null };
   }[];
   selected?: string[];
@@ -1013,6 +1043,7 @@ export interface ChangeRequestPreview {
     after: ChangeRequestMcpDefinition | null;
   }[];
   changes?: { path: string; change: string }[];
+  contentChanges?: ChangeRequestContent[];
   [key: string]: unknown;
 }
 
@@ -1021,6 +1052,8 @@ export interface ChangeRequest {
   id: string;
   operation: string;
   title: string;
+  /** 一句话说清这次要做什么；不含启动参数、来源地址或任何值。 */
+  summary: string;
   reasons: string[];
   entry: string;
   createdAt: string;
@@ -1457,6 +1490,8 @@ export interface StateHistoryEntry {
   at: string;
   current?: boolean;
   value: unknown;
+  device?: string | null;
+  thisDevice?: boolean;
 }
 
 export interface LibraryStateHistoryView {

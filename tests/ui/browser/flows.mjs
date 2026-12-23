@@ -1,0 +1,623 @@
+/** 每条流程在全新的页面和全新的合成数据上运行，互不影响。 */
+import assert from "node:assert/strict";
+
+const button = (scope, name, exact = true) => scope.getByRole("button", { name, exact });
+const nav = (page, view) => page.locator(`[data-view="${view}"]`).click();
+const dialog = (page) => page.locator(".sm-dialog").last();
+const drawer = (page) => page.locator(".sm-drawer");
+const ready = async (page) => {
+  await page.locator("h1, .sm-split").first().waitFor();
+  await page.waitForFunction(() => window.__BACKEND__.calls.some(([command]) => command === "preview_maintenance_skills"));
+  await page.locator(".sm-bench .sm-spin").first().waitFor({ state: "detached" }).catch(() => undefined);
+};
+const start = async (open, options) => {
+  const session = await open(options);
+  await ready(session.page);
+  return session;
+};
+const toast = (page, text) => page.locator(".sm-toast", { hasText: text }).first().waitFor();
+const noLayoutIssue = async (session, where) => assert.deepEqual(await session.layout(), [], where);
+
+/** 四种窗口与明暗组合下逐页截图，检查溢出。 */
+const COMBOS = [
+  ["light-1280x820", { width: 1280, height: 820, storage: { "skills-manager.theme": "light" } }],
+  ["dark-1280x820", { width: 1280, height: 820, storage: { "skills-manager.theme": "dark" } }],
+  ["light-960x680", { width: 960, height: 680, storage: { "skills-manager.theme": "light" } }],
+  ["dark-960x680", { width: 960, height: 680, storage: { "skills-manager.theme": "dark" } }],
+];
+
+const pages = COMBOS.map(([label, options]) => ({
+  name: `逐页截图 ${label}`,
+  async run(open) {
+    const session = await start(open, options);
+    const { page, shot } = session;
+    const look = async (name) => {
+      await noLayoutIssue(session, name);
+      await shot(`${name}-${label}`);
+    };
+    await look("01-workbench");
+    await button(page.locator(".sm-ask"), "批准…").click();
+    await dialog(page).waitFor();
+    await look("07-approve");
+    await page.keyboard.press("Escape");
+    await page.locator(".sm-bar .sm-btn").click();
+    await drawer(page).getByRole("tab", { name: /^变更/ }).click();
+    await look("06-change-center");
+    for (const tab of ["待批准", "冲突", "记录"]) {
+      await drawer(page).getByRole("tab", { name: new RegExp(`^${tab}`) }).click();
+      await noLayoutIssue(session, `变更中心 ${tab}`);
+    }
+    await page.keyboard.press("Escape");
+    await nav(page, "skills");
+    await page.locator(".sm-detail .sm-targets li").first().waitFor();
+    await look("02-skills");
+    for (const tab of ["变体与版本", "验证与文件", "历史"]) {
+      await page.getByRole("tab", { name: tab }).click();
+      await page.waitForTimeout(80);
+      await noLayoutIssue(session, `Skills ${tab}`);
+    }
+    for (const task of ["导入", "接管已有 Skill", "上游更新", "草稿", "AI 分类待审", "本机修改", "回收站与历史"]) {
+      if (task === "导入") await button(page, "导入").click();
+      else {
+        await button(page.locator(".sm-listbar"), "更多").click();
+        await page.getByRole("menuitem", { name: new RegExp(`^${task}`) }).click();
+      }
+      await page.locator("[data-task]").waitFor();
+      await page.waitForTimeout(80);
+      await noLayoutIssue(session, `任务 ${task}`);
+    }
+    await nav(page, "mcp");
+    await page.locator("[data-mcp=github]").waitFor();
+    await look("03-mcp");
+    await nav(page, "agents");
+    await page.locator("[data-harness]").first().waitFor();
+    await look("04-harness");
+    await nav(page, "settings");
+    await page.locator("[data-setting=legacy]").waitFor();
+    await look("05-settings");
+    await page.keyboard.press("Control+k");
+    await page.locator(".sm-palette").waitFor();
+    await look("09-palette");
+  },
+}));
+
+const migration = COMBOS.map(([label, options]) => ({
+  name: `迁移预览 ${label}`,
+  async run(open) {
+    const session = await open({ ...options, synthetic: { migration: "ready" } });
+    const { page } = session;
+    await page.getByRole("heading", { name: "把旧版数据迁移到新版资源库" }).waitFor();
+    assert.equal((await session.calls("get_initial_data")).length, 0, "确认前不读取其他数据");
+    assert.ok(await button(page, "确认迁移").isDisabled(), "同名的没选完不能确认");
+    await page.locator("[data-conflict-group] summary").click();
+    await noLayoutIssue(session, "迁移预览");
+    await session.shot(`08-migration-${label}`);
+    await page.getByRole("radio", { name: /作为新变体/ }).click();
+    await button(page, "确认迁移").click();
+    await page.waitForFunction(() => window.__BACKEND__.state.restarted);
+    assert.deepEqual((await session.calls("confirm_migration"))[0], { previewId: "mig-demo:1", decisions: { "notes-2": "variant" } });
+  },
+}));
+
+export const flows = [
+  ...pages,
+  ...migration,
+  {
+    name: "迁移备份失败只显示原因，不进入主界面",
+    async run(open) {
+      const { page, calls } = await open({ synthetic: { migration: "error" } });
+      await page.getByText("磁盘已满").waitFor();
+      assert.equal(await button(page, "确认迁移").count(), 0);
+      assert.equal((await calls("get_initial_data")).length, 0);
+      await button(page, "取消并退出").click();
+      await page.waitForFunction(() => window.__BACKEND__.state.closed);
+    },
+  },
+  {
+    name: "批准高危变更：先看完整命令，再点一次才执行",
+    async run(open) {
+      const { page, calls } = await start(open);
+      const ask = page.locator(".sm-ask");
+      await ask.getByText("更新 Codex 里 MCP 服务「filesystem」的启动配置").waitFor();
+      await button(ask, "批准…").click();
+      const box = dialog(page);
+      const text = await box.innerText();
+      assert.match(text, /npx -y @modelcontextprotocol\/server-filesystem C:\\Users\\demo\\Notes/);
+      assert.match(text, /npx -y @modelcontextprotocol\/server-filesystem C:\\Users\\demo --allow-write/);
+      assert.match(text, /config\.toml/);
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), "先不处理", "默认焦点不在批准上");
+      assert.equal((await calls("approve_change_request")).length, 0);
+      await button(box, "查看完整预览").click();
+      await box.getByText('"previewId": "mp-demo"').waitFor();
+      await button(box, "先不处理").click();
+      assert.equal((await calls("approve_change_request")).length, 0);
+      await button(ask, "批准…").click();
+      await button(dialog(page), "批准并执行").click();
+      await toast(page, "已批准并执行");
+      assert.deepEqual(await calls("approve_change_request"), [{ id: "7f3a91c2d4e5" }]);
+
+      // 第二条是导入：权限声明前后和文件清单都要列出，再拒绝。
+      await ask.getByText("把 k8s-runbook 1.5.0 加入资源库").waitFor();
+      await button(ask, "批准…").click();
+      const second = await dialog(page).innerText();
+      for (const part of ["allowed-tools: Read, Grep", "Bash(kubectl:*)", "+ scripts/drain.sh", "- scripts/old.sh", "references/cluster.md", "<hidden:hooks>"]) assert.ok(second.includes(part), `批准框里应有 ${part}`);
+      await page.keyboard.press("Escape");
+      await button(ask, "拒绝").click();
+      await toast(page, "已拒绝，未做任何改动");
+      await ask.waitFor({ state: "detached" });
+    },
+  },
+  {
+    name: "打开批准框时来了新申请：框里的内容和要批准的编号都不变",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await button(page.locator(".sm-ask"), "批准…").click();
+      await page.evaluate(() => {
+        const { requests } = window.__BACKEND__;
+        requests.unshift({ ...requests[0], id: "ffffffffffff", summary: "后来的申请", createdAt: new Date().toISOString() });
+      });
+      await page.waitForFunction((seen) => window.__BACKEND__.calls.filter(([name]) => name === "list_change_requests").length > seen, (await calls("list_change_requests")).length, { timeout: 8000 });
+      await page.waitForTimeout(100);
+      await page.locator(".sm-ask").getByText("1 / 3").or(page.locator(".sm-ask").getByText("2 / 3")).waitFor();
+      assert.ok(!(await dialog(page).innerText()).includes("后来的申请"));
+      await button(dialog(page), "批准并执行").click();
+      await toast(page, "已批准并执行");
+      assert.deepEqual(await calls("approve_change_request"), [{ id: "7f3a91c2d4e5" }]);
+    },
+  },
+  {
+    name: "局部更新不动别处的勾选",
+    async run(open) {
+      const { page } = await start(open);
+      const chip = page.locator(".sm-pick", { hasText: "安装 k8s-runbook" });
+      await chip.click();
+      assert.equal(await chip.getAttribute("aria-checked"), "false");
+      await nav(page, "skills");
+      await page.locator("[data-skill=pdf-tools]").click();
+      await button(page, "更新 2 处").click();
+      await button(dialog(page), "确认执行 2 项").click();
+      await toast(page, "已执行 2 项变更");
+      await nav(page, "workbench");
+      assert.equal(await chip.getAttribute("aria-checked"), "false", "取消过的勾选要保留");
+    },
+  },
+  {
+    name: "执行所选：移除默认不勾，勾了要红色确认，可只执行其余",
+    async run(open) {
+      const { page, calls } = await start(open);
+      const chip = (text) => page.locator(".sm-pick", { hasText: text });
+      assert.equal(await chip("移除 prompt-kit").getAttribute("aria-checked"), "false");
+      assert.equal(await chip("安装 k8s-runbook").getAttribute("aria-checked"), "true");
+      await chip("移除 prompt-kit").click();
+      await page.getByRole("button", { name: /^执行所选/ }).click();
+      const box = dialog(page);
+      await box.getByText("从 Codex 移除 v0.3.0").waitFor();
+      assert.equal(await box.locator(".sm-b-red").count(), 1);
+      assert.equal((await calls("confirm_link_distribution")).length, 0, "确认前不写入");
+      await box.getByRole("button", { name: /^只执行其余/ }).click();
+      await toast(page, "已执行");
+      const [link] = await calls("confirm_link_distribution");
+      assert.ok(!link.select.includes("prompt-kit@codex"), "没确认的移除不执行");
+      assert.ok(await page.evaluate(() => window.__BACKEND__.installs.some((item) => item.skill === "prompt-kit" && item.target === "codex")));
+      await chip("移除 prompt-kit").click();
+      await page.getByRole("button", { name: /^执行所选/ }).click();
+      await dialog(page).getByRole("button", { name: /^移除并执行/ }).click();
+      await page.waitForFunction(() => !window.__BACKEND__.installs.some((item) => item.skill === "prompt-kit" && item.target === "codex"));
+    },
+  },
+  {
+    name: "一个来源的预览失效：不写入它，其他来源照常，并说明原因",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await page.evaluate(() => (window.__BACKEND__.state.staleLink = true));
+      await page.getByRole("button", { name: /^执行所选/ }).click();
+      await toast(page, "没有写入。清单已刷新");
+      const [update] = await calls("confirm_install_versions");
+      assert.match(update.previewId, /^vp-/);
+      assert.ok(!(await page.evaluate(() => window.__BACKEND__.installs.some((item) => item.skill === "k8s-runbook" && item.target === "codex"))), "失效的那份没有写入");
+    },
+  },
+  {
+    name: "Skills 开关只入队：安装、多来源单选、变体选择、撤回",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await nav(page, "skills");
+      await page.locator("[data-skill=meeting-notes]").click();
+      for (const tool of ["codex", "trae"]) {
+        await button(page.locator(`.sm-detail [data-tool=${tool}]`), "安装").click();
+        await page.locator(`.sm-detail [data-tool=${tool}]`).getByText("待确认安装").waitFor();
+      }
+      assert.equal((await calls("confirm_distribution")).length, 0, "点安装不直接写入");
+      assert.deepEqual((await calls("preview_distribution")).at(-1).targets, ["codex", "trae"]);
+      await button(page.locator(".sm-detail [data-tool=trae]"), "去确认").click();
+      const clash = drawer(page).getByRole("radiogroup", { name: /meeting-notes 用哪个来源/ });
+      await clash.waitFor();
+      assert.ok(await drawer(page).getByRole("button", { name: /^执行所选/ }).isEnabled(), "没选中的来源不挡住别的");
+      await clash.locator('[data-change="skill:meeting-notes|meeting-notes@trae"] [role=radio]').click();
+      assert.equal(await clash.locator('[aria-checked="true"]').count(), 1);
+      await clash.locator('[data-change="skill:meeting-notes|meeting-notes@codex"] [role=radio]').click();
+      assert.equal(await clash.locator('[aria-checked="true"]').count(), 1, "同一目录只能选一个");
+      await drawer(page).getByRole("button", { name: /^执行所选/ }).click();
+      await toast(page, "已执行");
+      const [confirmed] = await calls("confirm_distribution");
+      assert.deepEqual([confirmed.select, confirmed.targets], [["meeting-notes@codex"], ["codex", "trae"]]);
+      assert.match(confirmed.previewId, /^dp-/);
+
+      await page.keyboard.press("Escape");
+      await page.locator("[data-skill=pdf-tools]").click();
+      const trae = page.locator(".sm-detail [data-tool=trae]");
+      await button(trae, "安装").click();
+      await button(trae, "去确认").click();
+      await drawer(page).getByLabel(/pdf-tools 在 Trae 用哪个变体/).selectOption("lite");
+      await drawer(page).locator('[data-change="skill:pdf-tools|pdf-tools@trae"] [role=checkbox]').waitFor();
+      assert.deepEqual((await calls("preview_distribution")).at(-1).choices, { trae: "lite" });
+      await button(drawer(page).locator('[data-change="skill:pdf-tools|pdf-tools@trae"]'), "撤回").click();
+      await page.keyboard.press("Escape");
+      await button(trae, "安装").waitFor();
+    },
+  },
+  {
+    name: "从工具移除 Skill：入队且默认不勾；固定版本也走变更中心",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await nav(page, "skills");
+      await page.locator("[data-skill=sql-helper]").click();
+      const row = page.locator(".sm-detail [data-tool=cursor]");
+      await button(row, "Cursor 的操作").click();
+      await page.getByRole("menuitem", { name: "从 Cursor 移除…" }).click();
+      await row.getByText("待确认移除").waitFor();
+      await button(row, "去确认").click();
+      const change = drawer(page).locator('[data-change="skill:sql-helper|sql-helper@cursor"] [role=checkbox]');
+      assert.equal(await change.getAttribute("aria-checked"), "false");
+      assert.ok(await page.evaluate(() => window.__BACKEND__.installs.some((item) => item.skill === "sql-helper" && item.target === "cursor")));
+      await page.keyboard.press("Escape");
+      const claude = page.locator(".sm-detail [data-tool=claudeCode]");
+      await claude.getByText("已固定").waitFor();
+      await button(claude, "Claude Code 的操作").click();
+      await page.getByRole("menuitem", { name: "换成其他版本…" }).click();
+      await dialog(page).getByLabel("版本").selectOption({ label: "v1.3.0" });
+      await button(dialog(page), "回退到此版本").click();
+      await claude.getByText("待确认回退").waitFor();
+      assert.deepEqual((await calls("preview_install_versions")).at(-1), { operation: "rollback", skills: ["sql-helper"], targets: ["claudeCode"], version: "1.3.0", revision: null, previewId: null, select: [], deselect: [] });
+    },
+  },
+  {
+    name: "MCP 开关入队，本机路径显示实际值，密钥只有占位",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await nav(page, "mcp");
+      await page.getByText("Cursor、Claude 的 MCP 暂不可写").waitFor();
+      assert.equal(await page.locator('[data-place="github=cursor"]').count(), 0, "不可写的工具不出现在写入目标里");
+      const files = page.locator("[data-mcp=filesystem]");
+      await files.getByText("C:\\Users\\demo\\Notes").waitFor();
+      await page.locator("[data-mcp=github]").getByText("已存进本机钥匙串").waitFor();
+      await page.locator('[data-place="github=custom:team-1"]').click();
+      await page.locator('[data-place="github=codex"]').click();
+      await page.getByText("改了 2 处写入目标").waitFor();
+      await button(page, "预览更改").click();
+      const add = drawer(page).locator('[data-change="mcp:wanted|github@custom:team-1"] [role=checkbox]');
+      const remove = drawer(page).locator('[data-change="mcp:wanted|github@codex"] [role=checkbox]');
+      assert.deepEqual([await add.getAttribute("aria-checked"), await remove.getAttribute("aria-checked")], ["true", "false"]);
+      assert.deepEqual((await calls("preview_mcp_distribution")).filter((args) => args.removes.length).at(-1), { targets: ["github=custom:team-1"], removes: ["github=codex"] });
+      await drawer(page).getByRole("button", { name: /^执行所选/ }).click();
+      await toast(page, "已执行");
+      const confirmed = (await calls("confirm_mcp_distribution"))[0];
+      assert.deepEqual([confirmed.targets, confirmed.removes, confirmed.select], [["github=custom:team-1"], ["github=codex"], []]);
+      await page.keyboard.press("Escape");
+      await page.getByText("改了 1 处写入目标").waitFor();
+    },
+  },
+  {
+    name: "补填密钥：只提交一次，页面和输入框里都不再出现",
+    async run(open) {
+      const { page, calls } = await start(open);
+      const secret = "synthetic-secret-value-42";
+      await nav(page, "mcp");
+      const card = page.locator("[data-mcp=postgres]");
+      await card.getByText("缺密钥").waitFor();
+      assert.ok(await card.locator('[data-place="postgres=codex"]').isDisabled());
+      const input = card.getByLabel("密钥 env.DATABASE_URI");
+      assert.equal(await input.getAttribute("type"), "password");
+      await input.fill(secret);
+      await button(card, "保存").click();
+      await toast(page, "postgres 已补填");
+      assert.deepEqual(await calls("fill_library_mcp_server"), [{ name: "postgres", secrets: { "env.DATABASE_URI": secret }, localPaths: {} }]);
+      assert.ok(!(await page.content()).includes(secret));
+      assert.ok(!(await page.evaluate(() => [...document.querySelectorAll("input")].map((item) => item.value).join("|"))).includes(secret));
+      assert.ok(await card.locator('[data-place="postgres=codex"]').isEnabled());
+      await button(card, "postgres 的操作").click();
+      await page.getByRole("menuitem", { name: "查看 JSON" }).click();
+      await dialog(page).getByText("<secret:env.DATABASE_URI>").waitFor();
+    },
+  },
+  {
+    name: "Harness：分类写在卡片上，Cursor 标明暂不可写，标签与自定义工具验收",
+    async run(open) {
+      const { page, calls, shot } = await start(open);
+      await nav(page, "agents");
+      const cursor = page.locator('[data-harness="cursor:1"]');
+      await cursor.getByText("MCP 暂不可写").waitFor();
+      const team = page.locator('[data-harness="team-1"]');
+      for (const tag of ["工作", "试用"]) await team.getByLabel("本机标签").getByText(tag).waitFor();
+      await cursor.locator('[data-link="cursor=数据"]').click();
+      await page.waitForFunction(() => window.__BACKEND__.links.cursor.includes("数据"));
+      await cursor.getByText(/项变更待执行/).waitFor();
+      await button(team, "团队终端 的操作").click();
+      await page.getByRole("menuitem", { name: "查看内容与验收" }).click();
+      const check = dialog(page).getByRole("region", { name: "人工验收" });
+      await check.getByText("确认列表里有要验收的 Skill").waitFor();
+      await check.getByLabel("备注（可以不填）").fill("看到了");
+      await button(check, "记录通过").click();
+      await check.getByText("看到了").waitFor();
+      await shot("10-custom-acceptance-light-1280x820");
+      assert.equal((await calls("record_harness_verification"))[0].agentId, "team-1");
+      await page.keyboard.press("Escape");
+      await button(team, "团队终端 的操作").click();
+      await page.getByRole("menuitem", { name: "编辑…" }).click();
+      await dialog(page).getByLabel(/^标签/).fill("工作、夜班");
+      await button(dialog(page), "保存").click();
+      await team.getByLabel("本机标签").getByText("夜班").waitFor();
+      assert.deepEqual((await calls("set_agent_tags"))[0].tags, ["工作", "夜班"]);
+    },
+  },
+  {
+    name: "维护 Skill：选工具后进变更中心，移除默认不勾",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await nav(page, "agents");
+      const row = page.locator("[data-maintenance=skills-manager-import]");
+      await row.getByText("可升级").waitFor();
+      await button(row, "升级…").click();
+      const box = dialog(page);
+      await box.locator('[data-install="skills-manager-import=claudeCode"]').click();
+      await box.locator('[data-install="skills-manager-import=trae"]').click();
+      await button(box, "预览 3 处更改").click();
+      const state = async (target) => drawer(page).locator(`[data-change="maintenance:wanted|skills-manager-import@${target}"] [role=checkbox]`).getAttribute("aria-checked");
+      await drawer(page).locator('[data-change^="maintenance:wanted|"]').first().waitFor();
+      assert.deepEqual([await state("claudeCode"), await state("codex"), await state("trae")], ["false", "true", "true"]);
+      await drawer(page).getByRole("button", { name: /^执行所选/ }).click();
+      await toast(page, "已执行");
+      const confirmed = (await calls("confirm_maintenance_skills")).find((args) => args.removes.length);
+      assert.deepEqual([confirmed.targets, confirmed.removes, confirmed.select], [["skills-manager-import=codex", "skills-manager-import=trae"], ["skills-manager-import=claudeCode"], []]);
+    },
+  },
+  {
+    name: "同步冲突三选一并可另取名称",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await button(page.locator("[data-todo=conflict]"), "选择保留").click();
+      const card = drawer(page).locator("[data-conflict=c2]");
+      assert.equal(await card.getByRole("radio").count(), 3);
+      assert.ok(await button(card, "用这个").isDisabled());
+      await card.getByRole("radio", { name: /作为独立 Skill/ }).click();
+      await card.getByLabel(/^新名字/).fill("data-clean-lab");
+      await button(card, "用这个").click();
+      await card.waitFor({ state: "detached" });
+      const remove = drawer(page).locator("[data-conflict=c3]");
+      await remove.getByRole("radio", { name: /^删除/ }).click();
+      await button(remove, "移入回收站").waitFor();
+      await remove.getByRole("radio", { name: /^保留/ }).click();
+      await button(remove, "用这个").click();
+      await remove.waitFor({ state: "detached" });
+      assert.deepEqual(await calls("resolve_library_sync_conflict"), [{ id: "c2", resolution: "decide", decide: "separate:data-clean-lab" }, { id: "c3", resolution: "keep" }]);
+    },
+  },
+  {
+    name: "指纹不符：停止分发，可导入为草稿或预览后恢复原状",
+    async run(open) {
+      const { page, calls, shot } = await start(open);
+      await nav(page, "skills");
+      await page.locator("[data-skill=invoice-ocr]").click();
+      await page.getByText("已停止分发").waitFor();
+      assert.ok(await button(page.locator(".sm-detail [data-tool=trae]"), "安装").isDisabled());
+      await button(page, "处理被改动的内容").click();
+      const card = page.locator("[data-revision]");
+      await card.getByRole("radio", { name: /把改动导入为草稿/ }).click();
+      await button(card, "应用").click();
+      await toast(page, "已导入为草稿");
+      await card.getByRole("radio", { name: /恢复原状/ }).click();
+      await button(card, "预览恢复…").click();
+      await dialog(page).waitFor();
+      await shot("11-library-edit-restore-light-1280x820");
+      await page.evaluate(() => (window.__BACKEND__.state.edits = 1));
+      await button(dialog(page), "备份并恢复").click();
+      await dialog(page).getByText("预览编号已失效").waitFor();
+      await button(dialog(page), "重新预览").click();
+      await button(dialog(page), "备份并恢复").click();
+      await toast(page, "已恢复成入库时的内容");
+      assert.deepEqual((await calls("confirm_revision_restore")).map((args) => args.previewId), ["rr-0", "rr-1"]);
+
+      // 工具目录里的修改：替换要先看差异。
+      const install = page.locator("[data-edit]");
+      await install.getByRole("radio", { name: /用资源库内容替换/ }).click();
+      await button(install, "查看差异并替换…").click();
+      await button(dialog(page), "备份并替换").click();
+      await toast(page, "已换回资源库内容");
+      const replaced = (await calls("confirm_distribution")).at(-1);
+      assert.deepEqual([replaced.replaces, replaced.select], [["custom:team-1"], ["test-writer@custom:team-1"]]);
+    },
+  },
+  {
+    name: "版本：推荐版本不能删，删除进回收站并可恢复",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await nav(page, "skills");
+      await page.locator("[data-skill=slide-maker]").click();
+      await page.getByRole("tab", { name: "变体与版本" }).click();
+      await button(page, "v2.2.0 的操作").click();
+      assert.ok(await page.getByRole("menuitem", { name: "删除版本…" }).isDisabled());
+      await page.keyboard.press("Escape");
+      await button(page, "v2.1.0 的操作").click();
+      await page.getByRole("menuitem", { name: "删除版本…" }).click();
+      await dialog(page).getByText("30 天内可以恢复").waitFor();
+      await button(dialog(page), "移入回收站").click();
+      await toast(page, "v2.1.0 已移入回收站");
+      assert.deepEqual(await calls("delete_library_item"), [{ skill: "slide-maker", variant: "general", version: "2.1.0" }]);
+      await button(page.locator(".sm-listbar"), "更多").click();
+      await page.getByRole("menuitem", { name: /回收站与历史/ }).click();
+      await button(page.locator('[data-trash="t-slide-maker-2.1.0"]'), "恢复").click();
+      await page.getByText("要在变更中心确认后才会改动").waitFor();
+      await button(page, "清理到期内容…").click();
+      await dialog(page).getByText("之后无法恢复").waitFor();
+      await button(dialog(page), "取消").click();
+      assert.equal((await calls("confirm_library_purge")).length, 0);
+    },
+  },
+  {
+    name: "导入：同名必须先选处理方式",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await nav(page, "skills");
+      await button(page, "导入").click();
+      await button(page, "浏览…").click();
+      const same = page.locator("[data-import=pdf-tools]");
+      assert.equal(await same.getAttribute("aria-checked"), "false", "同名的不替本人勾选");
+      await same.click();
+      assert.ok(await button(page, "导入所选 2 项").isDisabled());
+      await button(page, "查看差异").click();
+      await page.getByText("+ references/ocr.md").waitFor();
+      await page.getByRole("radio", { name: /作为独立 Skill/ }).click();
+      await page.getByLabel(/^新名字/).fill("pdf-tools-lab");
+      await button(page, "导入所选 2 项").click();
+      await toast(page, "已导入 csv-diff、pdf-tools-lab");
+      assert.deepEqual((await calls("import_library_skills"))[0].decisions, [{ path: "pdf-tools", choice: "separate", name: "pdf-tools-lab" }]);
+    },
+  },
+  {
+    name: "验证与文件：正文按 Markdown 显示，不执行 HTML",
+    async run(open) {
+      const { page, shot } = await start(open);
+      await nav(page, "skills");
+      await page.locator("[data-skill=pdf-tools]").click();
+      await page.getByRole("tab", { name: "验证与文件" }).click();
+      await page.getByRole("heading", { name: "什么时候用" }).waitFor();
+      assert.equal(await page.evaluate(() => window.__pwned), undefined);
+      assert.equal(await page.locator(".sm-doc a, .sm-doc script").count(), 0);
+      await page.getByLabel("验证目标").selectOption("cursor");
+      await button(page, "发起验证").click();
+      await dialog(page).getByText("确认列表里有这个 Skill").waitFor();
+      await button(dialog(page), "通过").click();
+      await dialog(page).waitFor({ state: "detached" });
+      await shot("12-verify-files-light-1280x820");
+    },
+  },
+  {
+    name: "搜索面板：键盘可用，按名称和简介找，不放高危操作",
+    async run(open) {
+      const { page } = await start(open);
+      await page.keyboard.press("Control+k");
+      const input = page.getByRole("combobox", { name: "搜索" });
+      const all = await page.locator("#sm-found").innerText();
+      assert.ok(!/批准|删除|移除|执行/.test(all.replace("待批准、变更、冲突", "")), all);
+      await input.fill("可搜索的文字层");
+      await page.keyboard.press("Enter");
+      await page.locator(".sm-detail").getByRole("heading", { name: "pdf-tools" }).waitFor();
+      await page.keyboard.press("Control+k");
+      await input.fill("团队终端");
+      await page.keyboard.press("Enter");
+      await page.locator('[data-harness="team-1"].sm-flash').waitFor();
+      await page.keyboard.press("Control+k");
+      await page.keyboard.press("Escape");
+      await page.locator(".sm-palette").waitFor({ state: "detached" });
+    },
+  },
+  {
+    name: "外观：默认浅色，旧设置沿用，重新打开仍保留",
+    async run(open) {
+      const { page } = await start(open, { scheme: "dark" });
+      const theme = () => page.locator(".sm-app").evaluate((element) => ({ ...element.dataset }));
+      assert.deepEqual(await theme(), { hue: "indigo", theme: "light" }, "没选过时不跟随系统变暗");
+      await nav(page, "settings");
+      await page.locator("[data-mode=system]").click();
+      assert.equal((await theme()).theme, "dark");
+      await page.locator("[data-hue-choice=pine]").click();
+      await page.reload();
+      await page.locator("[data-hue=pine][data-theme=dark]").waitFor();
+      assert.deepEqual(await page.evaluate(() => [localStorage.getItem("skills-manager.theme"), localStorage.getItem("skills-manager.palette")]), ["system", "pine"]);
+      const old = await open({ storage: { "skills-manager.theme": "dark", "skills-manager.palette": "m3-berry" } });
+      await old.page.locator("[data-hue=indigo][data-theme=dark]").waitFor();
+    },
+  },
+  {
+    name: "设置：密钥不回显，敏感内容由本人决定，更新与回退都要确认",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await button(page.locator("[data-todo=secret]"), "决定").click();
+      const sync = page.locator("[data-setting=sync]");
+      await sync.getByText("log-triage v1.0.3 有内容像密钥或本机信息").waitFor();
+      await button(sync, "不同步这个版本").click();
+      await toast(page, "不再参与同步");
+      await button(sync, "修改连接").click();
+      assert.equal(await sync.getByLabel("Secret Access Key").inputValue(), "");
+      await sync.getByLabel("Bucket").fill("new-bucket");
+      await button(sync, "保存").click();
+      await toast(page, "同步设置已保存");
+      const [saved] = await calls("save_library_sync_config");
+      assert.deepEqual([saved.input.bucket, saved.input.secretAccessKey], ["new-bucket", ""]);
+      await button(page.locator("[data-setting=about]"), "检查更新").click();
+      await button(page.locator("[data-setting=about]"), "下载并安装").click();
+      await dialog(page).getByText("SHA-256 校验通过后替换当前程序").waitFor();
+      await button(dialog(page), "取消").click();
+      assert.equal((await calls("install_app_update")).length, 0);
+      await button(page.locator("[data-setting=legacy]"), "回退…").click();
+      await dialog(page).getByText("建议取消后先卸载").waitFor();
+      await button(dialog(page), "取消").click();
+      assert.equal((await calls("request_migration_rollback")).length, 0);
+      await page.locator("[data-join=codex]").click();
+      await dialog(page).getByText("D:\\Apps\\SkillsManager.exe mcp").waitFor();
+      await button(dialog(page), "确认写入").click();
+      await toast(page, "已接入 Codex");
+      assert.deepEqual((await calls("confirm_self_registration"))[0].targets, ["codex"]);
+    },
+  },
+  {
+    name: "AI 待审、草稿入库与分类管理",
+    async run(open) {
+      const { page, calls } = await start(open);
+      await button(page.locator("[data-todo=review]"), "审核").click();
+      await button(page.locator("[data-review=prompt-kit]"), "批准").click();
+      await toast(page, "已放进「提示工程」并锁定");
+      await button(page.locator(".sm-listbar"), "更多").click();
+      await page.getByRole("menuitem", { name: /^草稿/ }).click();
+      await page.locator("[data-draft=dr-ui-review-1] > button").click();
+      assert.ok(await button(page, "入库").isDisabled(), "没通过验证不能入库");
+      await page.locator("[data-draft=dr-git-flow-1] > button").click();
+      await button(page, "入库").click();
+      await toast(page, "git-flow v2.1.0 已入库");
+      await button(page.locator(".sm-sub"), "文档 5").click();
+      await button(page, "管理分类").click();
+      await button(dialog(page), "重命名 文档").click();
+      await dialog(page).getByLabel("文档 的新名字").fill("资料");
+      await button(dialog(page), "保存").click();
+      await page.locator('.sm-sub [aria-pressed="true"]', { hasText: "资料" }).waitFor({ state: "attached" });
+      await button(dialog(page), "删除 运维…").click();
+      await dialog(page).getByText("Claude Code、Codex、团队终端 不再按它安装").waitFor();
+      await button(dialog(page), "删除「运维」").click();
+      await dialog(page).locator("[data-category=运维]").waitFor({ state: "detached" });
+      assert.deepEqual((await calls("delete_library_category")).map((args) => args.confirmed), [false, true]);
+    },
+  },
+  {
+    name: "窗口：标题栏拖动、双击最大化与三个按钮",
+    async run(open) {
+      const { page } = await start(open);
+      await page.locator(".sm-bar").click({ position: { x: 300, y: 20 } });
+      await page.waitForFunction(() => window.__BACKEND__.state.dragged);
+      await page.locator(".sm-bar").dblclick({ position: { x: 300, y: 20 } });
+      await page.waitForFunction(() => window.__BACKEND__.state.maximized);
+      await button(page.locator(".sm-win"), "最小化").click();
+      await button(page.locator(".sm-win"), "关闭").click();
+      const calls = await page.evaluate(() => window.__BACKEND__.calls.map(([name]) => name));
+      for (const name of ["minimize", "close", "toggle_maximize"]) assert.ok(calls.includes(`plugin:window|${name}`), name);
+    },
+  },
+  {
+    name: "空资源库给出下一步",
+    async run(open) {
+      const { page } = await start(open, { synthetic: { empty: true } });
+      await page.getByText("资源库还是空的").waitFor();
+      await button(page, "导入第一个 Skill").click();
+      await page.locator("[data-task=import]").waitFor();
+    },
+  },
+];

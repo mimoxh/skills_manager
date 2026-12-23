@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import type { ToastType } from "../components/ui/Toast";
+import type { ShowToast } from "./useToasts";
 import { hasTauriRuntime } from "../lib/env";
 import type { AppUpdateInfo, AppUpdateInstallResult } from "../types";
 
 interface Props {
-  showToast: (text: string, type?: ToastType) => void;
+  showToast: ShowToast;
 }
 
 export function useUpdates({ showToast }: Props) {
@@ -21,12 +21,12 @@ export function useUpdates({ showToast }: Props) {
       const info = await api.checkAppUpdate();
       setAppUpdate(info);
       if (info.hasUpdate) {
-        showToast(`发现新版本 v${info.latestVersion}，可在设置页更新。`, "info");
+        showToast(`发现新版本 v${info.latestVersion}，可在设置页更新。`);
       } else if (!silent) {
-        showToast(info.message ?? "当前已是最新版本。", "success");
+        showToast(info.message ?? "当前已是最新版本。");
       }
     } catch (error) {
-      if (!silent) showToast(`检查程序更新失败：${String(error)}`, "error");
+      if (!silent) showToast(`检查程序更新失败：${String(error)}`, { bad: true });
     } finally {
       setAppUpdateChecking(false);
     }
@@ -37,9 +37,9 @@ export function useUpdates({ showToast }: Props) {
     try {
       const result = await api.installAppUpdate();
       setAppUpdateInstalled(result);
-      showToast(result.message, "success");
+      showToast(result.message);
     } catch (error) {
-      showToast(`安装更新失败：${String(error)}`, "error");
+      showToast(`安装更新失败：${String(error)}`, { bad: true });
     } finally {
       setAppUpdateInstalling(false);
     }
@@ -49,7 +49,7 @@ export function useUpdates({ showToast }: Props) {
     try {
       await api.openReleasePage();
     } catch (error) {
-      showToast(String(error), "error");
+      showToast(String(error), { bad: true });
     }
   }
 
@@ -57,7 +57,7 @@ export function useUpdates({ showToast }: Props) {
     try {
       await api.restartApp();
     } catch (error) {
-      showToast(`重启失败，请手动重新打开程序：${String(error)}`, "error");
+      showToast(`重启失败，请手动重新打开程序：${String(error)}`, { bad: true });
     }
   }
 
@@ -82,3 +82,5 @@ export function useUpdates({ showToast }: Props) {
     openReleasePage,
   };
 }
+
+export type Updates = ReturnType<typeof useUpdates>;

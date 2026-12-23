@@ -1,17 +1,5 @@
-import { type ClassValue, clsx } from "clsx";
-import { twMerge } from "tailwind-merge";
-import type { KeyboardEvent } from "react";
-
-export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs));
-}
-
-/** 让 role="button" 的可聚焦元素支持 Enter/空格 激活（键盘可达性） */
-export function handleCardActivation(event: KeyboardEvent, onActivate: () => void) {
-  if (event.key === "Enter" || event.key === " ") {
-    event.preventDefault();
-    onActivate();
-  }
+export function cx(...names: (string | false | null | undefined)[]): string {
+  return names.filter(Boolean).join(" ");
 }
 
 /** 安装方式的显示名；认不出的原样给出。 */
@@ -23,4 +11,12 @@ export function methodText(method: string): string {
 /** 界面固定用中文，时间也不跟随系统语言。 */
 export function formatTime(value: string): string {
   return new Date(value).toLocaleString("zh-CN", { hour12: false });
+}
+
+/** 系统的选择窗口；浏览器预览里没有，返回空。 */
+export async function pickPath(options: { directory?: boolean; filters?: { name: string; extensions: string[] }[] }): Promise<string | null> {
+  if (!("__TAURI_INTERNALS__" in window)) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({ directory: options.directory ?? false, multiple: false, filters: options.filters });
+  return typeof selected === "string" ? selected : null;
 }

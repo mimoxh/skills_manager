@@ -1,0 +1,153 @@
+/* 颜色、字体与明暗。靛蓝只给按钮和选中项；琥珀表示要批准或可更新，红色表示失败或移除，绿色表示正常。 */
+
+.sm-app {
+  --sm-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --sm-head: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --sm-mono: "Cascadia Code", "Cascadia Mono", ui-monospace, "SF Mono", Consolas, monospace;
+  --sm-ease: cubic-bezier(.2, .8, .2, 1);
+  --sm-h: 270;
+  --sm-k: 1;
+  --sm-x: 40px;
+  --sm-in: max(var(--sm-x), calc(50% - 590px));
+  --sm-text: oklch(.24 calc(.03 * var(--sm-k)) var(--sm-h));
+  --sm-text2: oklch(.45 calc(.03 * var(--sm-k)) var(--sm-h));
+  --sm-text3: oklch(.525 calc(.025 * var(--sm-k)) var(--sm-h));
+  --sm-sheet: #fff;
+  --sm-card: #fff;
+  --sm-raise: #fff;
+  --sm-well: oklch(.973 calc(.007 * var(--sm-k)) var(--sm-h));
+  --sm-pane: rgb(255 255 255 / .55);
+  --sm-pane2: rgb(255 255 255 / .85);
+  --sm-line: oklch(.92 calc(.012 * var(--sm-k)) var(--sm-h));
+  --sm-line2: oklch(.86 calc(.022 * var(--sm-k)) var(--sm-h));
+  --sm-b: oklch(.51 calc(.2 * var(--sm-k)) var(--sm-h));
+  --sm-bd: oklch(.45 calc(.2 * var(--sm-k)) var(--sm-h));
+  --sm-bi: oklch(.43 calc(.17 * var(--sm-k)) var(--sm-h));
+  --sm-bs: oklch(.955 calc(.026 * var(--sm-k)) var(--sm-h));
+  --sm-bl: oklch(.87 calc(.07 * var(--sm-k)) var(--sm-h));
+  --sm-di: var(--sm-bi);
+  --sm-ds: var(--sm-bs);
+  --sm-dl: var(--sm-bl);
+  --sm-dh: var(--sm-b);
+  --sm-hub: var(--sm-b);
+  --sm-ab: oklch(.955 .045 80);
+  --sm-ai: oklch(.46 .105 62);
+  --sm-am: oklch(.72 .16 65);
+  --sm-rb: oklch(.96 .02 20);
+  --sm-ri: oklch(.48 .17 25);
+  --sm-rl: oklch(.86 .07 20);
+  --sm-rm: oklch(.55 .2 25);
+  --sm-gi: oklch(.45 .1 160);
+  --sm-gb: oklch(.96 .03 160);
+  --sm-lift: 0 0 0 1px oklch(.4 .05 var(--sm-h) / .07), 0 1px 2px oklch(.4 .05 var(--sm-h) / .05), 0 14px 34px -18px oklch(.4 .09 var(--sm-h) / .28);
+  --sm-float: 0 0 0 1px oklch(.4 .05 var(--sm-h) / .1), 0 24px 60px -16px oklch(.25 .08 var(--sm-h) / .38);
+  --sm-low: 0 0 0 1px var(--sm-line);
+  --sm-veil: oklch(.3 .05 var(--sm-h) / .24);
+  color-scheme: light;
+  position: relative;
+  display: grid;
+  grid-template-columns: 212px minmax(0, 1fr);
+  overflow: hidden;
+  isolation: isolate;
+  height: 100vh;
+  color: var(--sm-text);
+  font: 14px/1.5 var(--sm-ui);
+  letter-spacing: .2px;
+  -webkit-font-smoothing: antialiased;
+  background: radial-gradient(70% 60% at 0 100%, oklch(.918 calc(.05 * var(--sm-k)) calc(var(--sm-h) + 26)), transparent 75%), radial-gradient(60% 50% at 100% 0, oklch(.94 calc(.035 * var(--sm-k)) calc(var(--sm-h) - 30)), transparent 75%), oklch(.965 calc(.018 * var(--sm-k)) var(--sm-h));
+}
+
+.sm-app[data-theme=dark] {
+  --sm-text: oklch(.95 .004 270);
+  --sm-text2: oklch(.79 .008 270);
+  --sm-text3: oklch(.69 .01 270);
+  --sm-sheet: oklch(.195 .003 270);
+  --sm-card: oklch(.228 .004 270);
+  --sm-raise: oklch(.3 .005 270);
+  --sm-well: oklch(.25 .004 270);
+  --sm-pane: rgb(255 255 255 / .06);
+  --sm-pane2: rgb(255 255 255 / .11);
+  --sm-line: oklch(.295 .004 270);
+  --sm-line2: oklch(.385 .005 270);
+  --sm-b: oklch(.565 calc(.19 * var(--sm-k)) var(--sm-h));
+  --sm-bd: oklch(.62 calc(.18 * var(--sm-k)) var(--sm-h));
+  --sm-bi: oklch(.85 calc(.08 * var(--sm-k)) var(--sm-h));
+  --sm-bs: oklch(.295 calc(.055 * var(--sm-k)) var(--sm-h));
+  --sm-bl: oklch(.4 calc(.1 * var(--sm-k)) var(--sm-h));
+  --sm-di: var(--sm-text2);
+  --sm-ds: oklch(.285 .004 270);
+  --sm-dl: oklch(.335 .005 270);
+  --sm-dh: oklch(.62 .008 270);
+  --sm-hub: oklch(.4 .006 270);
+  --sm-ab: oklch(.32 .05 75);
+  --sm-ai: oklch(.85 .11 80);
+  --sm-am: oklch(.77 .14 72);
+  --sm-rb: oklch(.3 .055 22);
+  --sm-ri: oklch(.8 .11 22);
+  --sm-rl: oklch(.46 .1 22);
+  --sm-rm: oklch(.55 .19 24);
+  --sm-gi: oklch(.82 .11 160);
+  --sm-gb: oklch(.29 .04 160);
+  --sm-lift: 0 0 0 1px oklch(1 0 0 / .075), 0 16px 40px -18px rgb(0 0 0 / .7);
+  --sm-float: 0 0 0 1px oklch(1 0 0 / .13), 0 28px 70px -16px rgb(0 0 0 / .85);
+  --sm-veil: rgb(0 0 0 / .5);
+  color-scheme: dark;
+  background: oklch(.16 .003 270);
+}
+
+.sm-app[data-hue=blue] {
+  --sm-h: 256;
+  --sm-k: .92;
+}
+
+.sm-app[data-hue=pine] {
+  --sm-h: 178;
+  --sm-k: .5;
+}
+
+.sm-app[data-hue=pine][data-theme=dark] {
+  --sm-b: oklch(.54 .095 178);
+  --sm-bd: oklch(.5 .09 178);
+}
+
+.sm-app[data-hue=ink] {
+  --sm-h: 265;
+  --sm-k: .12;
+}
+
+.sm-app[data-hue=ink][data-theme=light] {
+  --sm-b: oklch(.33 .02 265);
+  --sm-bd: oklch(.26 .02 265);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+.sm-app,
+.sm-app *,
+.sm-app *::before,
+.sm-app *::after {
+  box-sizing: border-box;
+}
+
+.sm-app {
+  text-wrap: pretty;
+}
+
+.sm-app ::selection {
+  background: var(--sm-bl);
+}
+
+/* 迁移预览和启动检查：没有导航，只有一块面板。 */
+.sm-app.sm-solo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.sm-solo > .sm-sheet {
+  margin-left: 8px;
+}

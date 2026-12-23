@@ -1,104 +1,156 @@
-import { Suspense, lazy, useEffect, useState } from "react";
-import { TooltipProvider } from "./components/ui/tooltip";
-import { Toast } from "./components/ui/Toast";
-import { Titlebar } from "./components/layout/Titlebar";
-import { Sidebar } from "./components/layout/Sidebar";
-import { McpView } from "./components/views/McpView";
-import { SettingsView } from "./components/views/SettingsView";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Inbox, Moon, Sun } from "lucide-react";
+import { api } from "./api";
+import { ChangeCenter } from "./components/changes/ChangeCenter";
+import { CommandPalette } from "./components/layout/CommandPalette";
+import { Sidebar, VIEWS } from "./components/layout/Sidebar";
+import { TopBar } from "./components/layout/TopBar";
+import { CategoriesDialog } from "./components/skills/CategoriesDialog";
+import { Count, Icon, IconButton, Note } from "./components/ui/kit";
+import { Loading } from "./components/ui/Loading";
+import { Toasts } from "./components/ui/Toasts";
+import { WorkbenchView } from "./components/workbench/WorkbenchView";
 import { useAppState } from "./hooks/useAppState";
-import { useTheme } from "./hooks/useTheme";
-import { installRipple } from "./lib/ripple";
+import type { Theme } from "./hooks/useTheme";
+import { useToasts } from "./hooks/useToasts";
+import { useUpdates } from "./hooks/useUpdates";
+import { useWorkbench } from "./hooks/useWorkbench";
+import { errorText } from "./lib/text";
+import { pendingRequests } from "./lib/todos";
+import { cx } from "./lib/utils";
+import { ShellContext, useShell, type DrawerTab, type Flash, type Shell, type SkillsPlace, type View } from "./shell";
 
-const SkillsView = lazy(() => import("./components/views/SkillsView").then((m) => ({ default: m.SkillsView })));
-const WorkbenchView = lazy(() => import("./components/views/WorkbenchView").then((m) => ({ default: m.WorkbenchView })));
-const AgentsView = lazy(() => import("./components/views/AgentsView").then((m) => ({ default: m.AgentsView })));
+const SkillsView = lazy(() => import("./components/skills/SkillsView").then((m) => ({ default: m.SkillsView })));
+const McpView = lazy(() => import("./components/mcp/McpView").then((m) => ({ default: m.McpView })));
+const HarnessView = lazy(() => import("./components/harness/HarnessView").then((m) => ({ default: m.HarnessView })));
+const SettingsView = lazy(() => import("./components/settings/SettingsView").then((m) => ({ default: m.SettingsView })));
 
-export type View = "workbench" | "skills" | "agents" | "mcp" | "settings";
-/** 从工作台跳到某一页时要直接打开的部分。 */
-export type Panel = "add" | "ai" | "edits" | "sync";
-export type Navigate = (view: View, panel?: Panel) => void;
+const PAGES: Record<View, () => ReactNode> = {
+  workbench: () => <WorkbenchView />,
+  skills: () => <SkillsView />,
+  mcp: () => <McpView />,
+  agents: () => <HarnessView />,
+  settings: () => <SettingsView />,
+};
 
-function ViewLoading() {
+export default function App({ theme, notice }: { theme: Theme; notice?: string }) {
+  const { toasts, show: toast, dismiss } = useToasts();
+  const state = useAppState(toast);
+  const wb = useWorkbench();
+  const updates = useUpdates({ showToast: toast });
+  const [view, setView] = useState<View>("workbench");
+  const [skills, setSkillsState] = useState<SkillsPlace>({ filter: { kind: "all" }, skill: null, task: null, draft: null });
+  const [flash, setFlash] = useState<Flash | null>(null);
+  const [drawer, setDrawer] = useState<DrawerTab | null>(null);
+  const [palette, setPalette] = useState(false);
+  const [categories, setCategories] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const { refresh } = state;
+  const { reload } = wb;
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refresh(), reload()]);
+  }, [refresh, reload]);
+
+  const setSkills = useCallback((update: Partial<SkillsPlace>) => setSkillsState((current) => ({ ...current, ...update })), []);
+
+  const go = useCallback((next: View, target?: string) => {
+    setView(next);
+    setDrawer(null);
+    setFlash(target ? { id: target } : null);
+  }, []);
+
+  useEffect(() => {
+    if (!flash) return;
+    const timer = window.setTimeout(() => setFlash(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [flash]);
+
+  const attempt = useCallback<Shell["attempt"]>(async (task, done) => {
+    try {
+      await task();
+      if (done) toast(done);
+      return true;
+    } catch (error) {
+      toast(errorText(error), { bad: true });
+      return false;
+    }
+  }, [toast]);
+
+  const runSync = useCallback(async () => {
+    setSyncing(true);
+    await attempt(async () => {
+      const report = await api.runLibrarySync();
+      const held = report.blocked.length + (report.mcpBlocked?.length ?? 0);
+      const moved = [report.uploaded.length && `上传 ${report.uploaded.length} 项`, report.downloaded.length && `下载 ${report.downloaded.length} 项`].filter(Boolean).join("，");
+      toast(`已同步${moved ? `：${moved}` : "，没有新的改动"}${held ? `；另有 ${held} 处疑似敏感内容，先拦下了` : ""}`, { bad: held > 0 });
+    });
+    await reload();
+    setSyncing(false);
+  }, [attempt, reload, toast]);
+
+  // Ctrl/⌘ + K：任何页面都能打开；已有对话框时不叠加。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      setPalette((open) => (open ? false : !document.querySelector(".sm-dialog")));
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const shell = useMemo<Shell>(() => ({
+    state, wb, theme, updates, toast, view, go, flash, skills, setSkills, refreshAll, attempt,
+    openSkill(name) {
+      go("skills");
+      setSkills({ skill: name, task: null, filter: { kind: "all" } });
+    },
+    openTask(task) {
+      go("skills");
+      setSkills({ task });
+    },
+    openDrawer: setDrawer,
+    manageCategories: () => setCategories(true),
+    sync: { busy: syncing, run: runSync },
+  }), [state, wb, theme, updates, toast, view, go, flash, skills, setSkills, refreshAll, attempt, syncing, runSync]);
+
   return (
-    <div style={{ display: "flex", height: "100%", alignItems: "center", justifyContent: "center" }}>
-      <div style={{ fontSize: 14, color: "var(--text-tertiary)" }}>加载中...</div>
-    </div>
+    <ShellContext.Provider value={shell}>
+      <div className="sm-app" data-hue={theme.hue} data-theme={theme.resolved}>
+        <Sidebar onSearch={() => setPalette(true)} />
+        <main className={cx("sm-sheet", view === "skills" && "sm-sheet-split")}>
+          <TopBar title={VIEWS.find((item) => item.id === view)!.label}><BarActions /></TopBar>
+          {notice && <div className="sm-banner"><Note>{notice}</Note></div>}
+          {state.isInitialLoading ? <Loading /> : <Suspense fallback={<Loading />}>{PAGES[view]()}</Suspense>}
+        </main>
+        {drawer && <ChangeCenter onClose={() => setDrawer(null)} onTab={setDrawer} tab={drawer} />}
+        {categories && <CategoriesDialog onClose={() => setCategories(false)} />}
+        {palette && <CommandPalette onClose={() => setPalette(false)} />}
+        <Toasts onDismiss={dismiss} toasts={toasts} />
+      </div>
+    </ShellContext.Provider>
   );
 }
 
-export default function App() {
-  const [view, setView] = useState<View>("workbench");
-  const [intent, setIntent] = useState<{ panel: Panel } | null>(null);
-
-  const state = useAppState();
-  const theme = useTheme();
-
-  useEffect(() => installRipple(), []);
-
-  const navigateTo: Navigate = (next, panel) => {
-    setView(next);
-    setIntent(panel ? { panel } : null);
-  };
-
-  function renderView() {
-    switch (view) {
-      case "skills":
-        return (
-          <Suspense fallback={<ViewLoading />}>
-            <SkillsView initialTool={intent?.panel === "sync" ? null : intent?.panel} key={intent?.panel ?? "list"} />
-          </Suspense>
-        );
-      case "agents":
-        return (
-          <Suspense fallback={<ViewLoading />}>
-            <AgentsView
-              agents={state.agents}
-              skills={state.skills}
-              presets={state.harnessPresets}
-              onAddPreset={state.addPreset}
-              busy={state.busy}
-              onSave={state.saveAgent}
-              onDelete={state.deleteAgent}
-              onRepairCowork={state.repairClaudeCoworkManifest}
-              onRefresh={state.refreshAll}
-            />
-          </Suspense>
-        );
-      case "mcp":
-        return <McpView agents={state.agents} />;
-      case "settings":
-        return <SettingsView agents={state.agents} theme={theme} updates={state.updates} />;
-      default:
-        return (
-          <Suspense fallback={<ViewLoading />}>
-            <WorkbenchView agents={state.agents} presets={state.harnessPresets} onNavigate={navigateTo} onChanged={state.refreshAll} />
-          </Suspense>
-        );
-    }
-  }
-
+function BarActions() {
+  const { wb, theme, openDrawer } = useShell();
+  const pending = pendingRequests(wb.data).length;
+  const total = pending + wb.data.conflicts.length + wb.changes.length;
+  const dark = theme.resolved === "dark";
   return (
-    <TooltipProvider>
-      <div className="app">
-        <Sidebar
-          view={view}
-          onNavigate={navigateTo}
-        />
-        <div className="main">
-          <Titlebar />
-          <div className="content">
-            {state.isInitialLoading ? (
-              <div style={{ display: "flex", height: "100%", alignItems: "center", justifyContent: "center" }}>
-                <div style={{ fontSize: 14, color: "var(--text-tertiary)" }}>正在加载...</div>
-              </div>
-            ) : (
-              renderView()
-            )}
-          </div>
-        </div>
-      </div>
-
-      <Toast message={state.toast} onDismiss={state.dismissToast} />
-    </TooltipProvider>
+    <>
+      <button
+        aria-label={`变更中心，${pending ? `${pending} 项待批准，` : ""}共 ${total} 项`}
+        className="sm-btn sm-b-bare sm-sm"
+        onClick={() => openDrawer(pending ? "approve" : "change")}
+        type="button"
+      >
+        <Icon icon={Inbox} />
+        <span>变更中心</span>
+        {total > 0 && <Count amber={pending > 0} value={pending || total} />}
+      </button>
+      <IconButton icon={dark ? Sun : Moon} label={dark ? "切换到浅色" : "切换到深色"} onClick={() => theme.setMode(dark ? "light" : "dark")} />
+    </>
   );
 }

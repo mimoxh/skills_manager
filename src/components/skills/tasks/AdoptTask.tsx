@@ -1,0 +1,141 @@
+import { useCallback, useEffect, useState } from "react";
+import { CircleCheck, RefreshCw, TriangleAlert } from "lucide-react";
+import { api } from "../../../api";
+import { errorText, names } from "../../../lib/text";
+import { useShell } from "../../../shell";
+import type { CompareItem, HarnessScan, HarnessSkill } from "../../../types";
+import { Loading } from "../../ui/Loading";
+import { Button, Choice, Empty, Note, Tag } from "../../ui/kit";
+import { EMPTY_CHOICE, SameName, decisionOf, defaultHistory, type SameNameState } from "./SameName";
+
+export function AdoptTask() {
+  const { refreshAll, setSkills, toast } = useShell();
+  const [scan, setScan] = useState<HarnessScan | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [choices, setChoices] = useState<Record<string, SameNameState>>({});
+  const [diffs, setDiffs] = useState<Record<string, CompareItem>>({});
+  const [comparing, setComparing] = useState<string | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const read = useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setScan(await api.scanHarnessSkills());
+      setDiffs({});
+      setChoices({});
+    } catch (cause) {
+      setScan(null);
+      setError(errorText(cause));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void read();
+  }, [read]);
+
+  const choose = (id: string, update: Partial<SameNameState>) =>
+    setChoices((now) => ({ ...now, [id]: { ...EMPTY_CHOICE, ...now[id], ...update } }));
+  const sameName = (skill: HarnessSkill) => Boolean(skill.existingSkill) && !skill.inLibrary;
+
+  async function compare(skill: HarnessSkill) {
+    const source = skill.copies[0]?.path;
+    if (!source) return;
+    setComparing(skill.id);
+    try {
+      const { items } = await api.compareLibraryImport(source, ["."]);
+      const item = items.find((entry) => entry.path === ".") ?? items[0];
+      if (!item) throw new Error(`比较结果里没有 ${source}`);
+      setDiffs((now) => ({ ...now, [skill.id]: item }));
+      choose(skill.id, { history: defaultHistory(item) });
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setComparing(null);
+    }
+  }
+
+  async function adopt() {
+    setBusy(true);
+    setError(null);
+    try {
+      const outcome = await api.takeOverHarnessSkills(picked, picked.flatMap((id) => decisionOf(id, choices[id])));
+      await refreshAll();
+      if (outcome.imported.length) toast(`已接管 ${names(outcome.imported.map((item) => item.skill))}；原件不动，登记安装要在变更中心确认`);
+      setPicked(outcome.pending.map((item) => item.id));
+      if (!outcome.pending.length && outcome.imported.length) {
+        setSkills({ task: null, filter: { kind: "all" }, skill: outcome.imported[0].skill });
+        return;
+      }
+      await read();
+    } catch (cause) {
+      setError(errorText(cause));
+      setBusy(false);
+    }
+  }
+
+  const undecided = picked.filter((id) => {
+    const skill = scan?.skills.find((item) => item.id === id);
+    return skill && sameName(skill) && !choices[id]?.choice && !diffs[id]?.identical;
+  });
+  const problems = scan?.harnesses.filter((harness) => harness.message) ?? [];
+
+  if (!scan && busy) return <Loading text="正在扫描各工具的目录…" />;
+  return (
+    <>
+      {error && <Note tone="red">{error}</Note>}
+      {problems.map((harness) => <Note icon={TriangleAlert} key={harness.id} tone="amber">{harness.name}：{harness.message}</Note>)}
+      {scan?.warnings.map((warning) => <Note icon={TriangleAlert} key={warning} tone="amber">{warning}</Note>)}
+      {scan && !scan.skills.length && <Empty icon={CircleCheck} title="没有要接管的">工具目录里的 Skill 都已经在资源库里。</Empty>}
+      <div className="sm-opts">
+        {scan?.skills.map((skill) => {
+          const checked = picked.includes(skill.id);
+          return (
+            <div className="sm-opts" key={skill.id}>
+              <Choice
+                checked={checked}
+                data-adopt={skill.id}
+                detail={
+                  <>
+                    {skill.description ?? "没有简介"} · 在 {names(skill.harnesses.map((harness) => harness.name))}
+                    {skill.copies.map((copy) => <span className="sm-block sm-mono sm-brk" key={`${copy.harness}/${copy.path}`}>{copy.path}{copy.link ? ` → ${copy.link}` : ""}</span>)}
+                    {(skill.inLibrary || skill.copies.some((copy) => copy.status === "pendingConfirmation")) && (
+                      <span className="sm-row">
+                        {skill.inLibrary && <Tag tone="ok">资源库已有相同内容</Tag>}
+                        {skill.copies.some((copy) => copy.status === "pendingConfirmation") && <Tag tone="amber">已接管，待在变更中心登记</Tag>}
+                      </span>
+                    )}
+                  </>
+                }
+                disabled={busy}
+                kind="checkbox"
+                onSelect={() => setPicked((now) => (checked ? now.filter((id) => id !== skill.id) : [...now, skill.id]))}
+                title={`${skill.name}${skill.version ? ` v${skill.version}` : ""}`}
+              />
+              {checked && sameName(skill) && (
+                <SameName
+                  diff={diffs[skill.id]}
+                  label={skill.name}
+                  loading={comparing === skill.id}
+                  onChange={(update) => choose(skill.id, update)}
+                  onCompare={() => void compare(skill)}
+                  state={choices[skill.id] ?? EMPTY_CHOICE}
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="sm-row sm-gap-top">
+        {!!scan?.skills.length && (
+          <Button disabled={busy || !picked.length || undecided.length > 0} kind="main" onClick={() => void adopt()}>{busy ? "处理中…" : `接管所选 ${picked.length} 个`}</Button>
+        )}
+        <Button disabled={busy} icon={RefreshCw} onClick={() => void read()}>重新扫描</Button>
+        {undecided.length > 0 && <span className="sm-t3">同名的 Skill 要先选怎么处理</span>}
+      </div>
+    </>
+  );
+}
