@@ -361,6 +361,87 @@ export const flows = [
     },
   },
   {
+    name: "隐藏工具：内置与自定义都不弹确认，重新检测也不回来，可撤销",
+    async run(open) {
+      const session = await start(open);
+      const { page, calls } = session;
+      await nav(page, "agents");
+      const total = page.getByRole("heading", { name: /^\d+ 个工具$/ });
+      assert.equal(await total.textContent(), "8 个工具");
+      const linkPreviews = async () => (await calls("preview_link_distribution")).length;
+      for (const [id, name] of [["codex:1", "Codex"], ["team-1", "团队终端"]]) {
+        const card = page.locator(`[data-harness="${id}"]`);
+        await button(card, `${name} 的操作`).click();
+        const labels = await page.getByRole("menuitem").allTextContents();
+        assert.ok(labels.includes("隐藏") && !labels.some((label) => /移除|删除/.test(label)), labels.join("、"));
+        await page.getByRole("menuitem", { name: "隐藏", exact: true }).click();
+        await card.waitFor({ state: "detached" });
+        assert.equal(await page.locator(".sm-dialog").count(), 0, "隐藏不弹确认框");
+        await toast(page, "已隐藏，文件与配置已保留");
+        assert.equal(await total.textContent(), "7 个工具");
+        // 内置工具的痕迹还在磁盘上：重新检测会再次识别它，但不能让它回到列表。
+        const before = await linkPreviews();
+        await page.getByTitle("重新检测").click();
+        await page.waitForFunction((count) => window.__BACKEND__.calls.filter(([command]) => command === "preview_link_distribution").length > count, before);
+        assert.equal(await card.count(), 0, `${name} 重新检测后不应回来`);
+        await page.locator(".sm-toast", { hasText: "已隐藏" }).getByRole("button", { name: "撤销" }).click();
+        await card.waitFor();
+        assert.equal(await total.textContent(), "8 个工具");
+      }
+      assert.deepEqual((await calls("hide_agent")).map((args) => args.agentId), ["codex:1", "team-1"]);
+      assert.deepEqual((await calls("unhide_agent")).map((args) => args.agentId), ["codex:1", "team-1"]);
+      assert.equal((await calls("remove_agent")).length, 0);
+    },
+  },
+  {
+    name: "显示已隐藏：就地列出并可恢复，其他页面与添加菜单都不出现",
+    async run(open) {
+      const session = await start(open);
+      const { page, shot } = session;
+      await nav(page, "agents");
+      const filter = page.getByRole("switch", { name: "显示已隐藏" });
+      for (const [id, name] of [["cursor:1", "Cursor"], ["team-1", "团队终端"]]) {
+        await button(page.locator(`[data-harness="${id}"]`), `${name} 的操作`).click();
+        await page.getByRole("menuitem", { name: "隐藏", exact: true }).click();
+        await page.locator(`[data-harness="${id}"]`).waitFor({ state: "detached" });
+      }
+      await button(page, "添加工具").click();
+      const choices = await dialog(page).getByRole("radio").allTextContents();
+      assert.ok(choices.some((text) => text.startsWith("Cherry Studio")), "没识别到的仍可添加");
+      assert.ok(!choices.some((text) => /^Cursor/.test(text)), `添加菜单不列出已隐藏的：${choices}`);
+      await page.keyboard.press("Escape");
+
+      assert.equal(await filter.getAttribute("aria-checked"), "false");
+      await filter.click();
+      const cursor = page.locator('[data-harness="cursor:1"]');
+      const team = page.locator('[data-harness="team-1"]');
+      for (const card of [cursor, team]) await card.getByText("已隐藏", { exact: true }).waitFor();
+      assert.equal(await cursor.locator("[data-link]").count(), 0, "隐藏的工具不能勾选分类");
+      await noLayoutIssue(session, "显示已隐藏");
+      await shot("11-hidden-tools-light-1280x820");
+      await button(cursor, "恢复显示").click();
+      await cursor.locator('[data-link="cursor=数据"]').waitFor();
+      assert.equal(await cursor.getByText("已隐藏", { exact: true }).count(), 0);
+      await filter.click();
+      await team.waitFor({ state: "detached" });
+      await cursor.waitFor();
+
+      await nav(page, "mcp");
+      await page.locator("[data-place]").first().waitFor();
+      assert.equal(await page.locator('[data-place$="=custom:team-1"]').count(), 0, "MCP 页不列出已隐藏的工具");
+      // 全部隐藏后说明去哪里恢复，而不是说没检测到。
+      await nav(page, "agents");
+      for (let left = await page.locator("[data-harness]").count(); left > 0; left -= 1) {
+        const card = page.locator("[data-harness]").first();
+        const id = await card.getAttribute("data-harness");
+        await card.getByRole("button", { name: / 的操作$/ }).click();
+        await page.getByRole("menuitem", { name: "隐藏", exact: true }).click();
+        await page.locator(`[data-harness="${id}"]`).waitFor({ state: "detached" });
+      }
+      await page.getByText("工具都已隐藏").waitFor();
+    },
+  },
+  {
     name: "维护 Skill：选工具后进变更中心，移除默认不勾",
     async run(open) {
       const { page, calls } = await start(open);

@@ -72,7 +72,9 @@ npm run test:rust
 
 Skills Manager detects preset Harnesses by read-only installation traces and never creates or modifies Harness directories during detection. The main list only contains Harnesses that were detected or added manually; undetected presets stay in the **添加** (Add) menu on the Harness page. If one preset directory is unreadable, only that preset is marked **abnormal** and the others still work.
 
-The CLI exposes the same result through `harness-presets [--json]` (alias `presets`) and can add one of the 8 presets with `add-agent <type> [--path <skills directory>]` (alias `add-harness`). The MCP tool `list_harness_presets` returns the same JSON. Empty names and skills paths are filled with defaults by the backend.
+The CLI exposes the same result through `harness-presets [--json]` (alias `presets`; add `--include-hidden` to list hidden ones too) and can add one of the 8 presets with `add-agent <type> [--path <skills directory>]` (alias `add-harness`). The MCP tool `list_harness_presets` returns the same JSON. Empty names and skills paths are filled with defaults by the backend.
+
+Any Harness you don't want to see can be hidden, preset or custom: choose **隐藏** (Hide) in the card menu, or run `hide-agent <id>` (alias `hide-harness`). A hidden Harness no longer appears in lists or distribution targets, takes no part in installs or sync, and does not come back on re-detection. Its directories, configuration, install records, tags, and verification records stay as they are. Turn on **显示已隐藏** (Show hidden) on the Harness page or run `unhide-agent <id>` (alias `unhide-harness`) to restore it. The hidden list stays on this computer.
 
 Harness settings are local-only and never enter sync content: skills directories, MCP configuration locations, adapterConfig values, add/detection state, and other per-device Harness configuration are not synchronized.
 
@@ -91,7 +93,7 @@ Harness settings are local-only and never enter sync content: skills directories
 
 In addition to the 8 presets, any local Harness can be registered. A name and skills directory are enough to make it a skills distribution target; in that form it is not offered as an MCP write target. To write MCP configuration, `mcpConfigPath` and `mcpFormat` must be provided together. Supported formats are `generic`, `claude`, `codex`, `opencode`, and `trae`. Before writing, Skills Manager checks the existing file against the selected format: a missing or empty file can be created, but invalid syntax or service-section keys belonging to another MCP format make the write fail without changing the file. `generic` / `claude` / `trae` use the JSON `mcpServers` key, `opencode` uses the JSON/JSONC `mcp` key, and `codex` uses the TOML `mcp_servers` table.
 
-A custom Harness directory must not duplicate any saved or detected Harness directory, including the hub. Deletion removes only the local Harness settings and manual verification records; files in the skills directory stay on disk, and existing installations are listed before confirmation. Because the app cannot automatically launch or refresh an unknown Harness, verification is manual: the details view or CLI lists the steps, and a pass/fail result with an optional note can be recorded for all skills or for one installed skill. History remains local to the device.
+A custom Harness directory must not duplicate any saved or detected Harness directory, including the hub. Hide it when you no longer use it: its settings, manual verification records, and files in the skills directory are all kept. Because the app cannot automatically launch or refresh an unknown Harness, verification is manual: the details view or CLI lists the steps, and a pass/fail result with an optional note can be recorded for all skills or for one installed skill. History remains local to the device.
 
 CLI examples:
 
@@ -113,8 +115,10 @@ CLI examples:
 .\SkillsManager.exe verify-harness "<Agent ID>"
 .\SkillsManager.exe verify-harness "<Agent ID>" --skill "demo-skill" --result passed --note "Manual trigger succeeded"
 
-# Remove custom Harness settings; --yes is required when skills are installed, files remain on disk
-.\SkillsManager.exe remove-agent "<Agent ID>" --yes
+# Hide and restore a Harness (preset or custom); files, configuration, and install records are kept
+.\SkillsManager.exe hide-agent "<Agent ID>"
+.\SkillsManager.exe list-agents --include-hidden
+.\SkillsManager.exe unhide-agent "<Agent ID>"
 ```
 
 The desktop Harness page provides the same capabilities: the custom form keeps the blank “do not write MCP” option; selecting a format makes the MCP configuration path required; custom Harness details include a **Manual verification** section.
@@ -163,7 +167,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 - `library-verify` verifies one immutable revision for a target: it first checks `SKILL.md` and the frontmatter `name` / `description`, then compares content with the previously imported revision of the same variant and flags added or changed sensitive files, executable files, and outside symbolic links (links that resolve outside the skill directory; their targets are not followed or read).
 - For Codex and Claude Code, the revision is copied into a one-shot isolated HOME and the real Harness runs an offline load probe. Verification only reads the skill list or initialization event; it does not execute inline commands in `SKILL.md` or scripts bundled in the revision. On macOS, `sandbox-exec` denies networking and only allows writes inside the run directory, which is deleted afterwards. A missing executable, unavailable isolation environment, load timeout, or unrecognized output is recorded as "unverified"; an unverified result never overwrites an existing passed/failed result.
 - The other six presets — Claude, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio — show manual acceptance steps and record manual pass/fail results like custom Harnesses; after copying the skill yourself and confirming it, record the result with `--manual passed|failed [--note <note>]`. MCP only returns the pending outcome and steps for these targets, without writing a record. A manual pass cannot be recorded when the structure check failed. Codex and Claude Code remain automatic-only and do not offer manual acceptance.
-- Results are stored per revision × target in `<data directory>\library\verifications.json` and shown in CLI, MCP, and desktop details. If a custom Harness is removed, its history remains and is marked "not configured on this machine".
+- Results are stored per revision × target in `<data directory>\library\verifications.json` and shown in CLI, MCP, and desktop details. If a custom Harness is hidden, its history remains and is marked "not configured on this machine".
 
 ### Drafts and variants
 
@@ -401,8 +405,9 @@ Add to your agent's MCP configuration file:
 *Tip: In Skills Manager desktop UI under **设置 → 高级 → 接入本机 Agent** (Settings → Advanced → Connect local agents), you can tick the agents to connect, preview the change, and write it in one step.*
 
 **MCP Tools Exposed:**
-- `list_agents`: list supported local agents and their skill directories.
-- `list_harness_presets`: list detection, addition, and abnormal states for the 8 preset Harnesses.
+- `list_agents`: list supported local agents and their skill directories; `include_hidden: true` also lists hidden ones.
+- `list_harness_presets`: list detection, addition, and abnormal states for the 8 preset Harnesses; also accepts `include_hidden`.
+- `hide_agent`, `unhide_agent`: hide or restore a Harness by `agent_id`; returns a preview and a confirmation code first. Files and configuration are kept.
 - `list_skills`: list installed skills and their agent coverage.
 - `inspect_source`: inspect a GitHub/Git URL or local folder for skills and MCP servers.
 - `install_skill`: old tool name that now follows the library flow; returns a preview and a confirmation code first. `target_agent_ids: []` only adds the skill to the library; agent IDs distribute the same content from the library (it must already be there and verified). Omitting the field returns the source contents and available agents.

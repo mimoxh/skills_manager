@@ -91,7 +91,7 @@ function normalizePreset(preset: HarnessPreset): HarnessPreset {
 }
 
 function normalizeInitialData(data: InitialData): InitialData {
-  return { ...data, agents: data.agents.map(normalizeProfile) };
+  return { ...data, agents: data.agents.map(normalizeProfile), hiddenAgents: data.hiddenAgents.map(normalizeProfile) };
 }
 
 export const api = {
@@ -446,13 +446,14 @@ export const api = {
     return command<InitialData>("get_initial_data", {}, () => ({
       skills: [],
       agents: [],
+      hiddenAgents: [],
     })).then(normalizeInitialData);
   },
-  listAgents() {
-    return command<AgentProfile[]>("list_agents", {}, () => []).then((agents) => agents.map(normalizeProfile));
+  listAgents(includeHidden = false) {
+    return command<AgentProfile[]>("list_agents", { includeHidden }, () => []).then((agents) => agents.map(normalizeProfile));
   },
-  listHarnessPresets() {
-    return command<HarnessPreset[]>("list_harness_presets", {}, () => []).then((presets) => presets.map(normalizePreset));
+  listHarnessPresets(includeHidden = false) {
+    return command<HarnessPreset[]>("list_harness_presets", { includeHidden }, () => []).then((presets) => presets.map(normalizePreset));
   },
   addAgent(profile: AgentProfile) {
     return command<AgentProfile>("add_agent", { profile }, () => profile).then(normalizeProfile);
@@ -460,8 +461,12 @@ export const api = {
   setAgentTags(agentId: string, tags: string[]) {
     return command<string[]>("set_agent_tags", { agentId, tags }, () => tags);
   },
-  removeAgent(agentId: string) {
-    return command<void>("remove_agent", { agentId }, () => undefined);
+  /** 只记下隐藏名单，设置、安装记录与磁盘文件都不动。 */
+  hideAgent(agentId: string) {
+    return command<void>("hide_agent", { agentId }, () => undefined);
+  },
+  unhideAgent(agentId: string) {
+    return command<void>("unhide_agent", { agentId }, () => undefined);
   },
   getHarnessVerification(agentId: string, skill?: string | null) {
     return command<HarnessVerification>("get_harness_verification", { agentId, skill: skill ?? null }, () => ({

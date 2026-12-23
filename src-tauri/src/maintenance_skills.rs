@@ -503,10 +503,9 @@ pub fn preview(
             .find(|builtin| builtin.name == name)
             .expect("已校验的名称");
         let Some(harness) = harnesses.iter().find(|harness| harness.target == target) else {
-            return Err(AppError::Message(format!(
-                "本机未配置 {}",
-                crate::library_install::target_display_name(&target)
-            )));
+            return Err(AppError::Message(
+                crate::library_install::unconfigured_reason(loc, &target),
+            ));
         };
         let path = Path::new(&harness.skills_path).join(name);
         let record = find_record(&records, name, &harness.agent_id);

@@ -1257,8 +1257,12 @@ pub(crate) fn list_local_edits(
         .iter()
         .map(|skill| crate::util::normalize_title(&skill.name))
         .collect();
+    let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
     let mut installs = Vec::new();
     for record in &records {
+        if hidden.contains(&record.agent_id) {
+            continue;
+        }
         if skill_filter.is_some_and(|skill| skill != record.skill) {
             continue;
         }

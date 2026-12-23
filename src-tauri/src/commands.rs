@@ -49,13 +49,19 @@ pub async fn get_initial_data(service: State<'_, AppService>) -> AppResult<Initi
 }
 
 #[tauri::command]
-pub fn list_agents(service: State<AppService>) -> AppResult<Vec<AgentProfile>> {
-    service.list_saved_agents()
+pub fn list_agents(
+    include_hidden: Option<bool>,
+    service: State<AppService>,
+) -> AppResult<Vec<AgentProfile>> {
+    service.list_agents_with(include_hidden.unwrap_or(false))
 }
 
 #[tauri::command]
-pub fn list_harness_presets(service: State<AppService>) -> AppResult<Vec<HarnessPreset>> {
-    service.list_harness_presets()
+pub fn list_harness_presets(
+    include_hidden: Option<bool>,
+    service: State<AppService>,
+) -> AppResult<Vec<HarnessPreset>> {
+    service.list_harness_presets_with(include_hidden.unwrap_or(false))
 }
 
 #[tauri::command(async)]
@@ -77,10 +83,18 @@ pub fn set_agent_tags(
     })
 }
 
+/// 隐藏 Harness：只记下 ID，不删除任何设置、记录或文件。
 #[tauri::command(async)]
-pub fn remove_agent(agent_id: String, service: State<AppService>) -> AppResult<()> {
+pub fn hide_agent(agent_id: String, service: State<AppService>) -> AppResult<()> {
     exclusive(&service.locations()?, || {
-        service.remove_agent(&agent_id)
+        service.hide_agent(&agent_id)
+    })
+}
+
+#[tauri::command(async)]
+pub fn unhide_agent(agent_id: String, service: State<AppService>) -> AppResult<()> {
+    exclusive(&service.locations()?, || {
+        service.unhide_agent(&agent_id)
     })
 }
 

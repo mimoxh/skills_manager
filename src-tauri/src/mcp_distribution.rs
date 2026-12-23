@@ -217,7 +217,9 @@ pub struct McpInstallView {
 pub fn list_mcp_installs(service: &AppService) -> AppResult<Vec<McpInstallView>> {
     let stored = mcp_library::list_stored_servers(&service.data_dir())?;
     let agents = service.list_agents()?;
+    let hidden = crate::store::read_hidden_agent_ids(&service.data_dir());
     let mut installs = read_records(&service.data_dir())?.installs;
+    installs.retain(|record| !hidden.contains(&record.agent_id));
     installs.sort_by(|a, b| (&a.target, &a.server).cmp(&(&b.target, &b.server)));
     Ok(installs
         .into_iter()
@@ -588,6 +590,14 @@ fn blocked_item(
     }
 }
 
+/// 本机没有可用 Harness 的原因；只是被隐藏时说明怎样恢复。
+fn missing_harness_reason(service: &AppService, target: &str) -> AppResult<String> {
+    Ok(
+        crate::library_install::hidden_reason(&service.locations()?, target)
+            .unwrap_or_else(|| format!("本机没有配置 Harness {}", target_fallback_name(target))),
+    )
+}
+
 fn target_fallback_name(target: &str) -> String {
     crate::library_install::target_display_name(target)
 }
@@ -610,7 +620,7 @@ fn build_install_item(
             fallback_name.clone(),
             "install",
             format!("新安装：{fallback_name} 尚未配置 {}", stored.name),
-            format!("本机没有配置 Harness {fallback_name}"),
+            missing_harness_reason(service, &pair.target)?,
         ));
     };
     let target_name = agent_display_name(agent);
@@ -816,6 +826,7 @@ fn block_remove_item(item: &mut McpDistributionItem, reason: String) {
 }
 
 fn build_remove_item(
+    service: &AppService,
     pair: &PairRequest,
     agents: &[AgentProfile],
     records: &[McpInstallRecord],
@@ -830,7 +841,7 @@ fn build_remove_item(
             fallback_name.clone(),
             "remove",
             format!("移除：请求从 {fallback_name} 移除 {}", pair.server),
-            format!("本机没有配置 Harness {fallback_name}"),
+            missing_harness_reason(service, &pair.target)?,
         ));
     };
     let target_name = agent_display_name(agent);
@@ -1040,7 +1051,7 @@ fn generate_preview(
         )?);
     }
     for pair in &removes {
-        items.push(build_remove_item(pair, &agents, &records.installs)?);
+        items.push(build_remove_item(service, pair, &agents, &records.installs)?);
     }
     finish_preview(&targets, &removes, items)
 }

@@ -307,9 +307,10 @@ fn collect_harnesses(
 ) -> AppResult<(Vec<AgentProfile>, Vec<HarnessScanEntry>)> {
     let store = crate::store::AppStore::with_data_dir(loc.data_dir.clone())?;
     let saved = store.list_agents()?;
+    let hidden = store.hidden_agent_ids()?;
     let mut by_id: BTreeMap<String, AgentProfile> = BTreeMap::new();
     for agent in &saved {
-        if !excluded_harness(loc, agent) {
+        if !excluded_harness(loc, agent) && !hidden.contains(&agent.id) {
             by_id.insert(agent.id.clone(), agent.clone());
         }
     }
@@ -326,6 +327,9 @@ fn collect_harnesses(
                 .as_deref()
                 .and_then(|path| harness::preset_agent_id(&location.agent_type, path, None))
                 .unwrap_or_else(|| location.agent_type.as_str().to_string());
+            if hidden.contains(&id) {
+                continue;
+            }
             unreadable.push(HarnessScanEntry {
                 id,
                 name: location
@@ -344,6 +348,7 @@ fn collect_harnesses(
         }
         for agent in detection.profiles {
             if excluded_harness(loc, &agent)
+                || hidden.contains(&agent.id)
                 || crate::custom_harness::is_already_saved(&agent, &saved)
             {
                 continue;

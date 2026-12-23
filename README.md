@@ -81,7 +81,9 @@ npm run test:ui:browser
 
 Skills Manager 只按安装痕迹读取本机目录来识别预设 Harness，识别过程不会创建或修改 Harness 目录。主列表只显示已检测到或手动添加的 Harness；未检测到的预设保留在 Harness 页的「添加工具」中，可手动加入。某个预设目录不可读时只在主列表标记该项为「异常」，不影响其他预设识别。
 
-CLI 可使用 `harness-presets [--json]`（别名 `presets`）查看同一结果，用 `add-agent <type> [--path <技能目录>]`（别名 `add-harness`）添加 8 个预设之一；MCP 工具 `list_harness_presets` 返回相同 JSON。名称和技能目录留空时由程序补默认值。
+CLI 可使用 `harness-presets [--json]`（别名 `presets`）查看同一结果（加 `--include-hidden` 连同已隐藏的），用 `add-agent <type> [--path <技能目录>]`（别名 `add-harness`）添加 8 个预设之一；MCP 工具 `list_harness_presets` 返回相同 JSON。名称和技能目录留空时由程序补默认值。
+
+不想看到的 Harness 可以隐藏，预设和自定义都一样：在卡片菜单里点「隐藏」，或运行 `hide-agent <id>`（别名 `hide-harness`）。隐藏后它不再出现在列表和分发目标里，也不参与安装与同步，重新检测不会让它回来；它的目录、配置、安装记录、标签和验收记录都原样保留。在 Harness 页打开「显示已隐藏」或运行 `unhide-agent <id>`（别名 `unhide-harness`）即可恢复。隐藏名单只保存在本机。
 
 Harness 设置只保存在本机、不进入同步内容：技能目录、MCP 配置位置、adapterConfig、添加与识别状态以及其他每台电脑各自的 Harness 配置都不会同步。
 
@@ -100,7 +102,7 @@ Harness 设置只保存在本机、不进入同步内容：技能目录、MCP �
 
 除 8 个预设外，可以登记任意本地 Harness。只填名称和技能目录即可作为 Skills 分发目标；此时它不会出现在 MCP 写入目标中。若要写入 MCP 配置，`mcpConfigPath` 与 `mcpFormat` 必须同时填写；格式支持 `generic`、`claude`、`codex`、`opencode`、`trae`。写入前会按所选格式检查既有文件内容：目标文件不存在或为空可以创建；若文件语法不符，或服务段键显示它是其他 MCP 格式，本程序拒绝写入并保持文件不变，避免误改其他 Harness 的配置。`generic` / `claude` / `trae` 使用 JSON 的 `mcpServers`，`opencode` 使用 JSON/JSONC 的 `mcp`，`codex` 使用 TOML 的 `mcp_servers`。
 
-自定义 Harness 的目录不能与其他已保存或已识别 Harness（包括中枢）重复。删除只删除本机 Harness 设置和人工验收记录，不删除技能目录中的文件；删除前会提示该 Harness 已有的安装。由于程序无法自动启动或刷新未知 Harness，验收采用人工流程：详情页或 CLI 会列出检查步骤，可针对全部技能或某个已安装技能记录「通过 / 未通过」与备注，历史只保存在本机。
+自定义 Harness 的目录不能与其他已保存或已识别 Harness（包括中枢）重复。不再使用时可以隐藏，设置、人工验收记录和技能目录中的文件都会保留。由于程序无法自动启动或刷新未知 Harness，验收采用人工流程：详情页或 CLI 会列出检查步骤，可针对全部技能或某个已安装技能记录「通过 / 未通过」与备注，历史只保存在本机。
 
 CLI 示例：
 
@@ -122,8 +124,10 @@ CLI 示例：
 .\SkillsManager.exe verify-harness "<Agent ID>"
 .\SkillsManager.exe verify-harness "<Agent ID>" --skill "demo-skill" --result passed --note "手动触发成功"
 
-# 删除自定义 Harness 设置；有安装时需要 --yes，目录文件保留
-.\SkillsManager.exe remove-agent "<Agent ID>" --yes
+# 隐藏与恢复 Harness（预设和自定义都可以）；文件、配置与安装记录都保留
+.\SkillsManager.exe hide-agent "<Agent ID>"
+.\SkillsManager.exe list-agents --include-hidden
+.\SkillsManager.exe unhide-agent "<Agent ID>"
 ```
 
 桌面端 Harness 页提供相同能力：自定义表单保留「不使用 MCP」选项；选择格式后必须填写 MCP 配置文件路径；自定义 Harness 详情页包含「人工验收」区。
@@ -172,7 +176,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - `library-verify` 按目标验证一个不可变修订：先检查 `SKILL.md` 与 frontmatter 中的 `name` / `description`，再与同一变体中上一次入库的修订比较内容，标出新增或变化的敏感文件、可执行文件与越界符号链接（解析后指向技能目录之外的链接；不跟随读取其目标）。
 - Codex 与 Claude Code 目标会把修订复制到一次性隔离 HOME 中，运行真实 Harness 的离线加载探测；验证只读取技能清单或初始化事件，不执行 `SKILL.md` 内联命令或修订附带脚本。macOS 上使用 `sandbox-exec` 禁止网络并只允许写运行目录，运行目录在结束后删除。缺少可执行文件、隔离环境不可用、加载超时或输出无法识别时记为「未验证」；未验证不会覆盖已有的「通过 / 未通过」结果。
 - Claude、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 6 个预设与自定义 Harness 一样返回人工验收步骤；人工放入技能目录并确认后，再用 `--manual passed|failed [--note <说明>]` 记录结果。MCP 对这些目标只返回待人工验收与步骤，不写入记录。结构检查未通过时不能记录人工通过。Codex 与 Claude Code 仍只由真实程序自动验证，不提供人工验收。
-- 验证结果按「修订 × 目标」保存在 `<数据目录>\library\verifications.json`，并显示在 CLI / MCP / 桌面详情中。自定义 Harness 被移除后历史记录仍保留，并标注「本机未配置」。
+- 验证结果按「修订 × 目标」保存在 `<数据目录>\library\verifications.json`，并显示在 CLI / MCP / 桌面详情中。自定义 Harness 被隐藏后历史记录仍保留，并标注「本机未配置」。
 
 ### 草稿与变体
 
@@ -410,8 +414,9 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 *提示：在 Skills Manager 桌面端的 **设置 → 高级 → 接入本机 Agent** 中，可以勾选要接入的 Agent，预览后一次写入。*
 
 **MCP 暴露的工具：**
-- `list_agents`: 查询本机支持的 Agent 列表与路径。
-- `list_harness_presets`: 查询 8 个预设 Harness 的检测、添加与异常状态。
+- `list_agents`: 查询本机支持的 Agent 列表与路径；`include_hidden: true` 连同已隐藏的一起列出。
+- `list_harness_presets`: 查询 8 个预设 Harness 的检测、添加与异常状态；同样支持 `include_hidden`。
+- `hide_agent`、`unhide_agent`: 按 `agent_id` 隐藏或恢复显示 Harness，先返回预览和确认码；文件与配置都保留。
 - `list_skills`: 查询已安装的 Skills 及其在各 Agent 的覆盖分布。
 - `inspect_source`: 解析 GitHub / Git URL 或本地路径，预检其中的 Skills 与 MCP。
 - `install_skill`: 旧工具名，按新版流程执行，先返回预览和确认码。`target_agent_ids: []` 只加入资源库；传 Agent ID 时把资源库里同一份内容分发过去（要先入库并通过验证）；省略该字段时返回来源内容与可选 Agent。

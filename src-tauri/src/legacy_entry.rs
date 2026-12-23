@@ -140,7 +140,7 @@ pub(crate) fn install(
     Ok(Install::Distribute(op))
 }
 
-/// 移除本程序安装的副本。`targets` 为 `None` 表示没有指明位置；找不到这个技能时返回 `None`。
+/// 移除本程序安装的副本。`targets` 为 `None` 表示没有指明位置，此时不碰已隐藏的 Harness；找不到这个技能时返回 `None`。
 pub(crate) fn uninstall(
     ctx: &Ctx,
     skill: &str,
@@ -148,9 +148,11 @@ pub(crate) fn uninstall(
     all: bool,
 ) -> AppResult<Option<Distribute>> {
     let key = normalize_title(skill);
+    let hidden = crate::store::read_hidden_agent_ids(&ctx.loc.data_dir);
     let records: Vec<InstallRecord> = install_records(ctx.loc)?
         .into_iter()
         .filter(|record| normalize_title(&record.skill) == key)
+        .filter(|record| targets.is_some() || !hidden.contains(&record.agent_id))
         .collect();
     let chosen: Vec<&InstallRecord> = match targets {
         Some(ids) => ids
@@ -245,7 +247,12 @@ fn hub_refusal() -> &'static str {
     "旧中枢里的原件不再由本程序写入或删除。只入库请不要指定目标；要从资源库删除用 library-delete，旧中枢目录可自行处理"
 }
 
-fn unknown_agent<T>(id: &str) -> AppResult<T> {
+fn unknown_agent<T>(ctx: &Ctx, id: &str) -> AppResult<T> {
+    if crate::store::read_hidden_agent_ids(&ctx.loc.data_dir).contains(id) {
+        return refuse(format!(
+            "Agent「{id}」已隐藏，不参与安装与卸载；先在 Harness 页恢复显示，或运行 unhide-agent \"{id}\""
+        ));
+    }
     refuse(format!(
         "找不到 Agent「{id}」，请用 list-agents 查看可用的 ID"
     ))
@@ -262,7 +269,7 @@ fn install_target(ctx: &Ctx, id: &str) -> AppResult<String> {
 fn single_target(ctx: &Ctx, id: &str) -> AppResult<String> {
     let harnesses = local_harnesses(ctx.loc);
     let Some(harness) = harnesses.iter().find(|harness| harness.agent_id == id) else {
-        return unknown_agent(id);
+        return unknown_agent(ctx, id);
     };
     if harnesses
         .iter()
@@ -292,7 +299,7 @@ fn managed_record<'a>(
     }
     let agents = ctx.with_service(|service| service.list_agents())?;
     match agents.into_iter().find(|agent| agent.id == id) {
-        None => unknown_agent(id),
+        None => unknown_agent(ctx, id),
         Some(agent) => refuse(format!(
             "{} 里没有由本程序安装的「{skill}」，不会删除其他来源的内容。可用 harness-takeover 接管并登记后再卸载，或自行删除",
             agent.name

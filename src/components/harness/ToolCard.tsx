@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Folder, Layers, PencilLine, RefreshCw, Trash2 } from "lucide-react";
+import { Eye, EyeOff, Folder, Layers, PencilLine, RefreshCw } from "lucide-react";
 import { api } from "../../api";
 import { adapterText } from "./adapter";
 import { mcpAccess, targetOf } from "../../lib/text";
@@ -7,7 +7,6 @@ import { cx } from "../../lib/utils";
 import { useShell } from "../../shell";
 import type { AgentProfile, HarnessPreset } from "../../types";
 import { Button, Icon, Pick, Tag, Tile } from "../ui/kit";
-import { DangerDialog } from "../ui/Layer";
 import { Menu } from "../ui/Menu";
 import { toolIcon } from "../ui/toolIcon";
 import { useFlash } from "../ui/useFlash";
@@ -15,7 +14,7 @@ import { ToolDetail } from "./ToolDetail";
 
 export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; preset?: HarnessPreset; onEdit: () => void }) {
   const { wb, state, attempt, refreshAll, openDrawer } = useShell();
-  const [dialog, setDialog] = useState<"detail" | "delete" | null>(null);
+  const [detail, setDetail] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const { ref, className } = useFlash(agent.id);
   const target = targetOf(agent);
@@ -50,10 +49,10 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
         </div>
         <Menu
           items={[
-            { icon: Layers, label: agent.type === "custom" ? "查看内容与验收" : "查看装了什么", onSelect: () => setDialog("detail") },
+            { icon: Layers, label: agent.type === "custom" ? "查看内容与验收" : "查看装了什么", onSelect: () => setDetail(true) },
             { icon: PencilLine, label: "编辑…", onSelect: onEdit },
             { icon: RefreshCw, label: "重新检测", onSelect: () => void refreshAll() },
-            { icon: Trash2, label: "从列表移除…", danger: true, onSelect: () => setDialog("delete") },
+            { icon: EyeOff, label: "隐藏", disabled: state.busy, title: "不再参与安装与同步；文件与配置都保留，随时可以恢复", onSelect: () => void state.hideAgent(agent.id, wb.reload) },
           ]}
           label={`${agent.name} 的操作`}
         />
@@ -95,24 +94,27 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
                 ? <><span className="sm-grow sm-t-amber">{waiting} 项变更待执行</span><Button onClick={() => openDrawer("change")} small>查看</Button></>
                 : <span className="sm-grow sm-t2">{wb.planning ? "正在比对…" : "和资源库一致"}</span>}
       </div>
-      {dialog === "detail" && <ToolDetail access={access} agent={agent} installed={installed} mcp={mcp.map((install) => install.server)} mcpPath={adapterText(agent, "mcpConfigPath") || preset?.mcpConfigPath || ""} onClose={() => setDialog(null)} onEdit={onEdit} />}
-      {dialog === "delete" && (
-        <DangerDialog
-          busy={state.busy}
-          confirmLabel="从列表移除"
-          icon={Trash2}
-          onClose={() => setDialog(null)}
-          onConfirm={() => void state.deleteAgent(agent.id).then(async (done) => {
-            if (!done) return;
-            setDialog(null);
-            await wb.reload();
-          })}
-          title={`从列表移除 ${agent.name}？`}
-        >
-          <p>只删除这条设置，不会删除目录里的文件{installed.length ? `；已装的 ${installed.length} 个 Skill 会留在原处` : ""}。</p>
-          <p className="sm-line">{agent.skillsPath}</p>
-        </DangerDialog>
-      )}
+      {detail && <ToolDetail access={access} agent={agent} installed={installed} mcp={mcp.map((install) => install.server)} mcpPath={adapterText(agent, "mcpConfigPath") || preset?.mcpConfigPath || ""} onClose={() => setDetail(false)} onEdit={onEdit} />}
+    </article>
+  );
+}
+
+/** 已隐藏的工具：只说明状态并给出恢复入口，不列分类和安装数，避免看起来还在参与安装。 */
+export function HiddenToolCard({ id, name, path, type }: { id: string; name: string; path: string; type: AgentProfile["type"] }) {
+  const { wb, state } = useShell();
+  return (
+    <article className="sm-c sm-c-hidden" data-harness={id}>
+      <div className="sm-row sm-card-head">
+        <Tile icon={toolIcon(type)} large />
+        <h2 className="sm-grow sm-cut" title={name}>{name}</h2>
+        <Tag icon={EyeOff}>已隐藏</Tag>
+      </div>
+      <p className="sm-t3 sm-row sm-path"><Icon icon={Folder} size={14} /><span className="sm-mono">{path}</span></p>
+      <span className="sm-grow" />
+      <div className="sm-row sm-state">
+        <span className="sm-grow sm-t2">不参与安装与同步，文件与配置都保留着</span>
+        <Button disabled={state.busy} icon={Eye} onClick={() => void state.unhideAgent(id, wb.reload)} small>恢复显示</Button>
+      </div>
     </article>
   );
 }

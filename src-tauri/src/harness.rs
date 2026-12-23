@@ -70,6 +70,9 @@ pub struct HarnessPreset {
     pub name: String,
     pub status: HarnessStatus,
     pub in_main_list: bool,
+    /// 这个预设在本机的 Harness 都已隐藏：既不在主列表，也不该出现在「添加」菜单。
+    #[serde(default)]
+    pub hidden: bool,
     pub agent_ids: Vec<String>,
     pub skills_path: Option<String>,
     pub mcp_config_path: Option<String>,
@@ -133,6 +136,16 @@ pub fn agent_summary(agent: &AgentProfile) -> serde_json::Value {
         "supportsUniversal": agent.supports_universal,
         "supportsMcp": supports_mcp(agent),
     })
+}
+
+/// 带 `hidden` 标记的摘要；只在调用方要求包含已隐藏的 Harness 时使用。
+pub fn agent_summary_with_hidden(
+    agent: &AgentProfile,
+    hidden: &std::collections::HashSet<String>,
+) -> serde_json::Value {
+    let mut summary = agent_summary(agent);
+    summary["hidden"] = hidden.contains(&agent.id).into();
+    summary
 }
 
 fn appdata<'a>(os: &str, roots: &'a PlatformRoots) -> Option<&'a PathBuf> {

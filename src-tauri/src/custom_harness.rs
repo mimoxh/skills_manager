@@ -51,7 +51,7 @@ fn lexical_path_key(path: &str) -> String {
     }
 }
 
-fn same_skills_path(left: &str, right: &str) -> bool {
+pub(crate) fn same_skills_path(left: &str, right: &str) -> bool {
     let left_path = Path::new(left);
     let right_path = Path::new(right);
     if left_path.exists() && right_path.exists() {
@@ -447,16 +447,4 @@ pub fn record_harness_verification(
     });
     write_records(data_dir, &records)?;
     build_verification(agent, installed_titles, skill.as_deref(), data_dir)
-}
-
-pub fn remove_harness_verifications(data_dir: &Path, harness_id: &str) -> AppResult<()> {
-    let path = records_path(data_dir);
-    if !path.exists() {
-        return Ok(());
-    }
-    let records = read_records(data_dir)?
-        .into_iter()
-        .filter(|record| record.harness_id != harness_id)
-        .collect::<Vec<_>>();
-    write_records(data_dir, &records)
 }

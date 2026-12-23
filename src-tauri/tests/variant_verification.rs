@@ -1050,11 +1050,11 @@ fn custom_harness_shows_manual_steps_and_records_manual_pass() {
     assert!(!preset_output.status.success());
     assert!(String::from_utf8_lossy(&preset_output.stderr).contains("人工验收只用于自定义 Harness"));
 
-    let remove_output = confirm::write(|| run(&["remove-agent", &id, "--yes"], &fix.iso));
+    let hide_output = confirm::write(|| run(&["hide-agent", &id], &fix.iso));
     assert!(
-        remove_output.status.success(),
-        "remove-agent 应成功：{}",
-        String::from_utf8_lossy(&remove_output.stderr)
+        hide_output.status.success(),
+        "hide-agent 应成功：{}",
+        String::from_utf8_lossy(&hide_output.stderr)
     );
     let entries = verification_entries(&fix.iso, "manual-skill", &revision);
     assert_eq!(entries.len(), 1);

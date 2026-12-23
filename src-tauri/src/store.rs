@@ -38,6 +38,9 @@ struct AppState {
     skill_tags: HashMap<String, Vec<String>>,
     #[serde(default)]
     agent_tags: HashMap<String, Vec<String>>,
+    /// 用户隐藏的 Harness ID。只有这份名单，设置、安装记录与标签都原样保留。
+    #[serde(default)]
+    hidden_agent_ids: Vec<String>,
     #[serde(default)]
     device_id: String,
     #[serde(default)]
@@ -180,6 +183,21 @@ pub(crate) fn agent_saved_paths(agents: &[AgentProfile]) -> Vec<(String, String)
     paths
 }
 
+/// 只读取隐藏名单，供不经过 `AppStore` 的资源库路径使用；文件缺失或无法解析时视为没有隐藏项。
+pub(crate) fn read_hidden_agent_ids(data_dir: &Path) -> HashSet<String> {
+    #[derive(Deserialize, Default)]
+    #[serde(rename_all = "camelCase")]
+    struct Hidden {
+        #[serde(default)]
+        hidden_agent_ids: HashSet<String>,
+    }
+    fs::read_to_string(data_dir.join("state.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Hidden>(&text).ok())
+        .unwrap_or_default()
+        .hidden_agent_ids
+}
+
 impl AppStore {
     pub fn new() -> AppResult<Self> {
         Self::load_from(resolve_data_dir_from(std::env::var_os(
@@ -312,12 +330,29 @@ impl AppStore {
         self.save()
     }
 
-    pub fn remove_agent(&self, agent_id: &str) -> AppResult<()> {
+    pub fn hidden_agent_ids(&self) -> AppResult<HashSet<String>> {
+        let state = self.lock_synced()?;
+        Ok(state.hidden_agent_ids.iter().cloned().collect())
+    }
+
+    /// 只把 ID 记入隐藏名单；已经隐藏时不写盘。
+    pub fn hide_agent(&self, agent_id: &str) -> AppResult<()> {
         let mut state = self.lock_synced()?;
-        state.agents.retain(|a| a.id != agent_id);
-        state.installs.retain(|i| i.agent_id != agent_id);
-        state.managed_targets.retain(|target| target.agent_id != agent_id);
-        state.agent_tags.remove(agent_id);
+        if state.hidden_agent_ids.iter().any(|id| id == agent_id) {
+            return Ok(());
+        }
+        state.hidden_agent_ids.push(agent_id.to_string());
+        drop(state);
+        self.save()
+    }
+
+    /// 只把 ID 移出隐藏名单；没有隐藏时不写盘。
+    pub fn unhide_agent(&self, agent_id: &str) -> AppResult<()> {
+        let mut state = self.lock_synced()?;
+        if !state.hidden_agent_ids.iter().any(|id| id == agent_id) {
+            return Ok(());
+        }
+        state.hidden_agent_ids.retain(|id| id != agent_id);
         drop(state);
         self.save()
     }
@@ -877,7 +912,26 @@ mod tests {
     }
 
     #[test]
-    fn removes_agent_and_installs() {
+    fn state_without_a_hidden_list_loads_as_nothing_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("state.json"),
+            r#"{"agents":[{"id":"a","name":"A","type":"custom","skillsPath":"/a"}],"agentTags":{"a":["x"]}}"#,
+        )
+        .unwrap();
+        let store = AppStore::with_data_dir(dir.path().to_path_buf()).unwrap();
+        assert!(store.hidden_agent_ids().unwrap().is_empty());
+        assert!(read_hidden_agent_ids(dir.path()).is_empty());
+        assert_eq!(store.list_agents().unwrap().len(), 1);
+
+        store.hide_agent("a").unwrap();
+        assert!(read_hidden_agent_ids(dir.path()).contains("a"));
+        let reloaded = AppStore::with_data_dir(dir.path().to_path_buf()).unwrap();
+        assert!(reloaded.hidden_agent_ids().unwrap().contains("a"));
+    }
+
+    #[test]
+    fn hiding_keeps_agent_installs_targets_and_tags() {
         let store = AppStore::in_memory().unwrap();
         let profile = AgentProfile {
             id: "test-1".into(),
@@ -892,12 +946,34 @@ mod tests {
         store
             .record_install("test-1", "skill-a", "fp1", "/target", "installed", None)
             .unwrap();
-        store.remove_agent("test-1").unwrap();
-        assert!(store.list_agents().unwrap().is_empty());
-        assert!(store
-            .installed_fingerprint("test-1", "skill-a")
-            .unwrap()
-            .is_none());
+        store
+            .upsert_managed_target(ManagedTargetRecord {
+                skill_key: "skill-a".into(),
+                dir_name: "skill-a".into(),
+                agent_id: "test-1".into(),
+                target_path: "/target".into(),
+                method: "copy".into(),
+                fingerprint: "fp1".into(),
+            })
+            .unwrap();
+        store.set_agent_tags("test-1", vec!["工作".into()]).unwrap();
+        let without_list = || {
+            let text = fs::read_to_string(&store.state_path).unwrap();
+            let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let hidden = value["hiddenAgentIds"].take();
+            (value, hidden)
+        };
+        let (before, _) = without_list();
+
+        store.hide_agent("test-1").unwrap();
+        store.hide_agent("test-1").unwrap();
+        assert_eq!(
+            without_list(),
+            (before.clone(), serde_json::json!(["test-1"]))
+        );
+        store.unhide_agent("test-1").unwrap();
+        store.unhide_agent("test-1").unwrap();
+        assert_eq!(without_list(), (before, serde_json::json!([])));
     }
 
     #[test]

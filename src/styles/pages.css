@@ -504,6 +504,20 @@
   box-shadow: 0 0 0 1px var(--sm-line2), 0 14px 30px -22px oklch(.4 .09 var(--sm-h) / .5);
 }
 
+/* 已隐藏的工具：虚线、无底色，和仍在使用的卡片一眼分得开。 */
+.sm-cards > .sm-c-hidden,
+.sm-cards > .sm-c-hidden:hover {
+  background: none;
+  box-shadow: none;
+  outline: 1px dashed var(--sm-line2);
+  outline-offset: -1px;
+}
+
+.sm-show-hidden {
+  flex: none;
+  min-height: 34px;
+}
+
 .sm-c h2 {
   font: 660 16px/1.35 var(--sm-head);
   letter-spacing: 0;

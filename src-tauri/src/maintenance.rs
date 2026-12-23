@@ -170,9 +170,13 @@ shadow_ops! {
         Ok(crate::harness::agent_summary(&service.add_agent(op.profile.clone())?))
     });
 
-    HarnessRemove = "remove-harness" { id: String, confirmed: bool } -> Value,
-    |op| format!("删除 Harness 设置 {}", op.id),
-    |op, ctx| ctx.with_service(|service| remove_harness(service, &op.id, op.confirmed));
+    HarnessHide = "hide-harness" { id: String } -> Value,
+    |op| format!("隐藏 Harness {}（文件与配置都保留）", op.id),
+    |op, ctx| ctx.with_service(|service| set_harness_hidden(service, &op.id, true));
+
+    HarnessUnhide = "unhide-harness" { id: String } -> Value,
+    |op| format!("取消隐藏 Harness {}", op.id),
+    |op, ctx| ctx.with_service(|service| set_harness_hidden(service, &op.id, false));
 
     HarnessVerify = "verify-harness" {
         id: String,
@@ -209,35 +213,23 @@ shadow_ops! {
     |op, ctx| ctx.with_service(|service| service.remove_library_mcp_server(&op.name));
 }
 
-fn remove_harness(
+fn set_harness_hidden(
     service: &crate::service::AppService,
     id: &str,
-    confirmed: bool,
+    hidden: bool,
 ) -> AppResult<Value> {
-    let agent = service
-        .list_agents()?
-        .into_iter()
-        .find(|agent| agent.id == id)
-        .ok_or_else(|| AppError::Message(format!("找不到 Agent: {id}")))?;
-    if agent.agent_type != crate::models::AgentType::Custom {
-        return Err(AppError::Message("只能删除自定义 Harness".into()));
+    if hidden {
+        service.hide_agent(id)?;
+    } else {
+        service.unhide_agent(id)?;
     }
-    let installed = service.harness_installed_skills(id)?;
-    if !confirmed && !installed.is_empty() {
-        return Err(AppError::Message(format!(
-            "{} 已有 {} 个安装：{}；删除 Harness 设置不会删除 {} 中的文件。确认删除请加 --yes",
-            agent.name,
-            installed.len(),
-            installed.join("、"),
-            agent.skills_path
-        )));
-    }
-    service.remove_agent(id)?;
+    // 工具已经卸掉时只剩隐藏记录，没有名称和目录可说。
+    let agent = service.agent_by_id(id).ok();
     Ok(json!({
         "id": id,
-        "name": agent.name,
-        "skillsPath": agent.skills_path,
-        "installed": installed,
+        "name": agent.as_ref().map(|agent| &agent.name),
+        "skillsPath": agent.as_ref().map(|agent| &agent.skills_path),
+        "hidden": hidden,
     }))
 }
 
@@ -1192,7 +1184,8 @@ registry!(
     InstallKeep,
     InstallUnkeep,
     HarnessSave,
-    HarnessRemove,
+    HarnessHide,
+    HarnessUnhide,
     HarnessVerify,
     McpImport,
     McpAdd,

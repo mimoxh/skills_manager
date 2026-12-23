@@ -191,6 +191,9 @@ pub struct InstallResult {
 pub struct InitialData {
     pub skills: Vec<GroupedSkill>,
     pub agents: Vec<AgentProfile>,
+    /// 用户隐藏的 Harness；只用来显示和恢复，不参与安装与同步。
+    #[serde(default)]
+    pub hidden_agents: Vec<AgentProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

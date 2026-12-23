@@ -157,6 +157,7 @@ fn empty_install_item(target: &str) -> InstallItem {
 }
 
 fn remove_item(
+    loc: &LegacyLocations,
     skill_name: &str,
     harnesses: &[crate::library_install::LocalHarness],
     store: &crate::library_install::InstallStore,
@@ -169,7 +170,7 @@ fn remove_item(
         .filter(|harness| harness.target == target)
         .collect();
     if matching.is_empty() {
-        item.reason = Some(format!("本机未配置 {target_name}"));
+        item.reason = Some(crate::library_install::unconfigured_reason(loc, target));
         return item;
     }
     if matching.len() > 1 {
@@ -347,10 +348,12 @@ fn takeover_registration_items(
     skill_name: &str,
     harnesses: &[crate::library_install::LocalHarness],
 ) -> AppResult<Vec<DistributionItem>> {
+    let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
     let mut items = Vec::new();
     for record in crate::harness_takeover::list_takeovers(loc)?
         .into_iter()
         .filter(|record| record.status == "pending" && record.skill == skill_name)
+        .filter(|record| !hidden.contains(&record.harness))
     {
         let harness = harnesses
             .iter()
@@ -959,7 +962,7 @@ pub fn preview_distribution(
         )?);
     }
     for target in &normalized.removes {
-        let install = remove_item(&req.skill, &harnesses, &store, target);
+        let install = remove_item(loc, &req.skill, &harnesses, &store, target);
         let from_revision = install
             .agent_id
             .as_ref()
@@ -1069,9 +1072,12 @@ fn preview_deleted_distribution(
         }
     }
     if removes.is_empty() {
+        let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
         let mut installed = BTreeSet::new();
         for record in &store.installs {
-            if crate::util::normalize_title(&record.skill) == normalized_name {
+            if crate::util::normalize_title(&record.skill) == normalized_name
+                && !hidden.contains(&record.agent_id)
+            {
                 installed.insert(record.target.clone());
             }
         }
@@ -1092,7 +1098,7 @@ fn preview_deleted_distribution(
         let record_skill = record
             .map(|record| record.skill.clone())
             .unwrap_or_else(|| display.to_string());
-        let install = remove_item(&record_skill, &harnesses, &store, target);
+        let install = remove_item(loc, &record_skill, &harnesses, &store, target);
         let from_revision = record.map(|record| record.revision.clone());
         items.push(wrap_item(
             loc,

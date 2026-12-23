@@ -157,6 +157,7 @@ struct VersionedItem {
 }
 
 fn record_item_base(
+    loc: &LegacyLocations,
     skill_name: &str,
     harnesses: &[crate::library_install::LocalHarness],
     store: &crate::library_install::InstallStore,
@@ -170,7 +171,7 @@ fn record_item_base(
         .filter(|harness| harness.target == target)
         .collect();
     if matching.is_empty() {
-        item.reason = Some(format!("本机未配置 {target_name}"));
+        item.reason = Some(crate::library_install::unconfigured_reason(loc, target));
         return (item, None);
     }
     if matching.len() > 1 {
@@ -329,7 +330,7 @@ fn versioned_install_item(
         VersionOperation::Rollback => "回退",
         _ => unreachable!("只有固定/回退使用版本项"),
     };
-    let (item, record) = record_item_base(&skill.name, harnesses, store, target, verb);
+    let (item, record) = record_item_base(loc, &skill.name, harnesses, store, target, verb);
     let Some(record) = record else {
         return VersionedItem {
             install: item,
@@ -486,12 +487,13 @@ fn wrap_versioned_item(
 }
 
 fn unpin_item(
+    loc: &LegacyLocations,
     skill: &crate::library::LibrarySkill,
     harnesses: &[crate::library_install::LocalHarness],
     store: &crate::library_install::InstallStore,
     target: &str,
 ) -> DistributionItem {
-    let (mut install, record) = record_item_base(&skill.name, harnesses, store, target, "取消固定");
+    let (mut install, record) = record_item_base(loc, &skill.name, harnesses, store, target, "取消固定");
     let recommendation = record.as_ref().and_then(|record| {
         skill
             .variants
@@ -652,7 +654,9 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
         VersionOperation::Update => {
             let skill_filter: BTreeSet<_> = skills.iter().collect();
             let target_filter: BTreeSet<_> = targets.iter().collect();
+            let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
             let mut records = store.installs.clone();
+            records.retain(|record| !hidden.contains(&record.agent_id));
             records.sort_by(|a, b| (&a.skill, &a.target).cmp(&(&b.skill, &b.target)));
             let mut items = Vec::new();
             let choices = BTreeMap::new();
@@ -720,7 +724,7 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
                 .expect("已校验 Skill 存在");
             let mut items = Vec::new();
             for target in &targets {
-                items.push(unpin_item(skill, &harnesses, &store, target));
+                items.push(unpin_item(loc, skill, &harnesses, &store, target));
                 item_skills.push(skill_name.clone());
             }
             items

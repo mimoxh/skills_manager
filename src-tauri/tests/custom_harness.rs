@@ -524,12 +524,12 @@ fn custom_harness_can_be_edited() {
 }
 
 #[test]
-fn removing_custom_harness_warns_about_installs_and_keeps_files() {
+fn hiding_custom_harness_keeps_files_and_records_and_unhide_restores_it() {
     let sb = sandbox();
     let skills_dir = sb.home.join("tools").join("acme").join("skills");
     let source = write_skill_source(&sb.root);
     let source_text = text(&source);
-    let id = add_custom(&sb.root, "Acme Remove", &skills_dir, &[]);
+    let id = add_custom(&sb.root, "Acme Hide", &skills_dir, &[]);
     install_demo(&sb.root, &source_text, &id);
     let recorded = confirm::write(|| {
         cli_json(
@@ -546,40 +546,18 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
     });
     assert_eq!(recorded["records"][0]["result"], "passed");
 
-    let (ok, stdout, stderr) = cli(&sb.root, &["remove-agent", &id]);
-    assert!(!ok, "有安装且未确认时删除应失败：\n{stdout}{stderr}");
-    let refusal = combined(&stdout, &stderr);
-    assert!(
-        refusal.contains("Demo Skill"),
-        "拒绝输出应列出技能名：\n{refusal}"
-    );
-    assert!(
-        refusal.contains("不会删除"),
-        "拒绝输出应说明不删文件：\n{refusal}"
-    );
-    assert!(
-        refusal.contains("--yes"),
-        "拒绝输出应给出确认参数：\n{refusal}"
-    );
-    let agents = cli_json(&sb.root, &["list-agents"]);
-    assert!(
-        agents
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|agent| agent["id"] == id),
-        "未确认时 Harness 应仍在列表中：{agents:#?}"
-    );
+    let records_path = sb.root.join("data").join("harness-verifications.json");
+    let records = fs::read_to_string(&records_path).unwrap();
 
-    let (ok, stdout, stderr) = confirm::write(|| cli(&sb.root, &["remove-agent", &id, "--yes"]));
-    assert!(ok, "确认删除失败：\n{stdout}{stderr}");
+    let (ok, stdout, stderr) = confirm::write(|| cli(&sb.root, &["hide-agent", &id]));
+    assert!(ok, "隐藏失败：\n{stdout}{stderr}");
     assert!(
-        combined(&stdout, &stderr).contains("文件未删除"),
-        "删除输出应说明文件未删除：\n{stdout}{stderr}"
+        combined(&stdout, &stderr).contains("文件与配置已保留"),
+        "隐藏输出应说明文件与配置都保留：\n{stdout}{stderr}"
     );
     assert!(
         skills_dir.join("demo-skill").join("SKILL.md").is_file(),
-        "删除 Harness 设置不得删除目录中的技能文件"
+        "隐藏 Harness 不得删除目录中的技能文件"
     );
 
     let agents = cli_json(&sb.root, &["list-agents"]);
@@ -589,7 +567,7 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
             .unwrap()
             .iter()
             .any(|agent| agent["id"] == id),
-        "删除后 CLI list-agents 不应含该 Harness：{agents:#?}"
+        "隐藏后 CLI list-agents 不应含该 Harness：{agents:#?}"
     );
     let results = mcp_results(
         &sb.root,
@@ -605,7 +583,7 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
             .unwrap()
             .iter()
             .any(|agent| agent["id"] == id),
-        "删除后 MCP list_agents 不应含该 Harness：{mcp_agents:#?}"
+        "隐藏后 MCP list_agents 不应含该 Harness：{mcp_agents:#?}"
     );
     let inspection = result_json(&results[1]);
     assert!(
@@ -614,39 +592,26 @@ fn removing_custom_harness_warns_about_installs_and_keeps_files() {
             .unwrap()
             .iter()
             .any(|agent| agent["id"] == id),
-        "删除后 inspect_source 不应含该 Harness：{inspection:#?}"
+        "隐藏后 inspect_source 不应含该 Harness：{inspection:#?}"
     );
 
-    let records_path = sb.root.join("data").join("harness-verifications.json");
-    if records_path.exists() {
-        let records: Value =
-            serde_json::from_str(&fs::read_to_string(records_path).unwrap()).unwrap();
-        assert!(
-            !records["records"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|record| record["harnessId"] == id),
-            "删除 Harness 后其验收记录应一并删除：{records:#?}"
-        );
-    }
-
-    let empty_dir = sb.home.join("tools").join("empty").join("skills");
-    let empty_id = add_custom(&sb.root, "Acme Empty", &empty_dir, &[]);
-    let (ok, stdout, stderr) = confirm::write(|| cli(&sb.root, &["remove-agent", &empty_id]));
-    assert!(
-        ok,
-        "无安装的 Harness 不需 --yes 即可删除：\n{stdout}{stderr}"
+    assert_eq!(
+        fs::read_to_string(&records_path).unwrap(),
+        records,
+        "隐藏不得改动验收记录"
     );
+
+    let (ok, stdout, stderr) = confirm::write(|| cli(&sb.root, &["unhide-agent", &id]));
+    assert!(ok, "取消隐藏失败：\n{stdout}{stderr}");
     let agents = cli_json(&sb.root, &["list-agents"]);
-    assert!(
-        !agents
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|agent| agent["id"] == empty_id),
-        "无安装 Harness 删除后不应再列出：{agents:#?}"
-    );
+    let restored = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == id)
+        .unwrap_or_else(|| panic!("取消隐藏后应重新列出：{agents:#?}"));
+    assert_eq!(restored["name"], "Acme Hide");
+    assert_eq!(restored["skillsPath"], text(&skills_dir));
 }
 
 fn assert_cli_rejected(root: &Path, args: &[&str], reason: &str, baseline: &Value) {

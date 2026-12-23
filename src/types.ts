@@ -53,6 +53,8 @@ export interface HarnessPreset {
   name: string;
   status: HarnessStatus;
   inMainList: boolean;
+  /** 已隐藏：既不在主列表，也不在「添加工具」里。 */
+  hidden: boolean;
   agentIds: string[];
   skillsPath: string | null;
   mcpConfigPath: string | null;
@@ -83,6 +85,7 @@ export interface HarnessVerification {
 export interface InitialData {
   skills: GroupedSkill[];
   agents: AgentProfile[];
+  hiddenAgents: AgentProfile[];
 }
 
 // ── MCP 类型 ──────────────────────────────────────────────────────────

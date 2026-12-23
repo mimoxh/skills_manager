@@ -88,6 +88,8 @@ const GATED_COMMANDS: &[&str] = &[
     "harness-category-link",
     "harness-category-unlink",
     "harness-takeover",
+    "hide-agent",
+    "hide-harness",
     "import-mcp",
     "install",
     "library-add",
@@ -128,9 +130,9 @@ const GATED_COMMANDS: &[&str] = &[
     "library-verify",
     "migration-confirm",
     "migration-rollback",
-    "remove-agent",
-    "remove-harness",
     "remove-library-mcp",
+    "unhide-agent",
+    "unhide-harness",
     "uninstall",
     "verify",
     "verify-harness",
@@ -347,18 +349,25 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             crate::mcp_server::run_stdio(service)?;
         }
         "list-agents" | "agents" => {
-            let agents = service.list_agents()?;
+            let include_hidden = rest.iter().any(|arg| arg == "--include-hidden");
             if rest.iter().any(|arg| arg == "--json") {
-                let list: Vec<_> = agents.iter().map(crate::harness::agent_summary).collect();
-                print_json(&list)?;
+                print_json(&service.agent_summaries(include_hidden)?)?;
             } else {
+                let agents = service.list_agents_with(include_hidden)?;
+                let hidden = service.hidden_agent_ids()?;
                 println!("已配置的 Agent 列表 (共 {} 个):", agents.len());
                 println!("{:<15} {:<25} {:<10} {:<30}", "ID", "名称", "中枢状态", "Skills 路径");
                 println!("{}", "-".repeat(80));
                 for a in agents {
                     let is_hub = a.agent_type == crate::models::AgentType::Universal
                         || crate::util::is_universal_skills_path(&a.skills_path);
-                    let hub_str = if is_hub { "Universal 中枢" } else { "常规" };
+                    let hub_str = if is_hub {
+                        "Universal 中枢"
+                    } else if hidden.contains(&a.id) {
+                        "已隐藏"
+                    } else {
+                        "常规"
+                    };
                     println!("{:<15} {:<25} {:<10} {:<30}", a.id, a.name, hub_str, a.skills_path);
                 }
             }
@@ -523,11 +532,7 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
             if no_mcp && (mcp_config.is_some() || mcp_format.is_some()) {
                 return Err(AppError::Message("--no-mcp 不能同时指定 MCP 配置".into()));
             }
-            let mut profile = service
-                .list_agents()?
-                .into_iter()
-                .find(|agent| &agent.id == agent_id)
-                .ok_or_else(|| AppError::Message(format!("找不到 Agent: {}", agent_id)))?;
+            let mut profile = service.agent_by_id(agent_id)?;
             if profile.agent_type != crate::models::AgentType::Custom {
                 return Err(AppError::Message("只能编辑自定义 Harness".into()));
             }
@@ -567,39 +572,51 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 );
             }
         }
-        "remove-agent" | "remove-harness" => {
+        "hide-agent" | "hide-harness" | "unhide-agent" | "unhide-harness" => {
+            let hide = cmd.starts_with("hide");
             let Some(agent_id) = rest.first() else {
-                return Err(AppError::Message(
-                    "用法: skills-manager remove-agent <id> [--yes]".into(),
-                ));
+                return Err(AppError::Message(format!(
+                    "用法: skills-manager {} <id> [--json]",
+                    if hide { "hide-agent" } else { "unhide-agent" }
+                )));
             };
-            let mut confirmed = false;
+            let mut json_output = false;
             for arg in &rest[1..] {
                 match arg.as_str() {
-                    "--yes" | "-y" => confirmed = true,
+                    "--json" => json_output = true,
                     other => return Err(AppError::Message(format!("未知参数: {other}"))),
                 }
             }
-            let op = crate::maintenance::HarnessRemove {
-                id: agent_id.clone(),
-                confirmed,
+            let id = agent_id.clone();
+            let done = if hide {
+                submit_with(&ctx, &crate::maintenance::HarnessHide { id }, json_output, || Ok(()))?
+            } else {
+                submit_with(&ctx, &crate::maintenance::HarnessUnhide { id }, json_output, || Ok(()))?
             };
-            let Some(removed) = submit_with(&ctx, &op, false, || Ok(()))? else {
+            let Some(done) = done else {
                 return Ok(());
             };
-            println!(
-                "已删除 Harness 设置 {}；目录 {} 中的文件未删除",
-                removed["name"].as_str().unwrap_or(""),
-                removed["skillsPath"].as_str().unwrap_or("")
-            );
+            let name = done["name"].as_str().unwrap_or(agent_id);
+            if json_output {
+                print_json(&done)?;
+            } else if hide {
+                println!("已隐藏 {name}，文件与配置已保留；恢复显示：unhide-agent \"{agent_id}\"");
+            } else {
+                println!("已恢复显示 {name}");
+            }
         }
         "harness-presets" | "presets" => {
-            let presets = service.list_harness_presets()?;
+            let include_hidden = rest.iter().any(|arg| arg == "--include-hidden");
+            let presets = service.list_harness_presets_with(include_hidden)?;
             if rest.iter().any(|arg| arg == "--json") {
                 print_json(&presets)?;
             } else {
                 let main: Vec<_> = presets.iter().filter(|preset| preset.in_main_list).collect();
-                let menu: Vec<_> = presets.iter().filter(|preset| !preset.in_main_list).collect();
+                let menu: Vec<_> = presets
+                    .iter()
+                    .filter(|preset| !preset.in_main_list && !preset.hidden)
+                    .collect();
+                let hidden: Vec<_> = presets.iter().filter(|preset| preset.hidden).collect();
                 println!("主列表中的预设 Harness ({} 个):", main.len());
                 for preset in &main {
                     println!("- {} [{}]", preset.name, serde_json::to_string(&preset.status)?.trim_matches('"'));
@@ -613,6 +630,12 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 for preset in &menu {
                     println!("- {} [{}]", preset.name, serde_json::to_string(&preset.status)?.trim_matches('"'));
                     println!("  默认技能目录: {}", preset.skills_path.as_deref().unwrap_or("无"));
+                }
+                if include_hidden {
+                    println!("已隐藏的预设 Harness（可用 unhide-agent 恢复，{} 个）:", hidden.len());
+                    for preset in &hidden {
+                        println!("- {} [{}]", preset.name, preset.agent_ids.join("、"));
+                    }
                 }
             }
         }
@@ -1134,11 +1157,12 @@ pub fn print_help() {
     println!("  <写命令> --confirm-code <码>    写命令第一次只显示预览和一次性确认码；原命令加上它再运行一次才执行（--yes 不能代替）");
     println!("  skills-manager change-requests  列出须本人在桌面工作台批准的申请（只读，支持 --json）");
     println!("  skills-manager change-request <编号> 查看一个申请的预览、原因与结果（只读，支持 --json）");
-    println!("  skills-manager list-agents      列出所有受管理的 Agent 与中枢目录（支持 --json）");
-    println!("  skills-manager harness-presets  列出预设 Harness 的主列表与添加菜单（别名 presets，支持 --json）");
+    println!("  skills-manager list-agents      列出所有受管理的 Agent 与中枢目录（支持 --json，--include-hidden 连同已隐藏的）");
+    println!("  skills-manager harness-presets  列出预设 Harness 的主列表与添加菜单（别名 presets，支持 --json/--include-hidden）");
     println!("  skills-manager add-agent <type> 添加预设或 custom Harness（别名 add-harness，可用 --name/--path/--mcp-config/--mcp-format）");
     println!("  skills-manager edit-agent <id>  编辑自定义 Harness（别名 edit-harness，支持 --no-mcp/--json）");
-    println!("  skills-manager remove-agent <id> 删除自定义 Harness 设置（别名 remove-harness，确认加 --yes）");
+    println!("  skills-manager hide-agent <id>  隐藏 Harness，文件与配置都保留（别名 hide-harness，支持 --json）");
+    println!("  skills-manager unhide-agent <id> 恢复显示已隐藏的 Harness（别名 unhide-harness，支持 --json）");
     println!("  skills-manager verify-harness <id> 显示或记录自定义 Harness 人工验收（别名 verify，支持 --json）");
     println!("  skills-manager list-skills      列出所有已安装技能及状态");
     println!("  skills-manager inspect <source> 探测 GitHub 仓库或本地目录中的 Skills/MCP");

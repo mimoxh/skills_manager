@@ -776,6 +776,19 @@ fn every_cli_write_command_stops_for_confirmation() {
         "--json",
     ]);
     let custom_id = added["id"].as_str().unwrap().to_string();
+    let hidden = iso.root.join("home/hidden/skills");
+    fs::create_dir_all(&hidden).unwrap();
+    let added = iso.confirmed(&[
+        "add-agent",
+        "custom",
+        "--name",
+        "已隐藏的",
+        "--path",
+        hidden.to_str().unwrap(),
+        "--json",
+    ]);
+    let hidden_id = added["id"].as_str().unwrap().to_string();
+    iso.confirmed(&["hide-agent", &hidden_id, "--json"]);
     iso.confirmed(&["library-category-add", "写作", "--json"]);
     iso.confirmed(&[
         "library-category-set",
@@ -862,8 +875,8 @@ fn every_cli_write_command_stops_for_confirmation() {
         vec!["library-distribute", "pdf-tools", "--target", "cursor"],
         vec!["add-agent", "opencode"],
         vec!["edit-agent", &custom_id, "--name", "改名"],
-        vec!["remove-agent", &custom_id, "--yes"],
-        vec!["remove-agent", &custom_id, "-y"],
+        vec!["hide-agent", &custom_id],
+        vec!["unhide-agent", &hidden_id],
         vec!["uninstall", "pdf-tools"],
         vec!["uninstall", "pdf-tools", "--all"],
         vec!["install", source, "-y", "--conflict", "rename"],

@@ -170,6 +170,8 @@ pub(super) fn call(service: &AppService, name: &str, args: &Value) -> Option<Rep
         "add_library_mcp_servers" => add_mcp(service, args),
         "fill_library_mcp_server" => fill_mcp(service, args),
         "remove_library_mcp_server" => remove_mcp(service, args),
+        "hide_agent" | "hide_harness" => set_agent_hidden(service, args, true),
+        "unhide_agent" | "unhide_harness" => set_agent_hidden(service, args, false),
         "list_change_requests" => {
             reply(locations(service).and_then(|loc| {
                 change_gate::list_requests(&loc, args["pending_only"] == json!(true))
@@ -522,6 +524,19 @@ fn remove_mcp(service: &AppService, args: &Value) -> Reply {
     change(service, args, &ops::McpRemove { name: input.name })
 }
 
+fn set_agent_hidden(service: &AppService, args: &Value, hidden: bool) -> Reply {
+    #[derive(Deserialize)]
+    struct Args {
+        agent_id: String,
+    }
+    let id = parse::<Args>(args)?.agent_id;
+    if hidden {
+        change(service, args, &ops::HarnessHide { id })
+    } else {
+        change(service, args, &ops::HarnessUnhide { id })
+    }
+}
+
 fn get_request(service: &AppService, args: &Value) -> Reply {
     #[derive(Deserialize)]
     struct Args {
@@ -793,6 +808,18 @@ pub(super) fn definitions() -> Vec<Value> {
             "从资源库删除 MCP 服务；不改动已写入 Harness 的配置",
             json!({"name": string("MCP 服务名")}),
             &["name"],
+        ),
+        write_tool(
+            "hide_agent",
+            "隐藏一个 Harness：不再列出，也不参与安装与同步；文件、配置和安装记录都保留",
+            json!({"agent_id": string("list_agents 给出的 Agent ID")}),
+            &["agent_id"],
+        ),
+        write_tool(
+            "unhide_agent",
+            "恢复显示已隐藏的 Harness",
+            json!({"agent_id": string("list_agents 加 include_hidden 给出的 Agent ID")}),
+            &["agent_id"],
         ),
         tool(
             "list_change_requests",

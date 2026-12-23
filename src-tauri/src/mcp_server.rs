@@ -254,18 +254,22 @@ fn get_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "list_agents",
-            "description": "列出当前受 Skills Manager 管理的所有 Agent 与目录路径，包含 Universal 中枢及各 Agent 是否支持 MCP",
+            "description": "列出当前受 Skills Manager 管理的所有 Agent 与目录路径，包含 Universal 中枢及各 Agent 是否支持 MCP；默认不含已隐藏的",
             "inputSchema": {
                 "type": "object",
-                "properties": {}
+                "properties": {
+                    "include_hidden": {"type": "boolean", "description": "连同已隐藏的一起列出，每项带 hidden 标记"}
+                }
             }
         }),
         json!({
             "name": "list_harness_presets",
-            "description": "列出 8 个预设 Harness 的识别状态、主列表归属、默认技能目录与 MCP 配置位置",
+            "description": "列出预设 Harness 的识别状态、主列表归属、默认技能目录与 MCP 配置位置；默认不含已隐藏的",
             "inputSchema": {
                 "type": "object",
-                "properties": {}
+                "properties": {
+                    "include_hidden": {"type": "boolean", "description": "连同已隐藏的一起列出（hidden 为 true）"}
+                }
             }
         }),
         json!({
@@ -772,18 +776,26 @@ fn parse_distribution_choices(args: &Value) -> Result<Vec<(String, String)>, Jso
     Ok(choices)
 }
 
+fn include_hidden(args: &Value) -> Result<bool, JsonRpcError> {
+    match args.get("include_hidden") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(invalid_params("参数 'include_hidden' 必须是布尔值")),
+    }
+}
+
 fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Value, JsonRpcError> {
     match name {
         "list_agents" => {
-            let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-            let list: Vec<Value> = agents
-                .iter()
-                .map(crate::harness::agent_summary)
-                .collect();
+            let list = service
+                .agent_summaries(include_hidden(args)?)
+                .map_err(to_jsonrpc_err)?;
             Ok(tool_success(serde_json::to_string_pretty(&list).unwrap_or_default()))
         }
         "list_harness_presets" => {
-            let presets = service.list_harness_presets().map_err(to_jsonrpc_err)?;
+            let presets = service
+                .list_harness_presets_with(include_hidden(args)?)
+                .map_err(to_jsonrpc_err)?;
             Ok(tool_success(serde_json::to_string_pretty(&presets).unwrap_or_default()))
         }
         "list_library_mcp_servers" => {

@@ -92,6 +92,11 @@ pub(crate) fn ensure_sync_transport_ready(config: &SyncConfig) -> AppResult<()> 
     Ok(())
 }
 
+/// 中枢不是 Harness，名单里出现它的 ID 也不当作隐藏，否则所有旧中枢操作都会失灵。
+fn is_hidden(agent: &AgentProfile, hidden: &HashSet<String>) -> bool {
+    agent.agent_type != AgentType::Universal && hidden.contains(&agent.id)
+}
+
 /// 保留旧中枢原件；新目录已有同名内容时以新目录为准，避免迁移覆盖用户数据。
 fn migrate_hub_contents(old_root: &Path, new_root: &Path, allowed: &HashSet<String>) -> AppResult<Vec<String>> {
     if !old_root.is_dir() {
@@ -349,7 +354,16 @@ impl AppService {
     }
 
     pub fn list_harness_presets(&self) -> AppResult<Vec<HarnessPreset>> {
-        let agents = self.list_agents()?;
+        self.list_harness_presets_with(false)
+    }
+
+    /// 预设状态。默认不含已隐藏的；只要还有一个没隐藏的 Harness，这个预设就照常显示。
+    pub fn list_harness_presets_with(
+        &self,
+        include_hidden: bool,
+    ) -> AppResult<Vec<HarnessPreset>> {
+        let agents = self.list_agents_with(true)?;
+        let hidden_ids = self.store.hidden_agent_ids()?;
         let saved_targets: HashSet<(AgentType, String)> = self
             .list_saved_agents()?
             .into_iter()
@@ -373,12 +387,29 @@ impl AppService {
                     error: None,
                 }
             };
-            let matching: Vec<&AgentProfile> = agents
+            let (hidden_agents, visible): (Vec<&AgentProfile>, Vec<&AgentProfile>) = agents
                 .iter()
                 .filter(|agent| agent.agent_type == agent_type)
-                .collect();
+                .partition(|agent| hidden_ids.contains(&agent.id));
+            // 目录读不出来时识别不到 Harness，只能按它的稳定 id 判断有没有隐藏。
+            let unreadable_hidden_id = detection
+                .error
+                .as_ref()
+                .and_then(|_| location?.skills_path.as_ref())
+                .and_then(|path| {
+                    crate::harness::preset_agent_id(&agent_type, &path.to_string_lossy(), None)
+                })
+                .filter(|id| hidden_ids.contains(id));
+            let hidden = visible.is_empty()
+                && (!hidden_agents.is_empty() || unreadable_hidden_id.is_some());
+            if hidden && !include_hidden {
+                continue;
+            }
+            let matching = if hidden { hidden_agents } else { visible };
             let newly_detected = detection.profiles.iter().any(|profile| {
-                !saved_targets.contains(&(profile.agent_type.clone(), profile.skills_path.clone()))
+                (hidden || !hidden_ids.contains(&profile.id))
+                    && !saved_targets
+                        .contains(&(profile.agent_type.clone(), profile.skills_path.clone()))
             });
             let status = if detection.error.is_some() {
                 HarnessStatus::Unreadable
@@ -407,8 +438,13 @@ impl AppService {
                 });
             presets.push(HarnessPreset {
                 name: agent_type.default_name().unwrap_or_default().to_string(),
-                in_main_list: status != HarnessStatus::NotDetected,
-                agent_ids: matching.iter().map(|agent| agent.id.clone()).collect(),
+                in_main_list: !hidden && status != HarnessStatus::NotDetected,
+                hidden,
+                agent_ids: if matching.is_empty() {
+                    unreadable_hidden_id.into_iter().collect()
+                } else {
+                    matching.iter().map(|agent| agent.id.clone()).collect()
+                },
                 skills_path,
                 mcp_config_path,
                 mcp_writable: crate::harness::type_supports_mcp(&agent_type),
@@ -423,13 +459,16 @@ impl AppService {
     pub fn get_initial_data(&self) -> AppResult<InitialData> {
         #[cfg(not(test))]
         self.ensure_hub_agent()?;
-        let agents = match self.list_agents() {
+        let all = match self.list_agents_with(true) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("[skills_manager] get_initial_data list_agents failed: {e}");
                 Vec::new()
             }
         };
+        let hidden = self.store.hidden_agent_ids()?;
+        let (hidden_agents, agents): (Vec<_>, Vec<_>) =
+            all.into_iter().partition(|agent| is_hidden(agent, &hidden));
         self.backfill_hub_links(&agents)?;
         let skills = match self.scan_agent_skills() {
             Ok(v) => v,
@@ -438,7 +477,11 @@ impl AppService {
                 Vec::new()
             }
         };
-        Ok(InitialData { skills, agents })
+        Ok(InitialData {
+            skills,
+            agents,
+            hidden_agents,
+        })
     }
 
     pub fn toggle_no_full_coverage(&self, title: &str) -> AppResult<bool> {
@@ -469,7 +512,13 @@ impl AppService {
         self.store.list_agents()
     }
 
+    /// 本机 Harness（已保存的与现场识别到的），不含用户隐藏的。
     pub fn list_agents(&self) -> AppResult<Vec<AgentProfile>> {
+        self.list_agents_with(false)
+    }
+
+    /// 按 ID 查找、编辑和取消隐藏时要传 `true`；其余操作默认不碰已隐藏的 Harness。
+    pub fn list_agents_with(&self, include_hidden: bool) -> AppResult<Vec<AgentProfile>> {
         #[cfg(not(test))]
         let primary_hub_id = self.ensure_hub_agent()?.id;
         let mut agents = HashMap::new();
@@ -496,6 +545,10 @@ impl AppService {
             agents.entry(agent.id.clone()).or_insert(agent);
         }
         let mut values = agents.into_values().collect::<Vec<_>>();
+        if !include_hidden {
+            let hidden = self.store.hidden_agent_ids()?;
+            values.retain(|agent| !is_hidden(agent, &hidden));
+        }
         for agent in &mut values {
             agent.user_tags = self.store.list_agent_tags(&agent.id)?;
             agent.supports_universal = agent.agent_type == AgentType::Universal
@@ -507,7 +560,7 @@ impl AppService {
 
     pub fn harness_installed_skills(&self, agent_id: &str) -> AppResult<Vec<String>> {
         let mut titles = self
-            .scan_agent_skills()?
+            .scan_agent_skills_with(true)?
             .into_iter()
             .filter(|skill| skill.installed_agent_ids.iter().any(|id| id == agent_id))
             .map(|skill| skill.title)
@@ -517,8 +570,9 @@ impl AppService {
         Ok(titles)
     }
 
-    fn agent_by_id(&self, agent_id: &str) -> AppResult<AgentProfile> {
-        self.list_agents()?
+    /// 按 ID 查找；已隐藏的也能找到。
+    pub fn agent_by_id(&self, agent_id: &str) -> AppResult<AgentProfile> {
+        self.list_agents_with(true)?
             .into_iter()
             .find(|agent| agent.id == agent_id)
             .ok_or_else(|| AppError::Message(format!("找不到 Agent: {}", agent_id)))
@@ -577,8 +631,23 @@ impl AppService {
         if profile.agent_type == AgentType::Universal {
             profile.skills_path = program_skills_path()?.to_string_lossy().to_string();
         }
+        let known = self.list_agents_with(true)?;
+        let hidden = self.store.hidden_agent_ids()?;
+        // 同一目录的 Harness 只是被隐藏了：让用户恢复显示，不要再建一份。
+        if let Some(existing) = known.iter().find(|agent| {
+            is_hidden(agent, &hidden)
+                && agent.id != profile.id
+                && (profile.agent_type == AgentType::Custom
+                    || profile.agent_type == agent.agent_type)
+                && crate::custom_harness::same_skills_path(&agent.skills_path, &profile.skills_path)
+        }) {
+            return Err(AppError::Message(format!(
+                "这个技能目录属于已隐藏的 Harness「{}」，不用重新添加：在 Harness 页打开「显示已隐藏」恢复，或运行 unhide-agent \"{}\"",
+                existing.name, existing.id
+            )));
+        }
         if profile.agent_type == AgentType::Custom {
-            crate::custom_harness::validate_and_normalize(&mut profile, &self.list_agents()?)?;
+            crate::custom_harness::validate_and_normalize(&mut profile, &known)?;
         }
         if profile.agent_type == AgentType::ClaudeCowork
             && profile
@@ -634,6 +703,10 @@ impl AppService {
         let adapter = adapter_for(&profile);
         adapter.validate(&profile)?;
         self.store.save_agent(&profile)?;
+        // 隐藏后又卸掉的工具已经不在任何列表里；重新添加就是要它显示。编辑隐藏的 Harness 则保持隐藏。
+        if !known.iter().any(|agent| agent.id == profile.id) {
+            self.store.unhide_agent(&profile.id)?;
+        }
         self.invalidate_installed_cache();
         Ok(profile)
     }
@@ -1083,9 +1156,41 @@ impl AppService {
         })
     }
 
-    pub fn remove_agent(&self, agent_id: &str) -> AppResult<()> {
-        self.store.remove_agent(agent_id)?;
-        crate::custom_harness::remove_harness_verifications(&self.store.data_dir(), agent_id)?;
+    pub fn hidden_agent_ids(&self) -> AppResult<HashSet<String>> {
+        self.store.hidden_agent_ids()
+    }
+
+    /// CLI 与 MCP 共用的 Harness 清单；包含已隐藏的时，每项带 `hidden` 标记。
+    pub fn agent_summaries(&self, include_hidden: bool) -> AppResult<Vec<serde_json::Value>> {
+        let agents = self.list_agents_with(include_hidden)?;
+        if !include_hidden {
+            return Ok(agents.iter().map(crate::harness::agent_summary).collect());
+        }
+        let hidden = self.store.hidden_agent_ids()?;
+        Ok(agents
+            .iter()
+            .map(|agent| crate::harness::agent_summary_with_hidden(agent, &hidden))
+            .collect())
+    }
+
+    /// 隐藏 Harness：只记下 ID。设置、安装记录、标签、验收记录和磁盘文件都不动。
+    pub fn hide_agent(&self, agent_id: &str) -> AppResult<()> {
+        if self.agent_by_id(agent_id)?.agent_type == AgentType::Universal {
+            return Err(AppError::Message(
+                "Skills Manager 中枢不是 Harness，不能隐藏".to_string(),
+            ));
+        }
+        self.store.hide_agent(agent_id)?;
+        self.invalidate_installed_cache();
+        Ok(())
+    }
+
+    /// 取消隐藏；工具已经卸掉、只剩隐藏记录时也能清掉。
+    pub fn unhide_agent(&self, agent_id: &str) -> AppResult<()> {
+        if !self.store.hidden_agent_ids()?.contains(agent_id) {
+            self.agent_by_id(agent_id)?;
+        }
+        self.store.unhide_agent(agent_id)?;
         self.invalidate_installed_cache();
         Ok(())
     }
@@ -1456,7 +1561,11 @@ impl AppService {
     }
 
     pub fn scan_agent_skills(&self) -> AppResult<Vec<GroupedSkill>> {
-        let agents = self.list_agents()?;
+        self.scan_agent_skills_with(false)
+    }
+
+    fn scan_agent_skills_with(&self, include_hidden: bool) -> AppResult<Vec<GroupedSkill>> {
+        let agents = self.list_agents_with(include_hidden)?;
         let lock_map = load_skill_lock_map();
         let mut copies = Vec::new();
         for agent in &agents {
@@ -2294,9 +2403,11 @@ impl AppService {
                 return Err(AppError::Message(format!("找不到可分发的 Agent: {id}")));
             }
         }
+        // 隐藏的 Harness 选不到，不在目标里不等于要移除：它的链接、副本和记录都保持原样。
+        let hidden = self.store.hidden_agent_ids()?;
         let mut results = Vec::new();
         for record in self.store.list_managed_targets()?.into_iter()
-            .filter(|record| record.skill_key == key && !target_agent_ids.contains(&record.agent_id)) {
+            .filter(|record| record.skill_key == key && !target_agent_ids.contains(&record.agent_id) && !hidden.contains(&record.agent_id)) {
             let path = Path::new(&record.target_path);
             let safe = if matches!(record.method.as_str(), "link" | "symlink" | "junction") { Self::link_points_to(path, &hub_skill) }
                 else { path.is_dir() && hash_dir(path).ok().as_deref() == Some(record.fingerprint.as_str()) };
@@ -2334,7 +2445,10 @@ impl AppService {
     pub fn dismiss_pending_hub_skill(&self, key: &str) -> AppResult<()> { self.store.dismiss_pending_hub_skill(key) }
 
     fn remove_deleted_managed(&self, deleted: &[(String, String)], hub_root: &Path) -> AppResult<()> {
-        let records = self.store.list_managed_targets()?;
+        // 隐藏的 Harness 不参与清理，否则会被当成「找不到的 Agent」直接删掉副本。
+        let hidden = self.store.hidden_agent_ids()?;
+        let mut records = self.store.list_managed_targets()?;
+        records.retain(|record| !hidden.contains(&record.agent_id));
         let agents = self.list_agents().unwrap_or_default();
         for (key, dir_name) in deleted {
             let expected = hub_root.join(dir_name);
@@ -3422,6 +3536,44 @@ mod tests {
             fs::read_to_string(target_demo.join("SKILL.md")).unwrap(),
             "# Demo Skill"
         );
+    }
+
+    /// 旧中枢改分发目标、同步来删除记录时，看不到的 Harness 不能被当成「已取消」而删掉副本。
+    #[test]
+    fn hub_operations_leave_hidden_harness_copies_and_records_alone() {
+        let service = AppService::in_memory().unwrap();
+        let hub = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        register_hub(&service, hub.path());
+        for (id, path) in [("source", source.path()), ("target", target.path())] {
+            service.add_agent(AgentProfile { id: id.into(), name: id.into(), agent_type: AgentType::Custom,
+                skills_path: path.to_string_lossy().to_string(), adapter_config: None,
+                user_tags: Vec::new(), supports_universal: false }).unwrap();
+        }
+        write_agent_skill(source.path(), "demo", Some("Demo Skill"), None, "# managed");
+        service.sync_grouped_skill("Demo Skill", Some("source"), vec![], ConflictPolicy::Skip, true).unwrap();
+        service.set_hub_skill_targets("Demo Skill", &["target".into()]).unwrap();
+        let installed = target.path().join("demo/SKILL.md");
+        assert!(installed.exists());
+        let records = || service.store.list_managed_targets().unwrap().into_iter()
+            .filter(|record| record.agent_id == "target").count();
+        assert_eq!(records(), 1);
+
+        service.hide_agent("target").unwrap();
+        assert!(!service.list_agents().unwrap().iter().any(|agent| agent.id == "target"));
+        assert!(service.set_hub_skill_targets("Demo Skill", &["target".into()]).is_err());
+        assert!(service.set_hub_skill_targets("Demo Skill", &[]).unwrap().is_empty());
+        service.reconcile_from_hub(&["demo".into()]).unwrap();
+        service.remove_deleted_managed(&[(normalize_title("Demo Skill"), "demo".into())], hub.path()).unwrap();
+        assert!(installed.exists(), "隐藏的 Harness 里的内容不能动");
+        assert_eq!(records(), 1, "隐藏的 Harness 的托管记录不能动");
+        assert_eq!(service.harness_installed_skills("target").unwrap(), ["Demo Skill"]);
+
+        service.unhide_agent("target").unwrap();
+        service.set_hub_skill_targets("Demo Skill", &[]).unwrap();
+        assert!(!installed.exists(), "恢复显示后照常管理");
+        assert_eq!(records(), 0);
     }
 
     #[test]

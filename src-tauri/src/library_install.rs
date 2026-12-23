@@ -12,7 +12,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -213,8 +213,49 @@ fn state_agents(loc: &LegacyLocations) -> Vec<AgentProfile> {
         .collect()
 }
 
-/// 本机 Harness = state.json 配置 ∪ 内置适配器现场检测；按 id 去重，排除 Universal。
+/// 本机 Harness = state.json 配置 ∪ 内置适配器现场检测；按 id 去重，排除 Universal 与已隐藏的。
 pub(crate) fn local_harnesses(loc: &LegacyLocations) -> Vec<LocalHarness> {
+    split_harnesses(loc).0
+}
+
+/// 目标对应的 Harness 只因为被隐藏才不可用时，说明是哪一个、怎样恢复。
+pub(crate) fn hidden_reason(loc: &LegacyLocations, target: &str) -> Option<String> {
+    let (visible, hidden) = split_harnesses(loc);
+    if visible.iter().any(|harness| harness.target == target) {
+        return None;
+    }
+    let harness = hidden.iter().find(|harness| harness.target == target)?;
+    Some(format!(
+        "{} 已隐藏，不参与安装与同步；先在 Harness 页恢复显示，或运行 unhide-agent \"{}\"",
+        harness.target_name, harness.agent_id
+    ))
+}
+
+/// 本机没有可用 Harness 的原因：已隐藏，或者根本没有配置。
+pub(crate) fn unconfigured_reason(loc: &LegacyLocations, target: &str) -> String {
+    hidden_reason(loc, target)
+        .unwrap_or_else(|| format!("本机未配置 {}", target_display_name(target)))
+}
+
+/// 只因隐藏而不可用的目标；同一目标还有没隐藏的 Harness 时不算。
+pub(crate) fn hidden_targets(loc: &LegacyLocations) -> BTreeSet<String> {
+    let (visible, hidden) = split_harnesses(loc);
+    hidden
+        .into_iter()
+        .map(|harness| harness.target)
+        .filter(|target| !visible.iter().any(|harness| &harness.target == target))
+        .collect()
+}
+
+/// 本机全部 Harness，分成没隐藏的与已隐藏的。
+fn split_harnesses(loc: &LegacyLocations) -> (Vec<LocalHarness>, Vec<LocalHarness>) {
+    let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
+    all_harnesses(loc)
+        .into_iter()
+        .partition(|harness| !hidden.contains(&harness.agent_id))
+}
+
+fn all_harnesses(loc: &LegacyLocations) -> Vec<LocalHarness> {
     let saved = state_agents(loc);
     let mut by_id = BTreeMap::new();
     for agent in &saved {
@@ -517,7 +558,7 @@ pub(crate) fn plan_item(
         .filter(|harness| harness.target == target)
         .collect();
     if matching.is_empty() {
-        item.reason = Some(format!("本机未配置 {target_name}"));
+        item.reason = Some(unconfigured_reason(loc, target));
         return item;
     }
     if matching.len() > 1 {
@@ -743,9 +784,13 @@ pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<In
     let mut harness_views: Vec<_> = harnesses.iter().map(harness_view).collect();
     harness_views.sort_by(|a, b| (&a.target, &a.agent_id).cmp(&(&b.target, &b.agent_id)));
 
+    let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
     let mut installs = Vec::new();
     let mut update_suggestions = Vec::new();
     for record in store.installs {
+        if hidden.contains(&record.agent_id) {
+            continue;
+        }
         if skill.is_some_and(|skill| skill != record.skill) {
             continue;
         }

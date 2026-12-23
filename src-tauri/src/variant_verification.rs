@@ -571,7 +571,9 @@ fn check_content(
     ))
 }
 
+/// 本机自定义 Harness，不含已隐藏的。
 fn custom_agents(loc: &LegacyLocations) -> Vec<serde_json::Value> {
+    let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
     fs::read_to_string(loc.data_dir.join("state.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -584,6 +586,12 @@ fn custom_agents(loc: &LegacyLocations) -> Vec<serde_json::Value> {
         .unwrap_or_default()
         .into_iter()
         .filter(|agent| agent.get("type").and_then(|value| value.as_str()) == Some("custom"))
+        .filter(|agent| {
+            !agent
+                .get("id")
+                .and_then(|value| value.as_str())
+                .is_some_and(|id| hidden.contains(id))
+        })
         .collect()
 }
 
@@ -621,6 +629,11 @@ fn resolve_target(loc: &LegacyLocations, target: &str) -> AppResult<TargetInfo> 
                 .and_then(|value| value.as_str())
                 .map(str::to_string),
         });
+    }
+    if let Some(reason) =
+        crate::library_install::hidden_reason(loc, &format!("custom:{custom_id}"))
+    {
+        return Err(AppError::Message(reason));
     }
     Err(AppError::Message(format!(
         "未知的验证目标：{target}（可选 codex、claudeCode…，或自定义 Harness id）"
@@ -1628,7 +1641,15 @@ fn configured_targets(loc: &LegacyLocations) -> (BTreeSet<String>, BTreeMap<Stri
     let Some(agents) = state.get("agents").and_then(serde_json::Value::as_array) else {
         return (targets, custom_names);
     };
+    let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
     for agent in agents {
+        if agent
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| hidden.contains(id))
+        {
+            continue;
+        }
         let agent_type = agent
             .get("type")
             .and_then(serde_json::Value::as_str)

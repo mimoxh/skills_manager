@@ -34,6 +34,14 @@
     agent("claudeCowork:1", "claudeCowork", "Claude Desktop Cowork", `${U}AppData\\Local\\Claude-3p\\local-agent-mode-sessions\\skills-plugin\\ws-1\\plugin-1\\skills`),
     agent("opencode:1", "opencode", "OpenCode", `${U}.config\\opencode\\skills`),
   ];
+  /** 内置工具的安装痕迹：一直在磁盘上，每次读取列表都会重新识别，从列表里拿掉也会回来。 */
+  const traces = clone(agents.filter((item) => item.type !== "custom"));
+  const hiddenIds = [];
+  const listAgents = (includeHidden = false) => {
+    for (const trace of traces) if (!agents.some((item) => item.id === trace.id)) agents.push(clone(trace));
+    return agents.filter((item) => includeHidden || !hiddenIds.includes(item.id));
+  };
+  const isShown = (target) => listAgents().some((item) => targetOf(item) === target);
   const targetOf = (item) => (item.type === "custom" ? `custom:${item.id}` : item.type);
   const byTarget = (target) => agents.find((item) => targetOf(item) === target);
   const WRITABLE = ["claudeCode", "codex", "trae", "opencode"];
@@ -42,13 +50,13 @@
     cursor: `${U}.cursor\\mcp.json`, claude: `${U}AppData\\Roaming\\Claude\\claude_desktop_config.json`, opencode: `${U}.config\\opencode\\opencode.json`,
     "custom:team-1": "D:\\team-agent\\mcp.json",
   };
-  const presets = () => [
-    ...agents.filter((item) => item.type !== "custom").map((item) => ({
-      type: item.type, name: item.name, status: item.type === "opencode" && !state.healed ? "unreadable" : "detected", inMainList: true, agentIds: [item.id],
+  const presets = ({ includeHidden = false } = {}) => [
+    ...listAgents(includeHidden).filter((item) => item.type !== "custom").map((item) => ({
+      type: item.type, name: item.name, status: item.type === "opencode" && !state.healed ? "unreadable" : "detected", inMainList: !hiddenIds.includes(item.id), hidden: hiddenIds.includes(item.id), agentIds: [item.id],
       skillsPath: item.skillsPath, mcpConfigPath: configs[item.type] ?? null, mcpWritable: WRITABLE.includes(item.type),
       message: item.type === "opencode" && !state.healed ? "opencode.json 第 14 行缺少逗号" : null,
     })),
-    ...(agents.some((item) => item.type === "cherryStudio") ? [] : [{ type: "cherryStudio", name: "Cherry Studio", status: "notDetected", inMainList: false, agentIds: [], skillsPath: `${U}AppData\\Roaming\\CherryStudio\\Data\\Skills`, mcpConfigPath: null, mcpWritable: false, message: null }]),
+    ...(agents.some((item) => item.type === "cherryStudio") ? [] : [{ type: "cherryStudio", name: "Cherry Studio", status: "notDetected", inMainList: false, hidden: false, agentIds: [], skillsPath: `${U}AppData\\Roaming\\CherryStudio\\Data\\Skills`, mcpConfigPath: null, mcpWritable: false, message: null }]),
   ];
 
   // —— 资源库 ——
@@ -377,14 +385,15 @@
     get_migration_rollback_plan: () => ({ backup: "b", harnessInstalls: installs.slice(0, 2).map((item) => ({ ...item, linked: true, next: "" })), mcpWrites: [{ server: "github", target: "codex", configPath: configs.codex, next: "" }], unreadableRecords: [] }),
     request_migration_rollback: () => undefined,
     get_initial_data: () => ({
-      agents,
+      agents: listAgents(),
+      hiddenAgents: listAgents(true).filter((item) => hiddenIds.includes(item.id)),
       skills: [...skills.map((skill) => skill.name), "quick-notes"].map((title) => {
         const copies = installs.filter((item) => item.skill === title).map((item) => ({ agentId: item.agentId, agentName: item.targetName, skillPath: item.path, title, version: item.version, isRegistered: !(title === "email-draft" && item.target === "claudeCowork" && !state.registered) }));
         if (title === "quick-notes") copies.push({ agentId: "claudeCode:1", agentName: "Claude Code", skillPath: `${U}.claude\\skills\\quick-notes`, title });
         return { title, bestCopy: copies[0], copies, installedAgentIds: copies.map((copy) => copy.agentId), missingAgentIds: [], userTags: [] };
       }).filter((group) => group.copies.length),
     }),
-    list_agents: () => agents,
+    list_agents: ({ includeHidden }) => listAgents(includeHidden),
     list_harness_presets: presets,
     add_agent: ({ profile }) => {
       const at = agents.findIndex((item) => item.id === profile.id);
@@ -394,7 +403,8 @@
       return saved;
     },
     set_agent_tags: ({ agentId, tags }) => (agents.find((item) => item.id === agentId).userTags = tags),
-    remove_agent: ({ agentId }) => { const gone = take(agents, (item) => item.id === agentId); for (let at = installs.length - 1; at >= 0; at--) if (installs[at].agentId === agentId) installs.splice(at, 1); delete links[targetOf(gone)]; },
+    hide_agent: ({ agentId }) => { if (!agents.some((item) => item.id === agentId)) fail(`找不到 Agent: ${agentId}`); if (!hiddenIds.includes(agentId)) hiddenIds.push(agentId); },
+    unhide_agent: ({ agentId }) => { if (hiddenIds.includes(agentId)) hiddenIds.splice(hiddenIds.indexOf(agentId), 1); },
     get_harness_verification: ({ agentId, skill }) => ({ harnessId: agentId, harnessName: "团队终端", skillsPath: "", mcpConfigPath: null, skill, steps: ["打开团队终端并重新载入技能", "确认列表里有要验收的 Skill", "按说明触发一次"], records: state.verified }),
     record_harness_verification: ({ agentId, skill, result, note }) => { state.verified.unshift({ harnessId: agentId, skill, result, note, method: "manual", recordedAt: ago(0) }); return handlers.get_harness_verification({ agentId, skill }); },
     repair_claude_cowork_manifest: () => { state.registered = true; return { imported: 1, skipped: 0, message: "已把 email-draft 补登记到插件清单" }; },
@@ -410,14 +420,14 @@
     import_draft: () => drafts[0],
     verify_draft: (args) => verification(args, drafts.find((item) => item.id === args.id)),
     promote_draft: ({ id: wanted }) => { const draft = take(drafts, (item) => item.id === wanted); return { status: "added", skill: draft.name, variant: "general", targets: [], version: "2.1.0", versionInferred: false, revision: rev("p"), newSkill: false, newVariant: false }; },
-    list_library_installs: ({ skill }) => ({ harnesses: agents.map((item) => ({ target: targetOf(item), targetName: item.name, agentId: item.id, skillsPath: item.skillsPath, supported: item.type !== "cherryStudio" })), installs: installs.filter((item) => !skill || item.skill === skill), updateSuggestions: [] }),
+    list_library_installs: ({ skill }) => ({ harnesses: listAgents().map((item) => ({ target: targetOf(item), targetName: item.name, agentId: item.id, skillsPath: item.skillsPath, supported: item.type !== "cherryStudio" })), installs: installs.filter((item) => isShown(item.target) && (!skill || item.skill === skill)), updateSuggestions: [] }),
     preview_distribution: distributionPreview,
     confirm_distribution: (args) => { const preview = distributionPreview(args); return execute(preview, check(preview, args), (item) => { if (item.action === "replace") localEdits.installs = []; else applySkill(item); }); },
     preview_install_versions: versionPreview,
     confirm_install_versions: (args) => { const preview = versionPreview(args); return execute(preview, check(preview, args), (item) => { if (item.action === "update") return applySkill(item); const now = find(item.id.split("@")[0], item.target); Object.assign(now, { version: item.version, revision: item.revision, fingerprint: item.revision, mode: item.action === "unpin" ? "recommended" : "pinned" }); }); },
     preview_link_distribution: linkPreview,
     confirm_link_distribution: (args) => { if (state.staleLink) { state.staleLink = false; fail("预览生成后资源库发生了变化，预览编号已失效"); } const preview = linkPreview(); return execute(preview, check(preview, args), applySkill); },
-    list_harness_category_links: () => ({ links: Object.entries(links).filter(([target]) => byTarget(target)).map(([target, list]) => ({ target, targetName: byTarget(target).name, categories: list.map((name) => ({ name, exists: categories.includes(name) })), linkedInstalls: [], keptInstalls: state.kept.filter((item) => item.endsWith(`@${target}`)).map((item) => item.split("@")[0]) })) }),
+    list_harness_category_links: () => ({ links: Object.entries(links).filter(([target]) => isShown(target)).map(([target, list]) => ({ target, targetName: byTarget(target).name, categories: list.map((name) => ({ name, exists: categories.includes(name) })), linkedInstalls: [], keptInstalls: state.kept.filter((item) => item.endsWith(`@${target}`)).map((item) => item.split("@")[0]) })) }),
     link_harness_categories: ({ target, categories: list }) => { links[target].push(...list); return {}; },
     unlink_harness_categories: ({ target, categories: list }) => { links[target] = links[target].filter((name) => !list.includes(name)); return {}; },
     keep_library_install: ({ skill, target }) => { state.kept.push(`${skill}@${target}`); return {}; },
@@ -462,7 +472,7 @@
     list_library_sync_conflicts: () => ({ conflictCount: conflicts.length, conflicts }),
     resolve_library_sync_conflict: ({ id: wanted, resolution, decide }) => { take(conflicts, (item) => item.id === wanted); return { id: wanted, resolution, value: null, choice: decide }; },
     list_library_mcp_servers: () => mcp,
-    list_mcp_installs: () => mcpInstalls,
+    list_mcp_installs: () => mcpInstalls.filter((item) => isShown(item.target)),
     fill_library_mcp_server: ({ name, secrets, localPaths }) => { const entry = mcp.find((item) => item.name === name); entry.missingSecrets = entry.missingSecrets.filter((field) => !secrets[field]); entry.missingLocalPaths = entry.missingLocalPaths.filter((field) => !localPaths[field]); Object.assign(entry.localPathValues, localPaths); entry.writable = !entry.missingSecrets.length && !entry.missingLocalPaths.length; return { name, filled: [], missingSecrets: entry.missingSecrets, missingLocalPaths: entry.missingLocalPaths, writable: entry.writable }; },
     remove_library_mcp_server: ({ name }) => { take(mcp, (item) => item.name === name); for (const install of mcpInstalls) if (install.server === name) install.inLibrary = false; },
     add_library_mcp_servers: ({ text }) => { let data; try { data = JSON.parse(text); } catch { fail("JSON 解析失败：第 1 行"); } const list = Object.keys(data.mcpServers ?? {}); list.forEach((name) => mcp.push(server(name, "stdio", { command: data.mcpServers[name].command, args: data.mcpServers[name].args ?? [] }))); return { imported: list, unchanged: [] }; },
@@ -477,7 +487,7 @@
     preview_self_registration: selfPreview,
     confirm_self_registration: (args) => { const preview = selfPreview(args); return execute(preview, check(preview, args), applyMcp); },
     get_self_executable_path: () => "D:\\Apps\\SkillsManager.exe",
-    list_maintenance_skills: () => ({ skills: MAINTENANCE.map(([name, description]) => ({ name, description, version: "1.0.0", content: `---\nname: ${name}\n---\n# ${description}\n\n每一步都先预览，再由用户确认。\n`, harnesses: agents.map((item) => { const status = targetOf(item) === "opencode" ? "unsupported" : state.maintenance[name][targetOf(item)] ?? "notInstalled"; return { target: targetOf(item), targetName: item.name, path: "", status, installedVersion: status === "upgradable" ? "0.9.0" : status === "notInstalled" ? null : "1.0.0", reason: status === "unsupported" ? "配置读取失败，暂不能安装" : null }; }) })) }),
+    list_maintenance_skills: () => ({ skills: MAINTENANCE.map(([name, description]) => ({ name, description, version: "1.0.0", content: `---\nname: ${name}\n---\n# ${description}\n\n每一步都先预览，再由用户确认。\n`, harnesses: listAgents().map((item) => { const status = targetOf(item) === "opencode" ? "unsupported" : state.maintenance[name][targetOf(item)] ?? "notInstalled"; return { target: targetOf(item), targetName: item.name, path: "", status, installedVersion: status === "upgradable" ? "0.9.0" : status === "notInstalled" ? null : "1.0.0", reason: status === "unsupported" ? "配置读取失败，暂不能安装" : null }; }) })) }),
     preview_maintenance_skills: maintenancePreview,
     confirm_maintenance_skills: (args) => { const preview = maintenancePreview(args); return execute(preview, check(preview, args), applyMaintenance); },
     get_ai_classify_config: () => ({ configured: true, endpoint: "https://api.example.com/v1", model: "classifier-small", hasApiKey: state.aiKey, reviewCount: reviews.length }),
@@ -535,5 +545,5 @@
       return clone(handlers[command](args));
     },
   };
-  window.__BACKEND__ = { calls, state, installs, mcpInstalls, links, requests, sync };
+  window.__BACKEND__ = { hiddenIds, calls, state, installs, mcpInstalls, links, requests, sync };
 })();

@@ -12,6 +12,9 @@ export function useAppState(showToast: ShowToast) {
   const [skills, setSkills] = useState<GroupedSkill[]>([]);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [presets, setPresets] = useState<HarnessPreset[]>([]);
+  // 隐藏的工具单独存放：其他页面只读上面两份，自然看不到它们。
+  const [hiddenAgents, setHiddenAgents] = useState<AgentProfile[]>([]);
+  const [hiddenPresets, setHiddenPresets] = useState<HarnessPreset[]>([]);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
 
   const run = useCallback(async <T,>(task: () => Promise<T>, fallback: T): Promise<T> => {
@@ -29,10 +32,12 @@ export function useAppState(showToast: ShowToast) {
   }, [showToast]);
 
   const load = useCallback(async () => {
-    const [data, nextPresets] = await Promise.all([api.getInitialData(), api.listHarnessPresets()]);
+    const [data, nextPresets] = await Promise.all([api.getInitialData(), api.listHarnessPresets(true)]);
     setSkills(data.skills);
     setAgents(data.agents);
-    setPresets(nextPresets);
+    setHiddenAgents(data.hiddenAgents);
+    setPresets(nextPresets.filter((preset) => !preset.hidden));
+    setHiddenPresets(nextPresets.filter((preset) => preset.hidden));
   }, []);
 
   const refresh = useCallback(() => run(load, undefined), [run, load]);
@@ -77,13 +82,21 @@ export function useAppState(showToast: ShowToast) {
       return true;
     }, false);
 
-  const deleteAgent = (agentId: string) =>
+  /** `reload` 重新读取资源库与变更队列：隐藏的工具也要从那里退出或回来。 */
+  const unhideAgent = (agentId: string, reload: () => Promise<void>) =>
     run(async () => {
-      await api.removeAgent(agentId);
+      await api.unhideAgent(agentId);
       await load();
-      showToast("已从列表移除，目录和文件没有改动");
-      return true;
-    }, false);
+      await reload();
+    }, undefined);
+
+  const hideAgent = (agentId: string, reload: () => Promise<void>) =>
+    run(async () => {
+      await api.hideAgent(agentId);
+      await load();
+      showToast("已隐藏，文件与配置已保留", { action: { label: "撤销", run: () => void unhideAgent(agentId, reload) } });
+      await reload();
+    }, undefined);
 
   const repairCowork = (agentId: string) =>
     run(async () => {
@@ -92,7 +105,7 @@ export function useAppState(showToast: ShowToast) {
       showToast(result.message);
     }, undefined);
 
-  return { skills, agents, presets, busy, isInitialLoading, refresh, saveAgent, addPreset, deleteAgent, repairCowork };
+  return { skills, agents, presets, hiddenAgents, hiddenPresets, busy, isInitialLoading, refresh, saveAgent, addPreset, hideAgent, unhideAgent, repairCowork };
 }
 
 export type AppState = ReturnType<typeof useAppState>;

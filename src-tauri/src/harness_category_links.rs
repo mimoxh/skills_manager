@@ -3,7 +3,7 @@
 use crate::{
     error::{AppError, AppResult},
     legacy_migration::{check_isolation_containment, library_initialized, LegacyLocations},
-    library_install::{install_records, local_harnesses, target_display_name},
+    library_install::{hidden_targets, install_records, local_harnesses, target_display_name},
     library_revisions::read_index,
     variant_verification::canonical_target,
 };
@@ -357,11 +357,15 @@ fn link_view(
     }))
 }
 
-/// 只读列出规范目标上的持续关联；旧版 Agent 键条目保留在文件中但不作为关联目标解释。
+/// 只读列出规范目标上的持续关联；没有点名目标时不含已隐藏的 Harness。旧版 Agent 键条目保留在文件中但不作为关联目标解释。
 pub fn list_links(loc: &LegacyLocations, target: Option<&str>) -> AppResult<serde_json::Value> {
     let target = target
         .map(|value| canonical_target(loc, value))
         .transpose()?;
+    let hidden = match target {
+        Some(_) => BTreeSet::new(),
+        None => hidden_targets(loc),
+    };
     let available = available_categories(loc)?;
     let store = read_store(loc)?;
     let mut links: Vec<serde_json::Value> = store["harnessTags"]
@@ -369,6 +373,11 @@ pub fn list_links(loc: &LegacyLocations, target: Option<&str>) -> AppResult<serd
         .into_iter()
         .flatten()
         .filter_map(|entry| link_view(loc, entry, &available))
+        .filter(|entry| {
+            !entry["target"]
+                .as_str()
+                .is_some_and(|target| hidden.contains(target))
+        })
         .filter(|entry| {
             target
                 .as_ref()
@@ -398,6 +407,7 @@ fn target_filter(loc: &LegacyLocations, targets: &[String]) -> AppResult<BTreeSe
 
 fn target_links(loc: &LegacyLocations, targets: &[String]) -> AppResult<Vec<TargetLink>> {
     let filter = target_filter(loc, targets)?;
+    let hidden = hidden_targets(loc);
     let store = read_store(loc)?;
     let mut out = Vec::new();
     for entry in store["harnessTags"].as_array().into_iter().flatten() {
@@ -408,6 +418,9 @@ fn target_links(loc: &LegacyLocations, targets: &[String]) -> AppResult<Vec<Targ
             continue;
         }
         if !filter.is_empty() && !filter.contains(target) {
+            continue;
+        }
+        if filter.is_empty() && hidden.contains(target) {
             continue;
         }
         let linked = TargetLink {
@@ -521,7 +534,9 @@ pub fn preview_link_distribution(
     let filter = target_filter(loc, &req.targets)?;
     let links_listing = list_links(loc, None)?["links"].clone();
     let index = read_index(loc)?;
-    let installs = install_records(loc)?;
+    let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
+    let mut installs = install_records(loc)?;
+    installs.retain(|record| !hidden.contains(&record.agent_id));
     let mut items = Vec::new();
     let mut conflicts = Vec::new();
     let mut per_skill_preview_ids = BTreeMap::new();
