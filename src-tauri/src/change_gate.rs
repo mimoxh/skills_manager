@@ -132,6 +132,8 @@ pub(crate) struct Plan<O> {
     pub blocked: Option<String>,
     /// 只是查看预览：需要批准的变更先不登记申请。
     pub looking: bool,
+    /// 导入内容的权限声明与文件对照；只随待批准申请保存，给本人看，不进预览输出。
+    pub contents: Vec<Value>,
     /// 本次允许新写入资源库的修订；不在其中的内容一律拒绝。
     new_revisions: Option<BTreeSet<String>>,
 }
@@ -148,6 +150,7 @@ impl<O> Plan<O> {
             unchanged: None,
             blocked: None,
             looking: false,
+            contents: Vec::new(),
             new_revisions: None,
         }
     }
@@ -643,6 +646,11 @@ pub(crate) fn shadow_plan<T: ChangeOp>(op: &T, ctx: &Ctx) -> AppResult<Plan<T::O
     bound.push(json!({"newRevisions": new_revisions}));
 
     let approval = shadow_risks(&shadow, ctx.loc, &before, &after, &new_revisions)?;
+    let contents = if approval.is_empty() {
+        Vec::new()
+    } else {
+        crate::change_details::library_changes(&shadow.loc, ctx.loc, &new_revisions)?
+    };
     let mut outcome = serde_json::to_value(&out)?;
     shadow.redact_value(&mut outcome, ctx.loc);
     let mut preview = json!({"outcome": outcome, "changes": changes});
@@ -660,6 +668,7 @@ pub(crate) fn shadow_plan<T: ChangeOp>(op: &T, ctx: &Ctx) -> AppResult<Plan<T::O
         unchanged,
         blocked: None,
         looking: false,
+        contents,
         new_revisions: Some(
             new_revisions
                 .iter()
@@ -1169,6 +1178,12 @@ impl StoredRequest {
             map.remove("binding");
         }
         value["entry"] = json!(self.entry.split(':').next());
+        value["summary"] = json!(crate::change_details::summary(
+            &self.operation,
+            &self.title,
+            &self.reasons,
+            &self.preview,
+        ));
         value
     }
 }
@@ -1280,6 +1295,10 @@ fn create_request<T: ChangeOp>(
         Some(stored) => stored,
         None => {
             let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+            let mut preview = plan.preview.clone();
+            if !plan.contents.is_empty() {
+                preview["contentChanges"] = json!(plan.contents);
+            }
             let key = hex(&rand::random::<[u8; 32]>());
             let stored = StoredRequest {
                 operation: T::NAME.to_string(),
@@ -1288,7 +1307,7 @@ fn create_request<T: ChangeOp>(
                 entry: entry.stored(),
                 created_at: now(),
                 status: "pending".to_string(),
-                preview: plan.preview.clone(),
+                preview,
                 decided_at: None,
                 result: None,
                 error: None,

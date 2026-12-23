@@ -41,6 +41,8 @@ pub struct LibraryListing {
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySkillEntry {
     pub(crate) name: String,
+    /// 推荐修订里 SKILL.md 的简介；没有或读不出时为空。
+    pub(crate) description: Option<String>,
     pub(crate) categories: Vec<LibraryCategoryEntry>,
     pub(crate) categories_locked: bool,
     pub(crate) variants: Vec<LibraryVariantEntry>,
@@ -209,6 +211,46 @@ fn revision_entry(
     }
 }
 
+/// 只把元数据当文字读：不跟随链接、只读开头一段，并限制展示长度。
+fn skill_description(loc: &LegacyLocations, skill: &LibrarySkill) -> Option<String> {
+    const READ_LIMIT: u64 = 64 * 1024;
+    const SHOWN: usize = 300;
+    let variant = skill
+        .variants
+        .iter()
+        .find(|variant| variant.name == "general")
+        .or(skill.variants.first())?;
+    let revision = crate::library_recommend::effective_recommendation(variant)?.revision;
+    let path = library_path(loc)
+        .join("revisions")
+        .join(revision_hex(&revision)?)
+        .join("content")
+        .join("SKILL.md");
+    if !fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .ok()?
+        .take(READ_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = crate::manifest::parse_skill_frontmatter(&text)?.description?;
+    let words: Vec<&str> = text
+        .split(|ch: char| ch.is_whitespace() || ch.is_control())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let line = words.join(" ");
+    if !crate::skill_scan::is_valid_description(&line) {
+        return None;
+    }
+    if line.chars().count() <= SHOWN {
+        return Some(line);
+    }
+    Some(line.chars().take(SHOWN).collect::<String>() + "…")
+}
+
 fn skill_entry(
     loc: &LegacyLocations,
     skill: &LibrarySkill,
@@ -216,6 +258,7 @@ fn skill_entry(
 ) -> LibrarySkillEntry {
     LibrarySkillEntry {
         name: skill.name.clone(),
+        description: skill_description(loc, skill),
         categories_locked: crate::library_categories::categories_locked(&skill.categories),
         categories: skill
             .categories

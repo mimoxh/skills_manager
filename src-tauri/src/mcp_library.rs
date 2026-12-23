@@ -1427,6 +1427,43 @@ pub fn list_library_servers(service: &AppService) -> AppResult<Vec<StoredServerV
         .collect()
 }
 
+/// 桌面界面用的视图：另带本机已填写的路径。只经桌面命令给出；命令行、MCP 和可同步的
+/// 资源库文件里都只有占位。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopServerView {
+    #[serde(flatten)]
+    pub view: StoredServerView,
+    pub local_path_values: BTreeMap<String, String>,
+}
+
+pub fn list_library_servers_for_desktop(service: &AppService) -> AppResult<Vec<DesktopServerView>> {
+    let views = list_library_servers(service)?;
+    let local = read_local_file(&service.data_dir())?;
+    Ok(views
+        .into_iter()
+        .map(|view| {
+            let filled = local.servers.get(&view.server.name);
+            let local_path_values = view
+                .server
+                .local_paths
+                .iter()
+                .filter_map(|field| {
+                    let value = filled?.get(field)?;
+                    // 路径里误填了密钥也不回显。
+                    let shown =
+                        crate::library_sync_scan::mask_secrets(value, &format!("<hidden:{field}>"));
+                    Some((field.clone(), shown))
+                })
+                .collect();
+            DesktopServerView {
+                view,
+                local_path_values,
+            }
+        })
+        .collect())
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FillOutcome {

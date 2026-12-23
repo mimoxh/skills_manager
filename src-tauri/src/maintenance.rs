@@ -914,14 +914,18 @@ impl ChangeOp for Upstream {
     }
 
     fn plan(&self, ctx: &Ctx) -> AppResult<Plan<Self::Out>> {
-        let (preview, selected, risks) = crate::library_upstream::plan_upstream(
+        let found = crate::library_upstream::plan_upstream(
             ctx.loc,
             self.request(self.choice.preview_id.clone()),
         )?;
-        self.choice
-            .plan(&preview, &preview.preview_id, Ok(selected), |_, _| {
-                Ok(risks)
-            })
+        let mut plan = self.choice.plan(
+            &found.preview,
+            &found.preview.preview_id,
+            Ok(found.selected),
+            |_, _| Ok(found.risks),
+        )?;
+        plan.contents = found.changes;
+        Ok(plan)
     }
 }
 

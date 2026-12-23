@@ -3,6 +3,7 @@ pub mod app_update;
 pub mod catalog;
 pub mod catalog_index;
 pub mod catalog_refresh;
+mod change_details;
 pub mod change_gate;
 pub mod cherry_db;
 pub mod cherry_studio;

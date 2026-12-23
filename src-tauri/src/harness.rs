@@ -73,6 +73,9 @@ pub struct HarnessPreset {
     pub agent_ids: Vec<String>,
     pub skills_path: Option<String>,
     pub mcp_config_path: Option<String>,
+    /// 能否作为 MCP 写入目标；有配置文件不代表能写。
+    #[serde(default)]
+    pub mcp_writable: bool,
     pub message: Option<String>,
 }
 
@@ -96,19 +99,25 @@ pub const PRESET_TYPES: [AgentType; 8] = [
     AgentType::CherryStudio,
 ];
 
+/// 内置类型里有 MCP 写入适配的几种。
+pub fn type_supports_mcp(agent_type: &AgentType) -> bool {
+    matches!(
+        agent_type,
+        AgentType::Codex | AgentType::ClaudeCode | AgentType::OpenCode | AgentType::Trae
+    )
+}
+
 /// 该 Harness 是否可作为 MCP 写入目标。
 pub fn supports_mcp(agent: &AgentProfile) -> bool {
-    matches!(
-        agent.agent_type,
-        AgentType::Codex | AgentType::ClaudeCode | AgentType::OpenCode | AgentType::Trae
-    ) || (agent.agent_type == AgentType::Custom
-        && agent
-            .adapter_config
-            .as_ref()
-            .and_then(|config| config.get("mcpFormat"))
-            .and_then(|value| value.as_str())
-            .and_then(crate::mcp_adapter::mcp_format_to_agent_type)
-            .is_some())
+    type_supports_mcp(&agent.agent_type)
+        || (agent.agent_type == AgentType::Custom
+            && agent
+                .adapter_config
+                .as_ref()
+                .and_then(|config| config.get("mcpFormat"))
+                .and_then(|value| value.as_str())
+                .and_then(crate::mcp_adapter::mcp_format_to_agent_type)
+                .is_some())
 }
 
 /// CLI 与 MCP 共用的 Harness 摘要。

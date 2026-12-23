@@ -105,6 +105,50 @@ impl SoftRules {
     }
 }
 
+/// 展示前把像密钥的片段换成占位；拿不准的长串也遮住。只用于显示，不参与任何判定。
+pub(crate) fn mask_secrets(text: &str, mark: &str) -> String {
+    static RULES: std::sync::OnceLock<(SoftRules, regex::Regex, regex::Regex)> =
+        std::sync::OnceLock::new();
+    let (rules, basic, long) = RULES.get_or_init(|| {
+        (
+            SoftRules::new(),
+            regex::Regex::new(r"(?i)\bbasic\s+[A-Za-z0-9+/=]{12,}").expect("Basic 正则应编译"),
+            regex::Regex::new(r"[A-Za-z0-9_-]{32,}").expect("长串正则应编译"),
+        )
+    });
+    let mut text = text.to_string();
+    for rule in [
+        &rules.aws_access_key,
+        &rules.github_token,
+        &rules.bearer_token,
+        &rules.api_key_token,
+        basic,
+    ] {
+        text = rule.replace_all(&text, regex::NoExpand(mark)).into_owned();
+    }
+    text = rules
+        .credential_url
+        .replace_all(&text, |found: &regex::Captures| {
+            let scheme = found[0].split("://").next().unwrap_or_default().to_string();
+            format!("{scheme}://{mark}@")
+        })
+        .into_owned();
+    text = rules
+        .secret_assignment
+        .replace_all(&text, |found: &regex::Captures| {
+            let whole = &found[0];
+            format!("{}{mark}", &whole[..whole.len() - found[2].len()])
+        })
+        .into_owned();
+    long.replace_all(&text, |found: &regex::Captures| {
+        let token = &found[0];
+        let mixed = token.bytes().any(|byte| byte.is_ascii_digit())
+            && token.bytes().any(|byte| byte.is_ascii_alphabetic());
+        if mixed { mark } else { token }.to_string()
+    })
+    .into_owned()
+}
+
 fn mask_excerpt(value: &str) -> String {
     let count = value.chars().count();
     let prefix = value.chars().take(4).collect::<String>();

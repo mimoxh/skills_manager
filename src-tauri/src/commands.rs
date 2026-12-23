@@ -126,8 +126,8 @@ pub fn repair_claude_cowork_manifest(
 #[tauri::command]
 pub fn list_library_mcp_servers(
     service: State<AppService>,
-) -> AppResult<Vec<crate::mcp_library::StoredServerView>> {
-    service.list_library_mcp_servers()
+) -> AppResult<Vec<crate::mcp_library::DesktopServerView>> {
+    service.list_library_mcp_servers_for_desktop()
 }
 
 #[tauri::command(async)]

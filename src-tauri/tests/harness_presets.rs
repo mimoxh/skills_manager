@@ -507,6 +507,12 @@ fn all_eight_presets_are_detected_with_real_skills_dir_and_mcp_config_location()
             path_json(mcp),
             "{kind} MCP 配置位置"
         );
+        // 有配置文件不等于能写：Cursor 与 Claude 只能识别，不能当作写入目标。
+        assert_eq!(
+            found["mcpWritable"],
+            json!(["codex", "claudeCode", "trae", "opencode"].contains(kind)),
+            "{kind} 是否可写 MCP"
+        );
         assert!(
             human.contains(&text(skills)),
             "CLI 应显示 {kind} 的技能目录 {}：\n{human}",

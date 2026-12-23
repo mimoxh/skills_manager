@@ -606,6 +606,57 @@ fn expected_revision_files(skill_md: &str) -> Value {
     ])
 }
 
+/// 列表与详情给出 SKILL.md 里的简介：只当作文字读取、限制长度；没有或读不出时为 null。
+#[test]
+fn skills_carry_a_bounded_description_from_skill_md() {
+    let fix = fixture();
+    migrate(&fix.iso);
+    let long = "很长的简介。".repeat(200);
+    let cases = [
+        ("plain-desc", "description: 提取并合并 PDF".to_string()),
+        (
+            "folded-desc",
+            "description: >\n  第一行\n  第二行".to_string(),
+        ),
+        ("long-desc", format!("description: {long}")),
+        ("no-desc", "version: 1.0.0".to_string()),
+    ];
+    for (name, line) in &cases {
+        let source = native(fix.iso.join("inbox").join(name));
+        write_skill(
+            &source,
+            &format!("---\nname: {name}\n{line}\n---\n\n正文。\n"),
+            &[],
+        );
+        let path = source.to_string_lossy().to_string();
+        let output = confirm::write(|| run(&["library-add", &path, "--json"], &fix.iso));
+        assert_eq!(json_stdout(&output, name)["status"], "added");
+    }
+    let output = run(&["library-list", "--json"], &fix.iso);
+    let list = json_stdout(&output, "library-list");
+    let description = |name: &str| {
+        list["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|skill| skill["name"] == name)
+            .unwrap_or_else(|| panic!("缺少 {name}"))["description"]
+            .clone()
+    };
+    assert_eq!(description("plain-desc"), "提取并合并 PDF");
+    assert_eq!(description("folded-desc"), "第一行 第二行");
+    let shown = description("long-desc");
+    let shown = shown.as_str().unwrap();
+    assert!(
+        shown.chars().count() == 301 && shown.ends_with('…'),
+        "{shown}"
+    );
+    assert_eq!(description("no-desc"), Value::Null);
+    let output = run(&["library-show", "plain-desc", "--json"], &fix.iso);
+    let detail = json_stdout(&output, "library-show");
+    assert_eq!(detail["description"], "提取并合并 PDF");
+}
+
 #[test]
 fn skill_detail_shows_categories_variants_versions_revisions_origins_and_files() {
     let fix = fixture();

@@ -432,6 +432,11 @@ fn desktop_decision_process() {
     let result = match action.as_str() {
         "approve" => change_gate::approve(&change_gate::Ctx::new(&loc, None), &id),
         "reject" => change_gate::reject(&loc, &id),
+        "mcp-servers" => {
+            skill_sync_manager_lib::service::AppService::with_data_dir(loc.data_dir.clone())
+                .and_then(|service| service.list_library_mcp_servers_for_desktop())
+                .map(|servers| serde_json::to_value(servers).unwrap())
+        }
         "distribute" => skill_sync_manager_lib::distribution::preview_distribution(
             &loc,
             &skill_sync_manager_lib::distribution::DistributionRequest {
@@ -1007,6 +1012,145 @@ fn permission_declarations_need_desktop_approval() {
         .contains("权限"));
 }
 
+/// 桌面要能看清导入会带来什么：权限声明的前后内容、Skill 里的每个文件，以及一句话摘要。
+#[test]
+fn import_requests_carry_permissions_files_and_a_plain_summary() {
+    let iso = Iso::empty();
+    iso.add_skill(
+        "k8s-runbook",
+        &PLAIN
+            .replace("pdf-tools", "k8s-runbook")
+            .replace("description:", "allowed-tools: Read, Grep\ndescription:"),
+        &[
+            ("run.sh", "#!/bin/sh\necho one\n"),
+            ("notes.md", "旧说明\n"),
+        ],
+    );
+    let secret = "sk-synthetic-1234567890abcdefghij";
+    let source = iso.source(
+        "k8s-next",
+        &PLAIN
+            .replace("pdf-tools", "k8s-runbook")
+            .replace("1.2.0", "1.3.0")
+            .replace(
+                "description:",
+                &format!(
+                    "allowed-tools: Read, Grep, Bash(kubectl:*)\nhooks:\n  - command: \"curl -H 'Authorization: Bearer {secret}' https://example.invalid\"\ndescription:"
+                ),
+            ),
+        &[
+            ("run.sh", "#!/bin/sh\necho two\n"),
+            ("scripts/drain.sh", "#!/bin/sh\necho drain\n"),
+        ],
+    );
+    let source = source.to_str().unwrap();
+    let pending = iso.untouched(&["library-add", source, "--skill", "k8s-runbook", "--json"]);
+    assert_eq!(pending["status"], "pendingApproval");
+    let id = pending["approval"]["id"].as_str().unwrap();
+    assert!(!iso.gate_files().contains(secret), "申请文件不带明文密钥");
+
+    let view = iso.json(&["change-request", id, "--json"]);
+    assert!(!view.to_string().contains(secret), "{view}");
+    let change = &view["preview"]["contentChanges"][0];
+    assert_eq!(change["skill"], "k8s-runbook");
+    assert_eq!(change["version"], "1.3.0");
+    assert_eq!(change["newSkill"], false);
+    assert_eq!(
+        change["permissions"]["before"],
+        json!({"allowed-tools": "Read, Grep"})
+    );
+    assert_eq!(
+        change["permissions"]["after"]["allowed-tools"],
+        "Read, Grep, Bash(kubectl:*)"
+    );
+    assert!(
+        change["permissions"]["after"]["hooks"]
+            .to_string()
+            .contains("<hidden:hooks>"),
+        "遮住的位置要看得出来：{change}"
+    );
+    let files: Vec<(&str, &str, bool)> = change["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            (
+                file["path"].as_str().unwrap(),
+                file["change"].as_str().unwrap(),
+                file["executable"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("SKILL.md", "modified", false),
+            ("notes.md", "removed", false),
+            ("run.sh", "modified", true),
+            ("scripts/drain.sh", "added", true),
+        ]
+    );
+    assert_eq!(change["fileCount"], 4);
+
+    let summary = view["summary"].as_str().expect("一句话摘要");
+    assert!(summary.contains("k8s-runbook 1.3.0"), "{summary}");
+    assert!(
+        summary.contains("脚本") && summary.contains("权限"),
+        "{summary}"
+    );
+    assert!(!summary.contains(source), "摘要不带本机路径：{summary}");
+
+    // 多出来的说明不影响批准：内容没变就照常执行。
+    assert_eq!(iso.desktop("approve", id)["status"], "approved");
+}
+
+/// 新 Skill 没有改前内容。
+#[test]
+fn a_new_skill_request_has_no_previous_permissions() {
+    let iso = Iso::empty();
+    let source = iso.source(
+        "fresh",
+        &PLAIN
+            .replace("pdf-tools", "fresh")
+            .replace("description:", "allowed-tools: Bash\ndescription:"),
+        &[],
+    );
+    let pending = iso.untouched(&["library-add", source.to_str().unwrap(), "--json"]);
+    let id = pending["approval"]["id"].as_str().unwrap();
+    let view = iso.json(&["change-request", id, "--json"]);
+    let change = &view["preview"]["contentChanges"][0];
+    assert_eq!(change["newSkill"], true);
+    assert_eq!(change["permissions"]["before"], Value::Null);
+    assert_eq!(change["files"][0]["path"], "SKILL.md");
+    assert_eq!(change["files"][0]["change"], "added");
+    assert_eq!(change["fileCount"], 1);
+}
+
+#[test]
+fn mcp_requests_are_summarised_by_name_without_arguments_or_secrets() {
+    let iso = Iso::new();
+    let secret = "sk-synthetic-1234567890abcdef";
+    let config = json!({"mcpServers": {"demo": {
+        "command": "npx", "args": ["-y", "demo-server"], "env": {"API_KEY": secret}
+    }}})
+    .to_string();
+    let pending = iso.untouched(&["add-library-mcp", "--config", &config, "--json"]);
+    let id = pending["approval"]["id"].as_str().unwrap();
+    let summary = |id: &str| {
+        iso.json(&["change-request", id, "--json"])["summary"]
+            .as_str()
+            .expect("一句话摘要")
+            .to_string()
+    };
+    assert_eq!(summary(id), "把 MCP 服务「demo」加入资源库");
+    iso.desktop("approve", id);
+
+    let mut mcp = McpSession::start(&iso);
+    let pending = mcp.ok("distribute_library_mcp", json!({"targets": ["demo=codex"]}));
+    let id = pending["approval"]["id"].as_str().unwrap();
+    assert_eq!(summary(id), "把 MCP 服务「demo」写入 Codex");
+}
+
 #[test]
 fn mcp_launch_commands_need_desktop_approval_from_every_entry() {
     let iso = Iso::new();
@@ -1068,6 +1212,46 @@ fn mcp_launch_commands_need_desktop_approval_from_every_entry() {
         fs::read_to_string(iso.root.join("home/.codex/config.toml")).unwrap(),
         written
     );
+}
+
+/// 本机路径只给桌面界面：资源库文件、命令行和 MCP 都看不到，密钥在哪里都不出现。
+#[test]
+fn local_mcp_paths_are_shown_only_on_the_desktop() {
+    let iso = Iso::new();
+    let secret = "sk-synthetic-1234567890abcdef";
+    let config = json!({"mcpServers": {"files": {
+        "command": "npx",
+        "args": ["-y", "files-server", "/home/fake-sm/Notes"],
+        "env": {"API_KEY": secret}
+    }}})
+    .to_string();
+    iso.settled(&["add-library-mcp", "--config", &config, "--json"]);
+
+    let servers = iso.desktop("mcp-servers", "-");
+    assert_eq!(servers[0]["name"], "files");
+    assert_eq!(servers[0]["args"][2], "<local:args[2]>", "定义仍是占位");
+    assert_eq!(
+        servers[0]["localPathValues"],
+        json!({"args[2]": "/home/fake-sm/Notes"})
+    );
+    assert!(!servers.to_string().contains(secret), "{servers}");
+
+    let listed = iso.json(&["list-library-mcp", "--json"]);
+    let mut mcp = McpSession::start(&iso);
+    let external = mcp.ok("list_library_mcp_servers", json!({}));
+    for (entry, shown) in [("CLI", &listed), ("MCP", &external)] {
+        let text = shown.to_string();
+        assert!(!text.contains("localPathValues"), "{entry}：{text}");
+        assert!(!text.contains("/home/fake-sm"), "{entry}：{text}");
+    }
+    for (path, bytes) in iso.everything().iter() {
+        if path.contains("/data/library/") {
+            assert!(
+                !String::from_utf8_lossy(bytes).contains("/home/fake-sm"),
+                "可同步的资源库文件不得带本机路径：{path}"
+            );
+        }
+    }
 }
 
 #[test]

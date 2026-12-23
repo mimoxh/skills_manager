@@ -411,6 +411,7 @@ impl AppService {
                 agent_ids: matching.iter().map(|agent| agent.id.clone()).collect(),
                 skills_path,
                 mcp_config_path,
+                mcp_writable: crate::harness::type_supports_mcp(&agent_type),
                 message: detection.error,
                 agent_type,
                 status,
@@ -2631,6 +2632,13 @@ impl AppService {
     /// 列出资源库中的 MCP 服务（按名称排序；#24）。
     pub fn list_library_mcp_servers(&self) -> AppResult<Vec<crate::mcp_library::StoredServerView>> {
         crate::mcp_library::list_library_servers(self)
+    }
+
+    /// 同上，另带本机已填写的路径；只供桌面界面，不经 CLI 或 MCP 给出。
+    pub fn list_library_mcp_servers_for_desktop(
+        &self,
+    ) -> AppResult<Vec<crate::mcp_library::DesktopServerView>> {
+        crate::mcp_library::list_library_servers_for_desktop(self)
     }
 
     /// 填写 MCP 资源库服务在本机的密钥与本机路径（#27）。
