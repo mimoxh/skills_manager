@@ -5,10 +5,10 @@
 Skills Manager 是一个本地 Windows 桌面工具，用于管理多个 AI 客户端中的 Agent Skills 和 MCP server 配置。Skill 与 MCP 先进资源库，再按你的选择写进本机各个 Harness；写入前都有预览，不用再手动复制文件夹或逐个编辑配置文件。
 
 <p align="center">
-  <img src="assets/preview-overview.png" alt="Skills Manager 本机工作台：同步状态、已接入工具、待处理事项与按 Harness 分组的变更" width="900" />
+  <img src="assets/preview-overview.png" alt="Skills Manager 本机工作台：待批准的变更、待处理事项，以及资源库装到了哪些工具" width="900" />
 </p>
 
-<p align="center"><a href="assets/SCREENSHOTS.md">查看更多截图 →</a></p>
+<p align="center"><sub>图中是合成的演示数据</sub> · <a href="assets/SCREENSHOTS.md">查看更多截图 →</a></p>
 
 ## 主要功能
 
@@ -165,7 +165,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - 资源库按 Skill（分类）→ 变体 → 版本 → 不可变修订存储。修订按内容指纹去重；同版本不同内容分开保存，详情显示来源和入库时间。
 - 修订在磁盘上被篡改时标为「指纹不符」且不可分发。
-- Skills 页（资源库已初始化时）提供「资源库 / 本机安装」切换：资源库视图中间是紧凑列表，右侧是可收起详情；收起状态只保存在本机，不进资源库、不同步。
+- Skills 页左边是紧凑列表，右边是详情，分类在导航里展开；详情分「概览与分发」「变体与版本」「验证与文件」「历史」四页。接管、上游更新、草稿、AI 待审、本机修改和回收站在列表上方的「更多」菜单里。
 
 ### 变体隔离加载验证
 
@@ -335,7 +335,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 命令行与 MCP 都可能由外部 Agent 调用，两者输出 MCP 定义时默认遮盖：只显示明确安全的启动参数（选项名、固定位置的包名、端口等），其余换成 `<hidden:字段名>`，报错也不带出配置内容。文本、JSON、预览和申请查询都一样，没有取消遮盖的开关；完整的新旧启动命令只在桌面「待批准」里显示。遮盖只影响显示，写入 Harness 的参数一字不差；占位不能写回资源库或 Harness。
 - `list-library-mcp --json` 的每项额外报告 `missingSecrets`、`missingLocalPaths` 与 `writable`；两类缺失都为空时 `writable=true`。
 - `library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]...` 只填写本机密钥与本机路径：密钥值只从指定环境变量读取（变量不存在或为空时报错），本机路径直接给出；任一字段不属于该服务或值为空时整条拒绝、零写入。真实密钥不出现在输出中，也不会进入资源库或同步。
-- 扫描和导入绝不修改任何 Harness 配置文件（包括失败的导入）；桌面端「MCP」页提供相同的列表；「添加」菜单里可以从本机 Harness 勾选导入，或粘贴 JSON。
+- 扫描和导入绝不修改任何 Harness 配置文件（包括失败的导入）；桌面端「MCP」页提供相同的列表；可以用「从工具导入」勾选本机 Harness 里的服务，或点「添加」粘贴 JSON。
 
 #### 写入 Harness（MCP 分发）
 

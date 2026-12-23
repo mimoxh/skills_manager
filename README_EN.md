@@ -5,10 +5,10 @@
 Skills Manager is a local Windows desktop tool for managing Agent Skills and MCP server configuration across multiple AI clients. Skills and MCP servers go into a library first, and you choose which harnesses on this computer receive them. Every write is previewed, so you no longer copy folders or edit config files by hand.
 
 <p align="center">
-  <img src="assets/preview-overview.png" alt="Skills Manager workbench: sync status, connected tools, items that need attention, and changes grouped by harness" width="900" />
+  <img src="assets/preview-overview.png" alt="Skills Manager workbench: changes awaiting approval, items that need attention, and where the library is installed" width="900" />
 </p>
 
-<p align="center"><a href="assets/SCREENSHOTS.en.md">More screenshots →</a></p>
+<p align="center"><sub>Synthetic demo data</sub> · <a href="assets/SCREENSHOTS.en.md">More screenshots →</a></p>
 
 ## Features
 
@@ -156,7 +156,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 
 - The library stores Skills (with categories) → variants → versions → immutable revisions. Revisions are deduplicated by content fingerprint; different content under the same version is kept separately, with origins and import time shown in the detail view.
 - If a revision is tampered with on disk, it is marked "fingerprint mismatch" and is not distributable.
-- Once the library is initialized, the Skills page offers a "Library / Local installs" toggle: the library view has a compact list in the middle and collapsible details on the right. The collapsed state is stored only on this machine, never in the library or synchronized.
+- The Skills page has a compact list on the left and details on the right, with categories in the navigation. Details have four tabs: overview and distribution, variants and versions, verification and files, and history. Takeover, upstream updates, drafts, AI reviews, local edits and the trash are in the menu above the list.
 
 ### Variant isolated load verification
 
