@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FileText, ShieldAlert, Star, Trash2 } from "lucide-react";
+import { FileText, Star, Trash2 } from "lucide-react";
 import { api } from "../../api";
 import { names, originLabel, shortRevision } from "../../lib/text";
 import { cx, formatTime } from "../../lib/utils";
@@ -109,9 +109,6 @@ function Revision({ variant, version, revision, busy, onRecommend, onRemove, onC
         {version.versionInferred && <Tag title="SKILL.md 没写版本号，由程序推断">推断</Tag>}
         {recommended && <Tag icon={Star} tone="main">推荐</Tag>}
         {revision.integrity === "ok" ? <Tag tone="ok">完整</Tag> : <Tag tone="red">{revision.integrity === "mismatch" ? "指纹不符，不可分发" : "修订缺失，不可分发"}</Tag>}
-        {revision.writeProtected === false && revision.integrity !== "missing" && (
-          <Tag icon={ShieldAlert} title="有文件或目录没能设为只读（例如所在磁盘不支持权限，或文件另有硬链接）。请不要直接修改，要改请新建草稿。" tone="amber">未完全只读</Tag>
-        )}
         <span className="sm-grow" />
         <span className="sm-t3 sm-num" title={revision.importedAt}>{formatTime(revision.importedAt)}</span>
         {!recommended && <Button disabled={busy || revision.integrity !== "ok"} onClick={onRecommend} small>设为推荐</Button>}

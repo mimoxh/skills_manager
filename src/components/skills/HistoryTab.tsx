@@ -3,15 +3,16 @@ import { GitCommitHorizontal } from "lucide-react";
 import { api } from "../../api";
 import { errorText, names, originLabel } from "../../lib/text";
 import { formatTime } from "../../lib/utils";
-import { useShell } from "../../shell";
-import type { LibraryHistory } from "../../types";
+import type { LibraryHistory, LibrarySkillEntry } from "../../types";
 import { Note, Tag, Tile } from "../ui/kit";
 import { StateHistory } from "./StateHistory";
 import { Verdict } from "./Verification";
 
 /** 入库记录和改动记录；改动保留 30 天，可以恢复到之前的状态。 */
-export function HistoryTab({ name }: { name: string }) {
-  const { wb } = useShell();
+export function HistoryTab({ skill }: { skill: LibrarySkillEntry }) {
+  const { name } = skill;
+  // 详情每次刷新都会换；版本、推荐和验证都没变时（例如只改了分类）不必重读。
+  const versions = JSON.stringify(skill.variants);
   const [history, setHistory] = useState<LibraryHistory | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,7 +24,7 @@ export function HistoryTab({ name }: { name: string }) {
     return () => {
       current = false;
     };
-  }, [name, wb.data.library]);
+  }, [name, versions]);
 
   const entries = (history?.variants ?? [])
     .flatMap((variant) => variant.history.map((entry) => ({ ...entry, variant: variant.name })))

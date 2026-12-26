@@ -5,10 +5,11 @@ use crate::{
     error::{AppError, AppResult},
     harness::{Access, InstallStrategy, ReadRoot, RootKind},
     isolation,
-    legacy_migration::{library_initialized, revision_fingerprint, LegacyLocations},
+    legacy_migration::{library_initialized, LegacyLocations},
     library::LibraryVariant,
     library_recommend::effective_recommendation,
-    library_revisions::{read_index, revision_distributable_to},
+    library_revisions::read_index,
+    local_copies::Check,
     models::{AgentProfile, AgentType},
 };
 use serde::{Deserialize, Serialize};
@@ -364,8 +365,9 @@ pub(crate) fn distributable_for(
     record: Option<&InstallRecord>,
     revision: &str,
     target: &str,
+    check: &Check,
 ) -> bool {
-    let passed = |target: &str| revision_distributable_to(loc, revision, target);
+    let passed = |target: &str| check.distributable_to(loc, revision, target);
     let shared = AgentType::Shared.as_str();
     if let Some(record) = record.filter(|record| record.target == shared) {
         if !record.requested_by.is_empty() {
@@ -767,7 +769,7 @@ fn selection_error(reason: impl Into<String>) -> (String, Option<String>) {
 }
 
 /// 安装记录与本机路径当前状态是否一致（copy 校验内容指纹；link/junction 校验链接节点与目标指纹）。
-pub(crate) fn record_matches_disk(record: &InstallRecord) -> bool {
+pub(crate) fn record_matches_disk(record: &InstallRecord, check: &Check) -> bool {
     let path = Path::new(&record.path);
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
@@ -776,7 +778,8 @@ pub(crate) fn record_matches_disk(record: &InstallRecord) -> bool {
         "copy" => {
             meta.is_dir()
                 && !meta.file_type().is_symlink()
-                && revision_fingerprint(path)
+                && check
+                    .fingerprint(path)
                     .map(|fingerprint| fingerprint == record.fingerprint)
                     .unwrap_or(false)
         }
@@ -791,7 +794,8 @@ pub(crate) fn record_matches_disk(record: &InstallRecord) -> bool {
                 .map(|target| target.to_string_lossy().to_string())
                 .unwrap_or_default();
             read_target == *link_target
-                && revision_fingerprint(Path::new(link_target))
+                && check
+                    .fingerprint(Path::new(link_target))
                     .map(|fingerprint| fingerprint == record.fingerprint)
                     .unwrap_or(false)
         }
@@ -812,6 +816,7 @@ pub(crate) fn follow_update_block(
     target: &str,
     target_name: &str,
     revision: &str,
+    check: &Check,
 ) -> Option<FollowUpdateBlock> {
     if crate::library_sync::recommendation_conflict_paused(loc, &record.skill, &record.variant) {
         return Some(FollowUpdateBlock {
@@ -823,7 +828,9 @@ pub(crate) fn follow_update_block(
         });
     }
     if let Ok(local_state) = crate::local_edits::read_state(loc) {
-        if let Some(local_edit) = crate::local_edits::classify_record(loc, &local_state, record) {
+        if let Some(local_edit) =
+            crate::local_edits::classify_record(loc, &local_state, record, check)
+        {
             return Some(FollowUpdateBlock {
                 reason: crate::local_edits::guarded_reason(
                     &local_edit.state,
@@ -836,13 +843,13 @@ pub(crate) fn follow_update_block(
             });
         }
     }
-    if !record_matches_disk(record) {
+    if !record_matches_disk(record, check) {
         return Some(FollowUpdateBlock {
             reason: "已安装目录与安装记录不一致（可能被本机修改），暂不更新".to_string(),
             outside_links: Vec::new(),
         });
     }
-    if !distributable_for(loc, harnesses, Some(record), revision, target) {
+    if !distributable_for(loc, harnesses, Some(record), revision, target, check) {
         return Some(FollowUpdateBlock {
             reason: format!("修订 {revision} 未通过 {target_name} 的验证（或修订不完整），不更新"),
             outside_links: Vec::new(),
@@ -910,6 +917,7 @@ pub(crate) fn plan_item(
     store: &InstallStore,
     target: &str,
     choices: &BTreeMap<String, String>,
+    check: &Check,
 ) -> InstallItem {
     let target_name = target_display_name(target);
     let mut item = InstallItem::empty(target);
@@ -980,6 +988,7 @@ pub(crate) fn plan_item(
                             target,
                             &item.target_name,
                             &recommended.revision,
+                            check,
                         ) {
                             item.status = "blocked".to_string();
                             item.reason = Some(block.reason);
@@ -1065,7 +1074,7 @@ pub(crate) fn plan_item(
     item.version = Some(recommended.version.clone());
     item.revision = Some(recommended.revision.clone());
 
-    if !distributable_for(loc, harnesses, None, &recommended.revision, target) {
+    if !distributable_for(loc, harnesses, None, &recommended.revision, target, check) {
         let (status, reason) = if selection == "trial" {
             selection_error(format!(
                 "试用前必须先对 {} 验证通过：library-verify {} --target {}",
@@ -1184,7 +1193,8 @@ pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<In
         )));
     }
     let harnesses = local_harnesses(loc);
-    let local = crate::local_copies::list(loc, &index, &harnesses, &store.installs, skill);
+    let check = Check::shown();
+    let local = crate::local_copies::list(loc, &index, &harnesses, &store.installs, skill, &check);
     let mut harness_views: Vec<_> = harnesses
         .iter()
         .filter(|harness| !harness.is_shared_root())
@@ -1238,6 +1248,7 @@ pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<In
                         &record.target,
                         &record.target_name,
                         &recommended.revision,
+                        &check,
                     );
                     UpdateSuggestion {
                         skill: record.skill.clone(),

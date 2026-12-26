@@ -7,6 +7,7 @@ import type { CompareItem, HarnessScan, HarnessSkill } from "../../../types";
 import { RegisterPanel } from "../../changes/RegisterPanel";
 import { Loading } from "../../ui/Loading";
 import { Button, Choice, Empty, Note, Tag } from "../../ui/kit";
+import { DependencyNote } from "./DependencyNote";
 import { EMPTY_CHOICE, SameName, decisionOf, defaultHistory, type SameNameState } from "./SameName";
 
 export function AdoptTask() {
@@ -105,6 +106,7 @@ export function AdoptTask() {
                   <>
                     {skill.description ?? "没有简介"} · 在 {names(skill.harnesses.map((harness) => harness.name))}
                     {skill.copies.map((copy) => <span className="sm-block sm-mono sm-brk" key={`${copy.harness}/${copy.path}`}>{copy.path}{copy.link ? ` → ${copy.link}` : ""}{copy.status === "externalLink" && <Tag>外部链接，只读</Tag>}</span>)}
+                    <DependencyNote again="重新扫描" list={skill.dependencies} />
                     {(skill.inLibrary || skill.copies.some((copy) => copy.status === "pendingConfirmation")) && (
                       <span className="sm-row">
                         {skill.inLibrary && <Tag tone="ok">资源库已有相同内容</Tag>}

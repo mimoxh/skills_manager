@@ -1514,3 +1514,66 @@ fn file_url_outside_isolation_is_refused_even_when_git_would_append_suffix() {
         );
     }
 }
+
+/// 依赖目录只提示：写明有多少文件、在哪里；要导入的内容和来源都不动。
+#[test]
+fn large_dependency_folders_are_reported_and_imported_whole() {
+    let fix = three_skill_fixture();
+    let modules = native(fix.three.join("alpha/scripts/node_modules"));
+    for index in 0..200 {
+        let package = modules.join(format!("pkg-{}", index % 20));
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join(format!("{index}.js")),
+            format!("module.exports = {index};\n"),
+        )
+        .unwrap();
+    }
+    // 只有几个文件的不值得打扰。
+    let few = native(fix.three.join("beta/node_modules/tiny"));
+    fs::create_dir_all(&few).unwrap();
+    fs::write(few.join("index.js"), "module.exports = 1;\n").unwrap();
+    let before = full_snapshot(&fix.three, &[]);
+    let source = fix.three.to_string_lossy().to_string();
+
+    let scan = json_stdout(
+        &run(&["library-scan", &source, "--json"], &fix.iso),
+        "library-scan",
+    );
+    let found = |name: &str| {
+        let skills = scan["skills"].as_array().unwrap();
+        skills.iter().find(|skill| skill["name"] == name).unwrap()
+    };
+    assert_eq!(
+        found("alpha")["dependencies"],
+        json!([{"path": "scripts/node_modules", "files": 200}])
+    );
+    assert_eq!(found("alpha")["selected"], false);
+    assert!(found("beta").get("dependencies").is_none(), "{scan}");
+    let output = run(&["library-scan", &source], &fix.iso);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("含 200 个依赖文件（scripts/node_modules）"),
+        "{text}"
+    );
+    assert_eq!(text.matches("个依赖文件").count(), 1, "{text}");
+
+    let output = confirm::write(|| {
+        run(&["library-import", &source, "--select", "alpha", "--json"], &fix.iso)
+    });
+    json_stdout(&output, "library-import");
+    let show = json_stdout(
+        &run(&["library-show", "alpha", "--json"], &fix.iso),
+        "library-show",
+    );
+    let revision = assert_single_revision_show(&show, "1.0.0", false);
+    let paths: Vec<&str> = revision["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths.len(), 2 + 200, "勾选了就整份带入，一个文件都不能少");
+    assert!(paths.contains(&"scripts/node_modules/pkg-19/199.js"));
+    assert_eq!(full_snapshot(&fix.three, &[]), before, "来源不动");
+}

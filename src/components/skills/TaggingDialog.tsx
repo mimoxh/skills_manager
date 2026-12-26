@@ -9,7 +9,7 @@ import { Dialog } from "../ui/Layer";
 
 /** 手动设置分类；保存后锁定，AI 分类不会再改。 */
 export function TaggingDialog({ skill, onClose }: { skill: { name: string; categories: LibrarySkillEntry["categories"] }; onClose: () => void }) {
-  const { wb, refreshAll, toast } = useShell();
+  const { wb, refreshCategories, toast } = useShell();
   const [chosen, setChosen] = useState(() => skill.categories.map((category) => category.name));
   const [fresh, setFresh] = useState("");
   const [busy, setBusy] = useState(false);
@@ -34,13 +34,14 @@ export function TaggingDialog({ skill, onClose }: { skill: { name: string; categ
     await api.addLibraryCategory(name);
     setChosen((current) => [...current, name]);
     setFresh("");
-    await wb.reload();
+    toast(`已新建「${name}」`);
+    void refreshCategories();
   });
   const save = () => run(async () => {
     await api.setLibrarySkillCategories(skill.name, chosen);
-    await refreshAll();
     toast(chosen.length ? `${skill.name} 已放进${names(chosen.map((name) => `「${name}」`))}并锁定` : `${skill.name} 回到待分类`);
     onClose();
+    void refreshCategories();
   });
 
   return (

@@ -288,6 +288,8 @@ fn scan_soft_text(text: &str, path: &str, rules: &SoftRules) -> Vec<ScanFinding>
 /// 扫描修订 content 下的普通文件。文件名规则不受二进制探测影响；
 /// 内容规则只扫描不超过 1 MiB 且前 8 KiB 无 NUL 的文件。
 pub(crate) fn scan_revision_content(content: &Path) -> AppResult<RevisionScan> {
+    #[cfg(test)]
+    crate::work_log::note(crate::work_log::Work::Scan, content);
     let mut files = Vec::new();
     for entry in WalkDir::new(content).follow_links(false) {
         let entry = entry.map_err(|error| AppError::Message(error.to_string()))?;

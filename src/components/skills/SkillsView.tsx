@@ -20,7 +20,7 @@ import { TaskPane } from "./tasks/TaskPane";
 
 /** 左边两行一条的列表，右边是详情或正在做的任务；分类在导航里。 */
 export function SkillsView() {
-  const { wb, state, skills: place, setSkills, openTask, toast, attempt, refreshAll } = useShell();
+  const { wb, state, skills: place, setSkills, openTask, toast, attempt, refreshCategories } = useShell();
   const [query, setQuery] = useState("");
   const [many, setMany] = useState<Set<string> | null>(null);
   const [updating, setUpdating] = useState<Set<string> | null>(null);
@@ -54,7 +54,7 @@ export function SkillsView() {
       const failed = report.results.filter((result) => result.outcome === "failed" || result.outcome === "error").length;
       toast(`${list.length} 个 Skill 已重新分类${failed ? `，${failed} 个没有成功` : ""}；把握不足的在「AI 分类待审」`, { bad: failed > 0 });
       setMany(null);
-      await refreshAll();
+      void refreshCategories();
     });
     setClassifying(false);
   }

@@ -71,6 +71,10 @@ pub mod store;
 pub mod sync;
 pub mod util;
 pub mod variant_verification;
+#[cfg(test)]
+mod repeat_reads;
+#[cfg(test)]
+mod work_log;
 mod storable_names;
 #[cfg(test)]
 #[path = "../tests/support/disk_names.rs"]
@@ -231,6 +235,7 @@ pub fn run() {
             preview_library_upstream,
             confirm_library_upstream,
             read_library_revision_file,
+            get_library_revision_files,
             get_library_skill_history,
             set_library_recommended,
             scan_library_import,

@@ -20,6 +20,11 @@
   };
   const rev = (text) => `sha256:${hash(text)}`;
   const calls = [];
+  // `interval`：改掉轮询间隔（毫秒），0 表示不轮询。
+  if (options.interval !== undefined) {
+    const every = window.setInterval.bind(window);
+    window.setInterval = (run) => (options.interval ? every(run, options.interval) : 0);
+  }
   const clone = (value) => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
 
   // —— 工具 ——
@@ -76,7 +81,7 @@
   const FILES = ["SKILL.md", "references/checklist.md", "scripts/run.py"];
   const revision = (name, version, minutes, origin, integrity = "ok") => ({
     revision: rev(`${name}@${version}`), importedAt: ago(minutes), origins: [origin], integrity, distributable: integrity === "ok",
-    writeProtected: true, distributableTo: ["claudeCode", "codex", "trae", "cursor", "claude"], pendingTargets: [],
+    writeProtected: name !== "pdf-tools" || version !== "2.1.0", distributableTo: ["claudeCode", "codex", "trae", "cursor", "claude"], pendingTargets: [],
     files: FILES.map((path) => ({ path, sha256: hash(name + version + path), size: 800 + path.length * 37 })),
     verifications: [
       { revision: rev(`${name}@${version}`), target: "claudeCode", targetName: "Claude Code", status: "passed", method: "automatic", structure: { ok: true, reasons: [] }, content: { flags: [{ path: "scripts/run.py", kinds: ["executable"], change: "added" }] }, load: { status: "recognized", skills: [name] }, recordedAt: ago(minutes - 5), targetConfigured: true },
@@ -123,6 +128,8 @@
   const links = { claudeCode: ["开发", "文档", "数据", "运维"], codex: ["开发", "运维"], trae: ["开发"], "custom:team-1": ["开发", "运维"], cursor: ["开发", "设计"], claude: ["文档", "写作"], claudeCowork: ["文档", "写作"], opencode: [] };
 
   const skillBy = (name) => skills.find((skill) => skill.name === name);
+  /** 列表和详情都不带文件清单与只读核对，和真实后端一致。 */
+  const withoutFields = (skill, fields) => ({ ...skill, variants: skill.variants.map((entry) => ({ ...entry, versions: entry.versions.map((version) => ({ ...version, revisions: version.revisions.map((item) => Object.fromEntries(Object.entries(item).filter(([field]) => !fields.includes(field)))) })) })) });
   const general = (skill) => skill.variants[0];
   const installs = [];
   const record = (skill, target, version, extra = {}) => ({
@@ -493,8 +500,12 @@
     get_harness_verification: ({ agentId, skill }) => ({ harnessId: agentId, harnessName: "团队终端", skillsPath: "", mcpConfigPath: null, skill, steps: ["打开团队终端并重新载入技能", "确认列表里有要验收的 Skill", "按说明触发一次"], records: state.verified }),
     record_harness_verification: ({ agentId, skill, result, note }) => { state.verified.unshift({ harnessId: agentId, skill, result, note, method: "manual", recordedAt: ago(0) }); return handlers.get_harness_verification({ agentId, skill }); },
     repair_claude_cowork_manifest: () => { state.registered = true; return { imported: 1, skipped: 0, message: "已把 email-draft 补登记到插件清单" }; },
-    list_library_skills: () => ({ initialized: true, path: `${U}AppData\\Local\\skill-sync-manager\\library`, skills: skills.map((skill) => ({ ...skill, variants: skill.variants.map((entry) => ({ ...entry, versions: entry.versions.map((version) => ({ ...version, revisions: version.revisions.map(({ files, verifications, ...rest }) => rest) })) })) })) }),
-    get_library_skill: ({ name }) => skillBy(name) ?? fail(`资源库中没有名为「${name}」的 Skill`),
+    list_library_skills: () => ({ initialized: true, path: `${U}AppData\\Local\\skill-sync-manager\\library`, skills: skills.map((skill) => withoutFields(skill, ["files", "writeProtected", "verifications"])) }),
+    get_library_skill: ({ name }) => withoutFields(skillBy(name) ?? fail(`资源库中没有名为「${name}」的 Skill`), ["files", "writeProtected"]),
+    get_library_revision_files: ({ revision: wanted }) => {
+      const found = skills.flatMap((skill) => skill.variants.flatMap((entry) => entry.versions.flatMap((version) => version.revisions))).find((item) => item.revision === wanted);
+      return found ? { revision: wanted, files: found.files, writeProtected: found.writeProtected } : fail(`修订不存在：${wanted}`);
+    },
     get_library_skill_history: ({ name }) => ({ skill: name, variants: skillBy(name).variants.map((entry) => ({ name: entry.name, targets: entry.targets, recommended: entry.recommended, history: entry.versions.flatMap((version) => version.revisions.map((item) => ({ version: version.version, versionInferred: false, revision: item.revision, importedAt: item.importedAt, origins: item.origins, integrity: item.integrity, distributable: item.distributable, recommended: entry.recommended.revision === item.revision, verification: { status: "passed", targets: item.verifications.map((record) => ({ target: record.target, targetName: record.targetName, status: record.status, method: record.method, recordedAt: record.recordedAt, targetConfigured: true })) } }))) })) }),
     set_library_recommended: ({ name, variant: variantName, version, revision: wanted }) => { const entry = skillBy(name).variants.find((item) => item.name === variantName); entry.recommended = { version, versionInferred: false, revision: wanted, mode: "manual", setAt: ago(0) }; return { status: "changed" }; },
     read_library_revision_file: ({ revision: wanted, path }) => ({ revision: wanted, path, size: 900, text: skillFile(path), truncated: false }),
@@ -546,7 +557,8 @@
     },
     set_library_skill_categories: ({ skill, categories: list }) => { Object.assign(skillBy(skill), { categories: list.map((name) => ({ name, locked: true })), categoriesLocked: list.length > 0 }); return { status: "updated", skill, categories: list, locked: true }; },
     unlock_library_skill_categories: ({ skill }) => { skillBy(skill).categoriesLocked = false; return { status: "unlocked", skill, categories: [], locked: false }; },
-    scan_library_import: ({ source }) => ({ source: { kind: source.startsWith("http") ? "git" : "folder", input: source, location: source, ref: "main", commit: "a1b2c3d4e5f6a7b8" }, skills: [{ path: "csv-diff", name: "csv-diff", description: "比较两份表格，按主键列出新增、删除和改动的行。", version: "1.0.0", location: `${source}\\csv-diff`, selected: false }, { path: "pdf-tools", name: "pdf-tools", description: "处理 PDF", version: "2.4.0", location: `${source}\\pdf-tools`, selected: false, existingSkill: "pdf-tools" }] }),
+    scan_library_import: ({ source }) => ({ source: { kind: source.startsWith("http") ? "git" : "folder", input: source, location: source, ref: "main", commit: "a1b2c3d4e5f6a7b8" }, skills: [{ path: "csv-diff", name: "csv-diff", description: "比较两份表格，按主键列出新增、删除和改动的行。", version: "1.0.0", location: `${source}\\csv-diff`, selected: false }, { path: "pdf-tools", name: "pdf-tools", description: "处理 PDF", version: "2.4.0", location: `${source}\\pdf-tools`, selected: false, existingSkill: "pdf-tools" },
+      { path: "motion-kit", name: "motion-kit", description: "把页面录成短片。", version: "1.0.0", location: `${source}\\motion-kit`, selected: false, dependencies: [{ path: "scripts/node_modules", files: 5313 }] }] }),
     compare_library_import: ({ source, paths }) => ({ source: { kind: "folder", input: source, location: source }, items: paths.map((path) => ({ path, name: path, version: "2.4.0", versionInferred: false, revision: rev("n"), location: source, origin: folder, existingSkill: "pdf-tools", identical: null, options: ["history", "variant", "separate"], suggested: { variant: "import-1", separate: "pdf-tools-2" }, comparisons: [{ variant: "general", targets: [], version: "2.3.0", versionInferred: false, revision: rev("pdf-tools@2.3.0"), importedAt: ago(1900), origins: [git], integrity: "ok", added: ["references/ocr.md"], removed: ["scripts/merge.py"], modified: [{ path: "SKILL.md", summary: "+8 −2", lineDiff: "- 合并 PDF\n+ 合并与拆分 PDF" }] }] })) }),
     import_library_skills: ({ source, paths, decisions }) => {
       const imported = [];
@@ -560,7 +572,7 @@
     },
     scan_harness_skills: () => ({ harnesses: [], warnings: [], skills: state.adopted ? [] : [...(machine ? [{ id: "h2", revision: rev("h"), name: "plain-words", description: "改写得更自然", version: null, harnesses: [{ id: "shared:1", name: "共享目录", type: "shared" }, { id: "claudeCode:1", name: "Claude Code", type: "claudeCode" }], copies: [{ harness: "shared:1", harnessName: "共享目录", path: `${COMMONS.skillsPath}\\plain-words`, status: "unmanaged" }, { harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\plain-words`, link: `${COMMONS.skillsPath}\\plain-words`, status: "externalLink" }], existingSkill: null, inLibrary: null, selected: false },
       { id: "h3", revision: rev("c"), name: "chart-studio", description: "图形选择", version: null, harnesses: [{ id: "codex:1", name: "Codex", type: "codex" }], copies: [{ harness: "codex:1", harnessName: "Codex", path: `${U}.codex\\skills\\chart-studio`, link: `${U}Documents\\skills\\chart-studio`, status: "externalLink" }], existingSkill: "chart-studio", inLibrary: { skill: "chart-studio", variant: "general", version: "1.6.0" }, selected: false },
-      { id: "h5", revision: rev("k"), name: "team-kit", description: "团队工具包", version: null, harnesses: [{ id: "claudeCode:1", name: "Claude Code", type: "claudeCode" }], copies: [{ harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\team-kit`, link: "D:\\team\\kit", status: "unmanaged" }], existingSkill: null, inLibrary: null, selected: false }] : []), { id: "h1", revision: rev("q"), name: "quick-notes", description: "随手记", version: null, harnesses: [{ id: "claudeCode:1", name: "Claude Code", type: "claudeCode" }], copies: [{ harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\quick-notes`, status: "unmanaged" }], existingSkill: null, inLibrary: null, selected: false }] }),
+      { id: "h5", revision: rev("k"), name: "team-kit", description: "团队工具包", version: null, harnesses: [{ id: "claudeCode:1", name: "Claude Code", type: "claudeCode" }], copies: [{ harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\team-kit`, link: "D:\\team\\kit", status: "unmanaged" }], existingSkill: null, inLibrary: null, selected: false, dependencies: [{ path: "node_modules", files: 1204 }] }] : []), { id: "h1", revision: rev("q"), name: "quick-notes", description: "随手记", version: null, harnesses: [{ id: "claudeCode:1", name: "Claude Code", type: "claudeCode" }], copies: [{ harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\quick-notes`, status: "unmanaged" }], existingSkill: null, inLibrary: null, selected: false }] }),
     take_over_harness_skills: ({ ids }) => {
       if (ids[0] === "h5") return { imported: [{ id: "h5", name: "team-kit", status: "added", skill: "team-kit", variant: "general", version: "1.0.0", versionInferred: true, revision: rev("k"), newSkill: true, decision: null, copies: [{ harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\team-kit`, link: "D:\\team\\kit", status: "externalLink" }] }], pending: [] }; state.adopted = true; disk.find((item) => item.skill === "quick-notes").takenOver = true; skills.push({ name: "quick-notes", description: "随手记", categories: [], categoriesLocked: false, variants: [variant("general", "quick-notes", ["1.0.0"], folder, [], 1, "ok")] }); return { imported: [{ id: "h1", name: "quick-notes", status: "added", skill: "quick-notes", variant: "general", version: "1.0.0", versionInferred: true, revision: rev("q"), newSkill: true, decision: null, copies: [] }], pending: [] }; },
     preview_library_upstream: upstreamPreview,
@@ -639,15 +651,31 @@
     for (const on of Object.values(state.maintenance)) for (const target of Object.keys(on)) delete on[target];
   }
 
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // 测试可以让某个命令变慢或失败。慢的是送回来的过程：内容仍是开始读那一刻的。
+  const slow = {};
+  const broken = {};
+  /** 每个命令正在跑几次，最多同时跑过几次。 */
+  const running = {};
+  const peak = {};
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
     transformCallback: (callback) => callback,
     invoke: async (command, args = {}) => {
       calls.push([command, clone(args)]);
-      await new Promise((resolve) => setTimeout(resolve, 3));
-      if (!handlers[command]) { console.error(`合成后端没有实现 ${command}`); throw `没有实现 ${command}`; }
-      return clone(handlers[command](args));
+      running[command] = (running[command] ?? 0) + 1;
+      peak[command] = Math.max(peak[command] ?? 0, running[command]);
+      try {
+        await wait(3);
+        if (!handlers[command]) { console.error(`合成后端没有实现 ${command}`); throw `没有实现 ${command}`; }
+        if (broken[command]) throw broken[command];
+        const result = clone(handlers[command](args));
+        if (slow[command]) await wait(slow[command]);
+        return result;
+      } finally {
+        running[command] -= 1;
+      }
     },
   };
-  window.__BACKEND__ = { hiddenIds, calls, state, installs, disk, mcpInstalls, links, requests, sync };
+  window.__BACKEND__ = { hiddenIds, calls, state, installs, disk, mcpInstalls, links, requests, sync, slow, broken, running, peak };
 })();

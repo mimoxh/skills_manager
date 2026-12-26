@@ -39,7 +39,7 @@ export function useCopyDraft() {
 }
 
 export function SkillDetail({ name, onUpdate }: { name: string; onUpdate: () => void }) {
-  const { wb, attempt, refreshAll, setSkills, toast } = useShell();
+  const { wb, attempt, refreshAll, refreshCategories, setSkills, toast } = useShell();
   const copyDraft = useCopyDraft();
   const [tab, setTabState] = useState<Tab>(lastTab);
   const [detail, setDetail] = useState<LibrarySkillEntry | null>(null);
@@ -107,7 +107,7 @@ export function SkillDetail({ name, onUpdate }: { name: string; onUpdate: () => 
               label: "解除分类锁定",
               onSelect: () => void attempt(async () => {
                 await api.unlockLibrarySkillCategories(name);
-                await refreshAll();
+                void refreshCategories();
               }, `${name} 的分类已解除锁定，AI 可以重新建议`),
             },
             recommended && { icon: FileText, label: "复制为草稿", onSelect: () => void copyDraft(recommended.revision) },
@@ -129,7 +129,7 @@ export function SkillDetail({ name, onUpdate }: { name: string; onUpdate: () => 
       {tab === "spread" && <OverviewTab skill={detail} />}
       {tab === "versions" && <VersionsTab skill={detail} />}
       {tab === "verify" && <VerifyTab onChanged={reload} skill={detail} />}
-      {tab === "history" && <HistoryTab name={name} />}
+      {tab === "history" && <HistoryTab skill={detail} />}
       {tagging && <TaggingDialog onClose={() => setTagging(false)} skill={detail} />}
       {removing && (
         <DangerDialog busy={busy} confirmLabel="移入回收站" icon={Trash2} onClose={() => setRemoving(false)} onConfirm={() => void remove()} title={`删除 ${name}？`}>

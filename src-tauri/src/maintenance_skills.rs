@@ -8,6 +8,7 @@ use crate::{
     error::{AppError, AppResult},
     legacy_migration::{library_initialized, sha256_bytes, LegacyLocations},
     library_install::{contained_in_isolation, local_harnesses, unsupported_harness, LocalHarness},
+    local_copies::Check,
     skill_scan::{compare_versions, read_markdown_frontmatter},
 };
 use serde::{Deserialize, Serialize};
@@ -595,7 +596,7 @@ pub fn preview(
             diff: selectable.then(|| diff(&observed.files, &new)),
             selectable,
             default_selected,
-            observed: observed_state(&path),
+            observed: observed_state(&path, &Check::Fresh),
             backup: None,
             result: None,
         });
@@ -703,7 +704,7 @@ fn stage(builtin: &Builtin, path: &Path) -> AppResult<PathBuf> {
 
 fn execute(loc: &LegacyLocations, builtin: &Builtin, item: &mut Item) -> AppResult<()> {
     let path = PathBuf::from(&item.path);
-    if observed_state(&path) != item.observed {
+    if observed_state(&path, &Check::Fresh) != item.observed {
         return Err(AppError::Message(
             "目标目录在确认时发生变化，未执行，请重新预览".to_string(),
         ));

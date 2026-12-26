@@ -68,6 +68,8 @@ pub struct HarnessSkill {
     pub copies: Vec<HarnessCopy>,
     pub existing_skill: Option<String>,
     pub in_library: Option<LibraryRevisionLocation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<crate::library_import::DependencyDir>,
     pub selected: bool,
 }
 
@@ -696,6 +698,7 @@ pub fn scan_harness(loc: &LegacyLocations) -> AppResult<HarnessScan> {
             .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
             .map(|skill| skill.name.clone());
         let hex = revision.strip_prefix("sha256:").unwrap_or(&revision);
+        let dependencies = crate::library_import::dependency_dirs(&first.path);
         skills.push(HarnessSkill {
             id: hex[..hex.len().min(12)].to_string(),
             in_library: find_in_library(&index, &revision),
@@ -715,6 +718,7 @@ pub fn scan_harness(loc: &LegacyLocations) -> AppResult<HarnessScan> {
                 })
                 .collect(),
             existing_skill,
+            dependencies,
             selected: false,
         });
     }

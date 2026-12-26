@@ -18,6 +18,64 @@ const start = async (open, options) => {
 const toast = (page, text) => page.locator(".sm-toast", { hasText: text }).first().waitFor();
 const noLayoutIssue = async (session, where) => assert.deepEqual(await session.layout(), [], where);
 
+/** 改分类只需要重读的 4 项，和用不着又最慢的几项。 */
+const CATEGORY_READS = ["list_library_skills", "list_library_categories", "list_harness_category_links", "list_ai_classify_reviews"];
+const HEAVY = ["get_library_sync_status", "list_library_installs", "list_local_edits", "preview_takeover_registration"];
+
+const slowDown = (page, commands, ms) => page.evaluate(([list, wait]) => list.forEach((command) => { window.__BACKEND__.slow[command] = wait; }), [commands, ms]);
+const reading = (page, command) => page.evaluate((name) => (window.__BACKEND__.running[name] ?? 0) > 0, command);
+
+/** 等到没有命令在跑，而且一小段时间内没有新的。 */
+const idle = (page) => page.evaluate(async () => {
+  const { calls, running } = window.__BACKEND__;
+  for (let seen = -1; seen !== calls.length || Object.values(running).some(Boolean);) {
+    seen = calls.length;
+    await new Promise((done) => setTimeout(done, 120));
+  }
+});
+
+/** 做一件事，等后台也读完，返回这期间发出的命令。启动几秒后自动检查更新是定时的，不算在内。 */
+const during = async (page, act) => {
+  const before = await page.evaluate(() => window.__BACKEND__.calls.length);
+  await act();
+  await idle(page);
+  const commands = await page.evaluate((from) => window.__BACKEND__.calls.slice(from).map(([command]) => command), before);
+  return commands.filter((command) => command !== "check_app_update");
+};
+
+/** 从点下去到对话框消失的毫秒数。在页面里计时，不含测试框架自己的开销。 */
+const closingTime = async (page, press) => {
+  await page.evaluate(() => {
+    window.__closed = new Promise((resolve) => {
+      let pressed;
+      document.addEventListener("click", () => { pressed = performance.now(); }, { capture: true, once: true });
+      new MutationObserver((_, watch) => {
+        if (pressed === undefined || document.querySelector(".sm-dialog")) return;
+        watch.disconnect();
+        resolve(performance.now() - pressed);
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+  });
+  await press();
+  return page.evaluate(() => window.__closed);
+};
+
+/** 当作已经过了一分钟：「刚刷新过」不再成立。 */
+const aMinuteLater = (page) => page.evaluate(() => {
+  const now = performance.now.bind(performance);
+  performance.now = () => now() + 60_000;
+});
+const focusWindow = (page) => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+/** 打开 Skill 详情里的「改分类」。 */
+const openTagging = async (page, skill) => {
+  await nav(page, "skills");
+  await page.locator(`[data-skill=${skill}]`).click();
+  await idle(page);
+  await button(page.locator(".sm-skill-head"), "更多操作").click();
+  await page.getByRole("menuitem", { name: "改分类" }).click();
+};
+
 /** 四种窗口与明暗组合下逐页截图，检查溢出。 */
 const COMBOS = [
   ["light-1280x820", { width: 1280, height: 820, storage: { "skills-manager.theme": "light" } }],
@@ -899,6 +957,290 @@ export const flows = [
       await button(dialog(page), "删除「运维」").click();
       await dialog(page).locator("[data-category=运维]").waitFor({ state: "detached" });
       assert.deepEqual((await calls("delete_library_category")).map((args) => args.confirmed), [false, true]);
+    },
+  },
+  {
+    name: "改分类：读取再慢也立即提示并关闭，后台只重读和分类有关的几项",
+    async run(open) {
+      const { page } = await start(open, { synthetic: { interval: 0 } });
+      await openTagging(page, "prompt-kit");
+      await dialog(page).getByRole("checkbox", { name: "开发" }).click();
+      await slowDown(page, [...CATEGORY_READS, ...HEAVY], 2000);
+      let took;
+      const commands = await during(page, async () => {
+        took = await closingTime(page, () => button(dialog(page), "保存并锁定").click());
+        await toast(page, "prompt-kit 已放进「开发」并锁定");
+        assert.ok(await reading(page, "list_library_skills"), "提示出现时后台还在读");
+      });
+      assert.ok(took <= 200, `${Math.round(took)} 毫秒后才关闭`);
+      assert.deepEqual(commands.filter((command) => HEAVY.includes(command)), [], "安装、同步状态、本机修改和登记预览都和分类无关");
+      assert.ok(commands.length <= 7, `一共 ${commands.length} 次：${commands.join("、")}`);
+      assert.equal(commands.filter((command) => command === "preview_link_distribution").length, 1, "按分类安装的那份预览要重算");
+      await page.locator(".sm-skill-head").getByText("开发 · 分类已锁定").waitFor();
+      await nav(page, "workbench");
+      await page.locator(".sm-pick", { hasText: "安装 prompt-kit" }).first().waitFor();
+    },
+  },
+  {
+    name: "改分类时停在详情的哪一页都不超过 7 次调用；历史页在版本有变化时才重读",
+    async run(open) {
+      const { page } = await start(open, { synthetic: { interval: 0 } });
+      const show = async (skill, tab) => {
+        await nav(page, "skills");
+        await page.locator(`[data-skill=${skill}]`).click();
+        await page.getByRole("tab", { name: tab }).click();
+      };
+      for (const [tab, category] of [["概览与分发", "开发"], ["变体与版本", "文档"], ["验证与文件", "数据"], ["历史", "设计"]]) {
+        await show("prompt-kit", tab);
+        await openTagging(page, "prompt-kit");
+        await dialog(page).getByRole("checkbox", { name: category }).click();
+        const commands = await during(page, () => button(dialog(page), "保存并锁定").click());
+        assert.ok(commands.length <= 7, `停在「${tab}」时 ${commands.length} 次：${commands.join("、")}`);
+      }
+      await show("pdf-tools", "历史");
+      const older = page.locator(".sm-detail .sm-targets li", { hasText: "v2.2.1 入库" });
+      await older.waitFor();
+      assert.equal(await older.getByText("推荐", { exact: true }).count(), 0);
+      // 别的进程改了推荐版本：切回窗口后历史页要跟着变。
+      await page.evaluate(() => {
+        const { revision, version } = window.__BACKEND__.installs.find((item) => item.skill === "pdf-tools" && item.version === "2.2.1");
+        return window.__TAURI_INTERNALS__.invoke("set_library_recommended", { name: "pdf-tools", variant: "general", version, revision });
+      });
+      await aMinuteLater(page);
+      await focusWindow(page);
+      await older.getByText("推荐", { exact: true }).waitFor();
+    },
+  },
+  {
+    name: "改分类的其他入口：写好就提示，先按改好的显示，都不触发整页刷新",
+    async run(open) {
+      const { page, calls } = await start(open, { synthetic: { interval: 0 } });
+      await slowDown(page, CATEGORY_READS, 800);
+      const light = async (what, act) => {
+        const commands = await during(page, act);
+        assert.deepEqual(commands.filter((command) => HEAVY.includes(command)), [], what);
+        assert.ok(commands.length <= 7, `${what}：${commands.join("、")}`);
+        assert.equal(commands.filter((command) => command === "preview_link_distribution").length, 1, what);
+      };
+      const early = async (what) => assert.ok(await reading(page, "list_library_categories"), `${what}：不等重新读完`);
+
+      await nav(page, "skills");
+      await page.locator("[data-skill=pdf-tools]").click();
+      await button(page.locator(".sm-skill-head"), "更多操作").click();
+      await idle(page);
+      await light("解除分类锁定", async () => {
+        await page.getByRole("menuitem", { name: "解除分类锁定" }).click();
+        await toast(page, "pdf-tools 的分类已解除锁定");
+        await early("解除分类锁定");
+      });
+
+      await openTagging(page, "pdf-tools");
+      await light("改分类里新建分类", async () => {
+        await dialog(page).getByLabel("新建分类").fill("测试");
+        await button(dialog(page), "添加").click();
+        await toast(page, "已新建「测试」");
+        assert.equal(await dialog(page).getByRole("checkbox", { name: "测试" }).getAttribute("aria-checked"), "true");
+        await early("改分类里新建分类");
+      });
+      await button(dialog(page), "取消").click();
+
+      await button(page, "管理分类").click();
+      await light("新建分类", async () => {
+        await dialog(page).getByLabel("新分类").fill("归档");
+        await button(dialog(page), "添加").click();
+        await dialog(page).locator("[data-category=归档]").waitFor();
+        await toast(page, "已新建「归档」");
+        await early("新建分类");
+      });
+      await light("重命名", async () => {
+        await button(dialog(page), "重命名 文档").click();
+        await dialog(page).getByLabel("文档 的新名字").fill("资料");
+        await button(dialog(page), "保存").click();
+        await dialog(page).locator("[data-category=资料]").waitFor();
+        assert.equal(await dialog(page).locator("[data-category=文档]").count(), 0);
+        await toast(page, "「文档」已改名为「资料」");
+        await early("重命名");
+      });
+      assert.deepEqual(await during(page, async () => {
+        await button(dialog(page), "删除 运维…").click();
+        await dialog(page).getByText("不再按它安装").waitFor();
+      }), ["delete_library_category"], "只问影响，不刷新");
+      await light("删除分类", async () => {
+        await button(dialog(page), "删除「运维」").click();
+        await dialog(page).locator("[data-category=运维]").waitFor({ state: "detached" });
+        await toast(page, "已删除「运维」");
+        await early("删除分类");
+      });
+      await button(dialog(page), "完成").click();
+
+      await button(page.locator(".sm-listbar"), "更多").click();
+      await page.getByRole("menuitem", { name: /^AI 分类待审/ }).click();
+      await light("批准建议", async () => {
+        await button(page.locator("[data-review=prompt-kit]"), "批准").click();
+        await page.locator("[data-review=prompt-kit]").waitFor({ state: "detached" });
+        await toast(page, "已放进「提示工程」并锁定");
+        await early("批准建议");
+      });
+      await light("单个重新分类", async () => {
+        await button(page.locator("[data-review=web-clipper]"), "重新分类").click();
+        await toast(page, "web-clipper 已重新分类");
+        await early("单个重新分类");
+      });
+      await button(page.locator(".sm-listbar"), "更多").click();
+      await page.getByRole("menuitem", { name: "多选" }).click();
+      await page.locator("[data-skill=api-mock]").click();
+      await idle(page);
+      await light("批量重新分类", async () => {
+        await button(page, "AI 重新分类").click();
+        await toast(page, "1 个 Skill 已重新分类");
+        await page.locator(".sm-batch").waitFor({ state: "detached" });
+        await early("批量重新分类");
+      });
+
+      await nav(page, "agents");
+      const chip = page.locator('[data-link="cursor=数据"]');
+      for (const [on, text] of [["true", "Cursor 会安装「数据」"], ["false", "Cursor 不再按「数据」安装"]]) {
+        await light(text, async () => {
+          await chip.click();
+          await page.locator(`[data-link="cursor=数据"][aria-checked=${on}]`).waitFor();
+          await toast(page, text);
+          await early(text);
+        });
+        assert.equal(await chip.getAttribute("aria-checked"), on, "重新读到之后还是一样");
+      }
+      assert.equal((await calls("list_library_installs")).length, 1, "整个过程只有打开时整页读过一次");
+    },
+  },
+  {
+    name: "整页刷新还没完就改分类：照样立即关闭，改之前读的旧内容不会盖回来",
+    async run(open) {
+      const { page, calls } = await start(open, { synthetic: { interval: 0 } });
+      await openTagging(page, "prompt-kit");
+      await dialog(page).getByRole("checkbox", { name: "开发" }).click();
+      await slowDown(page, [...CATEGORY_READS, ...HEAVY], 700);
+      await aMinuteLater(page);
+      await focusWindow(page);
+      await page.waitForFunction(() => window.__BACKEND__.running.list_library_skills > 0);
+      const took = await closingTime(page, () => button(dialog(page), "保存并锁定").click());
+      assert.ok(took <= 200, `${Math.round(took)} 毫秒后才关闭`);
+      await idle(page);
+      await page.locator(".sm-skill-head").getByText("开发 · 分类已锁定").waitFor();
+      assert.equal((await calls("list_library_installs")).length, 3, "打开、切回窗口各一次；保存时整页刷新没完，再整页读一次");
+      await page.locator("[data-skill=pdf-tools]").click();
+      await button(page, "更新 2 处").waitFor();
+      await nav(page, "workbench");
+      await page.locator(".sm-pick", { hasText: "安装 prompt-kit" }).first().waitFor();
+    },
+  },
+  {
+    name: "后台还在比对时又拨了开关：分类带来的变更和刚拨的都在",
+    async run(open) {
+      const { page } = await start(open, { synthetic: { interval: 0 } });
+      await openTagging(page, "prompt-kit");
+      await dialog(page).getByRole("checkbox", { name: "开发" }).click();
+      await slowDown(page, ["preview_link_distribution"], 700);
+      await button(dialog(page), "保存并锁定").click();
+      await page.waitForFunction(() => window.__BACKEND__.running.preview_link_distribution > 0);
+      const claude = page.locator(".sm-detail [data-tool=claude]");
+      await button(claude, "安装").click();
+      await idle(page);
+      await claude.getByText("待确认安装").waitFor();
+      await nav(page, "workbench");
+      await page.locator("[data-target=cursor] .sm-pick", { hasText: "安装 prompt-kit" }).waitFor();
+      await page.locator("[data-target=claude] .sm-pick", { hasText: "安装 prompt-kit" }).waitFor();
+    },
+  },
+  {
+    name: "改分类后读不回来：保存照样算数，并说明界面没能刷新",
+    async run(open) {
+      const { page } = await start(open, { synthetic: { interval: 0 } });
+      await openTagging(page, "prompt-kit");
+      await dialog(page).getByRole("checkbox", { name: "开发" }).click();
+      await page.evaluate(() => { window.__BACKEND__.broken.list_library_categories = "资源库索引不可读：磁盘正忙"; });
+      await button(dialog(page), "保存并锁定").click();
+      await toast(page, "prompt-kit 已放进「开发」并锁定");
+      await toast(page, "已保存，但界面没能刷新：资源库索引不可读：磁盘正忙");
+      await page.locator(".sm-skill-head").getByText("开发 · 分类已锁定").waitFor();
+    },
+  },
+  {
+    name: "轮询：上一轮没回来就跳过，回来后接着读",
+    async run(open) {
+      const { page, calls } = await start(open, { synthetic: { interval: 60 } });
+      await page.evaluate(() => {
+        window.__BACKEND__.slow.get_library_sync_status = 500;
+        window.__BACKEND__.peak.get_library_sync_status = 0;
+      });
+      const before = (await calls("get_library_sync_status")).length;
+      await page.waitForTimeout(1700);
+      assert.equal(await page.evaluate(() => window.__BACKEND__.peak.get_library_sync_status), 1, "同时只能有一轮在读");
+      assert.ok((await calls("get_library_sync_status")).length - before >= 2, "前一轮回来后要接着轮询");
+    },
+  },
+  {
+    name: "切回窗口：刚刷新过或正在刷新就不重复读，隔久了或上次没读到才读",
+    async run(open) {
+      const { page } = await start(open, { synthetic: { interval: 0 } });
+      await idle(page);
+      const back = async (times) => { for (let time = 0; time < times; time++) await focusWindow(page); };
+      const full = (commands) => commands.filter((command) => command === "list_library_installs").length;
+      assert.deepEqual(await during(page, () => back(3)), [], "刚读过");
+      await aMinuteLater(page);
+      await slowDown(page, ["list_library_installs"], 300);
+      assert.equal(full(await during(page, () => back(3))), 1, "正在刷新时不叠加");
+      await aMinuteLater(page);
+      await page.evaluate(() => { window.__BACKEND__.broken.list_library_installs = "技能目录暂时读不到"; });
+      assert.equal(full(await during(page, () => back(1))), 1);
+      await page.evaluate(() => { delete window.__BACKEND__.broken.list_library_installs; });
+      assert.equal(full(await during(page, () => back(1))), 1, "上次没读到的，切回来就再读");
+    },
+  },
+  {
+    name: "文件清单和只读核对：打开「验证与文件」才读，之后刷新不重读",
+    async run(open) {
+      const { page, calls } = await start(open, { synthetic: { interval: 0 } });
+      const lists = async () => (await calls("get_library_revision_files")).length;
+      await nav(page, "skills");
+      await page.locator("[data-skill=pdf-tools]").click();
+      for (const tab of ["变体与版本", "历史", "概览与分发"]) await page.getByRole("tab", { name: tab }).click();
+      await idle(page);
+      assert.equal(await lists(), 0, "没打开就不读");
+      await page.getByRole("tab", { name: "验证与文件" }).click();
+      await page.getByText("3 个 · 只读").waitFor();
+      await page.getByRole("heading", { name: "什么时候用" }).waitFor();
+      assert.equal(await lists(), 1);
+      await button(page.locator(".sm-skill-head"), "更多操作").click();
+      await page.getByRole("menuitem", { name: "解除分类锁定" }).click();
+      await idle(page);
+      assert.equal(await lists(), 1, "刷新详情时不再列一遍文件");
+      await page.getByLabel("查看哪个版本").selectOption({ label: "general · v2.1.0" });
+      await page.getByText("未完全只读").waitFor();
+      assert.equal(await lists(), 2);
+      const [first, second] = await calls("get_library_revision_files");
+      assert.notEqual(first.revision, second.revision);
+    },
+  },
+  {
+    name: "带大依赖目录的 Skill：说明有多少依赖文件，不替本人勾选，勾了就整份带入",
+    async run(open) {
+      const { page, calls, shot } = await start(open, { synthetic: { machine: true, interval: 0 } });
+      await nav(page, "skills");
+      await button(page, "导入").click();
+      await button(page, "浏览…").click();
+      const kit = page.locator("[data-import=motion-kit]");
+      await kit.getByText("含 5,313 个依赖文件（scripts/node_modules）").waitFor();
+      assert.equal(await kit.getAttribute("aria-checked"), "false", "要不要带入由本人决定");
+      assert.equal(await page.locator("[data-import=csv-diff]").getAttribute("aria-checked"), "true");
+      assert.equal(await page.locator("[data-import=csv-diff]").getByText("依赖文件").count(), 0);
+      await shot("13-import-dependencies-light-1280x820");
+      await kit.click();
+      await button(page, "导入所选 2 项").click();
+      await toast(page, "已导入 csv-diff、motion-kit");
+      assert.deepEqual((await calls("import_library_skills"))[0], { source: "C:\\Users\\demo\\Documents\\skills", paths: ["csv-diff", "motion-kit"], decisions: [] });
+      await button(page.locator(".sm-listbar"), "更多").click();
+      await page.getByRole("menuitem", { name: /^接管已有 Skill/ }).click();
+      await page.locator("[data-adopt=h5]").getByText("含 1,204 个依赖文件（node_modules）").waitFor();
+      assert.equal(await page.locator("[data-adopt=h1]").getByText("依赖文件").count(), 0);
     },
   },
   {

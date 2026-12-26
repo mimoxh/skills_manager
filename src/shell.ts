@@ -34,7 +34,7 @@ export interface Shell {
   go: (view: View, flash?: string) => void;
   flash: Flash | null;
   skills: SkillsPlace;
-  setSkills: (update: Partial<SkillsPlace>) => void;
+  setSkills: (update: Partial<SkillsPlace> | ((current: SkillsPlace) => Partial<SkillsPlace>)) => void;
   openSkill: (name: string) => void;
   openTask: (task: SkillTask) => void;
   openDrawer: (tab: DrawerTab) => void;
@@ -42,6 +42,8 @@ export interface Shell {
   sync: { busy: boolean; run: () => Promise<void> };
   /** 资源库与本机工具都重新读取。 */
   refreshAll: () => Promise<void>;
+  /** 改分类之后用：在后台重读和分类有关的几项，不要等它。读不到会提示；返回是否读到。 */
+  refreshCategories: () => Promise<boolean>;
   /** 执行一段操作：出错弹提示，返回是否成功。 */
   attempt: (task: () => Promise<unknown>, done?: string) => Promise<boolean>;
 }

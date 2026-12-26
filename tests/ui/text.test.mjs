@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { hueFrom, resolveTheme, themeModeFrom } from "../../src/lib/appearance.ts";
-import { compareWords, launchWords, mcpAccess, mcpSlots, permissionLines, requestLead, since } from "../../src/lib/text.ts";
+import { compareWords, dependencyText, launchWords, mcpAccess, mcpSlots, permissionLines, requestLead, since } from "../../src/lib/text.ts";
 
 const agent = (type, adapterConfig = null) => ({ id: type, name: type, type, skillsPath: "", userTags: [], adapterConfig });
 
@@ -63,4 +63,11 @@ test("相对时间", () => {
   assert.equal(since("2026-12-22T11:54:00Z", now), "6 分钟前");
   assert.equal(since("2026-12-20T11:54:00Z", now), "2 天前");
   assert.equal(since(null, now), "从未");
+});
+
+test("依赖目录写明文件数和位置，没有就不提示", () => {
+  assert.equal(dependencyText([{ path: "scripts/node_modules", files: 5313 }]), "含 5,313 个依赖文件（scripts/node_modules）");
+  assert.equal(dependencyText([{ path: "a/node_modules", files: 1200 }, { path: "b/.venv", files: 300 }]), "含 1,500 个依赖文件（a/node_modules、b/.venv）");
+  assert.equal(dependencyText([]), null);
+  assert.equal(dependencyText(undefined), null);
 });

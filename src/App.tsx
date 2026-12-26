@@ -47,13 +47,24 @@ export default function App({ theme, notice }: { theme: Theme; notice?: string }
   const [categories, setCategories] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const { refresh } = state;
-  const { reload } = wb;
+  const { reload, reloadCategories } = wb;
 
   const refreshAll = useCallback(async () => {
     await Promise.all([refresh(), reload()]);
   }, [refresh, reload]);
 
-  const setSkills = useCallback((update: Partial<SkillsPlace>) => setSkillsState((current) => ({ ...current, ...update })), []);
+  const refreshCategories = useCallback(async () => {
+    try {
+      await reloadCategories();
+      return true;
+    } catch (error) {
+      toast(`已保存，但界面没能刷新：${errorText(error)}`, { bad: true });
+      return false;
+    }
+  }, [reloadCategories, toast]);
+
+  const setSkills = useCallback<Shell["setSkills"]>((update) =>
+    setSkillsState((current) => ({ ...current, ...(typeof update === "function" ? update(current) : update) })), []);
 
   const go = useCallback((next: View, target?: string) => {
     setView(next);
@@ -102,7 +113,7 @@ export default function App({ theme, notice }: { theme: Theme; notice?: string }
   }, []);
 
   const shell = useMemo<Shell>(() => ({
-    state, wb, theme, updates, toast, view, go, flash, skills, setSkills, refreshAll, attempt,
+    state, wb, theme, updates, toast, view, go, flash, skills, setSkills, refreshAll, refreshCategories, attempt,
     openSkill(name) {
       go("skills");
       setSkills({ skill: name, task: null, filter: { kind: "all" } });
@@ -114,7 +125,7 @@ export default function App({ theme, notice }: { theme: Theme; notice?: string }
     openDrawer: setDrawer,
     manageCategories: () => setCategories(true),
     sync: { busy: syncing, run: runSync },
-  }), [state, wb, theme, updates, toast, view, go, flash, skills, setSkills, refreshAll, attempt, syncing, runSync]);
+  }), [state, wb, theme, updates, toast, view, go, flash, skills, setSkills, refreshAll, refreshCategories, attempt, syncing, runSync]);
 
   return (
     <ShellContext.Provider value={shell}>

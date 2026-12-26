@@ -10,6 +10,7 @@ use crate::{
         revision_content_dir, target_display_name, write_store, InstallItem, InstallRecord,
     },
     library_revisions::read_index,
+    local_copies::Check,
     variant_verification::canonical_target,
 };
 use chrono::{SecondsFormat, Utc};
@@ -117,7 +118,7 @@ pub(crate) fn uninitialized_error() -> AppError {
     )
 }
 
-pub(crate) fn observed_state(path: &Path) -> String {
+pub(crate) fn observed_state(path: &Path, check: &Check) -> String {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return "absent".to_string();
     };
@@ -127,7 +128,7 @@ pub(crate) fn observed_state(path: &Path) -> String {
             .unwrap_or_default();
         format!("link:{target}")
     } else if meta.is_dir() {
-        match revision_fingerprint(path) {
+        match check.fingerprint(path) {
             Ok(fingerprint) => format!("dir:{fingerprint}"),
             Err(error) => format!("dir:error:{error}"),
         }
@@ -142,6 +143,7 @@ fn remove_item(
     harnesses: &[crate::library_install::LocalHarness],
     store: &crate::library_install::InstallStore,
     target: &str,
+    check: &Check,
 ) -> InstallItem {
     let mut item = InstallItem::empty(target);
     let harness = match resolve_harness(loc, harnesses, target) {
@@ -171,7 +173,7 @@ fn remove_item(
     item.mode = Some(record.mode.clone());
     item.version = Some(record.version.clone());
     item.path = Some(record.path.clone());
-    if !record_matches_disk(record) {
+    if !record_matches_disk(record, check) {
         item.status = "blocked".to_string();
         item.reason = Some("已安装目录与安装记录不一致（可能被本机修改），暂不移除".to_string());
         return item;
@@ -272,6 +274,7 @@ pub(crate) fn wrap_item(
     action: &str,
     cause: String,
     from_revision: Option<String>,
+    check: &Check,
 ) -> AppResult<DistributionItem> {
     let selectable = install.status == "ready";
     let diff = revision_diff(
@@ -287,7 +290,7 @@ pub(crate) fn wrap_item(
         observed: install
             .path
             .as_deref()
-            .map(|path| observed_state(Path::new(path)))
+            .map(|path| observed_state(Path::new(path), check))
             .unwrap_or_else(|| "absent".to_string()),
         selectable,
         default_selected: selectable && !matches!(action, "remove" | "register"),
@@ -312,6 +315,7 @@ fn takeover_registration_items(
     only: Option<&str>,
     library: &crate::library::LibraryIndex,
     harnesses: &[crate::library_install::LocalHarness],
+    check: &Check,
 ) -> AppResult<Vec<(String, DistributionItem)>> {
     let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
     let mut items: Vec<(String, DistributionItem)> = Vec::new();
@@ -370,7 +374,7 @@ fn takeover_registration_items(
             item.status = "blocked".to_string();
             item.reason = Some(reason);
         } else {
-            match revision_fingerprint(Path::new(&record.path)) {
+            match check.fingerprint(Path::new(&record.path)) {
                 Ok(fingerprint) if fingerprint == record.fingerprint => {
                     item.status = "ready".to_string();
                 }
@@ -387,7 +391,7 @@ fn takeover_registration_items(
             "接管登记：{} 中的 {} 已接管为 {}/{} {}，待确认；勾选后登记为本程序管理",
             target_name, record.path, record.skill, record.variant, record.version
         );
-        let mut wrapped = wrap_item(loc, skill_name, item, "register", cause, None)?;
+        let mut wrapped = wrap_item(loc, skill_name, item, "register", cause, None, check)?;
         let dir_name = Path::new(&record.path)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -429,13 +433,18 @@ pub struct RegistrationPreview {
 
 /// 只读列出全部接管待确认的副本；一项都不默认勾选，不能登记的写明原因。
 pub fn preview_registrations(loc: &LegacyLocations) -> AppResult<RegistrationPreview> {
+    registration_preview(loc, &Check::shown())
+}
+
+/// 供显示时可用缓存；登记执行前必须传 Check::Fresh。
+fn registration_preview(loc: &LegacyLocations, check: &Check) -> AppResult<RegistrationPreview> {
     if !library_initialized(loc) {
         return Err(uninitialized_error());
     }
     // 先读一遍安装记录：读不出来时不给出可以确认的预览。
     crate::library_install::install_records(loc)?;
     let items: Vec<RegistrationItem> =
-        takeover_registration_items(loc, None, &read_index(loc)?, &local_harnesses(loc))?
+        takeover_registration_items(loc, None, &read_index(loc)?, &local_harnesses(loc), check)?
             .into_iter()
             .map(|(skill, item)| RegistrationItem { skill, item })
             .collect();
@@ -467,7 +476,7 @@ pub fn confirm_registrations(
     select: &[String],
     deselect: &[String],
 ) -> AppResult<RegistrationPreview> {
-    let mut preview = preview_registrations(loc)?;
+    let mut preview = registration_preview(loc, &Check::Fresh)?;
     let selected = check_registrations(&preview, Some(&preview_id.to_string()), select, deselect)?;
     let mut entries: Vec<(String, DistributionItem)> = std::mem::take(&mut preview.items)
         .into_iter()
@@ -500,8 +509,9 @@ fn replace_preview_items(
     target: &str,
     choices: &BTreeMap<String, String>,
     local_state: &crate::local_edits::LocalEditsState,
+    check: &Check,
 ) -> AppResult<Vec<DistributionItem>> {
-    let install = plan_item(loc, skill, harnesses, store, target, choices);
+    let install = plan_item(loc, skill, harnesses, store, target, choices, check);
     let agent_id = install.agent_id.clone().unwrap_or_default();
     let record = store
         .installs
@@ -527,19 +537,20 @@ fn replace_preview_items(
         .is_some_and(|path| fs::symlink_metadata(Path::new(path)).is_ok());
     let kept = crate::local_edits::kept_entry(local_state, skill_name, &agent_id);
     let local_edit = if let Some(record) = record {
-        crate::local_edits::classify_record(loc, local_state, record)
+        crate::local_edits::classify_record(loc, local_state, record, check)
     } else {
         path.as_deref().map(|path| {
             crate::local_edits::unmanaged_view(
                 if kept.is_some() { "kept" } else { "occupied" },
                 kept.and_then(|entry| entry.base_revision.clone()),
-                crate::legacy_migration::revision_fingerprint(Path::new(path)).ok(),
+                check.fingerprint(Path::new(path)).ok(),
             )
         })
     };
     let revision = install.revision.clone();
     let target_revision_missing = revision.is_none();
-    let unmodified = record.is_some_and(record_matches_disk) && kept.is_none();
+    let unmodified =
+        record.is_some_and(|record| record_matches_disk(record, check)) && kept.is_none();
     if target_revision_missing {
         // 保留 plan_item 对变体缺失/多 Harness 的原始说明。
     } else if !exists {
@@ -550,7 +561,7 @@ fn replace_preview_items(
         install.reason = Some("没有本机修改，不能替换".to_string());
     } else {
         let revision = revision.clone().unwrap_or_default();
-        if !distributable_for(loc, harnesses, record, &revision, target) {
+        if !distributable_for(loc, harnesses, record, &revision, target, check) {
             install.status = "blocked".to_string();
             install.reason = Some(format!(
                 "目标修订未通过对 {} 的验证，不能替换",
@@ -577,7 +588,15 @@ fn replace_preview_items(
     } else {
         format!("替换：备份本机内容后安装修订 {revision_text}，恢复资源库跟踪")
     };
-    let mut wrapped = wrap_item(loc, skill_name, install, "replace", cause, from_revision)?;
+    let mut wrapped = wrap_item(
+        loc,
+        skill_name,
+        install,
+        "replace",
+        cause,
+        from_revision,
+        check,
+    )?;
     wrapped.selectable = wrapped.install.status == "ready";
     wrapped.default_selected = false;
     wrapped.method = Some("link".to_string());
@@ -605,6 +624,7 @@ fn replace_preview_items(
             "keepLocal",
             "保留本机内容：不再由资源库覆盖，之后可用替换恢复跟踪".to_string(),
             None,
+            check,
         )?;
         companion.id = format!("{skill_name}@{target}#local");
         companion.selectable = true;
@@ -897,8 +917,9 @@ pub(crate) fn target_item(
     store: &crate::library_install::InstallStore,
     target: &str,
     choices: &BTreeMap<String, String>,
+    check: &Check,
 ) -> AppResult<DistributionItem> {
-    let install = plan_item(loc, skill, harnesses, store, target, choices);
+    let install = plan_item(loc, skill, harnesses, store, target, choices, check);
     let record = install
         .agent_id
         .as_ref()
@@ -935,7 +956,15 @@ pub(crate) fn target_item(
             None,
         )
     };
-    wrap_item(loc, &skill.name, install, action, cause, from_revision)
+    wrap_item(
+        loc,
+        &skill.name,
+        install,
+        action,
+        cause,
+        from_revision,
+        check,
+    )
 }
 
 fn apply_local_edit_guards(
@@ -945,6 +974,7 @@ fn apply_local_edit_guards(
     items: &mut [DistributionItem],
     skill: &str,
     record_matches: impl Fn(&InstallRecord, &DistributionItem) -> bool,
+    check: &Check,
 ) {
     for item in items {
         if matches!(item.action.as_str(), "replace" | "keepLocal") {
@@ -959,9 +989,11 @@ fn apply_local_edit_guards(
             .find(|record| record_matches(record, item))
         else {
             if let Some(kept) = crate::local_edits::kept_entry(local_state, skill, agent_id) {
-                let fingerprint = item.install.path.as_deref().and_then(|path| {
-                    crate::legacy_migration::revision_fingerprint(Path::new(path)).ok()
-                });
+                let fingerprint = item
+                    .install
+                    .path
+                    .as_deref()
+                    .and_then(|path| check.fingerprint(Path::new(path)).ok());
                 let local_edit = crate::local_edits::unmanaged_view(
                     "kept",
                     kept.base_revision.clone(),
@@ -985,7 +1017,8 @@ fn apply_local_edit_guards(
             }
             continue;
         };
-        let Some(local_edit) = crate::local_edits::classify_record(loc, local_state, record) else {
+        let Some(local_edit) = crate::local_edits::classify_record(loc, local_state, record, check)
+        else {
             continue;
         };
         let guarded = crate::local_edits::guarded_reason(
@@ -1022,6 +1055,15 @@ pub fn preview_distribution(
     loc: &LegacyLocations,
     req: &DistributionRequest,
 ) -> AppResult<DistributionPreview> {
+    distribution_preview(loc, req, &Check::Fresh)
+}
+
+/// 供显示时可用缓存；分发执行前必须传 Check::Fresh。
+pub(crate) fn distribution_preview(
+    loc: &LegacyLocations,
+    req: &DistributionRequest,
+    check: &Check,
+) -> AppResult<DistributionPreview> {
     if !library_initialized(loc) {
         return Err(uninitialized_error());
     }
@@ -1030,7 +1072,7 @@ pub fn preview_distribution(
         if let Some(display) =
             crate::library_deletions::deleted_skill_display(loc, &index, &req.skill)
         {
-            return preview_deleted_distribution(loc, req, &display);
+            return preview_deleted_distribution(loc, req, &display, check);
         }
         return Err(AppError::Message(format!(
             "资源库中不存在 Skill：{}",
@@ -1056,10 +1098,11 @@ pub fn preview_distribution(
             &store,
             target,
             &normalized.choices,
+            check,
         )?);
     }
     for target in &normalized.removes {
-        let install = remove_item(loc, &req.skill, &harnesses, &store, target);
+        let install = remove_item(loc, &req.skill, &harnesses, &store, target, check);
         let from_revision = install
             .agent_id
             .as_ref()
@@ -1077,6 +1120,7 @@ pub fn preview_distribution(
             "remove",
             format!("移除：请求从 {} 移除 {}", install.target_name, req.skill),
             from_revision,
+            check,
         )?);
     }
     let local_state = crate::local_edits::read_state(loc)?;
@@ -1090,6 +1134,7 @@ pub fn preview_distribution(
             target,
             &normalized.choices,
             &local_state,
+            check,
         )?);
     }
     apply_local_edit_guards(
@@ -1102,6 +1147,7 @@ pub fn preview_distribution(
             record.skill == req.skill
                 && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
         },
+        check,
     );
     for item in &mut items {
         if item.local_edit.is_some() || matches!(item.action.as_str(), "replace" | "keepLocal") {
@@ -1110,14 +1156,13 @@ pub fn preview_distribution(
         let Some(revision) = item.install.revision.clone() else {
             continue;
         };
-        if crate::library_revisions::revision_integrity(loc, &revision)
-            != crate::library_revisions::RevisionIntegrity::Mismatch
+        if check.integrity(loc, &revision) != crate::library_revisions::RevisionIntegrity::Mismatch
         {
             continue;
         }
         let content = revision_content_dir(loc, &revision);
-        let fingerprint = crate::legacy_migration::revision_fingerprint(&content).ok();
-        let view = crate::local_edits::library_modified_view(loc, &revision, fingerprint);
+        let fingerprint = check.fingerprint(&content).ok();
+        let view = crate::local_edits::library_modified_view(loc, &revision, fingerprint, check);
         let reason = crate::local_edits::guarded_reason(
             "libraryModified",
             &req.skill,
@@ -1137,7 +1182,7 @@ pub fn preview_distribution(
         item.local_edit = Some(view);
     }
     items.extend(
-        takeover_registration_items(loc, Some(&req.skill), &index, &harnesses)?
+        takeover_registration_items(loc, Some(&req.skill), &index, &harnesses, check)?
             .into_iter()
             .map(|(_, item)| item),
     );
@@ -1151,6 +1196,7 @@ fn preview_deleted_distribution(
     loc: &LegacyLocations,
     req: &DistributionRequest,
     display: &str,
+    check: &Check,
 ) -> AppResult<DistributionPreview> {
     if !req.targets.is_empty() || !req.choices.is_empty() {
         return Err(AppError::Message(format!(
@@ -1206,7 +1252,7 @@ fn preview_deleted_distribution(
             .as_ref()
             .map(|record| record.skill.clone())
             .unwrap_or_else(|| display.to_string());
-        let install = remove_item(loc, &record_skill, &harnesses, &store, target);
+        let install = remove_item(loc, &record_skill, &harnesses, &store, target, check);
         let from_revision = record.map(|record| record.revision.clone());
         items.push(wrap_item(
             loc,
@@ -1217,6 +1263,7 @@ fn preview_deleted_distribution(
                 "卸载建议：{display} 已从资源库删除；Harness 中的安装保持不变，勾选确认后才移除"
             ),
             from_revision,
+            check,
         )?);
     }
     let local_state = crate::local_edits::read_state(loc)?;
@@ -1230,6 +1277,7 @@ fn preview_deleted_distribution(
             Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
                 && crate::util::normalize_title(&record.skill) == normalized_name
         },
+        check,
     );
     for item in &mut items {
         let Some(local_edit) = item.local_edit.as_mut() else {
@@ -1442,7 +1490,7 @@ fn execute_item(
     item: &mut DistributionItem,
 ) -> Option<ItemExecution> {
     let target_path = PathBuf::from(item.install.path.as_deref().unwrap_or_default());
-    if observed_state(&target_path) != item.observed {
+    if observed_state(&target_path, &Check::Fresh) != item.observed {
         item.install.status = "skipped".to_string();
         item.install.reason = Some("目标目录在确认时发生变化，未执行，请重新预览".to_string());
         item.result = Some("skipped".to_string());
@@ -2008,7 +2056,7 @@ pub fn confirm_distribution(
     loc: &LegacyLocations,
     req: &DistributionRequest,
 ) -> AppResult<DistributionPreview> {
-    let mut preview = preview_distribution(loc, req)?;
+    let mut preview = distribution_preview(loc, req, &Check::Fresh)?;
     let selected = check_confirmation(&preview, req)?;
 
     preview.executed = true;

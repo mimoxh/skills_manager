@@ -381,13 +381,17 @@ export interface LibraryRevisionEntry {
   importedAt: string;
   origins: LibraryOrigin[];
   integrity: "ok" | "mismatch" | "missing";
-  /** 只读保护是否覆盖整个修订；只在详情中返回。 */
-  writeProtected?: boolean;
   distributable: boolean;
-  files?: LibraryRevisionFile[];
   verifications?: LibraryRevisionVerification[];
   pendingTargets?: PendingTarget[];
   distributableTo?: string[];
+}
+
+/** 文件清单和只读核对只在打开「验证与文件」时读取。 */
+export interface LibraryRevisionFiles {
+  revision: string;
+  files: LibraryRevisionFile[];
+  writeProtected: boolean;
 }
 
 export interface LibraryVersionEntry {
@@ -588,6 +592,12 @@ export interface ImportSource {
   commit?: string | null;
 }
 
+/** 文件很多的依赖目录，例如 node_modules；只作提示。 */
+export interface DependencyDir {
+  path: string;
+  files: number;
+}
+
 export interface ImportCandidate {
   path: string;
   name: string;
@@ -596,6 +606,7 @@ export interface ImportCandidate {
   location: string;
   selected: boolean;
   existingSkill?: string | null;
+  dependencies?: DependencyDir[];
 }
 
 export interface ImportScan {
@@ -762,6 +773,7 @@ export interface HarnessSkill {
   existingSkill?: string | null;
   inLibrary?: LibraryRevisionLocation | null;
   selected: boolean;
+  dependencies?: DependencyDir[];
 }
 
 export interface LibraryRevisionLocation {

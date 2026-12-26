@@ -383,7 +383,7 @@ pub async fn get_library_skill(
         }
         MigrationStartupMode::Normal { locations, .. } => locations.clone(),
     };
-    run_blocking(move || crate::library_revisions::show_library_skill(&locations, &name)).await
+    run_blocking(move || crate::library_revisions::library_skill_detail(&locations, &name)).await
 }
 
 /// 正常模式下按目标验证资源库修订。
@@ -1128,6 +1128,21 @@ pub async fn read_library_revision_file(
     };
     run_blocking(move || crate::library_revisions::read_revision_file(&locations, &revision, &path))
         .await
+}
+
+/// 正常模式下读取一个修订的文件清单和只读保护状态；打开「验证与文件」时才调用。
+#[tauri::command]
+pub async fn get_library_revision_files(
+    revision: String,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::library_revisions::RevisionFileList> {
+    let locations = match mode.inner() {
+        MigrationStartupMode::Migration(_) => {
+            return Err(AppError::Message("迁移预览模式下不可用".to_string()));
+        }
+        MigrationStartupMode::Normal { locations, .. } => locations.clone(),
+    };
+    run_blocking(move || crate::library_revisions::revision_file_list(&locations, &revision)).await
 }
 
 /// 正常模式下查看资源库 Skill 的版本历史。

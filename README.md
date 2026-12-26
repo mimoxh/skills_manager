@@ -274,6 +274,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 只读保护的范围：Windows 用只读属性加一条「拒绝所有人写入与删除」的权限项，macOS/Linux 去掉写权限位。它防的是误改，挡不住管理员、root 或有意修改权限的程序；exFAT/FAT 等不支持权限的磁盘上只能部分生效；另有硬链接的文件不会加保护，以免影响修订之外的同一份文件。没有完全受保护时，`library-show` 的 `writeProtected` 为 `false`（桌面显示「未完全受只读保护」），内容校验照常进行。Harness 若要往自己的 Skill 目录写文件，请改用复制安装。
 - 要手工删除整个数据目录，先解除只读：Windows 依次运行 `icacls "<数据目录>\library" /remove:d *S-1-1-0 /T /L /Q` 与 `attrib -R "<数据目录>\library\*" /S /D`；macOS/Linux 运行 `chmod -R u+w "<数据目录>/library"`。
 - 修订仍被改动时（旧版本遗留或绕过了保护），会被检测为 `资源库内容被直接修改`。新版同步会跳过该修订，既不覆盖远端也不覆盖本机；可用 `library-revision-import <修订>` 把当前内容导入为待验证草稿。存在完好的 copy 安装或新版同步远端对象时，可用 `library-revision-restore <修订>` 预览并确认恢复原状；恢复前同样先备份被修改内容。没有可靠来源时只能导入为新修订。
+- 资源库列表、本机修改、同步状态、接管登记预览和分类关联预览按文件大小和修改时间判断内容有没有变过，没变就沿用上次的核对结果（只在内存里）。上传、分发和登记执行前总会重新核对全部内容，所以大小和时间都没变的改动，界面可能暂时显示完好，但不会被上传、分发或登记。
 - 暂停同样作用于版本更新与删除后的卸载建议：本机已修改、本机自管、资源库直改或目录缺失的跟随安装，在 `library-installs` 的 `updateSuggestions` 与 `library-update` 预览中为 `blocked`，`reason` 与分发预览相同；上游更新入库或推荐推进都不会改动这些安装，其他安装照常更新。`library-pin` 与 `library-rollback` 遇到本机已修改的安装同样为 `blocked`，`reason` 写明可保留、存回或替换。已删除 Skill 的卸载建议也不会移除本机已修改或本机自管的内容；其中本机已修改项只提示保留（`library-local-keep`）、存回为草稿（`library-local-save`）或在 Harness 中自行删除该目录，不再建议替换；本机自管项只提示存回为草稿（有安装记录时）或自行删除。`library-local-edits` 列出已删除 Skill 的这些项时，理由和选项与此相同。
 - MCP 只读：`list_local_edits` 返回与 CLI `library-local-edits --json` 相同的结果，不提供保留、存回、替换、导入或恢复工具；这些变更只能由 CLI 或桌面确认执行。
 
@@ -297,6 +298,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - 桌面资源库列表的「导入技能」和 CLI `library-scan` / `library-import` 是同一入口，支持文件夹、ZIP 文件与 Git URL（`file://`、`https://`、`http://`、`ssh://`、`git://` 以及 `user@host:path` 的 scp 写法）；Git 子目录链接支持 `/tree/<ref>/<subdir>`、`/blob/<ref>/<subdir>/SKILL.md`、GitLab 的 `/-/tree/…` 与 Gitea/Forgejo 的 `/src/branch/…`。
 - 导入必须先扫描再勾选，扫描结果默认全部不勾选；识别规则是目录含 `SKILL.md`、`skill.json`、`skill.yaml` 或 `skill.yml` 之一，最多向下 4 层，跳过点开头的目录、`node_modules`、`target`、`dist`，不跟随符号链接，命中技能的目录不再向下。
+- 扫描结果的 `dependencies` 列出文件数达到 200 的依赖目录（`node_modules`、`bower_components`、`.venv`、`venv`）。只是提示：勾选后仍整份带入，本程序不会删减；不想带入，先在来源里去掉再扫描。桌面对这类 Skill 不默认勾选。
 - 原始文件夹、ZIP 与仓库逐字节不变。每个勾选项成为一个新 Skill（一个通用变体、一个版本、一个修订，首个版本自动推荐）并记录来源：文件夹路径、ZIP 与条目路径，或 Git URL、仓库内路径、ref 与 commit。
 - 与资源库已有 Skill 同名时不自动合并：未确认的项目保持等待且不入库；先用 `library-compare` 查看差异，再用 `--decide` 确认归并方式。勾选路径未知或勾选的非同名项之间规范化同名仍整体拒绝、零写入。
 - ZIP 在写出任何文件前先检查全部条目；含路径穿越或绝对路径条目时整个 ZIP 拒绝且不写出文件。Git 拉取失败、仓库子目录不存在或扫描不到技能时资源库不变并说明原因。
@@ -316,6 +318,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 桌面资源库列表的「发现已有技能」和 CLI `harness-scan` / `harness-takeover` 扫描各 Harness 中尚未管理的技能：范围是预设识别到的以及已保存/自建的 Harness 技能目录，也包括共享目录 `~/.agents/skills`；程序旁的 Skills 中枢（`skills/`）、系统自带、应用内置和 Orca Bot 的目录不参与扫描。指向别处的链接标为 `externalLink`，只读显示。
 - 以下副本算作已管理、不再列出：链接进 hub 或资源库的副本；旧版分发记录中内容未变化的副本；接管后经分发预览确认登记的副本。同一内容按修订指纹合并为一行，显示它出现的全部 Harness 与各副本位置（含链接标记）。
 - 接管走统一导入流程，同名技能同样经过 `library-compare` 查看差异并用 `--decide` 确认归并方式，不会自动合并。Harness 原件绝不删除、移动或改写；指向资源库外的符号链接只读取，不跟随写入。接管的副本在分发预览确认前保持「待确认」，确认后才登记为本程序管理（桌面点「全部登记」，命令行用 `library-takeover-register`，或在分发预览中勾选对应的接管登记项并确认）。
+- 接管扫描同样用 `dependencies` 提示大依赖目录；接管会收进整份内容，原件不动。
 - MCP 只提供只读工具 `scan_harness_skills`（结果与 CLI `harness-scan --json` 相同），不提供接管工具。
 
 ### 清理失效的旧安装记录
