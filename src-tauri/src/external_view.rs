@@ -153,11 +153,15 @@ fn rendered_entry(map: &mut Map<String, Value>) {
     else {
         return;
     };
-    let shown = mcp_config_edit::read_rendered_entry(&format, &entry, &server)
+    let Some(dialect) = crate::mcp_dialect::named(&format) else {
+        return;
+    };
+    let shown = mcp_config_edit::read_rendered(dialect, &entry, &server)
         .ok()
         .flatten()
         .and_then(|entry| {
-            let mut shown = serde_json::to_value(entry).ok()?;
+            let normalized = mcp_config_edit::normalized(dialect, &entry.config);
+            let mut shown = serde_json::to_value(normalized).ok()?;
             definition(shown.as_object_mut()?);
             let transport = match shown["transport"].as_str()? {
                 "stdio" => McpTransport::Stdio,
@@ -175,7 +179,7 @@ fn rendered_entry(map: &mut Map<String, Value>) {
                 disabled: false,
                 timeout_sec: None,
             };
-            mcp_config_edit::render_entry(&format, &server, &config).ok()
+            mcp_config_edit::render(dialect, &server, &config).ok()
         });
     map.insert(
         "entry".into(),

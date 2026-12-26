@@ -62,117 +62,6 @@ impl OpenCodeMcpAdapter {
     }
 
     /// 将 env 字符串数组 ["KEY=val", ...] 转换为 HashMap
-    fn parse_env_array(arr: &[JsonValue]) -> std::collections::HashMap<String, String> {
-        let mut env = std::collections::HashMap::new();
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                if let Some((key, value)) = s.split_once('=') {
-                    env.insert(key.to_string(), value.to_string());
-                }
-            }
-        }
-        env
-    }
-
-    fn parse_mcp_server(name: &str, obj: &serde_json::Map<String, JsonValue>) -> McpServerConfig {
-        let type_str = obj
-            .get("type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("local")
-            .to_lowercase();
-
-        let url = obj
-            .get("url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        // OpenCode: "http" / "sse" 分别映射，保留 transport 类型不丢失；"remote" 兼容旧配置按 SSE 处理
-        let transport = match type_str.as_str() {
-            "http" => McpTransport::Http,
-            "sse" => McpTransport::Sse,
-            _ => {
-                if url.is_some() {
-                    McpTransport::Sse
-                } else {
-                    McpTransport::Stdio
-                }
-            }
-        };
-
-        // OpenCode 的 command 是合并数组 ["npx", "-y", "foo"]
-        let (command, args) = match obj.get("command") {
-            Some(JsonValue::Array(arr)) if !arr.is_empty() => {
-                let cmd = arr[0].as_str().map(|s| s.to_string());
-                let args: Vec<String> = arr[1..]
-                    .iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect();
-                (cmd, args)
-            }
-            Some(JsonValue::String(s)) => {
-                // 兼容旧格式：command 是字符串，args 是单独数组
-                let args = obj
-                    .get("args")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                (Some(s.to_string()), args)
-            }
-            _ => (None, vec![]),
-        };
-
-        // OpenCode 用 "environment" 作为 env key（也兼容 "env"）
-        let env = obj
-            .get("environment")
-            .or_else(|| obj.get("env"))
-            .and_then(|v| {
-                // 兼容两种格式：对象 { "KEY": "val" } 或数组 ["KEY=val"]
-                match v {
-                    JsonValue::Object(o) => Some(
-                        o.iter()
-                            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                            .collect(),
-                    ),
-                    JsonValue::Array(arr) => Some(Self::parse_env_array(arr)),
-                    _ => None,
-                }
-            })
-            .unwrap_or_default();
-
-        let headers = obj
-            .get("headers")
-            .and_then(|v| v.as_object())
-            .map(|o| {
-                o.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let enabled = obj
-            .get("enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-
-        let timeout_sec = obj.get("timeout").and_then(|v| v.as_u64());
-
-        McpServerConfig {
-            name: name.to_string(),
-            transport,
-            command,
-            args,
-            env,
-            url,
-            headers,
-            disabled: !enabled,
-            timeout_sec,
-        }
-    }
-
     fn config_to_json_object(config: &McpServerConfig) -> JsonValue {
         let mut obj = serde_json::Map::new();
 
@@ -241,41 +130,15 @@ impl OpenCodeMcpAdapter {
 }
 
 impl McpAdapter for OpenCodeMcpAdapter {
-    fn scan(&self, profile: &AgentProfile) -> AppResult<Vec<AgentMcpServer>> {
+    fn scan(&self, profile: &AgentProfile) -> AppResult<(Vec<AgentMcpServer>, Vec<String>)> {
         let path = self.config_path(profile)?;
-        let root = mcp_adapter::read_json_file(&path)?;
-        let mut servers = Vec::new();
-        let mut seen_names = std::collections::HashSet::new();
-
-        // 同时合并 "mcp" 和 "mcpServers" 两个 key（若同名则以 "mcp" 优先）
-        for section_key in [MCP_KEY, "mcpServers"] {
-            if let Some(mcp_obj) = root.get(section_key).and_then(|v| v.as_object()) {
-                for (name, value) in mcp_obj {
-                    if !seen_names.insert(name.clone()) {
-                        continue;
-                    }
-                    if let Some(obj) = value.as_object() {
-                        let server_config = Self::parse_mcp_server(name, obj);
-                        // 包装为 { "<section_key>": { "server_name": { ... } } } 完整结构
-                        let mut mcp_wrapper = serde_json::Map::new();
-                        mcp_wrapper.insert(name.clone(), value.clone());
-                        let mut root_wrapper = serde_json::Map::new();
-                        root_wrapper.insert(section_key.to_string(), JsonValue::Object(mcp_wrapper));
-                        let raw = Some(serde_json::to_string_pretty(&root_wrapper)?);
-                        servers.push(AgentMcpServer {
-                            agent_id: profile.id.clone(),
-                            agent_name: profile.name.clone(),
-                            config_path: path.to_string_lossy().to_string(),
-                            fingerprint: crate::hash::stable_fingerprint(&server_config)?,
-                            config: server_config,
-                            raw_config: raw,
-                        });
-                    }
-                }
-            }
-        }
-
-        Ok(servers)
+        let text = if path.exists() {
+            std::fs::read_to_string(&path)?
+        } else {
+            String::new()
+        };
+        let entries = crate::mcp_config_edit::read_all(&crate::mcp_dialect::OPENCODE, &text).map_err(AppError::Message)?;
+        mcp_adapter::servers_from_entries(profile, &path, entries)
     }
 
     fn add(&self, profile: &AgentProfile, config: &McpServerConfig) -> AppResult<()> {
@@ -416,109 +279,6 @@ mod tests {
 
     /// OpenCode 的 stdio 格式：command 是合并数组，environment 是对象
     #[test]
-    fn parses_local_mcp_from_json() {
-        let json_str = r#"{
-            "mcp": {
-                "example": {
-                    "type": "local",
-                    "command": ["npx", "-y", "some-mcp-server"],
-                    "environment": { "API_KEY": "test-key" },
-                    "enabled": true
-                }
-            }
-        }"#;
-        let root: JsonValue = serde_json::from_str(json_str).unwrap();
-        let obj = root.get("mcp").and_then(|v| v.as_object()).unwrap();
-        let server = OpenCodeMcpAdapter::parse_mcp_server(
-            "example",
-            obj.get("example").unwrap().as_object().unwrap(),
-        );
-
-        assert_eq!(server.name, "example");
-        assert_eq!(server.transport, McpTransport::Stdio);
-        assert_eq!(server.command.as_deref(), Some("npx"));
-        assert_eq!(server.args, vec!["-y", "some-mcp-server"]);
-        assert_eq!(
-            server.env.get("API_KEY").map(|s| s.as_str()),
-            Some("test-key")
-        );
-        assert!(!server.disabled);
-    }
-
-    /// OpenCode 的 remote 格式：url + headers
-    #[test]
-    fn parses_remote_mcp_from_json() {
-        let json_str = r#"{
-            "mcp": {
-                "stream": {
-                    "type": "remote",
-                    "enabled": true,
-                    "url": "https://example.com/mcp",
-                    "headers": {
-                        "Authorization": "Bearer token"
-                    }
-                }
-            }
-        }"#;
-        let root: JsonValue = serde_json::from_str(json_str).unwrap();
-        let obj = root.get("mcp").and_then(|v| v.as_object()).unwrap();
-        let server = OpenCodeMcpAdapter::parse_mcp_server(
-            "stream",
-            obj.get("stream").unwrap().as_object().unwrap(),
-        );
-
-        assert_eq!(server.transport, McpTransport::Sse);
-        assert_eq!(server.url.as_deref(), Some("https://example.com/mcp"));
-        assert_eq!(
-            server.headers.get("Authorization").map(|s| s.as_str()),
-            Some("Bearer token")
-        );
-        assert!(!server.disabled);
-    }
-
-    #[test]
-    fn parses_disabled_mcp() {
-        let json_str = r#"{
-            "mcp": {
-                "old": {
-                    "type": "local",
-                    "command": ["npx"],
-                    "enabled": false
-                }
-            }
-        }"#;
-        let root: JsonValue = serde_json::from_str(json_str).unwrap();
-        let obj = root.get("mcp").and_then(|v| v.as_object()).unwrap();
-        let server = OpenCodeMcpAdapter::parse_mcp_server(
-            "old",
-            obj.get("old").unwrap().as_object().unwrap(),
-        );
-
-        assert!(server.disabled);
-    }
-
-    #[test]
-    fn defaults_to_local_when_type_missing() {
-        let json_str = r#"{
-            "mcp": {
-                "legacy": {
-                    "command": ["node", "server.js"]
-                }
-            }
-        }"#;
-        let root: JsonValue = serde_json::from_str(json_str).unwrap();
-        let obj = root.get("mcp").and_then(|v| v.as_object()).unwrap();
-        let server = OpenCodeMcpAdapter::parse_mcp_server(
-            "legacy",
-            obj.get("legacy").unwrap().as_object().unwrap(),
-        );
-
-        assert_eq!(server.transport, McpTransport::Stdio);
-        assert_eq!(server.command.as_deref(), Some("node"));
-        assert_eq!(server.args, vec!["server.js"]);
-    }
-
-    #[test]
     fn writes_local_type_and_enabled() {
         let config = McpServerConfig {
             name: "test".to_string(),
@@ -576,27 +336,4 @@ mod tests {
         );
     }
 
-    /// 兼容读取旧格式：command 是字符串，env 是数组
-    #[test]
-    fn parses_legacy_string_command_and_env_array() {
-        let json_str = r#"{
-            "mcp": {
-                "legacy": {
-                    "command": "npx",
-                    "args": ["-y", "foo"],
-                    "env": ["KEY=val"]
-                }
-            }
-        }"#;
-        let root: JsonValue = serde_json::from_str(json_str).unwrap();
-        let obj = root.get("mcp").and_then(|v| v.as_object()).unwrap();
-        let server = OpenCodeMcpAdapter::parse_mcp_server(
-            "legacy",
-            obj.get("legacy").unwrap().as_object().unwrap(),
-        );
-
-        assert_eq!(server.command.as_deref(), Some("npx"));
-        assert_eq!(server.args, vec!["-y", "foo"]);
-        assert_eq!(server.env.get("KEY").map(|s| s.as_str()), Some("val"));
-    }
 }

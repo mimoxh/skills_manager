@@ -75,7 +75,10 @@ impl McpService {
         for agent in agents {
             if let Some(adapter) = self.get_adapter_for_agent(agent) {
                 match adapter.scan(agent) {
-                    Ok(servers) => all_servers.extend(servers),
+                    Ok((servers, scan_warnings)) => {
+                        all_servers.extend(servers);
+                        warnings.extend(scan_warnings);
+                    }
                     Err(error) => {
                         warnings.push(format!("扫描 {} 的 MCP 配置失败: {}", agent.name, error));
                     }

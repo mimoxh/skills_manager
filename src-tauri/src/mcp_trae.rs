@@ -24,81 +24,6 @@ impl TraeMcpAdapter {
         crate::isolation::config_dir().map(|config| config.join("Trae").join("User").join("mcp.json"))
     }
 
-    fn parse_mcp_server(name: &str, obj: &serde_json::Map<String, JsonValue>) -> McpServerConfig {
-        let command = obj
-            .get("command")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let url = obj
-            .get("url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        let transport = if url.is_some() {
-            if obj
-                .get("transport")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_lowercase())
-                .as_deref()
-                == Some("sse")
-            {
-                McpTransport::Sse
-            } else {
-                McpTransport::Http
-            }
-        } else {
-            McpTransport::Stdio
-        };
-
-        let args = obj
-            .get("args")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let env = obj
-            .get("env")
-            .and_then(|v| v.as_object())
-            .map(|o| {
-                o.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let headers = obj
-            .get("headers")
-            .and_then(|v| v.as_object())
-            .map(|o| {
-                o.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let disabled = obj
-            .get("disabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let timeout_sec = obj.get("timeout").and_then(|v| v.as_u64());
-
-        McpServerConfig {
-            name: name.to_string(),
-            transport,
-            command,
-            args,
-            env,
-            url,
-            headers,
-            disabled,
-            timeout_sec,
-        }
-    }
-
     fn config_to_json_object(config: &McpServerConfig) -> JsonValue {
         let mut obj = serde_json::Map::new();
 
@@ -163,31 +88,15 @@ impl TraeMcpAdapter {
 }
 
 impl McpAdapter for TraeMcpAdapter {
-    fn scan(&self, profile: &AgentProfile) -> AppResult<Vec<AgentMcpServer>> {
+    fn scan(&self, profile: &AgentProfile) -> AppResult<(Vec<AgentMcpServer>, Vec<String>)> {
         let path = self.config_path(profile)?;
-        let root = mcp_adapter::read_json_file(&path)?;
-        let mut servers = Vec::new();
-
-        if let Some(mcp_obj) = root.get("mcpServers").and_then(|v| v.as_object()) {
-            for (name, value) in mcp_obj {
-                if let Some(obj) = value.as_object() {
-                    let server_config = Self::parse_mcp_server(name, obj);
-                    let mut wrapper = serde_json::Map::new();
-                    wrapper.insert(name.clone(), value.clone());
-                    let raw = Some(serde_json::to_string_pretty(&wrapper)?);
-                    servers.push(AgentMcpServer {
-                        agent_id: profile.id.clone(),
-                        agent_name: profile.name.clone(),
-                        config_path: path.to_string_lossy().to_string(),
-                        fingerprint: crate::hash::stable_fingerprint(&server_config)?,
-                        config: server_config,
-                        raw_config: raw,
-                    });
-                }
-            }
-        }
-
-        Ok(servers)
+        let text = if path.exists() {
+            std::fs::read_to_string(&path)?
+        } else {
+            String::new()
+        };
+        let entries = crate::mcp_config_edit::read_all(&crate::mcp_dialect::TRAE, &text).map_err(AppError::Message)?;
+        mcp_adapter::servers_from_entries(profile, &path, entries)
     }
 
     fn add(&self, profile: &AgentProfile, config: &McpServerConfig) -> AppResult<()> {
@@ -270,84 +179,5 @@ impl McpAdapter for TraeMcpAdapter {
             Self::default_config_path(),
             AGENT_LABEL,
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_stdio_mcp() {
-        let json_str = r#"{
-            "mcpServers": {
-                "example": {
-                    "command": "npx",
-                    "args": ["-y", "some-mcp-server"],
-                    "env": { "API_KEY": "test-key" }
-                }
-            }
-        }"#;
-        let root: JsonValue = serde_json::from_str(json_str).unwrap();
-        let obj = root.get("mcpServers").and_then(|v| v.as_object()).unwrap();
-        let server = TraeMcpAdapter::parse_mcp_server(
-            "example",
-            obj.get("example").unwrap().as_object().unwrap(),
-        );
-
-        assert_eq!(server.name, "example");
-        assert_eq!(server.transport, McpTransport::Stdio);
-        assert_eq!(server.command.as_deref(), Some("npx"));
-        assert_eq!(server.args, vec!["-y", "some-mcp-server"]);
-        assert_eq!(
-            server.env.get("API_KEY").map(|s| s.as_str()),
-            Some("test-key")
-        );
-    }
-
-    #[test]
-    fn parses_sse_mcp() {
-        let json_str = r#"{
-            "mcpServers": {
-                "stream": {
-                    "url": "https://example.com/sse",
-                    "transport": "sse",
-                    "headers": { "Authorization": "Bearer token" }
-                }
-            }
-        }"#;
-        let root: JsonValue = serde_json::from_str(json_str).unwrap();
-        let obj = root.get("mcpServers").and_then(|v| v.as_object()).unwrap();
-        let server = TraeMcpAdapter::parse_mcp_server(
-            "stream",
-            obj.get("stream").unwrap().as_object().unwrap(),
-        );
-
-        assert_eq!(server.transport, McpTransport::Sse);
-        assert_eq!(server.url.as_deref(), Some("https://example.com/sse"));
-        assert_eq!(
-            server.headers.get("Authorization").map(|s| s.as_str()),
-            Some("Bearer token")
-        );
-    }
-
-    #[test]
-    fn parses_http_mcp() {
-        let json_str = r#"{
-            "mcpServers": {
-                "web": {
-                    "url": "https://example.com/mcp",
-                    "transport": "http"
-                }
-            }
-        }"#;
-        let root: JsonValue = serde_json::from_str(json_str).unwrap();
-        let obj = root.get("mcpServers").and_then(|v| v.as_object()).unwrap();
-        let server = TraeMcpAdapter::parse_mcp_server(
-            "web",
-            obj.get("web").unwrap().as_object().unwrap(),
-        );
-
-        assert_eq!(server.transport, McpTransport::Http);
     }
 }

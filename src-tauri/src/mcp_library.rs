@@ -782,6 +782,8 @@ pub struct ScanSource {
     pub harness_id: String,
     pub harness_name: String,
     pub config_path: String,
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -792,6 +794,8 @@ pub struct ScanCandidate {
     pub sources: Vec<ScanSource>,
     /// absent / same / conflict
     pub library: String,
+    /// 条目里有、但导入资源库后不会保留的字段名（各副本并集，按文件顺序）。
+    pub dropped: Vec<String>,
 }
 
 fn transport_name(transport: &McpTransport) -> &'static str {
@@ -830,7 +834,8 @@ pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, V
         .filter(|agent| agent.agent_type == AgentType::ClaudeCode)
     {
         match crate::mcp_claude::scan_project_mcp_servers(agent) {
-            Ok(copies) => {
+            Ok((copies, project_warnings)) => {
+                warnings.extend(project_warnings);
                 for copy in copies {
                     by_name
                         .entry(copy.config.name.clone())
@@ -870,6 +875,7 @@ pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, V
                     harness_id: copy.agent_id.clone(),
                     harness_name: copy.agent_name.clone(),
                     config_path: copy.config_path.clone(),
+                    disabled: copy.config.disabled,
                 })
                 .collect();
             sources.sort_by(|a, b| a.harness_id.cmp(&b.harness_id));
@@ -892,12 +898,21 @@ pub fn scan_candidates(service: &AppService) -> AppResult<(Vec<ScanCandidate>, V
             let library = library_status(&stored, &prepared, &secrets, &local)
                 .as_str()
                 .to_string();
+            let mut dropped = Vec::new();
+            for copy in &group {
+                for field in &copy.dropped {
+                    if !dropped.contains(field) {
+                        dropped.push(field.clone());
+                    }
+                }
+            }
             candidates.push(ScanCandidate {
                 id,
                 name: name.clone(),
                 prepared,
                 sources,
                 library,
+                dropped,
             });
         }
     }
@@ -972,6 +987,8 @@ pub struct CandidateView {
     pub local_paths: Vec<String>,
     pub sources: Vec<ScanSource>,
     pub library: String,
+    #[serde(default)]
+    pub dropped: Vec<String>,
 }
 
 impl From<&ScanCandidate> for CandidateView {
@@ -989,6 +1006,7 @@ impl From<&ScanCandidate> for CandidateView {
             local_paths: candidate.prepared.local_paths.clone(),
             sources: candidate.sources.clone(),
             library: candidate.library.clone(),
+            dropped: candidate.dropped.clone(),
         }
     }
 }

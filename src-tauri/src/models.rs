@@ -419,6 +419,8 @@ pub struct AgentMcpServer {
     pub fingerprint: String,
     #[serde(default)]
     pub raw_config: Option<String>,
+    #[serde(default)]
+    pub dropped: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

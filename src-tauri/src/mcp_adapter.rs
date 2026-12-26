@@ -314,10 +314,39 @@ pub fn resolve_custom_config_path(
     Ok(Some(path))
 }
 
+/// 把 read_all 读出的条目转成扫描结果；不支持的传输方式变成警告，不再是候选。
+pub fn servers_from_entries(
+    profile: &AgentProfile,
+    path: &Path,
+    entries: Vec<crate::mcp_config_edit::Entry>,
+) -> AppResult<(Vec<AgentMcpServer>, Vec<String>)> {
+    let mut servers = Vec::new();
+    let mut warnings = Vec::new();
+    for entry in entries {
+        if let Some(transport) = entry.unsupported {
+            warnings.push(format!(
+                "{} 的 MCP 服务「{}」使用 {}，暂不支持导入",
+                profile.name, entry.config.name, transport
+            ));
+            continue;
+        }
+        servers.push(AgentMcpServer {
+            agent_id: profile.id.clone(),
+            agent_name: profile.name.clone(),
+            config_path: path.to_string_lossy().to_string(),
+            fingerprint: crate::hash::stable_fingerprint(&entry.config)?,
+            config: entry.config,
+            raw_config: None,
+            dropped: entry.dropped,
+        });
+    }
+    Ok((servers, warnings))
+}
+
 /// MCP 适配器接口，每个 Agent 类型实现一个
 pub trait McpAdapter {
-    /// 扫描该 Agent 的 MCP server 配置
-    fn scan(&self, profile: &AgentProfile) -> AppResult<Vec<AgentMcpServer>>;
+    /// 扫描该 Agent 的 MCP server 配置；附带不支持导入的条目警告
+    fn scan(&self, profile: &AgentProfile) -> AppResult<(Vec<AgentMcpServer>, Vec<String>)>;
 
     /// 添加一个新的 MCP server
     fn add(&self, profile: &AgentProfile, config: &McpServerConfig) -> AppResult<()>;

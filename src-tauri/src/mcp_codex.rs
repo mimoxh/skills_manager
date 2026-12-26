@@ -25,107 +25,6 @@ impl CodexMcpAdapter {
             .map(|home| home.join("config.toml"))
     }
 
-    fn parse_mcp_server(
-        name: &str,
-        table: &toml::map::Map<String, toml::Value>,
-    ) -> McpServerConfig {
-        let command = table
-            .get("command")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let url = table
-            .get("url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        let transport = if url.is_some() {
-            // 检查是否指定了 sse transport
-            if table
-                .get("transport")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_lowercase())
-                .as_deref()
-                == Some("sse")
-            {
-                McpTransport::Sse
-            } else {
-                McpTransport::Http
-            }
-        } else {
-            McpTransport::Stdio
-        };
-
-        let args = table
-            .get("args")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let env = table
-            .get("env")
-            .and_then(|v| v.as_table())
-            .map(|t| {
-                t.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut headers: std::collections::HashMap<String, String> = table
-            .get("headers")
-            .and_then(|v| v.as_table())
-            .map(|t| {
-                t.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(http_headers) = table.get("http_headers").and_then(|v| v.as_table()) {
-            for (key, value) in http_headers {
-                if let Some(value) = value.as_str() {
-                    headers.insert(key.clone(), value.to_string());
-                }
-            }
-        }
-        if let Some(variable) = table.get("bearer_token_env_var").and_then(|v| v.as_str()) {
-            let has_explicit_authorization = headers
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case("authorization"));
-            if !has_explicit_authorization {
-                headers.insert(
-                    "Authorization".to_string(),
-                    format!("Bearer ${{{variable}}}"),
-                );
-            }
-        }
-
-        let disabled = table
-            .get("disabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        let timeout_sec = table
-            .get("timeout")
-            .and_then(|v| v.as_integer())
-            .and_then(|n| u64::try_from(n).ok());
-
-        McpServerConfig {
-            name: name.to_string(),
-            transport,
-            command,
-            args,
-            env,
-            url,
-            headers,
-            disabled,
-            timeout_sec,
-        }
-    }
-
     fn config_to_toml_table(config: &McpServerConfig) -> toml::Value {
         let mut table = toml::map::Map::new();
 
@@ -187,34 +86,15 @@ impl CodexMcpAdapter {
 }
 
 impl McpAdapter for CodexMcpAdapter {
-    fn scan(&self, profile: &AgentProfile) -> AppResult<Vec<AgentMcpServer>> {
+    fn scan(&self, profile: &AgentProfile) -> AppResult<(Vec<AgentMcpServer>, Vec<String>)> {
         let path = self.config_path(profile)?;
-        let config = mcp_adapter::read_toml_file(&path)?;
-        let mut servers = Vec::new();
-
-        if let Some(mcp_table) = config.get("mcp_servers").and_then(|v| v.as_table()) {
-            for (name, value) in mcp_table {
-                if let Some(table) = value.as_table() {
-                    let server_config = Self::parse_mcp_server(name, table);
-                    // 包装为 [mcp_servers.name] 完整结构
-                    let mut root_table = toml::map::Map::new();
-                    let mut mcp_servers = toml::map::Map::new();
-                    mcp_servers.insert(name.clone(), value.clone());
-                    root_table.insert("mcp_servers".to_string(), toml::Value::Table(mcp_servers));
-                    let raw = Some(toml::to_string_pretty(&toml::Value::Table(root_table))?);
-                    servers.push(AgentMcpServer {
-                        agent_id: profile.id.clone(),
-                        agent_name: profile.name.clone(),
-                        config_path: path.to_string_lossy().to_string(),
-                        fingerprint: crate::hash::stable_fingerprint(&server_config)?,
-                        config: server_config,
-                        raw_config: raw,
-                    });
-                }
-            }
-        }
-
-        Ok(servers)
+        let text = if path.exists() {
+            std::fs::read_to_string(&path)?
+        } else {
+            String::new()
+        };
+        let entries = crate::mcp_config_edit::read_all(&crate::mcp_dialect::CODEX, &text).map_err(AppError::Message)?;
+        mcp_adapter::servers_from_entries(profile, &path, entries)
     }
 
     fn add(&self, profile: &AgentProfile, config: &McpServerConfig) -> AppResult<()> {
@@ -315,136 +195,5 @@ impl McpAdapter for CodexMcpAdapter {
             Self::default_config_path(),
             AGENT_LABEL,
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_stdio_mcp_from_toml() {
-        let toml_str = r#"
-[mcp_servers.example]
-command = "npx"
-args = ["-y", "some-mcp-server"]
-
-[mcp_servers.example.env]
-API_KEY = "test-key"
-"#;
-        let value: toml::Value = toml::from_str(toml_str).unwrap();
-        let table = value
-            .get("mcp_servers")
-            .and_then(|v| v.as_table())
-            .unwrap();
-        let server = CodexMcpAdapter::parse_mcp_server("example", table.get("example").unwrap().as_table().unwrap());
-
-        assert_eq!(server.name, "example");
-        assert_eq!(server.transport, McpTransport::Stdio);
-        assert_eq!(server.command.as_deref(), Some("npx"));
-        assert_eq!(server.args, vec!["-y", "some-mcp-server"]);
-        assert_eq!(server.env.get("API_KEY").map(|s| s.as_str()), Some("test-key"));
-    }
-
-    #[test]
-    fn parses_http_mcp_from_toml() {
-        let toml_str = r#"
-[mcp_servers.docs]
-url = "https://example.com/mcp"
-"#;
-        let value: toml::Value = toml::from_str(toml_str).unwrap();
-        let table = value
-            .get("mcp_servers")
-            .and_then(|v| v.as_table())
-            .unwrap();
-        let server = CodexMcpAdapter::parse_mcp_server("docs", table.get("docs").unwrap().as_table().unwrap());
-
-        assert_eq!(server.name, "docs");
-        assert_eq!(server.transport, McpTransport::Http);
-        assert_eq!(server.url.as_deref(), Some("https://example.com/mcp"));
-    }
-
-    #[test]
-    fn parses_sse_mcp_from_toml() {
-        let toml_str = r#"
-[mcp_servers.stream]
-url = "https://example.com/sse"
-transport = "sse"
-"#;
-        let value: toml::Value = toml::from_str(toml_str).unwrap();
-        let table = value
-            .get("mcp_servers")
-            .and_then(|v| v.as_table())
-            .unwrap();
-        let server = CodexMcpAdapter::parse_mcp_server("stream", table.get("stream").unwrap().as_table().unwrap());
-
-        assert_eq!(server.transport, McpTransport::Sse);
-    }
-
-    #[test]
-    fn parses_disabled_mcp() {
-        let toml_str = r#"
-[mcp_servers.old]
-command = "npx"
-disabled = true
-"#;
-        let value: toml::Value = toml::from_str(toml_str).unwrap();
-        let table = value
-            .get("mcp_servers")
-            .and_then(|v| v.as_table())
-            .unwrap();
-        let server = CodexMcpAdapter::parse_mcp_server("old", table.get("old").unwrap().as_table().unwrap());
-
-        assert!(server.disabled);
-    }
-
-    #[test]
-    fn parses_http_headers_and_bearer_token_env_var() {
-        let toml_str = r#"
-[mcp_servers.remote]
-url = "https://example.com/mcp"
-bearer_token_env_var = "BEARER_TOKEN"
-
-[mcp_servers.remote.http_headers]
-X-Api-Key = "secret"
-"#;
-        let value: toml::Value = toml::from_str(toml_str).unwrap();
-        let table = value.get("mcp_servers").and_then(|v| v.as_table()).unwrap();
-        let server = CodexMcpAdapter::parse_mcp_server(
-            "remote",
-            table.get("remote").unwrap().as_table().unwrap(),
-        );
-
-        assert_eq!(
-            server.headers.get("X-Api-Key").map(|s| s.as_str()),
-            Some("secret")
-        );
-        assert_eq!(
-            server.headers.get("Authorization").map(|s| s.as_str()),
-            Some("Bearer ${BEARER_TOKEN}")
-        );
-    }
-
-    #[test]
-    fn explicit_authorization_wins_over_bearer_token_env_var() {
-        let toml_str = r#"
-[mcp_servers.remote]
-url = "https://example.com/mcp"
-bearer_token_env_var = "BEARER_TOKEN"
-
-[mcp_servers.remote.http_headers]
-Authorization = "Bearer explicit"
-"#;
-        let value: toml::Value = toml::from_str(toml_str).unwrap();
-        let table = value.get("mcp_servers").and_then(|v| v.as_table()).unwrap();
-        let server = CodexMcpAdapter::parse_mcp_server(
-            "remote",
-            table.get("remote").unwrap().as_table().unwrap(),
-        );
-
-        assert_eq!(
-            server.headers.get("Authorization").map(|s| s.as_str()),
-            Some("Bearer explicit")
-        );
     }
 }

@@ -5,6 +5,7 @@ use crate::{
     legacy_migration::LegacyLocations,
     library_install::contained_in_isolation,
     mcp_config_edit::{self, NormalizedMcpEntry},
+    mcp_dialect::{self, Dialect, CLAUDE, CODEX, GENERIC, OPENCODE, TRAE},
     mcp_library::{self, LocalFile, StoredServer},
     models::{AgentProfile, AgentType, McpServerConfig, McpTransport},
     service::AppService,
@@ -395,12 +396,12 @@ fn agent_display_name(agent: &AgentProfile) -> String {
     }
 }
 
-fn format_for_agent(agent: &AgentProfile) -> Result<Option<String>, String> {
+fn format_for_agent(agent: &AgentProfile) -> Result<Option<&'static Dialect>, String> {
     match agent.agent_type {
-        AgentType::Codex => Ok(Some("codex".to_string())),
-        AgentType::ClaudeCode => Ok(Some("claude".to_string())),
-        AgentType::OpenCode => Ok(Some("opencode".to_string())),
-        AgentType::Trae => Ok(Some("trae".to_string())),
+        AgentType::Codex => Ok(Some(&CODEX)),
+        AgentType::ClaudeCode => Ok(Some(&CLAUDE)),
+        AgentType::OpenCode => Ok(Some(&OPENCODE)),
+        AgentType::Trae => Ok(Some(&TRAE)),
         AgentType::Custom => {
             let config = agent.adapter_config.as_ref();
             let format = config
@@ -414,17 +415,34 @@ fn format_for_agent(agent: &AgentProfile) -> Result<Option<String>, String> {
             if format.is_empty() && path.trim().is_empty() {
                 return Err("自定义 Harness 未填写 MCP 配置路径与格式".to_string());
             }
-            let mapped = match format {
-                "generic" | "claude" => "claude",
-                "codex" => "codex",
-                "opencode" => "opencode",
-                "trae" => "trae",
+            let mapped: &'static Dialect = match format {
+                "generic" => &GENERIC,
+                "claude" => &CLAUDE,
+                "codex" => &CODEX,
+                "opencode" => &OPENCODE,
+                "trae" => &TRAE,
                 other => return Err(format!("不支持的 MCP 格式：{other}")),
             };
-            Ok(Some(mapped.to_string()))
+            Ok(Some(mapped))
         }
         _ => Ok(None),
     }
+}
+
+/// 执行时从 item 存的 agentId 找回方言；找不到按名字查。
+fn dialect_for_item(service: &AppService, item: &McpDistributionItem) -> Option<&'static Dialect> {
+    if let Some(agent_id) = &item.agent_id {
+        if let Ok(agents) = service.list_agents() {
+            if let Some(agent) = agents.iter().find(|agent| &agent.id == agent_id) {
+                if let Ok(Some(dialect)) = format_for_agent(agent) {
+                    return Some(dialect);
+                }
+            }
+        }
+    }
+    item.format
+        .as_deref()
+        .and_then(mcp_dialect::named)
 }
 
 fn observed_file(path: &Path) -> String {
@@ -624,8 +642,8 @@ fn build_install_item(
         ));
     };
     let target_name = agent_display_name(agent);
-    let format = match format_for_agent(agent) {
-        Ok(Some(format)) => format,
+    let dialect = match format_for_agent(agent) {
+        Ok(Some(dialect)) => dialect,
         Ok(None) => {
             return Ok(blocked_item(
                 pair,
@@ -645,6 +663,7 @@ fn build_install_item(
             ))
         }
     };
+    let format = dialect.name.to_string();
     let Some(config_path) = crate::mcp_service::mcp_config_path_for(agent) else {
         return Ok(blocked_item(
             pair,
@@ -705,8 +724,8 @@ fn build_install_item(
             return Ok(item);
         }
     };
-    let existing = match mcp_config_edit::read_entry(&format, &text, &stored.name) {
-        Ok(existing) => existing,
+    let existing = match mcp_config_edit::read(dialect, &text, &stored.name) {
+        Ok(existing) => existing.map(|entry| mcp_config_edit::normalized(dialect, &entry.config)),
         Err(error) => {
             item.status = "blocked".to_string();
             item.reason = Some(format!("配置文件无法解析，未改动：{error}"));
@@ -715,12 +734,14 @@ fn build_install_item(
             return Ok(item);
         }
     };
-    if format == "codex" && stored.transport == "sse" {
-        item.status = "blocked".to_string();
-        item.reason = Some("Codex 只支持 stdio 与 streamable HTTP，不能写入 SSE 服务".to_string());
-        item.selectable = false;
-        item.default_selected = false;
-        return Ok(item);
+    if let Ok(config) = config_from_stored(stored) {
+        if let Some(reason) = mcp_config_edit::refusal(dialect, &text, &config) {
+            item.status = "blocked".to_string();
+            item.reason = Some(reason);
+            item.selectable = false;
+            item.default_selected = false;
+            return Ok(item);
+        }
     }
 
     let source_fingerprint = source_fingerprint(stored, &format, local)?;
@@ -783,8 +804,8 @@ fn build_install_item(
     }
 
     let masked_config = config_from_stored(stored)?;
-    item.entry = Some(mcp_config_edit::render_entry(
-        &format,
+    item.entry = Some(mcp_config_edit::render(
+        dialect,
         &stored.name,
         &masked_config,
     )?);
@@ -845,8 +866,8 @@ fn build_remove_item(
         ));
     };
     let target_name = agent_display_name(agent);
-    let format = match format_for_agent(agent) {
-        Ok(Some(format)) => format,
+    let dialect = match format_for_agent(agent) {
+        Ok(Some(dialect)) => dialect,
         Ok(None) => {
             return Ok(blocked_item(
                 pair,
@@ -866,6 +887,7 @@ fn build_remove_item(
             ))
         }
     };
+    let format = dialect.name.to_string();
     let Some(config_path) = crate::mcp_service::mcp_config_path_for(agent) else {
         return Ok(blocked_item(
             pair,
@@ -927,8 +949,8 @@ fn build_remove_item(
             return Ok(item);
         }
     };
-    let existing = match mcp_config_edit::read_entry(&format, &text, &server_name) {
-        Ok(existing) => existing,
+    let existing = match mcp_config_edit::read(dialect, &text, &server_name) {
+        Ok(existing) => existing.map(|entry| mcp_config_edit::normalized(dialect, &entry.config)),
         Err(error) => {
             block_remove_item(&mut item, format!("配置文件无法解析，未改动：{error}"));
             return Ok(item);
@@ -1127,14 +1149,18 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> AppResult<()> {
 }
 
 fn record_for_item(
+    service: &AppService,
     item: &McpDistributionItem,
     server: &StoredServer,
     local: &LocalFile,
     rendered_text: &str,
 ) -> AppResult<McpInstallRecord> {
     let format = item.format.clone().unwrap_or_default();
-    let entry = mcp_config_edit::read_entry(&format, rendered_text, &server.name)
+    let dialect = dialect_for_item(service, item)
+        .ok_or_else(|| AppError::Message("无法确定 MCP 配置格式".to_string()))?;
+    let entry = mcp_config_edit::read(dialect, rendered_text, &server.name)
         .map_err(AppError::Message)?
+        .map(|entry| mcp_config_edit::normalized(dialect, &entry.config))
         .ok_or_else(|| AppError::Message("写入后的 MCP 条目无法读取".to_string()))?;
     Ok(McpInstallRecord {
         server: server.name.clone(),
@@ -1237,7 +1263,6 @@ fn execute_preview(
         let mut config_changed = false;
         for index in indices {
             let item = output.items[index].clone();
-            let format = item.format.clone().unwrap_or_default();
             if matches!(item.action.as_str(), "install" | "update") {
                 let Some(server) = mcp_library::find_stored(stored, &item.server).cloned() else {
                     output.items[index].result = Some("failed".to_string());
@@ -1251,11 +1276,13 @@ fn execute_preview(
                     } else {
                         mcp_library::resolve_server_for_write(service, &server.name)?
                     };
-                    mcp_config_edit::upsert_entry(&format, &text, &server.name, &resolved)
+                    let dialect = dialect_for_item(service, &item)
+                        .ok_or_else(|| AppError::Message("无法确定 MCP 配置格式".to_string()))?;
+                    mcp_config_edit::upsert(dialect, &text, &server.name, &resolved)
                         .map_err(AppError::Message)
                 })();
                 match outcome {
-                    Ok(next_text) => match record_for_item(&item, &server, &local, &next_text) {
+                    Ok(next_text) => match record_for_item(service, &item, &server, &local, &next_text) {
                         Ok(record) => {
                             text = next_text;
                             record_changes.push((index, Some(record)));
@@ -1274,10 +1301,13 @@ fn execute_preview(
                 }
             } else {
                 let outcome = (|| -> Result<Option<String>, String> {
-                    if mcp_config_edit::read_entry(&format, &text, &item.server)?.is_none() {
+                    let Some(dialect) = dialect_for_item(service, &item) else {
+                        return Err("无法确定 MCP 配置格式".to_string());
+                    };
+                    if mcp_config_edit::read(dialect, &text, &item.server)?.is_none() {
                         Ok(None)
                     } else {
-                        mcp_config_edit::remove_entry(&format, &text, &item.server).map(Some)
+                        mcp_config_edit::remove(dialect, &text, &item.server).map(Some)
                     }
                 })();
                 match outcome {
