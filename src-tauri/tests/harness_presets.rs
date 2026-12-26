@@ -404,7 +404,7 @@ fn synthesize(home: &Path, kind: &str) -> (PathBuf, Option<PathBuf>) {
             fs::create_dir_all(&data).unwrap();
             (data.join("Skills"), None)
         }
-        // 以下几个的技能目录就在 <根>/skills，没有本程序会用的 MCP 配置。
+        // 以下几个的技能目录就在 <根>/skills；MCP 配置只读，位置取自声明式单表的第一份文件。
         "antigravity" | "alma" | "qoder" | "qoderCn" | "dsh" | "mimocode" | "devin" => {
             let dir = match kind {
                 "antigravity" => home.join(".gemini").join("config"),
@@ -417,13 +417,26 @@ fn synthesize(home: &Path, kind: &str) -> (PathBuf, Option<PathBuf>) {
                 _ => home.join(".config").join("devin"),
             };
             fs::create_dir_all(&dir).unwrap();
-            (dir.join("skills"), None)
+            let mcp = match kind {
+                "antigravity" => dir.join("mcp_config.json"),
+                "alma" => dir.join("mcp.json"),
+                "qoder" | "qoderCn" => dir.join("mcp.json"),
+                "dsh" => dir.join("cordis.patch.yml"),
+                "mimocode" => dir.join("mimocode.jsonc"),
+                _ => dir.join("mcp_config.json"),
+            };
+            (dir.join("skills"), Some(mcp))
         }
         // 只在本地技能目录确实存在时才算识别到。
         "hermes" | "kiro" => {
             let skills = home.join(format!(".{kind}")).join("skills");
             fs::create_dir_all(&skills).unwrap();
-            (skills, None)
+            let mcp = if kind == "hermes" {
+                home.join(".hermes").join("config.yaml")
+            } else {
+                home.join(".kiro").join("settings").join("mcp.json")
+            };
+            (skills, Some(mcp))
         }
         "xiaomiMimo" => {
             let engine = app_data(home).join("Xiaomi MiMo").join("engine-config");

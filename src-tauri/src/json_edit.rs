@@ -1,6 +1,7 @@
-//! 保留注释与格式的 JSON/JSONC 区间编辑。所有函数都是纯文本函数。
+//! 保留注释与格式的 JSON / JSONC 改写。全是纯文本函数：只动目标成员所在的几个字节，其余原样。
 
 use serde_json::Value;
+use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
@@ -10,921 +11,458 @@ pub enum Node {
     Object(Vec<(String, Node)>),
 }
 
-#[derive(Debug, Clone)]
-struct MemberSpan {
-    name: String,
-    key_start: usize,
-    value_start: usize,
-    value_end: usize,
-    /// 值后面的逗号位置（含尾逗号），没有为 None。
-    comma: Option<usize>,
-}
-
-#[derive(Debug, Clone)]
-struct ObjectSpan {
-    open: usize,
-    close: usize,
-    members: Vec<MemberSpan>,
-}
-
-fn skip_trivia(text: &str, mut pos: usize) -> Result<usize, String> {
-    let bytes = text.as_bytes();
-    loop {
-        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-            pos += 1;
-        }
-        if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'/' {
-            pos += 2;
-            while pos < bytes.len() && bytes[pos] != b'\n' {
-                pos += 1;
-            }
-            continue;
-        }
-        if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
-            pos += 2;
-            while pos + 1 < bytes.len() && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
-                pos += 1;
-            }
-            if pos + 1 >= bytes.len() {
-                return Err("JSONC 块注释没有结束".to_string());
-            }
-            pos += 2;
-            continue;
-        }
-        return Ok(pos);
-    }
-}
-
-fn scan_string(text: &str, start: usize) -> Result<usize, String> {
-    let bytes = text.as_bytes();
-    if bytes.get(start) != Some(&b'"') {
-        return Err("预期 JSON 字符串".to_string());
-    }
-    let mut pos = start + 1;
-    while pos < bytes.len() {
-        match bytes[pos] {
-            b'\\' => pos += 2,
-            b'"' => return Ok(pos + 1),
-            _ => pos += 1,
-        }
-    }
-    Err("JSON 字符串没有结束".to_string())
-}
-
-fn scan_value_end(text: &str, start: usize) -> Result<usize, String> {
-    let start = skip_trivia(text, start)?;
-    let bytes = text.as_bytes();
-    if start >= bytes.len() {
-        return Err("预期 JSON 值".to_string());
-    }
-    match bytes[start] {
-        b'"' => scan_string(text, start),
-        b'{' | b'[' => {
-            let mut pos = start;
-            let mut depth = 0usize;
-            while pos < bytes.len() {
-                match bytes[pos] {
-                    b'"' => {
-                        pos = scan_string(text, pos)?;
-                        continue;
-                    }
-                    b'/' if pos + 1 < bytes.len() && matches!(bytes[pos + 1], b'/' | b'*') => {
-                        pos = skip_trivia(text, pos)?;
-                        continue;
-                    }
-                    b'{' | b'[' => depth += 1,
-                    b'}' | b']' => {
-                        depth = depth
-                            .checked_sub(1)
-                            .ok_or_else(|| "JSON 括号不匹配".to_string())?;
-                        if depth == 0 {
-                            return Ok(pos + 1);
-                        }
-                    }
-                    _ => {}
-                }
-                pos += 1;
-            }
-            Err("JSON 对象或数组没有结束".to_string())
-        }
-        _ => {
-            let mut end = start;
-            while end < bytes.len() {
-                if bytes[end].is_ascii_whitespace() || matches!(bytes[end], b',' | b'}' | b']') {
-                    break;
-                }
-                if bytes[end] == b'/'
-                    && end + 1 < bytes.len()
-                    && matches!(bytes[end + 1], b'/' | b'*')
-                {
-                    break;
-                }
-                end += 1;
-            }
-            if end == start {
-                return Err("预期 JSON 值".to_string());
-            }
-            Ok(end)
-        }
-    }
-}
-
-fn scan_object(text: &str, open: usize) -> Result<ObjectSpan, String> {
-    let bytes = text.as_bytes();
-    if bytes.get(open) != Some(&b'{') {
-        return Err("预期 JSON 对象".to_string());
-    }
-    let mut members = Vec::new();
-    let mut pos = skip_trivia(text, open + 1)?;
-    if bytes.get(pos) == Some(&b'}') {
-        return Ok(ObjectSpan {
-            open,
-            close: pos,
-            members,
-        });
-    }
-    loop {
-        let key_start = pos;
-        let key_end = scan_string(text, pos)?;
-        // 键按 JSON 字符串解码：{"a\u0062": …} 就是 "ab"
-        let name = serde_json::from_str::<String>(&text[pos..key_end])
-            .map_err(|_| "JSON 对象成员的键不是合法字符串".to_string())?;
-        pos = skip_trivia(text, key_end)?;
-        if bytes.get(pos) != Some(&b':') {
-            return Err("JSON 对象成员预期冒号".to_string());
-        }
-        pos = skip_trivia(text, pos + 1)?;
-        let value_start = pos;
-        let value_end = scan_value_end(text, pos)?;
-        pos = skip_trivia(text, value_end)?;
-        let mut comma = None;
-        if bytes.get(pos) == Some(&b',') {
-            comma = Some(pos);
-            pos = skip_trivia(text, pos + 1)?;
-        }
-        members.push(MemberSpan {
-            name,
-            key_start,
-            value_start,
-            value_end,
-            comma,
-        });
-        if bytes.get(pos) == Some(&b'}') {
-            return Ok(ObjectSpan {
-                open,
-                close: pos,
-                members,
-            });
-        }
-        if comma.is_none() {
-            return Err("JSON 对象成员后预期逗号或右括号".to_string());
-        }
-    }
-}
-
-/// 扫描数组元素（值的起点与终点，注释不算在内）；open 不是 `[` 时返回 None。
-fn scan_array_elements(text: &str, open: usize) -> Result<Option<Vec<(usize, usize)>>, String> {
-    let bytes = text.as_bytes();
-    if bytes.get(open) != Some(&b'[') {
-        return Ok(None);
-    }
-    let mut elements = Vec::new();
-    let mut pos = skip_trivia(text, open + 1)?;
-    if bytes.get(pos) == Some(&b']') {
-        return Ok(Some(elements));
-    }
-    loop {
-        let start = pos;
-        let end = scan_value_end(text, pos)?;
-        elements.push((start, end));
-        pos = skip_trivia(text, end)?;
-        match bytes.get(pos) {
-            Some(b',') => {
-                pos = skip_trivia(text, pos + 1)?;
-                if bytes.get(pos) == Some(&b']') {
-                    return Ok(Some(elements));
-                }
-            }
-            Some(b']') => return Ok(Some(elements)),
-            _ => return Err("JSON 数组元素后预期逗号或右括号".to_string()),
-        }
-    }
-}
-
-fn scan_root(text: &str) -> Result<ObjectSpan, String> {
-    let start = skip_trivia(text, 0)?;
-    let root = scan_object(text, start)?;
-    let end = skip_trivia(text, root.close + 1)?;
-    if end != text.len() {
-        return Err("JSON 根对象后存在额外内容".to_string());
-    }
-    Ok(root)
-}
-
-fn line_start(text: &str, pos: usize) -> usize {
-    text[..pos].rfind('\n').map(|index| index + 1).unwrap_or(0)
-}
-
-fn line_indent(text: &str, pos: usize) -> String {
-    let start = line_start(text, pos);
-    let mut end = start;
-    let bytes = text.as_bytes();
-    while end < bytes.len() && matches!(bytes[end], b' ' | b'\t') {
-        end += 1;
-    }
-    text[start..end].to_string()
-}
-
-fn newline_of(text: &str) -> &'static str {
-    if text.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    }
-}
-
-fn object_is_compact(text: &str, object: &ObjectSpan) -> bool {
-    !text[object.open..=object.close].contains(['\n', '\r'])
-}
-
-fn infer_indent_unit(text: &str, root: &ObjectSpan) -> String {
-    let base = line_indent(text, root.open);
-    for member in &root.members {
-        if line_start(text, member.key_start) <= root.open {
-            continue;
-        }
-        let indent = line_indent(text, member.key_start);
-        if indent.len() > base.len() && indent.starts_with(&base) {
-            return indent[base.len()..].to_string();
-        }
-    }
-    "  ".to_string()
-}
-
-fn object_member_indent(text: &str, object: &ObjectSpan, unit: &str) -> String {
-    for member in &object.members {
-        if line_start(text, member.key_start) > object.open {
-            return line_indent(text, member.key_start);
-        }
-    }
-    format!("{}{}", line_indent(text, object.open), unit)
-}
-
-fn json_string(text: &str) -> String {
-    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
-}
-
-fn render_node(value: &Node, unit: &str, indent: &str, newline: &str, compact: bool) -> String {
-    match value {
-        Node::String(value) => json_string(value),
-        Node::Bool(value) => value.to_string(),
-        Node::Array(values) => {
-            if values.is_empty() {
-                return "[]".to_string();
-            }
-            if compact {
-                let inner = values
-                    .iter()
-                    .map(|value| render_node(value, unit, indent, newline, compact))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return format!("[{inner}]");
-            }
-            let child_indent = format!("{indent}{unit}");
-            let inner = values
-                .iter()
-                .map(|value| {
-                    format!(
-                        "{child_indent}{}",
-                        render_node(value, unit, &child_indent, newline, compact)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(&format!(",{newline}"));
-            format!("[{newline}{inner}{newline}{indent}]")
-        }
-        Node::Object(entries) => {
-            if entries.is_empty() {
-                return "{}".to_string();
-            }
-            if compact {
-                let inner = entries
-                    .iter()
-                    .map(|(key, value)| {
-                        format!(
-                            "{}: {}",
-                            json_string(key),
-                            render_node(value, unit, indent, newline, compact)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return format!("{{{inner}}}");
-            }
-            let child_indent = format!("{indent}{unit}");
-            let inner = entries
-                .iter()
-                .map(|(key, value)| {
-                    format!(
-                        "{child_indent}{}: {}",
-                        json_string(key),
-                        render_node(value, unit, &child_indent, newline, compact)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(&format!(",{newline}"));
-            format!("{{{newline}{inner}{newline}{indent}}}")
-        }
-    }
-}
-
-fn strip_jsonc(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut index = 0;
-    let mut in_string = false;
-    while index < bytes.len() {
-        if in_string {
-            let ch = input[index..].chars().next().unwrap();
-            out.push(ch);
-            if ch == '\\' && index + 1 < bytes.len() {
-                index += ch.len_utf8();
-                let next = input[index..].chars().next().unwrap();
-                out.push(next);
-                index += next.len_utf8();
-                continue;
-            }
-            if ch == '"' {
-                in_string = false;
-            }
-            index += ch.len_utf8();
-        } else if bytes[index] == b'"' {
-            in_string = true;
-            out.push('"');
-            index += 1;
-        } else if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
-            index += 2;
-            while index < bytes.len() && bytes[index] != b'\n' {
-                index += 1;
-            }
-        } else if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
-            index += 2;
-            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
-                index += 1;
-            }
-            if index + 1 < bytes.len() {
-                index += 2;
-            }
-        } else {
-            let ch = input[index..].chars().next().unwrap();
-            out.push(ch);
-            index += ch.len_utf8();
-        }
-    }
-
-    let stage = out;
-    let stage_bytes = stage.as_bytes();
-    let mut final_out = String::with_capacity(stage.len());
-    let mut index = 0;
-    let mut in_string = false;
-    while index < stage_bytes.len() {
-        if in_string {
-            let ch = stage[index..].chars().next().unwrap();
-            final_out.push(ch);
-            if ch == '\\' && index + 1 < stage_bytes.len() {
-                index += ch.len_utf8();
-                let next = stage[index..].chars().next().unwrap();
-                final_out.push(next);
-                index += next.len_utf8();
-                continue;
-            }
-            if ch == '"' {
-                in_string = false;
-            }
-            index += ch.len_utf8();
-        } else if stage_bytes[index] == b'"' {
-            in_string = true;
-            final_out.push('"');
-            index += 1;
-        } else if stage_bytes[index] == b',' {
-            let mut next = index + 1;
-            while next < stage_bytes.len() && stage_bytes[next].is_ascii_whitespace() {
-                next += 1;
-            }
-            if next < stage_bytes.len() && matches!(stage_bytes[next], b'}' | b']') {
-                index += 1;
-            } else {
-                final_out.push(',');
-                index += 1;
-            }
-        } else {
-            let ch = stage[index..].chars().next().unwrap();
-            final_out.push(ch);
-            index += ch.len_utf8();
-        }
-    }
-    final_out
-}
-
-/// 解析 JSON 或带注释、尾逗号的 JSON；空白文本当成空对象。
+/// 解析 JSON，或带注释、尾逗号的 JSON；空白文本当成空对象。
 pub fn parse(text: &str) -> Result<Value, String> {
     if text.trim().is_empty() {
-        return Ok(Value::Object(serde_json::Map::new()));
+        return Ok(Value::Object(Default::default()));
     }
-    match serde_json::from_str(text) {
-        Ok(value) => Ok(value),
-        Err(first) => serde_json::from_str(&strip_jsonc(text)).map_err(|_| first.to_string()),
-    }
+    serde_json::from_str(text)
+        .or_else(|_| serde_json::from_str(&plain(text)))
+        .map_err(|error| error.to_string())
 }
 
-/// 标准 JSON（没有注释和多余逗号）。空白文本也算。
+/// 标准 JSON（没有注释和多余逗号）。空白文本和开头的 BOM 也算。
 pub fn is_plain(text: &str) -> bool {
-    if text.trim().is_empty() {
-        return true;
-    }
-    serde_json::from_str::<Value>(text).is_ok()
+    let text = text.trim_start_matches('\u{feff}');
+    text.trim().is_empty() || serde_json::from_str::<Value>(text).is_ok()
 }
 
-/// 同行注释：值或逗号后只有空白，然后 // 到行尾，或 /* */ 后只有空白到行尾。
-/// 返回注释结束的绝对位置（换行前）。
-fn same_line_comment_end(text: &str, mut pos: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
-        pos += 1;
-    }
-    if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'/' {
-        let mut end = pos + 2;
-        while end < bytes.len() && bytes[end] != b'\n' {
-            end += 1;
-        }
-        // CR 属于换行，不属于注释
-        if end > pos + 2 && bytes[end - 1] == b'\r' {
-            end -= 1;
-        }
-        return Some(end);
-    }
-    if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
-        let mut end = pos + 2;
-        while end + 1 < bytes.len() && !(bytes[end] == b'*' && bytes[end + 1] == b'/') {
-            end += 1;
-        }
-        if end + 1 >= bytes.len() {
-            return None;
-        }
-        end += 2;
-        let mut after = end;
-        while after < bytes.len() && matches!(bytes[after], b' ' | b'\t') {
-            after += 1;
-        }
-        if after >= bytes.len() || bytes[after] == b'\n' || bytes[after] == b'\r' {
-            return Some(end);
-        }
-    }
-    None
-}
-
-fn node_to_json(node: &Node) -> Value {
-    match node {
-        Node::String(value) => Value::String(value.clone()),
-        Node::Bool(value) => Value::Bool(*value),
-        Node::Array(values) => Value::Array(values.iter().map(node_to_json).collect()),
-        Node::Object(entries) => Value::Object(
-            entries
-                .iter()
-                .map(|(key, value)| (key.clone(), node_to_json(value)))
-                .collect(),
-        ),
-    }
-}
-
-fn duplicate_key(object: &ObjectSpan) -> Option<String> {
-    for (index, member) in object.members.iter().enumerate() {
-        if object.members[..index]
-            .iter()
-            .any(|other| other.name == member.name)
-        {
-            return Some(member.name.clone());
-        }
-    }
-    None
-}
-
-/// 在对象末尾插入一个成员。parent 是对象在文本里的扫描结果。
-fn insert_member(
-    text: &str,
-    object: &ObjectSpan,
-    key: &str,
-    node: &Node,
-    unit: &str,
-) -> Result<String, String> {
-    let newline = newline_of(text);
-    if object.members.is_empty() {
-        let member_indent = object_member_indent(text, object, unit);
-        let member = format!(
-            "{}: {}",
-            json_string(key),
-            render_node(node, unit, &member_indent, newline, false)
-        );
-        let closing_indent = line_indent(text, object.open);
-        let mut out = text.to_string();
-        let interior = &text[object.open + 1..object.close];
-        if interior.chars().all(char::is_whitespace) {
-            out.replace_range(
-                object.open + 1..object.close,
-                &format!("{newline}{member_indent}{member}{newline}{closing_indent}"),
-            );
-        } else {
-            let leading = if text[..object.close].ends_with('\n') {
-                ""
-            } else {
-                newline
-            };
-            out.insert_str(
-                object.close,
-                &format!("{leading}{member_indent}{member}{newline}{closing_indent}"),
-            );
-        }
-        return Ok(out);
-    }
-
-    if object_is_compact(text, object) {
-        let member = format!(
-            "{}: {}",
-            json_string(key),
-            render_node(node, unit, "", newline, true)
-        );
-        let last = object.members.last().expect("非空");
-        let mut out = text.to_string();
-        if let Some(comma) = last.comma {
-            out.insert_str(comma + 1, &format!(" {member},"));
-        } else {
-            out.insert_str(last.value_end, &format!(", {member}"));
-        }
-        return Ok(out);
-    }
-
-    let member_indent = object_member_indent(text, object, unit);
-    let member = format!(
-        "{}: {}",
-        json_string(key),
-        render_node(node, unit, &member_indent, newline, false)
-    );
-    let last = object.members.last().expect("非空");
-    let mut out = text.to_string();
-    if last.comma.is_some() {
-        // 尾逗号：在该行行尾（同行注释之后）另起一行，新成员同样带逗号。
-        let after_comma = last.comma.expect("已检查") + 1;
-        let line_end = match same_line_comment_end(text, after_comma) {
-            Some(end) => end,
-            None => {
-                let mut end = after_comma;
-                let bytes = text.as_bytes();
-                while end < bytes.len() && bytes[end] != b'\n' {
-                    end += 1;
-                }
-                if end > after_comma && bytes[end - 1] == b'\r' {
-                    end -= 1;
-                }
-                end
-            }
-        };
-        out.insert_str(line_end, &format!("{newline}{member_indent}{member},"));
-    } else if let Some(comment_end) = same_line_comment_end(text, last.value_end) {
-        out.insert_str(comment_end, &format!("{newline}{member_indent}{member}"));
-        out.insert_str(last.value_end, ",");
-    } else {
-        out.insert_str(
-            last.value_end,
-            &format!(",{newline}{member_indent}{member}"),
-        );
-    }
-    Ok(out)
-}
-
-/// 成员是否独占自己的行：键前面只有空白，值（和逗号）后面只有空白与同行注释。
-fn member_stands_alone(text: &str, member: &MemberSpan) -> Option<usize> {
-    let start = line_start(text, member.key_start);
-    if !text[start..member.key_start]
-        .chars()
-        .all(|ch| ch == ' ' || ch == '\t')
-    {
-        return None;
-    }
-    let after = match member.comma {
-        Some(comma) => comma + 1,
-        None => member.value_end,
-    };
-    let rest_end = match same_line_comment_end(text, after) {
-        Some(end) => end,
-        None => {
-            let mut pos = after;
-            let bytes = text.as_bytes();
-            while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
-                pos += 1;
-            }
-            if pos < bytes.len() && bytes[pos] != b'\n' && bytes[pos] != b'\r' {
-                return None;
-            }
-            pos
-        }
-    };
-    // rest_end 位于换行前（或文本末尾）
-    let bytes = text.as_bytes();
-    let mut end = rest_end;
-    if end < bytes.len() && bytes[end] == b'\r' {
-        end += 1;
-    }
-    if end < bytes.len() && bytes[end] == b'\n' {
-        end += 1;
-    }
-    Some(end)
-}
-
-fn remove_member(text: &str, object: &ObjectSpan, index: usize) -> String {
-    let member = &object.members[index];
-    let mut out = text.to_string();
-    if let Some(delete_end) = member_stands_alone(text, member) {
-        let delete_start = line_start(text, member.key_start);
-        let remove_comma_before = member.comma.is_none() && index > 0;
-        out.replace_range(delete_start..delete_end, "");
-        if remove_comma_before {
-            if let Some(comma) = object.members[index - 1].comma {
-                out.replace_range(comma..comma + 1, "");
-            }
-        }
-    } else if object.members.len() == 1 {
-        let end = match member.comma {
-            Some(comma) => comma + 1,
-            None => member.value_end,
-        };
-        out.replace_range(member.key_start..end, "");
-    } else if let Some(comma) = member.comma {
-        let mut end = comma + 1;
-        let bytes = text.as_bytes();
-        while end < bytes.len() && matches!(bytes[end], b' ' | b'\t') {
-            end += 1;
-        }
-        out.replace_range(member.key_start..end, "");
-    } else if index > 0 {
-        out.replace_range(object.members[index - 1].value_end..member.value_end, "");
-    } else {
-        out.replace_range(member.key_start..member.value_end, "");
-    }
-    out
-}
-
-/// 对象没有成员且内部只有空白时折叠成 {}。
-fn collapse_if_empty(text: &str, open: usize) -> Result<String, String> {
-    let object = scan_object(text, open)?;
-    if object.members.is_empty()
-        && text[object.open + 1..object.close]
-            .chars()
-            .all(char::is_whitespace)
-    {
-        let mut out = text.to_string();
-        out.replace_range(object.open + 1..object.close, "");
-        Ok(out)
-    } else {
-        Ok(text.to_string())
-    }
-}
-
-fn check_duplicate(object: &ObjectSpan) -> Result<(), String> {
-    if let Some(key) = duplicate_key(object) {
-        return Err(format!("配置里有重复的键：{key}"));
-    }
-    Ok(())
-}
-
-/// 定位 path 的父对象，返回 (父对象扫描结果, 父对象 open 位置)。缺的层级返回 None。
-fn locate_parent(text: &str, path: &[&str]) -> Result<Option<(usize, ObjectSpan)>, String> {
-    let mut current_open = skip_trivia(text, 0)?;
-    let mut current = scan_object(text, current_open)?;
-    check_duplicate(&current)?;
-    for key in &path[..path.len() - 1] {
-        match current.members.iter().find(|member| member.name == *key) {
-            None => return Ok(None),
-            Some(member) => {
-                if text.as_bytes().get(member.value_start) != Some(&b'{') {
-                    return Ok(None);
-                }
-                current_open = member.value_start;
-                current = scan_object(text, current_open)?;
-                check_duplicate(&current)?;
-            }
-        }
-    }
-    Ok(Some((current_open, current)))
-}
-
-fn reparsed(text: &str) -> Result<String, String> {
-    parse(text)?;
-    Ok(text.to_string())
-}
-
-/// 按路径设置成员。内容相同时一个字节都不动；已有的对象逐个成员改；没有就加在所在对象最后，缺的上级对象一并补上。
+/// 按路径设置成员。内容相同时一个字节都不动；已有的对象逐个成员改；没有就加在所在对象最后，
+/// 缺的上级对象一并补上。
 pub fn set(text: &str, path: &[&str], node: &Node) -> Result<String, String> {
-    if path.is_empty() {
-        return Err("路径不能为空".to_string());
-    }
+    let nested = |keys: &[&str]| {
+        keys.iter().rev().fold(node.clone(), |node, key| {
+            Node::Object(vec![(key.to_string(), node)])
+        })
+    };
     if text.trim().is_empty() {
-        // 新文档：{⏎  …⏎}⏎，两空格，LF
-        let newline = "\n";
-        let unit = "  ";
-        let mut inner = node.clone();
-        for key in path[1..].iter().rev() {
-            inner = Node::Object(vec![(key.to_string(), inner)]);
-        }
-        let member_indent = unit.to_string();
-        let member = format!(
-            "{}: {}",
-            json_string(path[0]),
-            render_node(&inner, unit, &member_indent, newline, false)
-        );
-        return Ok(format!(
-            "{{{newline}{member_indent}{member}{newline}}}{newline}"
-        ));
+        return Ok(to_text(&nested(path)) + "\n");
     }
-    let out = set_in_existing(text, path, node)?;
-    reparsed(&out)
-}
-
-fn set_in_existing(text: &str, path: &[&str], node: &Node) -> Result<String, String> {
-    let root = scan_root(text)?;
-    check_duplicate(&root)?;
-    let unit = infer_indent_unit(text, &root);
-
-    // 逐级找已有的对象，记录最深一层
-    let mut depth = 0usize;
-    let mut current = root.clone();
-    while depth < path.len() - 1 {
-        match current.members.iter().find(|m| m.name == path[depth]) {
-            Some(member) if text.as_bytes().get(member.value_start) == Some(&b'{') => {
-                let child = scan_object(text, member.value_start)?;
-                check_duplicate(&child)?;
-                current = child;
-                depth += 1;
-            }
-            Some(_) => {
-                return Err(format!("配置路径 {} 不是 JSON 对象", path[depth]));
-            }
-            None => break,
-        }
-    }
-
-    if depth == path.len() - 1 {
-        // 父对象存在：合并或替换或插入最后一级
-        let key = path[path.len() - 1];
-        if let Some(member) = current.members.iter().find(|m| m.name == key) {
-            return set_existing_member(text, member, node, &unit);
-        }
-        let out = insert_member(text, &current, key, node, &unit)?;
-        return Ok(out);
-    }
-
-    // 缺的上级对象一并补上：包成嵌套对象插入到最深一层
-    let mut inner = node.clone();
-    for key in path[depth + 1..].iter().rev() {
-        inner = Node::Object(vec![(key.to_string(), inner)]);
-    }
-    insert_member(text, &current, path[depth], &inner, &unit)
-}
-
-fn set_existing_member(
-    text: &str,
-    member: &MemberSpan,
-    node: &Node,
-    unit: &str,
-) -> Result<String, String> {
-    let existing_text = &text[member.value_start..member.value_end];
-    let existing_parsed = parse(existing_text).ok();
-    let target = node_to_json(node);
-
-    // 对象合并：已有值是对象且节点是对象
-    if let (Node::Object(entries), Some(Value::Object(_))) = (node, &existing_parsed) {
-        if text.as_bytes().get(member.value_start) == Some(&b'{') {
-            let object = scan_object(text, member.value_start)?;
-            check_duplicate(&object)?;
-            let mut out = text.to_string();
-            // 删掉节点里没有的成员（从后往前，位置不失效）
-            let extra: Vec<usize> = object
-                .members
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| !entries.iter().any(|(key, _)| key == &m.name))
-                .map(|(index, _)| index)
-                .collect();
-            // 从后往前删，每次重新扫描（删除点都在对象内部，open 位置不变）
-            for index in extra.iter().rev() {
-                let obj = scan_object(&out, member.value_start)?;
-                out = remove_member(&out, &obj, *index);
-            }
-            // 逐个设置节点里的成员
-            for (key, value) in entries {
-                out = set_nested_in_object(&out, member.value_start, key, value, unit)?;
-            }
-            return Ok(out);
-        }
-    }
-
-    // 内容相同：一个字节都不动
-    if existing_parsed.as_ref() == Some(&target) {
-        return Ok(text.to_string());
-    }
-
-    let newline = newline_of(text);
-
-    // 数组：元素个数相同时只替换有变化的元素，元素之间的注释与排版不动
-    if let Node::Array(values) = node {
-        if let Some(elements) = scan_array_elements(text, member.value_start)? {
-            if elements.len() == values.len() {
-                let mut out = text.to_string();
-                for (index, (start, end)) in elements.iter().enumerate().rev() {
-                    let existing = parse(&text[*start..*end]).ok();
-                    let target = node_to_json(&values[index]);
-                    if existing.as_ref() == Some(&target) {
-                        continue;
-                    }
-                    let compact = !text[*start..*end].contains(['\n', '\r']);
-                    let indent = line_indent(text, *start);
-                    let rendered = render_node(&values[index], unit, &indent, newline, compact);
-                    out.replace_range(*start..*end, &rendered);
-                }
-                return Ok(out);
-            }
-        }
-    }
-
-    // 替换：单行保持单行，多行保持多行
-    let compact = !existing_text.contains(['\n', '\r']);
-    let indent = line_indent(text, member.key_start);
-    let rendered = render_node(node, unit, &indent, newline, compact);
-    let mut out = text.to_string();
-    out.replace_range(member.value_start..member.value_end, &rendered);
+    let (parent, missing) = descend(text, path)?;
+    let style = Style::of(text);
+    let key = missing[0];
+    let out = match parent.find(key) {
+        Some(member) if missing.len() == 1 => replace(text, member.value.clone(), node, &style),
+        Some(_) => return Err(format!("配置里的 {key} 不是 JSON 对象")),
+        None => insert(text, &parent, key, &nested(&missing[1..]), &style),
+    };
+    parse(&out)?;
     Ok(out)
-}
-
-/// 在 open 位置的对象里设置一个成员（对象合并的递归步）。
-fn set_nested_in_object(
-    text: &str,
-    open: usize,
-    key: &str,
-    node: &Node,
-    unit: &str,
-) -> Result<String, String> {
-    let object = scan_object(text, open)?;
-    check_duplicate(&object)?;
-    if let Some(member) = object.members.iter().find(|m| m.name == key) {
-        return set_existing_member(text, member, node, unit);
-    }
-    insert_member(text, &object, key, node, unit)
 }
 
 /// 按路径删除成员：只删它自己和同一行的行尾注释，别处的注释不动。没有时原样返回。
 pub fn remove(text: &str, path: &[&str]) -> Result<String, String> {
-    if path.is_empty() {
-        return Err("路径不能为空".to_string());
-    }
     if text.trim().is_empty() {
         return Ok(text.to_string());
     }
-    let Some((_, parent)) = locate_parent(text, path)? else {
+    let (parent, missing) = descend(text, path)?;
+    let at = parent
+        .members
+        .iter()
+        .position(|member| member.name == missing[0]);
+    let (Some(index), 1) = (at, missing.len()) else {
         return Ok(text.to_string());
     };
-    let key = path[path.len() - 1];
-    let Some(index) = parent.members.iter().position(|m| m.name == key) else {
-        return Ok(text.to_string());
-    };
-    let out = remove_member(text, &parent, index);
-    // 折叠空对象
-    let reparsed_root = scan_root(&out).map_err(|error| error.to_string());
-    match reparsed_root {
-        Ok(_) => {
-            let collapsed = collapse_empty_at(&out, path)?;
-            reparsed(&collapsed)
-        }
-        Err(error) => Err(error),
+    let out = cut(text, &parent, index);
+    parse(&out)?;
+    Ok(out)
+}
+
+/// 单独写出一个值：两个空格缩进，`\n` 换行。
+pub fn to_text(node: &Node) -> String {
+    render(node, &Style::default(), Some(""))
+}
+
+// ── 定位 ──────────────────────────────────────────────────────────────
+
+struct Member {
+    name: String,
+    start: usize,
+    value: Range<usize>,
+    /// 值后面的逗号，包括尾逗号。
+    comma: Option<usize>,
+}
+
+impl Member {
+    /// 值和它的逗号结束的位置。
+    fn end(&self) -> usize {
+        self.comma.map_or(self.value.end, |comma| comma + 1)
     }
 }
 
-/// 折叠 path 父对象（删除后可能变空）。对象内部还有注释时保留。
-fn collapse_empty_at(text: &str, path: &[&str]) -> Result<String, String> {
-    // 重新扫描定位（位置在删除后已变化）
-    let mut current_open = skip_trivia(text, 0)?;
-    if text.as_bytes().get(current_open) != Some(&b'{') {
-        return Ok(text.to_string());
+struct Object {
+    open: usize,
+    close: usize,
+    members: Vec<Member>,
+}
+
+impl Object {
+    fn find(&self, key: &str) -> Option<&Member> {
+        self.members.iter().find(|member| member.name == key)
     }
-    let mut current = scan_object(text, current_open)?;
-    for key in &path[..path.len() - 1] {
-        match current.members.iter().find(|m| m.name == *key) {
-            Some(member) if text.as_bytes().get(member.value_start) == Some(&b'{') => {
-                current_open = member.value_start;
-                current = scan_object(text, current_open)?;
+}
+
+fn is(text: &str, pos: usize, byte: u8) -> bool {
+    text.as_bytes().get(pos) == Some(&byte)
+}
+
+/// 跳过空白和注释。
+fn skip(text: &str, mut pos: usize) -> usize {
+    loop {
+        let rest = text[pos..].trim_start();
+        pos = text.len() - rest.len();
+        let comment = if rest.starts_with("//") {
+            rest.find('\n')
+        } else if let Some(body) = rest.strip_prefix("/*") {
+            body.find("*/").map(|end| end + 4)
+        } else {
+            return pos;
+        };
+        pos += comment.unwrap_or(rest.len());
+    }
+}
+
+fn string_end(text: &str, start: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut pos = start + 1;
+    while pos < bytes.len() && bytes[pos] != b'"' {
+        pos += if bytes[pos] == b'\\' { 2 } else { 1 };
+    }
+    (pos + 1).min(bytes.len())
+}
+
+/// 以下几个函数只用在已经确认合法的文本上。
+fn value_end(text: &str, start: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut depth = 0;
+    let mut pos = start;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'"' => pos = string_end(text, pos),
+            b'/' if depth > 0 => pos = skip(text, pos),
+            b'{' | b'[' => {
+                depth += 1;
+                pos += 1;
             }
-            _ => return Ok(text.to_string()),
+            b'}' | b']' if depth > 0 => {
+                depth -= 1;
+                pos += 1;
+            }
+            b'}' | b']' | b',' | b'/' if depth == 0 => return pos,
+            byte if depth == 0 && byte.is_ascii_whitespace() => return pos,
+            _ => {
+                pos += 1;
+                continue;
+            }
+        }
+        if depth == 0 {
+            return pos;
         }
     }
-    collapse_if_empty(text, current_open)
+    pos
+}
+
+fn object(text: &str, open: usize) -> Object {
+    let mut members = Vec::new();
+    let mut pos = skip(text, open + 1);
+    while is(text, pos, b'"') {
+        let key = pos..string_end(text, pos);
+        let colon = skip(text, key.end);
+        let start = skip(text, colon + 1);
+        let value = start..value_end(text, start);
+        let next = skip(text, value.end);
+        let comma = is(text, next, b',').then_some(next);
+        members.push(Member {
+            name: serde_json::from_str(&text[key.clone()]).unwrap_or_default(),
+            start: key.start,
+            value,
+            comma,
+        });
+        pos = comma.map_or(next, |comma| skip(text, comma + 1));
+    }
+    Object {
+        open,
+        close: pos,
+        members,
+    }
+}
+
+fn elements(text: &str, open: usize) -> Vec<Range<usize>> {
+    let mut elements = Vec::new();
+    let mut pos = skip(text, open + 1);
+    while !is(text, pos, b']') {
+        let end = value_end(text, pos);
+        elements.push(pos..end);
+        pos = skip(text, end);
+        if is(text, pos, b',') {
+            pos = skip(text, pos + 1);
+        }
+    }
+    elements
+}
+
+/// 沿路径往里走，返回走到的最里层对象，和还没走完的键（至少剩最后一个）。
+fn descend<'p, 'k>(text: &str, mut path: &'p [&'k str]) -> Result<(Object, &'p [&'k str]), String> {
+    if !parse(text)?.is_object() {
+        return Err("配置的最外层不是 JSON 对象".to_string());
+    }
+    let mut current = object(text, skip(text, 0));
+    loop {
+        let mut names: Vec<&str> = current.members.iter().map(|m| m.name.as_str()).collect();
+        names.sort_unstable();
+        if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(format!("配置里有重复的键：{}", pair[0]));
+        }
+        match current.find(path[0]).map(|member| member.value.start) {
+            Some(open) if path.len() > 1 && is(text, open, b'{') => {
+                current = object(text, open);
+                path = &path[1..];
+            }
+            _ => return Ok((current, path)),
+        }
+    }
+}
+
+// ── 排版 ──────────────────────────────────────────────────────────────
+
+struct Style {
+    newline: &'static str,
+    unit: String,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            newline: "\n",
+            unit: "  ".to_string(),
+        }
+    }
+}
+
+impl Style {
+    fn of(text: &str) -> Self {
+        let root = object(text, skip(text, 0));
+        let base = indent_of(text, root.open);
+        let first = root.members.iter().find(|m| starts_line(text, m.start));
+        let unit = first.and_then(|member| indent_of(text, member.start).strip_prefix(base));
+        let default = Self::default();
+        Self {
+            newline: if text.contains("\r\n") { "\r\n" } else { "\n" },
+            unit: unit
+                .filter(|unit| !unit.is_empty())
+                .map_or(default.unit, str::to_string),
+        }
+    }
+}
+
+fn line_start(text: &str, pos: usize) -> usize {
+    text[..pos].rfind('\n').map_or(0, |at| at + 1)
+}
+
+fn indent_of(text: &str, pos: usize) -> &str {
+    let line = &text[line_start(text, pos)..];
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+
+/// 这个位置前面，同一行里只有缩进。
+fn starts_line(text: &str, pos: usize) -> bool {
+    pos == line_start(text, pos) + indent_of(text, pos).len() && text[..pos].contains('\n')
+}
+
+/// `pos` 之后直到行尾只有空白或一个注释时，返回注释结束的位置（没有注释就是 `pos`）。
+fn line_tail(text: &str, pos: usize) -> Option<usize> {
+    let line = text[pos..].split(['\r', '\n']).next().unwrap_or_default();
+    let rest = line.trim();
+    let whole = match rest.strip_prefix("/*") {
+        Some(body) => body.len() > 1 && body.find("*/") == Some(body.len() - 2),
+        None => rest.is_empty() || rest.starts_with("//"),
+    };
+    let comment = if rest.starts_with("//") {
+        line.len()
+    } else {
+        line.trim_end().len()
+    };
+    whole.then_some(if rest.is_empty() { pos } else { pos + comment })
+}
+
+fn quote(text: &str) -> String {
+    Value::from(text).to_string()
+}
+
+/// `indent` 为空时写成一行，否则是这个值所在行的缩进。
+fn render(node: &Node, style: &Style, indent: Option<&str>) -> String {
+    let (brackets, items): (_, Vec<(String, &Node)>) = match node {
+        Node::String(text) => return quote(text),
+        Node::Bool(value) => return value.to_string(),
+        Node::Array(items) => (
+            ("[", "]"),
+            items.iter().map(|item| (String::new(), item)).collect(),
+        ),
+        Node::Object(items) => (
+            ("{", "}"),
+            items
+                .iter()
+                .map(|(key, item)| (quote(key) + ": ", item))
+                .collect(),
+        ),
+    };
+    let inner = indent.map(|indent| indent.to_string() + &style.unit);
+    let items: Vec<String> = items
+        .iter()
+        .map(|(key, item)| format!("{key}{}", render(item, style, inner.as_deref())))
+        .collect();
+    let (open, close) = brackets;
+    match (indent, inner) {
+        (Some(indent), Some(inner)) if !items.is_empty() => {
+            let line = format!("{}{inner}", style.newline);
+            let items = items.join(&format!(",{line}"));
+            format!("{open}{line}{items}{}{indent}{close}", style.newline)
+        }
+        _ => format!("{open}{}{close}", items.join(", ")),
+    }
+}
+
+// ── 改写 ──────────────────────────────────────────────────────────────
+
+fn splice(text: &str, range: Range<usize>, new: &str) -> String {
+    [&text[..range.start], new, &text[range.end..]].concat()
+}
+
+fn insert(text: &str, parent: &Object, key: &str, node: &Node, style: &Style) -> String {
+    let inside = parent.open + 1..parent.close;
+    let newline = style.newline;
+    let outer = indent_of(text, parent.open);
+    let first = parent.members.iter().find(|m| starts_line(text, m.start));
+    let indent = match first {
+        Some(member) => indent_of(text, member.start).to_string(),
+        None => outer.to_string() + &style.unit,
+    };
+    let member = |indent| format!("{}: {}", quote(key), render(node, style, indent));
+    let Some(last) = parent.members.last() else {
+        let member = member(Some(&indent));
+        return if text[inside.clone()].trim().is_empty() {
+            splice(
+                text,
+                inside,
+                &format!("{newline}{indent}{member}{newline}{outer}"),
+            )
+        } else if starts_line(text, parent.close) {
+            let at = line_start(text, parent.close);
+            splice(text, at..at, &format!("{indent}{member}{newline}"))
+        } else {
+            splice(text, parent.close..parent.close, &format!("{member} "))
+        };
+    };
+    if !text[inside].contains('\n') {
+        let member = member(None);
+        return match last.comma {
+            Some(comma) => splice(text, comma + 1..comma + 1, &format!(" {member},")),
+            None => splice(text, last.value.end..last.value.end, &format!(", {member}")),
+        };
+    }
+    let line = format!("{newline}{indent}{}", member(Some(&indent)));
+    let end = last.end();
+    let tail = line_tail(text, end).unwrap_or(end);
+    match last.comma {
+        Some(_) => splice(text, tail..tail, &(line + ",")),
+        None => {
+            let text = splice(text, tail..tail, &line);
+            splice(&text, end..end, ",")
+        }
+    }
+}
+
+fn cut(text: &str, parent: &Object, index: usize) -> String {
+    let member = &parent.members[index];
+    let end = member.end();
+    let before = index.checked_sub(1).map(|index| &parent.members[index]);
+    let own_line = starts_line(text, member.start).then(|| line_tail(text, end));
+    let out = if let Some(tail) = own_line.flatten() {
+        let next = text[tail..]
+            .find('\n')
+            .map_or(text.len(), |at| tail + at + 1);
+        let out = splice(text, line_start(text, member.start)..next, "");
+        match before.and_then(|before| before.comma) {
+            Some(comma) if member.comma.is_none() => splice(&out, comma..comma + 1, ""),
+            _ => out,
+        }
+    } else if let (None, Some(before)) = (member.comma, before) {
+        splice(text, before.value.end..end, "")
+    } else {
+        let spaces = text[end..].len() - text[end..].trim_start_matches([' ', '\t']).len();
+        splice(text, member.start..end + spaces, "")
+    };
+    let rest = object(&out, parent.open);
+    let inside = rest.open + 1..rest.close;
+    if rest.members.is_empty() && out[inside.clone()].trim().is_empty() {
+        return splice(&out, inside, "");
+    }
+    out
+}
+
+fn replace(text: &str, range: Range<usize>, node: &Node, style: &Style) -> String {
+    let old = &text[range.clone()];
+    if parse(old).ok() == serde_json::from_str(&to_text(node)).ok() {
+        return text.to_string();
+    }
+    match node {
+        Node::Object(items) if old.starts_with('{') => {
+            let mut out = text.to_string();
+            for (key, item) in items {
+                let current = object(&out, range.start);
+                out = match current.find(key) {
+                    Some(member) => replace(&out, member.value.clone(), item, style),
+                    None => insert(&out, &current, key, item, style),
+                };
+            }
+            let extra = |member: &Member| !items.iter().any(|(key, _)| *key == member.name);
+            loop {
+                let current = object(&out, range.start);
+                match current.members.iter().position(extra) {
+                    Some(index) => out = cut(&out, &current, index),
+                    None => return out,
+                }
+            }
+        }
+        Node::Array(items) if old.starts_with('[') => {
+            let elements = elements(text, range.start);
+            if elements.len() == items.len() {
+                let pairs = elements.into_iter().zip(items).rev();
+                return pairs.fold(text.to_string(), |text, (range, item)| {
+                    replace(&text, range, item, style)
+                });
+            }
+            let indent = old.contains('\n').then(|| indent_of(text, range.start));
+            splice(text, range, &render(node, style, indent))
+        }
+        _ => {
+            let indent = old.contains('\n').then(|| indent_of(text, range.start));
+            splice(text, range, &render(node, style, indent))
+        }
+    }
+}
+
+/// 把注释和尾逗号换成空格，行列位置不变；没写完的块注释留着，让解析报错。
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(char) = text[pos..].chars().next() {
+        let rest = &text[pos + char.len_utf8()..];
+        let closing = |pos| is(text, pos, b'}') || is(text, pos, b']');
+        let (end, blank) = match char {
+            '"' => (string_end(text, pos), false),
+            '/' if rest.starts_with('/') => (skip(text, pos), true),
+            '/' if rest.starts_with('*') && rest[1..].contains("*/") => (skip(text, pos), true),
+            _ => {
+                let end = pos + char.len_utf8();
+                (end, char == ',' && closing(skip(text, end)))
+            }
+        };
+        let part = text[pos..end].chars();
+        out.extend(part.map(|c| if blank && c != '\n' { ' ' } else { c }));
+        pos = end;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1265,5 +803,65 @@ mod tests {
             bad.len(),
             bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n")
         );
+    }
+
+    /// 每一项：原文、加上 `mcp.n` 之后；删掉必须回到原文。
+    #[test]
+    fn unusual_layouts_round_trip() {
+        let cases = [
+            (
+                "{\n  \"mcp\": {\n    // 只有注释\n  }\n}\n",
+                "{\n  \"mcp\": {\n    // 只有注释\n    \"n\": true\n  }\n}\n",
+            ),
+            (
+                "{ \"mcp\": { /* 只有注释 */ } }",
+                "{ \"mcp\": { /* 只有注释 */ \"n\": true } }",
+            ),
+            (
+                "{\n  \"mcp\": {\n    \"a\": 1 /*x\n    y */\n  }\n}\n",
+                "{\n  \"mcp\": {\n    \"a\": 1,\n    \"n\": true /*x\n    y */\n  }\n}\n",
+            ),
+        ];
+        for (before, after) in cases {
+            for newline in ["\n", "\r\n"] {
+                let (before, after) = (before.replace('\n', newline), after.replace('\n', newline));
+                assert_eq!(
+                    set(&before, &["mcp", "n"], &Node::Bool(true)).unwrap(),
+                    after
+                );
+                assert_eq!(remove(&after, &["mcp", "n"]).unwrap(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn a_member_can_share_its_line_with_the_closing_brace() {
+        let before = "{\n  \"mcp\": {\n    \"a\": 1, }\n}\n";
+        let after = set(before, &["mcp", "n"], &Node::Bool(true)).unwrap();
+        assert_eq!(
+            after,
+            "{\n  \"mcp\": {\n    \"a\": 1,\n    \"n\": true, }\n}\n"
+        );
+        assert_eq!(
+            remove(&after, &["mcp", "n"]).unwrap(),
+            "{\n  \"mcp\": {\n    \"a\": 1,\n    }\n}\n"
+        );
+    }
+
+    #[test]
+    fn broken_documents_are_errors_with_the_right_position() {
+        for (text, place) in [
+            ("{\"a\": 1 / }", "line 1 column 9"),
+            ("{\"a\": 1} /* 没写完", "line 1 column 10"),
+            (
+                "{\n  // 注释\n  \"a\": \"sk-不能露出来\" \"b\": 1\n}",
+                "line 3 column",
+            ),
+            ("[1]", "最外层不是 JSON 对象"),
+        ] {
+            let error = set(text, &["n"], &Node::Bool(true)).unwrap_err();
+            assert!(error.contains(place), "{text}: {error}");
+            assert!(!error.contains("sk-"), "{error}");
+        }
     }
 }

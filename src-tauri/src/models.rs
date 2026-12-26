@@ -91,7 +91,7 @@ pub struct ImportSkillResult {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentType {
     Universal,
@@ -118,10 +118,37 @@ pub enum AgentType {
     Hermes,
     Kiro,
     /// 多个工具共同读取的 `~/.agents/skills`；它是一个目录，不是预设，也不会存进设置。
+    /// 始终放在最后：[`AgentType::ALL`] 的长度按它算。
     Shared,
 }
 
 impl AgentType {
+    /// 全部类型，顺序和定义一致；漏写一个就编译不过。
+    pub const ALL: [AgentType; AgentType::Shared as usize + 1] = [
+        AgentType::Universal,
+        AgentType::Codex,
+        AgentType::Claude,
+        AgentType::ClaudeCode,
+        AgentType::ClaudeCowork,
+        AgentType::Cursor,
+        AgentType::Trae,
+        AgentType::Custom,
+        AgentType::CherryStudio,
+        AgentType::OpenCode,
+        AgentType::Antigravity,
+        AgentType::Devin,
+        AgentType::MimoCode,
+        AgentType::XiaomiMimo,
+        AgentType::Alma,
+        AgentType::Qoder,
+        AgentType::QoderCn,
+        AgentType::Dsh,
+        AgentType::OrcaBots,
+        AgentType::Hermes,
+        AgentType::Kiro,
+        AgentType::Shared,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             AgentType::Universal => "universal",
@@ -405,22 +432,25 @@ pub struct McpServerConfig {
     pub headers: HashMap<String, String>,
     #[serde(default)]
     pub disabled: bool,
-    #[serde(default)]
-    pub timeout_sec: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentMcpServer {
     pub agent_id: String,
+    /// 有几份配置的 Harness 带上是哪一份，例如 Qoder CLI。
     pub agent_name: String,
+    /// 写入目标名：cursor、qoder.cli、custom:<id>。
+    #[serde(default)]
+    pub target: String,
     pub config_path: String,
     pub config: McpServerConfig,
-    pub fingerprint: String,
-    #[serde(default)]
-    pub raw_config: Option<String>,
+    /// 导入资源库后不会保留的字段名。
     #[serde(default)]
     pub dropped: Vec<String>,
+    /// 这个工具的配置分不清 SSE 和 HTTP。
+    #[serde(skip)]
+    pub sse_unknown: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -431,24 +461,6 @@ pub struct GroupedMcpServer {
     pub agent_ids: Vec<String>,
     #[serde(default)]
     pub disabled_agent_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpOperationResult {
-    pub agent_id: String,
-    pub server_name: String,
-    pub action: String,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpTestResult {
-    pub agent_id: String,
-    pub server_name: String,
-    pub success: bool,
-    pub message: String,
 }
 
 // ── Skills 同步数据模型 ───────────────────────────────────────────────

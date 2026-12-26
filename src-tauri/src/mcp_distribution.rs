@@ -5,19 +5,26 @@ use crate::{
     legacy_migration::LegacyLocations,
     library_install::contained_in_isolation,
     mcp_config_edit::{self, NormalizedMcpEntry},
-    mcp_dialect::{self, Dialect, CLAUDE, CODEX, GENERIC, OPENCODE, TRAE},
-    mcp_library::{self, LocalFile, StoredServer},
+    mcp_dialect::{self, Dialect},
+    mcp_library::{self, config_from_stored, LocalFile, StoredServer},
+    mcp_spec::{self, canonical_target},
     models::{AgentProfile, AgentType, McpServerConfig, McpTransport},
     service::AppService,
-    variant_verification::canonical_target,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
+
+mod execute;
+mod plan;
+mod restore;
+use execute::execute;
+use plan::{Planner, Step, Work};
+pub(crate) use restore::{confirm_restore, preview_restore};
+pub use restore::{cli_library_mcp_backups, cli_library_mcp_restore, Restored};
 
 const RECORDS_FILE: &str = "library-mcp-installs.json";
 
@@ -76,9 +83,20 @@ pub struct McpDistributionItem {
     /// 写入或移出前后实际运行的命令，供本人批准前核对；本机路径用真实值，密钥仍是占位。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch: Option<serde_json::Value>,
+    /// 写之前要让本人知道的事。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// 会把真实密钥明文写进配置文件；有它时默认不勾选。只含字段名和变量名。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plaintext_fields: Vec<String>,
     pub observed: String,
     pub selectable: bool,
     pub default_selected: bool,
+    /// 改写前那份配置的备份编号，可用 `library-mcp-restore` 恢复。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -222,14 +240,16 @@ pub fn list_mcp_installs(service: &AppService) -> AppResult<Vec<McpInstallView>>
     let mut installs = read_records(&service.data_dir())?.installs;
     installs.retain(|record| !hidden.contains(&record.agent_id));
     installs.sort_by(|a, b| (&a.target, &a.server).cmp(&(&b.target, &b.server)));
+    let name = |record: &McpInstallRecord| {
+        let agent = agents.iter().find(|agent| agent.id == record.agent_id)?;
+        let endpoints = crate::mcp_spec::endpoints(agent).ok()?;
+        let endpoint = endpoints.into_iter().find(|endpoint| endpoint.target == record.target);
+        Some(endpoint.map_or_else(|| agent.name.clone(), |endpoint| endpoint.name))
+    };
     Ok(installs
         .into_iter()
         .map(|record| McpInstallView {
-            target_name: agents
-                .iter()
-                .find(|agent| agent.id == record.agent_id)
-                .map(agent_display_name)
-                .unwrap_or_else(|| target_fallback_name(&record.target)),
+            target_name: name(&record).unwrap_or_else(|| mcp_spec::target_name(&record.target)),
             in_library: mcp_library::find_stored(&stored, &record.server).is_some(),
             server: record.server,
             target: record.target,
@@ -376,115 +396,6 @@ fn normalize_request(
     Ok((targets, removes))
 }
 
-fn target_for_agent(agent: &AgentProfile) -> Option<String> {
-    match agent.agent_type {
-        AgentType::Universal => None,
-        AgentType::Custom => Some(format!("custom:{}", agent.id)),
-        _ => Some(agent.agent_type.as_str().to_string()),
-    }
-}
-
-fn agent_display_name(agent: &AgentProfile) -> String {
-    if agent.name.trim().is_empty() {
-        agent
-            .agent_type
-            .default_name()
-            .unwrap_or(&agent.id)
-            .to_string()
-    } else {
-        agent.name.clone()
-    }
-}
-
-fn format_for_agent(agent: &AgentProfile) -> Result<Option<&'static Dialect>, String> {
-    match agent.agent_type {
-        AgentType::Codex => Ok(Some(&CODEX)),
-        AgentType::ClaudeCode => Ok(Some(&CLAUDE)),
-        AgentType::OpenCode => Ok(Some(&OPENCODE)),
-        AgentType::Trae => Ok(Some(&TRAE)),
-        AgentType::Custom => {
-            let config = agent.adapter_config.as_ref();
-            let format = config
-                .and_then(|value| value.get("mcpFormat"))
-                .and_then(|value| value.as_str())
-                .unwrap_or_default();
-            let path = config
-                .and_then(|value| value.get("mcpConfigPath"))
-                .and_then(|value| value.as_str())
-                .unwrap_or_default();
-            if format.is_empty() && path.trim().is_empty() {
-                return Err("自定义 Harness 未填写 MCP 配置路径与格式".to_string());
-            }
-            let mapped: &'static Dialect = match format {
-                "generic" => &GENERIC,
-                "claude" => &CLAUDE,
-                "codex" => &CODEX,
-                "opencode" => &OPENCODE,
-                "trae" => &TRAE,
-                other => return Err(format!("不支持的 MCP 格式：{other}")),
-            };
-            Ok(Some(mapped))
-        }
-        _ => Ok(None),
-    }
-}
-
-/// 执行时从 item 存的 agentId 找回方言；找不到按名字查。
-fn dialect_for_item(service: &AppService, item: &McpDistributionItem) -> Option<&'static Dialect> {
-    if let Some(agent_id) = &item.agent_id {
-        if let Ok(agents) = service.list_agents() {
-            if let Some(agent) = agents.iter().find(|agent| &agent.id == agent_id) {
-                if let Ok(Some(dialect)) = format_for_agent(agent) {
-                    return Some(dialect);
-                }
-            }
-        }
-    }
-    item.format
-        .as_deref()
-        .and_then(mcp_dialect::named)
-}
-
-fn observed_file(path: &Path) -> String {
-    match fs::read(path) {
-        Ok(bytes) => format!("sha256:{:x}", Sha256::digest(&bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent".to_string(),
-        Err(_) => "absent".to_string(),
-    }
-}
-
-fn config_from_stored(server: &StoredServer) -> AppResult<McpServerConfig> {
-    let transport = match server.transport.as_str() {
-        "stdio" => McpTransport::Stdio,
-        "http" => McpTransport::Http,
-        "sse" => McpTransport::Sse,
-        other => {
-            return Err(AppError::Message(format!(
-                "资源库 MCP 服务配置损坏：未知传输类型「{other}」"
-            )))
-        }
-    };
-    Ok(McpServerConfig {
-        name: server.name.clone(),
-        transport,
-        command: server.command.clone(),
-        args: server.args.clone(),
-        env: server
-            .env
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        url: server.url.clone(),
-        headers: server
-            .headers
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        disabled: false,
-        timeout_sec: None,
-    })
-}
-
 fn refilled_at_after_write<'a>(
     local: &'a LocalFile,
     server_name: &str,
@@ -577,407 +488,6 @@ fn launch_after(server: &StoredServer, local: &LocalFile) -> serde_json::Value {
     definition
 }
 
-fn blocked_item(
-    pair: &PairRequest,
-    target_name: String,
-    action: &str,
-    cause: String,
-    reason: String,
-) -> McpDistributionItem {
-    McpDistributionItem {
-        id: format!("{}@{}", pair.server, pair.target),
-        server: pair.server.clone(),
-        target: pair.target.clone(),
-        target_name,
-        agent_id: None,
-        config_path: None,
-        format: None,
-        action: action.to_string(),
-        status: "blocked".to_string(),
-        cause,
-        reason: Some(reason),
-        missing_secrets: Vec::new(),
-        missing_local_paths: Vec::new(),
-        entry: None,
-        launch: None,
-        observed: "absent".to_string(),
-        selectable: false,
-        default_selected: false,
-        result: None,
-        result_reason: None,
-    }
-}
-
-/// 本机没有可用 Harness 的原因；只是被隐藏时说明怎样恢复。
-fn missing_harness_reason(service: &AppService, target: &str) -> AppResult<String> {
-    Ok(
-        crate::library_install::hidden_reason(&service.locations()?, target)
-            .unwrap_or_else(|| format!("本机没有配置 Harness {}", target_fallback_name(target))),
-    )
-}
-
-fn target_fallback_name(target: &str) -> String {
-    crate::library_install::target_display_name(target)
-}
-
-fn build_install_item(
-    service: &AppService,
-    pair: &PairRequest,
-    stored: &StoredServer,
-    agents: &[AgentProfile],
-    records: &[McpInstallRecord],
-    local: &LocalFile,
-) -> AppResult<McpDistributionItem> {
-    let fallback_name = target_fallback_name(&pair.target);
-    let Some(agent) = agents
-        .iter()
-        .find(|agent| target_for_agent(agent).as_deref() == Some(pair.target.as_str()))
-    else {
-        return Ok(blocked_item(
-            pair,
-            fallback_name.clone(),
-            "install",
-            format!("新安装：{fallback_name} 尚未配置 {}", stored.name),
-            missing_harness_reason(service, &pair.target)?,
-        ));
-    };
-    let target_name = agent_display_name(agent);
-    let dialect = match format_for_agent(agent) {
-        Ok(Some(dialect)) => dialect,
-        Ok(None) => {
-            return Ok(blocked_item(
-                pair,
-                target_name.clone(),
-                "install",
-                format!("新安装：向 {target_name} 写入 {}", stored.name),
-                format!("暂不支持写入 {target_name} 的 MCP 配置"),
-            ))
-        }
-        Err(reason) => {
-            return Ok(blocked_item(
-                pair,
-                target_name.clone(),
-                "install",
-                format!("新安装：向 {target_name} 写入 {}", stored.name),
-                reason,
-            ))
-        }
-    };
-    let format = dialect.name.to_string();
-    let Some(config_path) = crate::mcp_service::mcp_config_path_for(agent) else {
-        return Ok(blocked_item(
-            pair,
-            target_name.clone(),
-            "install",
-            format!("新安装：向 {target_name} 写入 {}", stored.name),
-            format!("无法确定 {target_name} 的 MCP 配置路径"),
-        ));
-    };
-    let config_path_text = config_path.to_string_lossy().to_string();
-    let mut item = McpDistributionItem {
-        id: format!("{}@{}", stored.name, pair.target),
-        server: stored.name.clone(),
-        target: pair.target.clone(),
-        target_name: target_name.clone(),
-        agent_id: Some(agent.id.clone()),
-        config_path: Some(config_path_text.clone()),
-        format: Some(format.clone()),
-        action: "install".to_string(),
-        status: "ready".to_string(),
-        cause: format!("新安装：{target_name} 尚未配置 {}", stored.name),
-        reason: None,
-        missing_secrets: Vec::new(),
-        missing_local_paths: Vec::new(),
-        entry: None,
-        launch: None,
-        observed: observed_file(&config_path),
-        selectable: true,
-        default_selected: true,
-        result: None,
-        result_reason: None,
-    };
-    if !contained_in_isolation(&config_path) {
-        item.status = "blocked".to_string();
-        item.reason = Some("配置文件路径不在隔离根目录内，未写入".to_string());
-        item.selectable = false;
-        item.default_selected = false;
-        return Ok(item);
-    }
-    if agent.agent_type == AgentType::Custom {
-        if let Err(error) = crate::custom_harness::check_mcp_file_matches_format(agent) {
-            item.status = "blocked".to_string();
-            item.reason = Some(error.to_string());
-            item.selectable = false;
-            item.default_selected = false;
-            return Ok(item);
-        }
-    }
-
-    let text = match fs::read_to_string(&config_path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            item.status = "blocked".to_string();
-            item.reason = Some(format!("配置文件不可读，未改动：{error}"));
-            item.selectable = false;
-            item.default_selected = false;
-            return Ok(item);
-        }
-    };
-    let existing = match mcp_config_edit::read(dialect, &text, &stored.name) {
-        Ok(existing) => existing.map(|entry| mcp_config_edit::normalized(dialect, &entry.config)),
-        Err(error) => {
-            item.status = "blocked".to_string();
-            item.reason = Some(format!("配置文件无法解析，未改动：{error}"));
-            item.selectable = false;
-            item.default_selected = false;
-            return Ok(item);
-        }
-    };
-    if let Ok(config) = config_from_stored(stored) {
-        if let Some(reason) = mcp_config_edit::refusal(dialect, &text, &config) {
-            item.status = "blocked".to_string();
-            item.reason = Some(reason);
-            item.selectable = false;
-            item.default_selected = false;
-            return Ok(item);
-        }
-    }
-
-    let source_fingerprint = source_fingerprint(stored, &format, local)?;
-    let record = records.iter().find(|record| {
-        record.server.to_lowercase() == stored.name.to_lowercase()
-            && record.agent_id == agent.id
-            && record.config_path == config_path_text
-    });
-    let before = record.zip(existing.as_ref()).map(|(record, entry)| {
-        let mut entry = entry.clone();
-        mask_entry(&mut entry, &record.secret_fields);
-        entry
-    });
-    if let Some(record) = record {
-        match existing {
-            None => {
-                item.action = "install".to_string();
-                item.cause = "重新写入：条目已不在配置文件中".to_string();
-            }
-            Some(existing_entry) => {
-                let entry_fingerprint =
-                    masked_entry_fingerprint(&existing_entry, &record.secret_fields, &format)?;
-                if entry_fingerprint == record.entry_fingerprint {
-                    if source_fingerprint == record.source_fingerprint {
-                        if let Some(filled_at) =
-                            refilled_at_after_write(local, &stored.name, &record.written_at)
-                        {
-                            item.action = "update".to_string();
-                            item.cause = format!(
-                                "重写：本机重新填写了密钥或本机路径（填写于 {filled_at}，晚于上次写入 {}），需要重写配置",
-                                record.written_at
-                            );
-                        } else {
-                            item.action = "keep".to_string();
-                            item.status = "unchanged".to_string();
-                            item.cause = "已是最新：配置与本程序写入记录一致".to_string();
-                            item.selectable = false;
-                            item.default_selected = false;
-                        }
-                    } else {
-                        item.action = "update".to_string();
-                        item.cause = "更新：资源库配置已变化".to_string();
-                    }
-                } else {
-                    item.status = "blocked".to_string();
-                    item.reason = Some("条目在本程序写入后被修改，不覆盖".to_string());
-                    item.selectable = false;
-                    item.default_selected = false;
-                }
-            }
-        }
-    } else if existing.is_some() {
-        item.status = "blocked".to_string();
-        item.reason = Some(format!(
-            "配置文件中已有同名条目「{}」，不是本程序写入，保持不变",
-            stored.name
-        ));
-        item.selectable = false;
-        item.default_selected = false;
-    }
-
-    let masked_config = config_from_stored(stored)?;
-    item.entry = Some(mcp_config_edit::render(
-        dialect,
-        &stored.name,
-        &masked_config,
-    )?);
-
-    if matches!(item.action.as_str(), "install" | "update") && item.status != "blocked" {
-        let (missing_secrets, missing_local_paths) =
-            mcp_library::missing_fields(stored, service.secrets.as_ref(), local)?;
-        if !missing_secrets.is_empty() || !missing_local_paths.is_empty() {
-            let fields = missing_secrets
-                .iter()
-                .chain(missing_local_paths.iter())
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("、");
-            item.status = "pendingFill".to_string();
-            item.reason = Some(format!(
-                "待补填：{fields}；用 library-mcp-fill 在本机补填后重新预览"
-            ));
-            item.missing_secrets = missing_secrets;
-            item.missing_local_paths = missing_local_paths;
-            item.selectable = false;
-            item.default_selected = false;
-        }
-    }
-    if item.selectable {
-        item.launch = Some(serde_json::json!({
-            "before": before,
-            "after": launch_after(stored, local),
-        }));
-    }
-    Ok(item)
-}
-
-fn block_remove_item(item: &mut McpDistributionItem, reason: String) {
-    item.status = "blocked".to_string();
-    item.reason = Some(reason);
-    item.selectable = false;
-    item.default_selected = false;
-}
-
-fn build_remove_item(
-    service: &AppService,
-    pair: &PairRequest,
-    agents: &[AgentProfile],
-    records: &[McpInstallRecord],
-) -> AppResult<McpDistributionItem> {
-    let fallback_name = target_fallback_name(&pair.target);
-    let Some(agent) = agents
-        .iter()
-        .find(|agent| target_for_agent(agent).as_deref() == Some(pair.target.as_str()))
-    else {
-        return Ok(blocked_item(
-            pair,
-            fallback_name.clone(),
-            "remove",
-            format!("移除：请求从 {fallback_name} 移除 {}", pair.server),
-            missing_harness_reason(service, &pair.target)?,
-        ));
-    };
-    let target_name = agent_display_name(agent);
-    let dialect = match format_for_agent(agent) {
-        Ok(Some(dialect)) => dialect,
-        Ok(None) => {
-            return Ok(blocked_item(
-                pair,
-                target_name.clone(),
-                "remove",
-                format!("移除：请求从 {target_name} 移除 {}", pair.server),
-                format!("暂不支持写入 {target_name} 的 MCP 配置"),
-            ))
-        }
-        Err(reason) => {
-            return Ok(blocked_item(
-                pair,
-                target_name.clone(),
-                "remove",
-                format!("移除：请求从 {target_name} 移除 {}", pair.server),
-                reason,
-            ))
-        }
-    };
-    let format = dialect.name.to_string();
-    let Some(config_path) = crate::mcp_service::mcp_config_path_for(agent) else {
-        return Ok(blocked_item(
-            pair,
-            target_name.clone(),
-            "remove",
-            format!("移除：请求从 {target_name} 移除 {}", pair.server),
-            format!("无法确定 {target_name} 的 MCP 配置路径"),
-        ));
-    };
-    let config_path_text = config_path.to_string_lossy().to_string();
-    let record = records.iter().find(|record| {
-        record.server.to_lowercase() == pair.server.to_lowercase()
-            && record.agent_id == agent.id
-            && record.config_path == config_path_text
-    });
-    let server_name = record
-        .map(|record| record.server.clone())
-        .unwrap_or_else(|| pair.server.clone());
-    let mut item = McpDistributionItem {
-        id: format!("{}@{}", pair.server, pair.target),
-        server: server_name.clone(),
-        target: pair.target.clone(),
-        target_name: target_name.clone(),
-        agent_id: Some(agent.id.clone()),
-        config_path: Some(config_path_text.clone()),
-        format: Some(format.clone()),
-        action: "remove".to_string(),
-        status: "ready".to_string(),
-        cause: format!("移除：请求从 {target_name} 移除 {server_name}"),
-        reason: None,
-        missing_secrets: Vec::new(),
-        missing_local_paths: Vec::new(),
-        entry: None,
-        launch: None,
-        observed: observed_file(&config_path),
-        selectable: true,
-        default_selected: false,
-        result: None,
-        result_reason: None,
-    };
-    if !contained_in_isolation(&config_path) {
-        block_remove_item(
-            &mut item,
-            "配置文件路径不在隔离根目录内，未移除".to_string(),
-        );
-        return Ok(item);
-    }
-    if agent.agent_type == AgentType::Custom {
-        if let Err(error) = crate::custom_harness::check_mcp_file_matches_format(agent) {
-            block_remove_item(&mut item, error.to_string());
-            return Ok(item);
-        }
-    }
-    let text = match fs::read_to_string(&config_path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            block_remove_item(&mut item, format!("配置文件不可读，未移除：{error}"));
-            return Ok(item);
-        }
-    };
-    let existing = match mcp_config_edit::read(dialect, &text, &server_name) {
-        Ok(existing) => existing.map(|entry| mcp_config_edit::normalized(dialect, &entry.config)),
-        Err(error) => {
-            block_remove_item(&mut item, format!("配置文件无法解析，未改动：{error}"));
-            return Ok(item);
-        }
-    };
-    let Some(record) = record else {
-        block_remove_item(&mut item, "本程序没有写入过该条目，不移除".to_string());
-        return Ok(item);
-    };
-    match existing {
-        None => {
-            item.cause = "条目已不在配置文件中，只清除写入记录".to_string();
-        }
-        Some(mut existing_entry) => {
-            let entry_fingerprint =
-                masked_entry_fingerprint(&existing_entry, &record.secret_fields, &format)?;
-            if entry_fingerprint != record.entry_fingerprint {
-                block_remove_item(&mut item, "条目在本程序写入后被修改，不移除".to_string());
-            } else {
-                mask_entry(&mut existing_entry, &record.secret_fields);
-                item.launch = Some(serde_json::json!({"before": existing_entry, "after": null}));
-            }
-        }
-    }
-    Ok(item)
-}
-
 fn finish_preview(
     targets: &[PairRequest],
     removes: &[PairRequest],
@@ -1046,36 +556,22 @@ fn finish_preview(
     })
 }
 
+/// 只读预览，和执行每一项要用的内容。
 fn generate_preview(
     service: &AppService,
     loc: &LegacyLocations,
     stored: &[StoredServer],
     target_pairs: &[PairRequest],
     remove_pairs: &[PairRequest],
-) -> AppResult<McpDistributionOutput> {
+) -> AppResult<(McpDistributionOutput, Vec<Option<Work>>)> {
     mcp_library::require_library(service)?;
-    let local = mcp_library::read_local_file(&service.data_dir())?;
-    let records = read_records(&service.data_dir())?;
     let (targets, removes) = normalize_request(loc, stored, target_pairs, remove_pairs)?;
-    let agents = service.list_agents()?;
-    let mut items = Vec::new();
-    for pair in &targets {
-        let server = mcp_library::find_stored(stored, &pair.server)
-            .expect("normalize_request 已检查目标服务")
-            .clone();
-        items.push(build_install_item(
-            service,
-            pair,
-            &server,
-            &agents,
-            &records.installs,
-            &local,
-        )?);
-    }
-    for pair in &removes {
-        items.push(build_remove_item(service, pair, &agents, &records.installs)?);
-    }
-    finish_preview(&targets, &removes, items)
+    let planner = Planner::new(service, stored)?;
+    let installs = targets.iter().map(|pair| planner.install(pair));
+    let steps = installs.chain(removes.iter().map(|pair| planner.remove(pair)));
+    let steps = steps.collect::<AppResult<Vec<Step>>>()?;
+    let (items, works) = steps.into_iter().map(|step| (step.item, step.work)).unzip();
+    Ok((finish_preview(&targets, &removes, items)?, works))
 }
 
 /// 执行前的全部校验：预览编号与勾选项；返回要执行的项。
@@ -1114,298 +610,6 @@ pub(crate) fn check_confirmation(
     Ok(selected)
 }
 
-fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> AppResult<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("config");
-    let temporary = path.with_file_name(format!(
-        ".{}.{}.tmp",
-        file_name,
-        uuid::Uuid::new_v4().simple()
-    ));
-    let result = (|| -> AppResult<()> {
-        fs::write(&temporary, bytes)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(metadata) = fs::metadata(path) {
-                fs::set_permissions(
-                    &temporary,
-                    std::fs::Permissions::from_mode(metadata.permissions().mode()),
-                )?;
-            }
-        }
-        fs::rename(&temporary, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
-}
-
-fn record_for_item(
-    service: &AppService,
-    item: &McpDistributionItem,
-    server: &StoredServer,
-    local: &LocalFile,
-    rendered_text: &str,
-) -> AppResult<McpInstallRecord> {
-    let format = item.format.clone().unwrap_or_default();
-    let dialect = dialect_for_item(service, item)
-        .ok_or_else(|| AppError::Message("无法确定 MCP 配置格式".to_string()))?;
-    let entry = mcp_config_edit::read(dialect, rendered_text, &server.name)
-        .map_err(AppError::Message)?
-        .map(|entry| mcp_config_edit::normalized(dialect, &entry.config))
-        .ok_or_else(|| AppError::Message("写入后的 MCP 条目无法读取".to_string()))?;
-    Ok(McpInstallRecord {
-        server: server.name.clone(),
-        target: item.target.clone(),
-        agent_id: item.agent_id.clone().unwrap_or_default(),
-        config_path: item.config_path.clone().unwrap_or_default(),
-        format: format.clone(),
-        secret_fields: server.secrets.clone(),
-        source_fingerprint: source_fingerprint(server, &format, local)?,
-        entry_fingerprint: masked_entry_fingerprint(&entry, &server.secrets, &format)?,
-        written_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    })
-}
-
-fn restore_original_file(path: &Path, original_bytes: &Option<Vec<u8>>) -> Result<(), String> {
-    match original_bytes {
-        Some(bytes) => atomic_write_bytes(path, bytes).map_err(|error| error.to_string()),
-        None => match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.to_string()),
-        },
-    }
-}
-
-fn execute_preview(
-    service: &AppService,
-    stored: &[StoredServer],
-    mut output: McpDistributionOutput,
-    selected: &BTreeSet<String>,
-) -> AppResult<McpDistributionOutput> {
-    output.executed = true;
-    let mut group_keys: Vec<String> = Vec::new();
-    let mut grouped: Vec<Vec<usize>> = Vec::new();
-    for (index, item) in output.items.iter_mut().enumerate() {
-        if !selected.contains(&item.id) {
-            item.result = Some("skipped".to_string());
-            item.result_reason = Some(if item.selectable {
-                "未勾选，未执行".to_string()
-            } else {
-                item.reason
-                    .clone()
-                    .unwrap_or_else(|| "不可勾选，未执行".to_string())
-            });
-            continue;
-        }
-        if !matches!(item.action.as_str(), "install" | "update" | "remove")
-            || item.status != "ready"
-        {
-            item.result = Some("skipped".to_string());
-            item.result_reason = Some(
-                item.reason
-                    .clone()
-                    .unwrap_or_else(|| "该项当前不可执行".to_string()),
-            );
-            continue;
-        }
-        let key = item.config_path.clone().unwrap_or_default();
-        match group_keys.iter().position(|candidate| candidate == &key) {
-            Some(group) => grouped[group].push(index),
-            None => {
-                group_keys.push(key);
-                grouped.push(vec![index]);
-            }
-        }
-    }
-
-    let local = mcp_library::read_local_file(&service.data_dir())?;
-    let mut records = read_records(&service.data_dir())?;
-    for (group_index, indices) in grouped.into_iter().enumerate() {
-        let path = PathBuf::from(&group_keys[group_index]);
-        let expected_observed = output.items[indices[0]].observed.clone();
-        if observed_file(&path) != expected_observed {
-            for index in indices {
-                output.items[index].result = Some("failed".to_string());
-                output.items[index].result_reason =
-                    Some("执行前配置文件已变化，未写入".to_string());
-            }
-            continue;
-        }
-        let original_bytes = match fs::read(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
-        let original_text = match String::from_utf8(original_bytes.clone().unwrap_or_default()) {
-            Ok(text) => text,
-            Err(_) => {
-                for index in indices {
-                    output.items[index].result = Some("failed".to_string());
-                    output.items[index].result_reason =
-                        Some("配置文件不是有效 UTF-8，未写入".to_string());
-                }
-                continue;
-            }
-        };
-        let mut text = original_text.clone();
-        let mut record_changes: Vec<(usize, Option<McpInstallRecord>)> = Vec::new();
-        let mut completed = Vec::new();
-        let mut config_changed = false;
-        for index in indices {
-            let item = output.items[index].clone();
-            if matches!(item.action.as_str(), "install" | "update") {
-                let Some(server) = mcp_library::find_stored(stored, &item.server).cloned() else {
-                    output.items[index].result = Some("failed".to_string());
-                    output.items[index].result_reason =
-                        Some(format!("资源库中没有名为「{}」的 MCP 服务", item.server));
-                    continue;
-                };
-                let outcome = (|| -> AppResult<String> {
-                    let resolved = if server.origin == SELF_ORIGIN {
-                        config_from_stored(&server)?
-                    } else {
-                        mcp_library::resolve_server_for_write(service, &server.name)?
-                    };
-                    let dialect = dialect_for_item(service, &item)
-                        .ok_or_else(|| AppError::Message("无法确定 MCP 配置格式".to_string()))?;
-                    mcp_config_edit::upsert(dialect, &text, &server.name, &resolved)
-                        .map_err(AppError::Message)
-                })();
-                match outcome {
-                    Ok(next_text) => match record_for_item(service, &item, &server, &local, &next_text) {
-                        Ok(record) => {
-                            text = next_text;
-                            record_changes.push((index, Some(record)));
-                            completed.push(index);
-                            config_changed = true;
-                        }
-                        Err(error) => {
-                            output.items[index].result = Some("failed".to_string());
-                            output.items[index].result_reason = Some(error.to_string());
-                        }
-                    },
-                    Err(error) => {
-                        output.items[index].result = Some("failed".to_string());
-                        output.items[index].result_reason = Some(error.to_string());
-                    }
-                }
-            } else {
-                let outcome = (|| -> Result<Option<String>, String> {
-                    let Some(dialect) = dialect_for_item(service, &item) else {
-                        return Err("无法确定 MCP 配置格式".to_string());
-                    };
-                    if mcp_config_edit::read(dialect, &text, &item.server)?.is_none() {
-                        Ok(None)
-                    } else {
-                        mcp_config_edit::remove(dialect, &text, &item.server).map(Some)
-                    }
-                })();
-                match outcome {
-                    Ok(Some(next_text)) => {
-                        text = next_text;
-                        record_changes.push((index, None));
-                        completed.push(index);
-                        config_changed = true;
-                    }
-                    Ok(None) => {
-                        record_changes.push((index, None));
-                        completed.push(index);
-                    }
-                    Err(error) => {
-                        output.items[index].result = Some("failed".to_string());
-                        output.items[index].result_reason = Some(error);
-                    }
-                }
-            }
-        }
-        if completed.is_empty() {
-            continue;
-        }
-        if config_changed {
-            if let Err(error) = crate::library::fail_point("mcp-distribution:write")
-                .and_then(|()| atomic_write_bytes(&path, text.as_bytes()))
-            {
-                for index in completed {
-                    output.items[index].result = Some("failed".to_string());
-                    output.items[index].result_reason = Some(error.to_string());
-                }
-                continue;
-            }
-        }
-        let mut group_records = records.clone();
-        for (index, change) in &record_changes {
-            match change {
-                Some(record) => {
-                    group_records.installs.retain(|existing| {
-                        !(existing.server.to_lowercase() == record.server.to_lowercase()
-                            && existing.agent_id == record.agent_id
-                            && existing.config_path == record.config_path)
-                    });
-                    group_records.installs.push(record.clone());
-                }
-                None => {
-                    let item = &output.items[*index];
-                    let agent_id = item.agent_id.clone().unwrap_or_default();
-                    let config_path = item.config_path.clone().unwrap_or_default();
-                    group_records.installs.retain(|existing| {
-                        !(existing.server.to_lowercase() == item.server.to_lowercase()
-                            && existing.agent_id == agent_id
-                            && existing.config_path == config_path)
-                    });
-                }
-            }
-        }
-        if let Err(error) = write_records(&service.data_dir(), &group_records) {
-            let restore_error = if config_changed {
-                restore_original_file(&path, &original_bytes).err()
-            } else {
-                None
-            };
-            let reason = match restore_error {
-                Some(restore_error) => {
-                    format!("写入记录失败，且配置文件恢复失败：{error}；{restore_error}")
-                }
-                None => format!("写入失败，配置文件已恢复原样：{error}"),
-            };
-            for index in completed {
-                output.items[index].result = Some("failed".to_string());
-                output.items[index].result_reason = Some(reason.clone());
-            }
-            continue;
-        }
-        records = group_records;
-        for index in completed {
-            output.items[index].result = Some("succeeded".to_string());
-            output.items[index].result_reason = None;
-        }
-    }
-
-    let mut summary = McpDistributionSummary {
-        succeeded: 0,
-        skipped: 0,
-        failed: 0,
-    };
-    for item in &output.items {
-        match item.result.as_deref() {
-            Some("succeeded") => summary.succeeded += 1,
-            Some("failed") => summary.failed += 1,
-            _ => summary.skipped += 1,
-        }
-    }
-    output.summary = Some(summary);
-    Ok(output)
-}
-
 fn print_human(output: &McpDistributionOutput) {
     for group in &output.groups {
         println!("{}", group.target_name);
@@ -1441,6 +645,15 @@ fn print_human(output: &McpDistributionOutput) {
             if let Some(reason) = reason {
                 println!("    {}", crate::external_view::error_text(reason));
             }
+            if output.executed {
+                if let Some(backup) = &item.backup {
+                    println!("    原配置已加密备份：{backup}");
+                }
+                continue;
+            }
+            for note in item.warning.iter().chain(&item.notes) {
+                println!("    注意：{note}");
+            }
         }
     }
     if output.executed {
@@ -1459,22 +672,19 @@ fn print_human(output: &McpDistributionOutput) {
     }
 }
 
+fn pairs(values: &[String], flag: &str) -> AppResult<Vec<PairRequest>> {
+    values.iter().map(|value| parse_pair(Some(value), flag)).collect()
+}
+
 pub fn preview_mcp_distribution(
     service: &AppService,
     targets: &[String],
     removes: &[String],
 ) -> AppResult<McpDistributionOutput> {
-    let mut target_pairs = Vec::new();
-    for value in targets {
-        target_pairs.push(parse_pair(Some(value), "--target")?);
-    }
-    let mut remove_pairs = Vec::new();
-    for value in removes {
-        remove_pairs.push(parse_pair(Some(value), "--remove")?);
-    }
-    let locations = LegacyLocations::from_env()?;
     let stored = mcp_library::list_stored_servers(&service.data_dir())?;
-    generate_preview(service, &locations, &stored, &target_pairs, &remove_pairs)
+    let (targets, removes) = (pairs(targets, "--target")?, pairs(removes, "--remove")?);
+    let locations = LegacyLocations::from_env()?;
+    Ok(generate_preview(service, &locations, &stored, &targets, &removes)?.0)
 }
 
 pub fn confirm_mcp_distribution(
@@ -1485,19 +695,12 @@ pub fn confirm_mcp_distribution(
     select: &[String],
     deselect: &[String],
 ) -> AppResult<McpDistributionOutput> {
-    let mut target_pairs = Vec::new();
-    for value in targets {
-        target_pairs.push(parse_pair(Some(value), "--target")?);
-    }
-    let mut remove_pairs = Vec::new();
-    for value in removes {
-        remove_pairs.push(parse_pair(Some(value), "--remove")?);
-    }
-    let locations = LegacyLocations::from_env()?;
     let stored = mcp_library::list_stored_servers(&service.data_dir())?;
-    let preview = generate_preview(service, &locations, &stored, &target_pairs, &remove_pairs)?;
+    let (targets, removes) = (pairs(targets, "--target")?, pairs(removes, "--remove")?);
+    let locations = LegacyLocations::from_env()?;
+    let (preview, works) = generate_preview(service, &locations, &stored, &targets, &removes)?;
     let selected = check_confirmation(&preview, preview_id, select, deselect)?;
-    execute_preview(service, &stored, preview, &selected)
+    execute(service, preview, works, &selected)
 }
 
 /// 把本程序的 MCP 服务写进各 Harness 时用的条目名；它不进资源库。
@@ -1539,10 +742,9 @@ pub fn preview_self_registration(
     targets: &[String],
     removes: &[String],
 ) -> AppResult<McpDistributionOutput> {
-    let locations = LegacyLocations::from_env()?;
-    let stored = [self_server()?];
     let (targets, removes) = (self_pairs(targets), self_pairs(removes));
-    generate_preview(service, &locations, &stored, &targets, &removes)
+    let locations = LegacyLocations::from_env()?;
+    Ok(generate_preview(service, &locations, &[self_server()?], &targets, &removes)?.0)
 }
 
 pub fn confirm_self_registration(
@@ -1553,9 +755,12 @@ pub fn confirm_self_registration(
     select: &[String],
     deselect: &[String],
 ) -> AppResult<McpDistributionOutput> {
-    let preview = preview_self_registration(service, targets, removes)?;
+    let (targets, removes) = (self_pairs(targets), self_pairs(removes));
+    let locations = LegacyLocations::from_env()?;
+    let stored = [self_server()?];
+    let (preview, works) = generate_preview(service, &locations, &stored, &targets, &removes)?;
     let selected = check_confirmation(&preview, preview_id, select, deselect)?;
-    execute_preview(service, &[self_server()?], preview, &selected)
+    execute(service, preview, works, &selected)
 }
 
 fn pair_arguments(pairs: &[PairRequest]) -> Vec<String> {

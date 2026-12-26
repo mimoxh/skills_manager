@@ -1,0 +1,26 @@
+# 顶部注释
+model = "o3"
+
+[mcp_servers.mine]
+# 用户服务内的注释
+command = "my-own-mcp"
+
+[mcp_servers.files]
+command = "npx"
+args = ["-y", "files-mcp@1"]
+
+[mcp_servers.files.env]
+LOG_LEVEL = "info"
+
+[mcp_servers.search]
+url = "https://search.example.invalid/mcp"
+
+[mcp_servers.search.http_headers]
+Authorization = "Bearer FAKE-old-search-token"
+
+[mcp_servers.bearer]
+url = "https://bearer.example.invalid/mcp"
+bearer_token_env_var = "SM156_OLD"
+
+[profiles.late]
+model = "o4-mini" # 行尾注释

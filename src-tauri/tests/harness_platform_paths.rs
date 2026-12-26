@@ -33,7 +33,6 @@ fn assert_location(
     kind: &str,
     trace: &Path,
     skills: Option<PathBuf>,
-    mcp: Option<PathBuf>,
 ) {
     let location = find(locations, kind);
     assert!(
@@ -43,7 +42,6 @@ fn assert_location(
         location.traces
     );
     assert_eq!(location.skills_path, skills, "{os} {kind} 默认技能目录");
-    assert_eq!(location.mcp_config_path, mcp, "{os} {kind} MCP 配置位置");
 }
 
 #[test]
@@ -67,7 +65,6 @@ fn windows_uses_appdata_and_macos_uses_application_support() {
             "codex",
             &home.join(".codex"),
             Some(home.join(".codex").join("skills")),
-            Some(home.join(".codex").join("config.toml")),
         );
         assert_location(
             &locations,
@@ -75,7 +72,6 @@ fn windows_uses_appdata_and_macos_uses_application_support() {
             "claude",
             &appdata.join("Claude"),
             Some(appdata.join("Claude").join("skills")),
-            Some(appdata.join("Claude").join("claude_desktop_config.json")),
         );
         assert_location(
             &locations,
@@ -83,7 +79,6 @@ fn windows_uses_appdata_and_macos_uses_application_support() {
             "claudeCode",
             &home.join(".claude"),
             Some(home.join(".claude").join("skills")),
-            Some(home.join(".claude.json")),
         );
         assert_location(
             &locations,
@@ -93,7 +88,6 @@ fn windows_uses_appdata_and_macos_uses_application_support() {
                 .join("Claude-3p")
                 .join("local-agent-mode-sessions"),
             None,
-            None,
         );
         assert_location(
             &locations,
@@ -101,7 +95,6 @@ fn windows_uses_appdata_and_macos_uses_application_support() {
             "cursor",
             &home.join(".cursor"),
             Some(home.join(".cursor").join("skills")),
-            Some(home.join(".cursor").join("mcp.json")),
         );
         assert_location(
             &locations,
@@ -109,7 +102,6 @@ fn windows_uses_appdata_and_macos_uses_application_support() {
             "trae",
             &home.join(".trae"),
             Some(home.join(".trae").join("skills")),
-            Some(appdata.join("Trae").join("User").join("mcp.json")),
         );
         assert_location(
             &locations,
@@ -117,7 +109,6 @@ fn windows_uses_appdata_and_macos_uses_application_support() {
             "opencode",
             &home.join(".config").join("opencode"),
             Some(home.join(".config").join("opencode").join("skills")),
-            Some(home.join(".config").join("opencode").join("opencode.json")),
         );
         assert_location(
             &locations,
@@ -125,7 +116,6 @@ fn windows_uses_appdata_and_macos_uses_application_support() {
             "cherryStudio",
             &appdata.join("CherryStudio"),
             Some(appdata.join("CherryStudio").join("Data").join("Skills")),
-            None,
         );
 
         // 平台目录互不串用：Windows 不落到 Library，macOS 不落到 AppData。
@@ -133,8 +123,7 @@ fn windows_uses_appdata_and_macos_uses_application_support() {
             let paths = location
                 .traces
                 .iter()
-                .chain(location.skills_path.iter())
-                .chain(location.mcp_config_path.iter());
+                .chain(location.skills_path.iter());
             for path in paths {
                 assert!(
                     !path.starts_with(&foreign),
@@ -157,11 +146,6 @@ fn opencode_follows_xdg_config_home_on_both_platforms() {
         assert_eq!(
             opencode.skills_path,
             Some(xdg.join("opencode").join("skills")),
-            "{os}"
-        );
-        assert_eq!(
-            opencode.mcp_config_path,
-            Some(xdg.join("opencode").join("opencode.json")),
             "{os}"
         );
     }
@@ -339,11 +323,6 @@ fn tool_specific_environment_variables_move_their_own_folders() {
         let of = |kind: &str| find(&locations, kind);
         assert_eq!(of("codex").skills_path, Some(codex.join("skills")), "{os}");
         assert_eq!(
-            of("codex").mcp_config_path,
-            Some(codex.join("config.toml")),
-            "{os}"
-        );
-        assert_eq!(
             reads(of("codex")).last().unwrap(),
             &(codex.join("skills").join(".system"), RootKind::System),
             "{os}"
@@ -351,11 +330,6 @@ fn tool_specific_environment_variables_move_their_own_folders() {
         assert_eq!(
             of("claudeCode").skills_path,
             Some(claude.join("skills")),
-            "{os}"
-        );
-        assert_eq!(
-            of("claudeCode").mcp_config_path,
-            Some(claude.join(".claude.json")),
             "{os}"
         );
         assert_eq!(of("dsh").skills_path, Some(dsh.join("skills")), "{os}");

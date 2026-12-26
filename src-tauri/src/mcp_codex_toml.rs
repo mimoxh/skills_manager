@@ -48,7 +48,7 @@ pub(crate) fn upsert(text: &str, name: &str, config: &McpServerConfig) -> Result
         return Err("mcp_servers 必须是 TOML 表，不能是行内表或其他值".to_string());
     }
     let out = match find(&doc, name) {
-        None => insert(text, &new_entry(name, config, true)?)?,
+        None => insert(text, &render(name, config))?,
         Some(item) if item.is_table_like() => update(text, name, config)?,
         Some(_) => return Err(not_a_table(name)),
     };
@@ -86,9 +86,28 @@ pub(crate) fn remove(text: &str, name: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// 预览里显示的条目；Codex 写不出来的引用按 `${NAME}` 显示。
+/// 一个单独的条目。Codex 写不出来的引用原样写出：新增之前已经用 [`expresses`] 查过，只有预览会遇到。
 pub(crate) fn render(name: &str, config: &McpServerConfig) -> String {
-    new_entry(name, config, false).unwrap_or_default()
+    let mut table = Table::new();
+    edit(&mut table, config);
+    let mut section = Table::new();
+    section.set_implicit(true);
+    section.insert(name, Item::Table(table));
+    let mut doc = Document::new();
+    doc.insert(SECTION, Item::Table(section));
+    doc.to_string()
+}
+
+/// Codex 不展开文字里的引用，只能用专门的键写变量名；这个字段能不能这样写。没有引用时总是能写。
+pub(crate) fn expresses(field: &str, value: &str) -> bool {
+    mcp_refs::names(value, false).is_empty()
+        || match field.split_once('.') {
+            Some(("env", name)) => whole_reference(value) == Some(name),
+            Some(("headers", name)) => {
+                whole_reference(value).is_some() || bearer_variable(name, value).is_some()
+            }
+            _ => false,
+        }
 }
 
 // ── 读 ────────────────────────────────────────────────────────────────
@@ -130,7 +149,6 @@ fn entry(name: &str, table: &dyn TableLike) -> Entry {
         url: None,
         headers: Default::default(),
         disabled: false,
-        timeout_sec: None,
     };
     let mut dropped = Vec::new();
     let (mut env_names, mut header_names, mut bearer) = (Vec::new(), Vec::new(), None);
@@ -216,73 +234,46 @@ fn forwarded(value: &Value) -> Option<&str> {
 
 // ── 改 ────────────────────────────────────────────────────────────────
 
-fn new_entry(name: &str, config: &McpServerConfig, strict: bool) -> Result<String, String> {
-    let mut table = Table::new();
-    edit(&mut table, config, strict)?;
-    let mut section = Table::new();
-    section.set_implicit(true);
-    section.insert(name, Item::Table(table));
-    let mut doc = Document::new();
-    doc.insert(SECTION, Item::Table(section));
-    Ok(doc.to_string())
-}
-
-/// 把条目改成 `config`。`strict` 时，Codex 写不出来的引用报错；否则原样写出。
-fn edit(entry: &mut dyn TableLike, config: &McpServerConfig, strict: bool) -> Result<(), String> {
-    let check = |field: &str, value: &str| {
-        if strict && !mcp_refs::names(value, false).is_empty() {
-            return Err(format!("{field} 里的环境变量引用不能写成这个工具的写法"));
-        }
-        Ok(())
-    };
+/// 把条目改成 `config`，只动本程序负责的键。
+fn edit(entry: &mut dyn TableLike, config: &McpServerConfig) {
     if config.transport == McpTransport::Stdio {
         REMOTE_KEYS.iter().for_each(|key| drop(entry.remove(key)));
-        let command = config.command.as_deref().unwrap_or_default();
-        check("command", command)?;
-        for (index, arg) in config.args.iter().enumerate() {
-            check(&format!("args[{index}]"), arg)?;
-        }
-        let (mut values, mut names) = (BTreeMap::new(), Vec::new());
-        for (name, value) in &config.env {
-            if whole_reference(value) == Some(name) {
-                names.push(name.clone());
-            } else {
-                check(&format!("env.{name}"), value)?;
-                values.insert(name.as_str(), value.as_str());
-            }
-        }
+        let (forwarded, values): (Vec<_>, Vec<_>) = (config.env.iter())
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .partition(|(name, value)| whole_reference(value) == Some(name));
+        let mut names: Vec<String> = forwarded.iter().map(|(name, _)| name.to_string()).collect();
         names.sort();
-        set(entry, "command", command);
+        set(entry, "command", config.command.as_deref());
         set_list(entry, "args", &config.args);
         if entry.get("env_vars").map(forwarded_names) != Some(names.clone()) {
             set_list(entry, "env_vars", &names);
         }
-        set_map(entry, "env", &values);
-    } else {
-        STDIO_KEYS.iter().for_each(|key| drop(entry.remove(key)));
-        let url = config.url.as_deref().unwrap_or_default();
-        check("url", url)?;
-        let (mut values, mut names, mut bearer) = (BTreeMap::new(), BTreeMap::new(), None);
-        for (name, value) in &config.headers {
-            let token = value.strip_prefix("Bearer ").and_then(whole_reference);
-            if let (Some(variable), true) = (token, name.eq_ignore_ascii_case("authorization")) {
-                bearer = Some(variable);
-            } else if let Some(variable) = whole_reference(value) {
-                names.insert(name.as_str(), variable);
-            } else {
-                check(&format!("headers.{name}"), value)?;
-                values.insert(name.as_str(), value.as_str());
-            }
-        }
-        set(entry, "url", url);
-        match bearer {
-            Some(variable) => set(entry, "bearer_token_env_var", variable),
-            None => drop(entry.remove("bearer_token_env_var")),
-        }
-        set_map(entry, "http_headers", &values);
-        set_map(entry, "env_http_headers", &names);
+        set_map(entry, "env", &values.into_iter().collect());
+        return;
     }
-    Ok(())
+    STDIO_KEYS.iter().for_each(|key| drop(entry.remove(key)));
+    let (mut values, mut names, mut bearer) = (BTreeMap::new(), BTreeMap::new(), None);
+    for (name, value) in &config.headers {
+        if let Some(variable) = bearer_variable(name, value) {
+            bearer = Some(variable);
+        } else if let Some(variable) = whole_reference(value) {
+            names.insert(name.as_str(), variable);
+        } else {
+            values.insert(name.as_str(), value.as_str());
+        }
+    }
+    set(entry, "url", config.url.as_deref());
+    set(entry, "bearer_token_env_var", bearer);
+    set_map(entry, "http_headers", &values);
+    set_map(entry, "env_http_headers", &names);
+}
+
+/// `Authorization: Bearer ${NAME}` 里的变量名。
+fn bearer_variable<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+    let token = name
+        .eq_ignore_ascii_case("authorization")
+        .then_some(value)?;
+    whole_reference(token.strip_prefix("Bearer ")?)
 }
 
 /// 整个值就是一个 `${NAME}`。
@@ -299,8 +290,12 @@ fn forwarded_names(item: &Item) -> Vec<String> {
     names
 }
 
-/// 换掉值，留住它前后的空白和行尾注释；没变就不动。
-fn set(table: &mut dyn TableLike, key: &str, text: &str) {
+/// 换掉值，留住它前后的空白和行尾注释；没变就不动，`None` 是去掉这个键。
+fn set(table: &mut dyn TableLike, key: &str, text: Option<&str>) {
+    let Some(text) = text else {
+        table.remove(key);
+        return;
+    };
     match table.get_mut(key).and_then(Item::as_value_mut) {
         Some(value) if value.as_str() == Some(text) => {}
         Some(value) => {
@@ -363,7 +358,7 @@ fn set_map(table: &mut dyn TableLike, key: &str, values: &BTreeMap<&str, &str>) 
         .collect();
     gone.iter().for_each(|name| drop(map.remove(name)));
     for (name, value) in values {
-        set(map, name, value);
+        set(map, name, Some(value));
     }
 }
 
@@ -380,7 +375,7 @@ fn update(text: &str, name: &str, config: &McpServerConfig) -> Result<String, St
         .and_then(|section| section.get_mut(name))
         .and_then(Item::as_table_like_mut)
         .ok_or_else(|| not_a_table(name))?;
-    edit(entry, config, true)?;
+    edit(entry, config);
     let mut out = text.to_string();
     out.replace_range(range, &like(&doc.to_string(), part));
     Ok(out)
@@ -608,7 +603,6 @@ mod tests {
                 .map(|(name, value)| (name.to_string(), value.to_string()))
                 .collect(),
             disabled: false,
-            timeout_sec: None,
         }
     }
 
@@ -834,24 +828,6 @@ mod tests {
 
     fn own((name, value): (&str, &str)) -> (String, String) {
         (name.to_string(), value.to_string())
-    }
-
-    #[test]
-    fn references_codex_cannot_expand_are_refused_but_shown() {
-        for (config, field) in [
-            (stdio(&["${A}"], &[]), "args[0]"),
-            (stdio(&[], &[("B", "${A}")]), "env.B"),
-            (stdio(&[], &[("A", "${A:-x}")]), "env.A"),
-            (remote("https://${HOST}/mcp", &[]), "url"),
-            (remote("https://a.example", &[("X", "v ${A}")]), "headers.X"),
-        ] {
-            let error = upsert("", "s", &config).unwrap_err();
-            assert_eq!(
-                error,
-                format!("{field} 里的环境变量引用不能写成这个工具的写法")
-            );
-            assert!(render("s", &config).contains("${"));
-        }
     }
 
     #[test]

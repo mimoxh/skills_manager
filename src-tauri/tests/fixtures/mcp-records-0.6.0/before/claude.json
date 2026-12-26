@@ -1,0 +1,12 @@
+{
+  "numStartups": 7,
+  "zetaSetting": true,
+  "mcpServers": {
+    "mine": {
+      "type": "stdio",
+      "command": "my-own-mcp",
+      "args": []
+    }
+  },
+  "alphaSetting": "keep-order"
+}

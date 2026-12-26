@@ -44,6 +44,11 @@ pub struct PlatformRoots {
     pub claude_config_dir: Option<PathBuf>,
     pub dsh_home: Option<PathBuf>,
     pub dsh_agents_home: Option<PathBuf>,
+    pub mimocode_home: Option<PathBuf>,
+    pub kiro_home: Option<PathBuf>,
+    pub hermes_home: Option<PathBuf>,
+    pub qoder_config_dir: Option<PathBuf>,
+    pub qodercn_config_dir: Option<PathBuf>,
 }
 
 /// 从资源库安装到哪里。
@@ -106,7 +111,6 @@ pub struct PresetLocation {
     pub traces: Vec<PathBuf>,
     /// 工具自己的主目录，也是它的稳定身份；与装到哪里无关。
     pub skills_path: Option<PathBuf>,
-    pub mcp_config_path: Option<PathBuf>,
     pub strategy: InstallStrategy,
     pub access: Access,
     /// 按优先级排列；同名时靠前的生效。
@@ -124,7 +128,6 @@ impl PresetLocation {
             agent_type,
             traces: Vec::new(),
             skills_path: None,
-            mcp_config_path: None,
             strategy: InstallStrategy::Own,
             access: Access::Writable,
             read_roots: Vec::new(),
@@ -160,11 +163,6 @@ impl PresetLocation {
     fn shared(mut self, path: &Path, verified: &'static str) -> Self {
         self.strategy = InstallStrategy::Shared;
         self.reads(RootKind::Shared, Some(path.to_path_buf()), verified)
-    }
-
-    fn mcp(mut self, path: Option<PathBuf>) -> Self {
-        self.mcp_config_path = path;
-        self
     }
 
     fn access(mut self, access: Access) -> Self {
@@ -215,6 +213,9 @@ pub struct HarnessPreset {
     /// 能否作为 MCP 写入目标；有配置文件不代表能写。
     #[serde(default)]
     pub mcp_writable: bool,
+    /// 各份 MCP 配置的位置与可写状态。
+    #[serde(default)]
+    pub mcp: crate::mcp_spec::HarnessMcp,
     pub message: Option<String>,
 }
 
@@ -249,25 +250,10 @@ pub const PRESET_TYPES: [AgentType; 19] = [
     AgentType::Kiro,
 ];
 
-/// 内置类型里有 MCP 写入适配的几种。
-pub fn type_supports_mcp(agent_type: &AgentType) -> bool {
-    matches!(
-        agent_type,
-        AgentType::Codex | AgentType::ClaudeCode | AgentType::OpenCode | AgentType::Trae
-    )
-}
-
-/// 该 Harness 是否可作为 MCP 写入目标。
+/// 能不能作为 MCP 写入目标：至少有一份可写的配置。
 pub fn supports_mcp(agent: &AgentProfile) -> bool {
-    type_supports_mcp(&agent.agent_type)
-        || (agent.agent_type == AgentType::Custom
-            && agent
-                .adapter_config
-                .as_ref()
-                .and_then(|config| config.get("mcpFormat"))
-                .and_then(|value| value.as_str())
-                .and_then(crate::mcp_adapter::mcp_format_to_agent_type)
-                .is_some())
+    let endpoints = crate::mcp_spec::endpoints(agent).unwrap_or_default();
+    endpoints.iter().any(|endpoint| endpoint.readonly().is_none())
 }
 
 /// CLI 与 MCP 共用的 Harness 摘要。
@@ -355,16 +341,13 @@ pub fn preset_locations(os: &str, roots: &PlatformRoots) -> Vec<PresetLocation> 
                         RootKind::System,
                         Some(codex.join("skills").join(".system")),
                         MEASURED,
-                    )
-                    .mcp(Some(codex.join("config.toml"))),
+                    ),
                 AgentType::Claude => base
                     .traces(appdata("Claude"))
-                    .own(appdata("Claude").and_then(skills), OBSERVED)
-                    .mcp(appdata("Claude").map(|path| path.join("claude_desktop_config.json"))),
+                    .own(appdata("Claude").and_then(skills), OBSERVED),
                 AgentType::ClaudeCode => base
                     .traces([claude.clone(), claude_json.clone()])
-                    .own(skills(claude.clone()), OFFICIAL)
-                    .mcp(Some(claude_json.clone())),
+                    .own(skills(claude.clone()), OFFICIAL),
                 // 插件目录逐个识别，没有固定位置。
                 AgentType::ClaudeCowork => base
                     .traces(
@@ -375,15 +358,13 @@ pub fn preset_locations(os: &str, roots: &PlatformRoots) -> Vec<PresetLocation> 
                 AgentType::Cursor => base
                     .traces([home.join(".cursor")])
                     .own(skills(home.join(".cursor")), OFFICIAL)
-                    .shared(shared, OFFICIAL)
-                    .mcp(Some(home.join(".cursor").join("mcp.json"))),
+                    .shared(shared, OFFICIAL),
                 AgentType::Trae => {
                     let mut trae = base
                         .traces([home.join(".trae"), home.join(".trae-cn")])
                         .traces(appdata("Trae"))
                         .own(skills(home.join(".trae")), OBSERVED)
-                        .own(skills(home.join(".trae-cn")), OBSERVED)
-                        .mcp(appdata("Trae").map(|path| path.join("User").join("mcp.json")));
+                        .own(skills(home.join(".trae-cn")), OBSERVED);
                     trae.own_root = OwnRoot::Installed;
                     trae
                 }
@@ -391,8 +372,7 @@ pub fn preset_locations(os: &str, roots: &PlatformRoots) -> Vec<PresetLocation> 
                     .traces([config.join("opencode"), home.join(".opencode.json")])
                     .own(skills(config.join("opencode")), OFFICIAL)
                     .reads(RootKind::Foreign, Some(claude_skills.clone()), OFFICIAL)
-                    .shared(shared, OFFICIAL)
-                    .mcp(Some(config.join("opencode").join("opencode.json"))),
+                    .shared(shared, OFFICIAL),
                 AgentType::CherryStudio => base
                     .traces(appdata("CherryStudio"))
                     .own(
@@ -514,6 +494,11 @@ pub fn current_roots() -> Option<PlatformRoots> {
         claude_config_dir: crate::isolation::tool_home("CLAUDE_CONFIG_DIR"),
         dsh_home: crate::isolation::tool_home("DSH_HOME"),
         dsh_agents_home: crate::isolation::tool_home("DSH_AGENTS_HOME"),
+        mimocode_home: crate::isolation::tool_home("MIMOCODE_HOME"),
+        kiro_home: crate::isolation::tool_home("KIRO_HOME"),
+        hermes_home: crate::isolation::tool_home("HERMES_HOME"),
+        qoder_config_dir: crate::isolation::tool_home("QODER_CONFIG_DIR"),
+        qodercn_config_dir: crate::isolation::tool_home("QODERCN_CONFIG_DIR"),
     })
 }
 

@@ -290,6 +290,11 @@ fn real_user_locations() -> Vec<PathBuf> {
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
         "DSH_AGENTS_HOME",
+        "MIMOCODE_HOME",
+        "KIRO_HOME",
+        "HERMES_HOME",
+        "QODER_CONFIG_DIR",
+        "QODERCN_CONFIG_DIR",
     ] {
         locations.extend(
             std::env::var_os(variable)
@@ -360,9 +365,6 @@ pub fn validate_root(root: &Path) -> AppResult<()> {
 
 /// 隔离实例会读写的全部宿主位置（只做路径解析）。
 pub fn host_paths() -> Vec<(String, Option<PathBuf>)> {
-    use crate::mcp_adapter::McpAdapter;
-    use crate::models::{AgentProfile, AgentType};
-
     let mut paths: Vec<(String, Option<PathBuf>)> = vec![
         (
             "数据目录".into(),
@@ -383,29 +385,8 @@ pub fn host_paths() -> Vec<(String, Option<PathBuf>)> {
             ));
         }
     }
-    let mcp: [(&dyn McpAdapter, AgentType); 4] = [
-        (&crate::mcp_claude::ClaudeMcpAdapter, AgentType::ClaudeCode),
-        (&crate::mcp_codex::CodexMcpAdapter, AgentType::Codex),
-        (
-            &crate::mcp_opencode::OpenCodeMcpAdapter,
-            AgentType::OpenCode,
-        ),
-        (&crate::mcp_trae::TraeMcpAdapter, AgentType::Trae),
-    ];
-    for (adapter, agent_type) in mcp {
-        let profile = AgentProfile {
-            id: String::new(),
-            name: String::new(),
-            agent_type: agent_type.clone(),
-            skills_path: String::new(),
-            adapter_config: None,
-            user_tags: Vec::new(),
-            supports_universal: false,
-        };
-        paths.push((
-            format!("{} MCP 配置", agent_type.as_str()),
-            adapter.config_path(&profile).ok(),
-        ));
+    for (target, file) in crate::mcp_spec::host_files() {
+        paths.push((format!("{target} MCP 配置"), Some(file)));
     }
     paths
 }

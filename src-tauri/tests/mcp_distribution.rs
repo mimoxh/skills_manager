@@ -975,8 +975,8 @@ fn failed_writes_restore_config_files_and_do_not_block_other_harnesses() {
     }
 }
 
-/// 预览后配置文件被外部修改：旧预览编号确认被拒绝、零写入并给出新编号；重新预览后确认写入，
-/// 外部修改保留。
+/// 预览后配置文件里的 MCP 服务被外部修改：旧预览编号确认被拒绝、零写入并给出新编号；
+/// 重新预览后确认写入，外部修改保留。
 #[test]
 fn external_change_after_preview_requires_reconfirmation() {
     let temp = tempfile::tempdir().unwrap();
@@ -991,8 +991,9 @@ fn external_change_after_preview_requires_reconfirmation() {
     let args = ["--target", "alpha=codex"];
     let planned = preview(&iso, &args);
 
-    let edited =
-        format!("{CODEX_USER_TOML}\n# 预览之后用户又加了一行\napproval_policy = \"never\"\n");
+    let edited = format!(
+        "{CODEX_USER_TOML}\n# 预览之后用户又加了一个服务\n[mcp_servers.late]\ncommand = \"late-mcp\"\n"
+    );
     fs::write(&codex_config, &edited).unwrap();
     let stale = distribute(
         &iso,
@@ -1030,8 +1031,8 @@ fn external_change_after_preview_requires_reconfirmation() {
     let written = fs::read_to_string(&codex_config).unwrap();
     single_insertion(&edited, &written, "重新确认后写入");
     assert_eq!(
-        read_toml(&codex_config)["profiles"]["late"]["approval_policy"].as_str(),
-        Some("never")
+        read_toml(&codex_config)["mcp_servers"]["late"]["command"].as_str(),
+        Some("late-mcp")
     );
 }
 

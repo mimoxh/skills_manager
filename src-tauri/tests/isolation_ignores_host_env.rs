@@ -5,11 +5,6 @@
 
 use skill_sync_manager_lib::{
     adapter::{self, AgentAdapter, DirectoryAdapter},
-    mcp_adapter::McpAdapter,
-    mcp_claude::ClaudeMcpAdapter,
-    mcp_codex::CodexMcpAdapter,
-    mcp_opencode::OpenCodeMcpAdapter,
-    mcp_trae::TraeMcpAdapter,
     models::{AgentProfile, AgentType},
 };
 use std::{fs, path::PathBuf};
@@ -76,25 +71,15 @@ fn isolation_root_alone_confines_every_host_path() {
             adapter::default_skills_path(&preset),
         ));
     }
-    let mcp: [(&str, &dyn McpAdapter, AgentType); 4] = [
-        (
-            "claudeCode MCP 配置",
-            &ClaudeMcpAdapter,
-            AgentType::ClaudeCode,
-        ),
-        ("codex MCP 配置", &CodexMcpAdapter, AgentType::Codex),
-        (
-            "opencode MCP 配置",
-            &OpenCodeMcpAdapter,
-            AgentType::OpenCode,
-        ),
-        ("trae MCP 配置", &TraeMcpAdapter, AgentType::Trae),
-    ];
-    for (label, adapter, agent_type) in mcp {
-        paths.push((
-            label.to_string(),
-            adapter.config_path(&profile(agent_type)).ok(),
-        ));
+    // MCP 路径全部从声明式单表取：每个内置类型、每份配置的每个文件。
+    for agent_type in skill_sync_manager_lib::harness::PRESET_TYPES {
+        let endpoints = skill_sync_manager_lib::mcp_spec::endpoints(&profile(agent_type.clone()))
+            .unwrap_or_default();
+        for endpoint in endpoints {
+            for file in endpoint.files {
+                paths.push((format!("{} MCP 配置", endpoint.target), Some(file)));
+            }
+        }
     }
 
     let escaped: Vec<_> = paths

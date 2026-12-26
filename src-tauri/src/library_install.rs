@@ -682,8 +682,8 @@ pub(crate) fn target_display_name(target: &str) -> String {
         .chain([&AgentType::Shared])
         .find(|preset| preset.as_str() == target)
         .and_then(AgentType::default_name)
-        .unwrap_or(target)
-        .to_string()
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::mcp_spec::target_name(target))
 }
 
 pub(crate) fn unsupported_harness(agent_type: &AgentType) -> bool {

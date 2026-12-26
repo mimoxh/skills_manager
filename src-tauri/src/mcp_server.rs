@@ -964,7 +964,8 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
         }
         "list_mcp_servers" => {
             let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-            let (servers, warnings) = service.mcp().scan_mcp_servers(&agents).map_err(to_jsonrpc_err)?;
+            let crate::mcp_service::Scan { servers, warnings } = crate::mcp_service::scan(&agents);
+            let servers = crate::mcp_service::grouped(servers);
             // 正文里夹着说明文字，统一出口认不出里面的定义，在拼接前先换好。
             let mut shown = json!(servers);
             external_view::value(&mut shown);

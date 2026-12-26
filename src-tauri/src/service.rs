@@ -12,7 +12,6 @@ use crate::{
     harness::{HarnessPreset, HarnessStatus, PresetDetection, PRESET_TYPES},
     legacy_migration::library_dir_initialized,
     manifest::{read_skill, scan_repository, scan_skill_md_only, synthesize_manifest_from_skill_md},
-    mcp_service::McpService,
     models::{
         AgentProfile, AgentType, CatalogFilters, CatalogInstallStatus, CatalogRefreshResult,
         CatalogRefreshStatus, CatalogSafetyMode, CatalogSearchResult, CatalogSkill, CatalogSort,
@@ -165,7 +164,6 @@ fn migrate_hub_contents(old_root: &Path, new_root: &Path, allowed: &HashSet<Stri
 #[derive(Clone)]
 pub struct AppService {
     pub(crate) store: Arc<AppStore>,
-    pub(crate) mcp_service: Arc<McpService>,
     pub(crate) catalog_index: Arc<CatalogIndex>,
     pub(crate) catalog_refresh_cancel: Arc<Mutex<HashSet<String>>>,
     /// 已安装集合缓存（installed_titles, installed_slugs）。
@@ -204,7 +202,6 @@ impl AppService {
         let catalog_index = Arc::new(CatalogIndex::new(&store.data_dir()));
         let service = Self {
             store: Arc::clone(&store),
-            mcp_service: Arc::new(McpService::new()),
             catalog_index,
             catalog_refresh_cancel: Arc::new(Mutex::new(HashSet::new())),
             installed_cache: Arc::new(Mutex::new(None)),
@@ -243,10 +240,6 @@ impl AppService {
 
     pub fn store(&self) -> &AppStore {
         self.store.as_ref()
-    }
-
-    pub fn mcp(&self) -> &McpService {
-        self.mcp_service.as_ref()
     }
 
     pub fn data_dir(&self) -> PathBuf {
@@ -449,14 +442,13 @@ impl AppService {
                         .as_ref()
                         .map(|path| path.to_string_lossy().to_string())
                 });
-            let mcp_config_path = first_agent
-                .and_then(crate::mcp_service::mcp_config_path_for)
-                .map(|path| path.to_string_lossy().to_string())
-                .or_else(|| {
-                    location
-                        .and_then(|location| location.mcp_config_path.as_ref())
-                        .map(|path| path.to_string_lossy().to_string())
-                });
+            let mcp = crate::mcp_spec::overview(&agent_type, first_agent);
+            let mcp_config_path = match mcp.entries.first() {
+                Some(entry) => entry.config_path.clone(),
+                None => crate::mcp_spec::unverified_file(&agent_type)
+                    .map(|path| path.to_string_lossy().to_string()),
+            };
+            let mcp_writable = mcp.entries.iter().any(|entry| entry.writable);
             presets.push(HarnessPreset {
                 name: agent_type.default_name().unwrap_or_default().to_string(),
                 in_main_list: !hidden && status != HarnessStatus::NotDetected,
@@ -468,7 +460,8 @@ impl AppService {
                 },
                 skills_path,
                 mcp_config_path,
-                mcp_writable: crate::harness::type_supports_mcp(&agent_type),
+                mcp_writable,
+                mcp,
                 message: detection.error.or(detection.notice),
                 agent_type,
                 status,

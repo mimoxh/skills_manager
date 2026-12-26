@@ -87,11 +87,6 @@ fn messages(node: &mut Value) {
 
 /// 一份 MCP 定义：有参数列表、环境变量表、请求头表或传输方式。
 fn definition(map: &mut Map<String, Value>) {
-    if map.contains_key("rawConfig") {
-        // 配置原文，以及由原值算出、可用来试猜的指纹。
-        map.remove("rawConfig");
-        map.remove("fingerprint");
-    }
     if let Some(Value::Object(paths)) = map.get_mut("localPaths") {
         for (field, path) in paths {
             if field != "command" {
@@ -177,9 +172,8 @@ fn rendered_entry(map: &mut Map<String, Value>) {
                 url: serde_json::from_value(shown["url"].take()).ok()?,
                 headers: serde_json::from_value(shown["headers"].take()).ok()?,
                 disabled: false,
-                timeout_sec: None,
             };
-            mcp_config_edit::render(dialect, &server, &config).ok()
+            Some(mcp_config_edit::render(dialect, &server, &config))
         });
     map.insert(
         "entry".into(),

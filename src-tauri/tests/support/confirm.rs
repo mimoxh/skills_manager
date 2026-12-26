@@ -152,17 +152,22 @@ fn desktop_approval_process() {
     fs::write(result, value.to_string()).unwrap();
 }
 
+/// 本人在桌面批准一个申请；出错时结果里只有 `error`。
+pub fn approve(root: &Path, id: &str) -> Value {
+    let mut desktop = Command::new(std::env::current_exe().unwrap());
+    desktop
+        .env(ISOLATION, root)
+        .env_remove("SKILLS_MANAGER_DATA_DIR");
+    decide(desktop, id)
+}
+
 /// 本人在桌面批准 MCP 工具登记的申请，返回执行结果。
 pub fn approve_mcp(root: &Path, result: &Value) -> Value {
     let text = result["content"][0]["text"].as_str().unwrap_or_default();
     let pending: Value = serde_json::from_str(text).unwrap_or_default();
     assert_eq!(pending["status"], "pendingApproval", "{result}");
     assert!(pending.get("confirmation").is_none(), "{result}");
-    let mut desktop = Command::new(std::env::current_exe().unwrap());
-    desktop
-        .env(ISOLATION, root)
-        .env_remove("SKILLS_MANAGER_DATA_DIR");
-    let value = decide(desktop, pending["approval"]["id"].as_str().unwrap());
+    let value = approve(root, pending["approval"]["id"].as_str().unwrap());
     let text = serde_json::to_string_pretty(&value["result"]).unwrap();
     json!({
         "isError": value["error"].is_string(),

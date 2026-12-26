@@ -113,6 +113,7 @@ const GATED_COMMANDS: &[&str] = &[
     "library-local-keep",
     "library-mcp-distribute",
     "library-mcp-fill",
+    "library-mcp-restore",
     "library-pin",
     "library-purge",
     "library-recommend",
@@ -623,7 +624,16 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                 for preset in &main {
                     println!("- {} [{}]", preset.name, serde_json::to_string(&preset.status)?.trim_matches('"'));
                     println!("  技能目录: {}", preset.skills_path.as_deref().unwrap_or("无"));
-                    println!("  MCP 配置: {}", preset.mcp_config_path.as_deref().unwrap_or("无"));
+                    for entry in &preset.mcp.entries {
+                        let path = entry.config_path.as_deref().unwrap_or("无");
+                        let note = entry.reason.as_ref().map(|reason| format!("（只读：{reason}）"));
+                        println!("  MCP 配置: {} {path}{}", entry.label, note.unwrap_or_default());
+                    }
+                    if preset.mcp.entries.is_empty() {
+                        let path = preset.mcp_config_path.as_deref().unwrap_or("无");
+                        let note = preset.mcp.reason.as_ref().map(|reason| format!("（{reason}）"));
+                        println!("  MCP 配置: {path}{}", note.unwrap_or_default());
+                    }
                     if let Some(message) = &preset.message {
                         println!("  异常: {}", message);
                     }
@@ -1307,6 +1317,8 @@ pub fn print_help() {
     println!("  skills-manager library-mcp-fill <服务> [--secret <字段>=<环境变量名>]... [--local <字段>=<值>]... 填写 MCP 本机密钥与路径（支持 --json）");
     println!("  skills-manager remove-library-mcp <服务> 从资源库删除 MCP 服务（不改动 Harness 配置，支持 --json）");
     println!("  skills-manager library-mcp-distribute (--target <服务>=<目标>)... [--preview-id <编号>] 预览并确认分发 MCP 服务（支持 --json）");
+    println!("  skills-manager library-mcp-backups 列出改写工具 MCP 配置前的加密备份（只读，支持 --json）");
+    println!("  skills-manager library-mcp-restore <备份编号> 把工具的配置恢复到一份备份（支持 --json）");
     println!("  skills-manager maintenance-skills 查看内置维护 Skill 在各 Harness 的安装状态与版本（只读，支持 --json）");
     println!("  skills-manager maintenance-skills-distribute [--target <维护 Skill>=<目标>]... [--remove <维护 Skill>=<目标>]... 预览并确认安装、升级或移除；不带目标时预览全部可升级项（支持 --json）");
 }

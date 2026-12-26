@@ -1,40 +1,30 @@
-//! 一个 MCP 条目在某个工具的配置文件里怎么写。
+//! 一个 MCP 条目在某个工具的配置文件里怎么写。每种写法只列出和常见写法不同的地方。
 
 use crate::mcp_refs::RefStyle;
 
 #[derive(Clone, Copy)]
-pub struct RefSupport {
-    pub headers: RefStyle,
-    pub env: RefStyle,
-    /// command、args、url
-    pub launch: RefStyle,
-}
-
-#[derive(Clone, Copy)]
-pub enum Sse {
-    /// 不支持；写入前拦住，附原因。
-    No(&'static str),
-    /// 和 HTTP 同样写法，读回来分不出来。
-    Same,
-    Marked,
-}
-
 pub struct Dialect {
     pub name: &'static str,
     pub body: Body,
+    /// 工具会不会展开环境变量引用、认哪种写法。
     pub refs: RefSupport,
     pub sse: Sse,
+    /// 配置文件的扩展名，用来核对用户自己填的路径。
+    pub extensions: &'static [&'static str],
 }
 
 #[derive(Clone, Copy)]
 pub enum Body {
     Json(JsonShape),
     Codex,
+    /// Cordis 补丁里的插件行。
+    Dsh,
+    Hermes,
 }
 
 #[derive(Clone, Copy)]
 pub struct JsonShape {
-    /// ["mcpServers"]、["mcp"]、["mcp","servers"]
+    /// 条目所在的对象：`mcpServers`、`mcp`、`mcp.servers`。
     pub section: &'static [&'static str],
     pub kind: Option<Kind>,
     /// command 和 args 写成一个数组。
@@ -61,143 +51,282 @@ pub struct Kind {
     pub sse: Option<&'static str>,
 }
 
-// ── 共享形状：每种方言只写与形状不同的部分 ──
+#[derive(Clone, Copy)]
+pub struct RefSupport {
+    pub headers: RefStyle,
+    pub env: RefStyle,
+    /// command、args、url
+    pub launch: RefStyle,
+}
 
-const CLAUDE_SHAPE: JsonShape = JsonShape {
+#[derive(Clone, Copy)]
+pub enum Sse {
+    /// 不支持；写入前拦住，附原因。
+    No(&'static str),
+    /// 和 HTTP 同样写法，读回来分不出来。
+    Same,
+    Marked,
+}
+
+const fn all(style: RefStyle) -> RefSupport {
+    RefSupport {
+        headers: style,
+        env: style,
+        launch: style,
+    }
+}
+
+const fn kind(
+    key: &'static str,
+    stdio: Option<&'static str>,
+    http: Option<&'static str>,
+    sse: Option<&'static str>,
+) -> Option<Kind> {
+    Some(Kind {
+        key,
+        stdio,
+        http,
+        sse,
+    })
+}
+
+/// 常见写法：`mcpServers` 下面 command、args、env 或 url、headers，不展开引用。
+const COMMON: JsonShape = JsonShape {
     section: &["mcpServers"],
-    kind: Some(Kind {
-        key: "type",
-        stdio: Some("stdio"),
-        http: Some("http"),
-        sse: Some("sse"),
-    }),
+    kind: None,
     joined: false,
     env: "env",
     url: "url",
     url_alias: None,
     headers: Ok("headers"),
-    always: &["args", "env"],
+    always: &[],
     on_create: &[],
     disabled: None,
 };
-
-const TRAE_SHAPE: JsonShape = JsonShape {
-    kind: None,
-    always: &["args"],
-    disabled: Some(("disabled", true)),
-    ..CLAUDE_SHAPE
+const PLAIN: Dialect = Dialect {
+    name: "",
+    body: Body::Json(COMMON),
+    refs: all(RefStyle::None),
+    sse: Sse::Marked,
+    extensions: &["json"],
 };
+const DISABLED: Option<(&str, bool)> = Some(("disabled", true));
 
-const OPENCODE_SHAPE: JsonShape = JsonShape {
-    section: &["mcp"],
-    kind: Some(Kind {
-        key: "type",
-        stdio: Some("local"),
-        http: Some("remote"),
-        sse: Some("remote"),
-    }),
-    joined: true,
-    env: "environment",
-    url: "url",
-    url_alias: None,
-    headers: Ok("headers"),
-    always: &[],
-    on_create: &[("enabled", true)],
-    disabled: Some(("enabled", false)),
+const CLAUDE_SHAPE: JsonShape = JsonShape {
+    kind: kind("type", Some("stdio"), Some("http"), Some("sse")),
+    always: &["args", "env"],
+    ..COMMON
 };
-
-const DOLLAR_DEFAULT_REFS: RefSupport = RefSupport {
-    headers: RefStyle::DollarDefault,
-    env: RefStyle::DollarDefault,
-    launch: RefStyle::DollarDefault,
-};
-
-const NO_REFS: RefSupport = RefSupport {
-    headers: RefStyle::None,
-    env: RefStyle::None,
-    launch: RefStyle::None,
-};
-
-const BRACE_REFS: RefSupport = RefSupport {
-    headers: RefStyle::Brace,
-    env: RefStyle::Brace,
-    launch: RefStyle::Brace,
-};
-
 pub static CLAUDE: Dialect = Dialect {
     name: "claude",
     body: Body::Json(CLAUDE_SHAPE),
-    refs: DOLLAR_DEFAULT_REFS,
-    sse: Sse::Marked,
+    refs: all(RefStyle::DollarDefault),
+    ..PLAIN
 };
-
-/// 自定义 Harness 的 generic 格式：形状和 claude 一样，不展开引用。
+/// 自定义 Harness 的 generic 格式：写法和 Claude Code 一样，但不知道会不会展开引用。
 pub static GENERIC: Dialect = Dialect {
-    refs: NO_REFS,
-    ..CLAUDE
+    name: "claude",
+    body: Body::Json(CLAUDE_SHAPE),
+    ..PLAIN
 };
 
 pub static TRAE: Dialect = Dialect {
     name: "trae",
-    body: Body::Json(TRAE_SHAPE),
-    refs: NO_REFS,
+    body: Body::Json(JsonShape {
+        always: &["args"],
+        disabled: DISABLED,
+        ..COMMON
+    }),
     sse: Sse::Same,
+    ..PLAIN
 };
 
+const OPENCODE_SHAPE: JsonShape = JsonShape {
+    section: &["mcp"],
+    kind: kind("type", Some("local"), Some("remote"), Some("remote")),
+    joined: true,
+    env: "environment",
+    on_create: &[("enabled", true)],
+    disabled: Some(("enabled", false)),
+    ..COMMON
+};
 pub static OPENCODE: Dialect = Dialect {
     name: "opencode",
     body: Body::Json(OPENCODE_SHAPE),
-    refs: BRACE_REFS,
+    refs: all(RefStyle::Brace),
     sse: Sse::Same,
+    extensions: &["json", "jsonc"],
 };
-
-/// OpenCode 2.x：条目在 mcp.servers 下；不是按名字选的，由 effective() 判定。
+/// OpenCode 2.x 的结构；文件里已经有 `mcp.servers` 时用它，见 [`effective`]。
 pub static OPENCODE_V2: Dialect = Dialect {
+    name: "opencode",
     body: Body::Json(JsonShape {
         section: &["mcp", "servers"],
         on_create: &[],
-        disabled: Some(("disabled", true)),
+        disabled: DISABLED,
         ..OPENCODE_SHAPE
     }),
+    refs: all(RefStyle::Brace),
     sse: Sse::No("OpenCode 2.x 只支持 Streamable HTTP，不能写入 SSE 服务"),
-    ..OPENCODE
+    extensions: &["json", "jsonc"],
+};
+pub static MIMOCODE: Dialect = Dialect {
+    name: "mimocode",
+    body: Body::Json(OPENCODE_SHAPE),
+    refs: all(RefStyle::Brace),
+    sse: Sse::Same,
+    extensions: &["json", "jsonc"],
 };
 
 pub static CODEX: Dialect = Dialect {
     name: "codex",
     body: Body::Codex,
     refs: RefSupport {
-        headers: RefStyle::Named,
-        env: RefStyle::Named,
         launch: RefStyle::None,
+        ..all(RefStyle::Named)
     },
     sse: Sse::No("Codex 只支持 stdio 与 streamable HTTP，不能写入 SSE 服务"),
+    extensions: &["toml"],
 };
 
+pub static CURSOR: Dialect = Dialect {
+    name: "cursor",
+    body: Body::Json(JsonShape {
+        kind: kind("type", Some("stdio"), None, None),
+        ..COMMON
+    }),
+    refs: all(RefStyle::DollarEnv),
+    sse: Sse::Same,
+    ..PLAIN
+};
+
+pub static ANTIGRAVITY: Dialect = Dialect {
+    name: "antigravity",
+    body: Body::Json(JsonShape {
+        url: "serverUrl",
+        url_alias: Some("url"),
+        disabled: DISABLED,
+        ..COMMON
+    }),
+    sse: Sse::No("Antigravity 只支持 Streamable HTTP，不能写入 SSE 服务"),
+    ..PLAIN
+};
+
+pub static DEVIN: Dialect = Dialect {
+    name: "devin",
+    body: Body::Json(JsonShape {
+        kind: kind("transport", Some("stdio"), Some("http"), Some("sse")),
+        disabled: DISABLED,
+        ..COMMON
+    }),
+    refs: RefSupport {
+        headers: RefStyle::Dollar,
+        ..all(RefStyle::None)
+    },
+    ..PLAIN
+};
+
+pub static ALMA: Dialect = Dialect {
+    name: "alma",
+    body: Body::Json(JsonShape {
+        kind: kind("transport", None, None, Some("sse")),
+        ..COMMON
+    }),
+    ..PLAIN
+};
+
+pub static QODER_IDE: Dialect = Dialect {
+    name: "qoder-ide",
+    body: Body::Json(JsonShape {
+        kind: kind("type", None, None, Some("sse")),
+        headers: Err("Qoder IDE 的文档没有说明请求头写法，带请求头的服务先不写入"),
+        ..COMMON
+    }),
+    ..PLAIN
+};
+
+pub static QODER_CLI: Dialect = Dialect {
+    name: "qoder-cli",
+    body: Body::Json(JsonShape {
+        kind: kind("type", Some("stdio"), Some("http"), Some("sse")),
+        disabled: DISABLED,
+        ..COMMON
+    }),
+    refs: all(RefStyle::Dollar),
+    ..PLAIN
+};
+
+pub static KIRO: Dialect = Dialect {
+    name: "kiro",
+    body: Body::Json(JsonShape {
+        disabled: DISABLED,
+        ..COMMON
+    }),
+    refs: RefSupport {
+        launch: RefStyle::None,
+        ..all(RefStyle::Dollar)
+    },
+    sse: Sse::No("Kiro 的文档没有说明支持 SSE，先不写入"),
+    ..PLAIN
+};
+
+pub static DSH: Dialect = Dialect {
+    name: "dsh",
+    body: Body::Dsh,
+    extensions: &["yml", "yaml"],
+    ..PLAIN
+};
+
+pub static HERMES: Dialect = Dialect {
+    name: "hermes",
+    body: Body::Hermes,
+    refs: all(RefStyle::Dollar),
+    extensions: &["yaml", "yml"],
+    ..PLAIN
+};
+
+static ALL: [&Dialect; 14] = [
+    &CLAUDE,
+    &TRAE,
+    &OPENCODE,
+    &MIMOCODE,
+    &CODEX,
+    &CURSOR,
+    &ANTIGRAVITY,
+    &DEVIN,
+    &ALMA,
+    &QODER_IDE,
+    &QODER_CLI,
+    &KIRO,
+    &DSH,
+    &HERMES,
+];
+
+/// 按写入记录和预览里的格式名查。
 pub fn named(name: &str) -> Option<&'static Dialect> {
-    match name {
-        "claude" => Some(&CLAUDE),
-        "trae" => Some(&TRAE),
-        "opencode" => Some(&OPENCODE),
-        "codex" => Some(&CODEX),
+    ALL.into_iter().find(|dialect| dialect.name == name)
+}
+
+/// 自定义 Harness 可以选的格式。
+pub const CUSTOM_FORMATS: [&str; 5] = ["generic", "claude", "codex", "opencode", "trae"];
+
+pub fn custom(format: &str) -> Option<&'static Dialect> {
+    match format {
+        "generic" => Some(&GENERIC),
+        format if CUSTOM_FORMATS.contains(&format) => named(format),
         _ => None,
     }
 }
 
-/// OPENCODE 的文本里 mcp.servers 是对象时用 V2；其余原样。
+/// OpenCode 跟着文件里已有的结构写；其他写法不变。
 pub fn effective(dialect: &'static Dialect, text: &str) -> &'static Dialect {
-    if std::ptr::eq(dialect, &OPENCODE) {
-        let is_v2 = crate::json_edit::parse(text)
-            .ok()
-            .and_then(|root| {
-                root.get("mcp")?
-                    .get("servers")
-                    .map(|servers| servers.is_object())
-            })
-            .unwrap_or(false);
-        if is_v2 {
-            return &OPENCODE_V2;
-        }
+    let new_structure = || {
+        let root = crate::json_edit::parse(text).unwrap_or_default();
+        root["mcp"]["servers"].is_object()
+    };
+    if dialect.name == OPENCODE.name && new_structure() {
+        &OPENCODE_V2
+    } else {
+        dialect
     }
-    dialect
 }
