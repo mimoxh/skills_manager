@@ -1329,8 +1329,8 @@ fn pending_record_matches_only_the_exact_copy_path_not_another_link_to_the_same_
         .find(|copy| copy["path"] == path_b)
         .unwrap_or_else(|| panic!("应列出 link-b 副本：{scan}"));
     assert_eq!(
-        copy_a["status"], "pendingConfirmation",
-        "link-a 是接管登记表中的原路径，应为 pendingConfirmation：{scan}"
+        copy_a["status"], "externalLink",
+        "link-a 是接管登记表中的原路径，内容已入库，只读显示：{scan}"
     );
     assert_eq!(
         copy_b["status"], "unmanaged",

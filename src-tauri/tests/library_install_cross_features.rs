@@ -200,7 +200,7 @@ fn write_harness_state(iso: &Path, targets: &[&str]) {
         .iter()
         .map(|target| {
             let directory = match *target {
-                "cursor" => ".cursor",
+                "qoder" => ".qoder",
                 "trae" => ".trae",
                 "codex" => ".codex",
                 "claudeCode" => ".claude",
@@ -211,7 +211,7 @@ fn write_harness_state(iso: &Path, targets: &[&str]) {
                 "id": format!("{}:{}", target, skills.display()),
                 "name": match *target {
                     "claudeCode" => "Claude Code",
-                    "cursor" => "Cursor",
+                    "qoder" => "Qoder",
                     "codex" => "Codex",
                     "trae" => "Trae",
                     other => other,
@@ -310,10 +310,10 @@ fn import_alt_variant(iso: &Path) -> String {
         .to_string()
 }
 
-fn cursor_trae_pdf_fixture() -> (Fixture, String) {
+fn qoder_trae_pdf_fixture() -> (Fixture, String) {
     let fix = fixture();
     write_pdf_hub(&fix.iso, "pdf-tools", "通用正文。");
-    write_harness_state(&fix.iso, &["cursor", "trae"]);
+    write_harness_state(&fix.iso, &["qoder", "trae"]);
     migrate(&fix.iso, &[]);
     let initial = show(&fix.iso, "pdf-tools");
     let general = recommended_revision(&initial, "general");
@@ -425,7 +425,7 @@ fn sync_ok(iso: &Path, label: &str) -> Value {
 
 #[test]
 fn decide_variant_without_targets_counts_as_general() {
-    let (fix, general) = cursor_trae_pdf_fixture();
+    let (fix, general) = qoder_trae_pdf_fixture();
     let alt = import_alt_variant(&fix.iso);
     assert_ne!(alt, general);
 
@@ -436,20 +436,20 @@ fn decide_variant_without_targets_counts_as_general() {
             "library-install",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,
     );
     let plan = json_stdout(&output, "无目标变体安装计划");
-    let item = install_item(&plan, "cursor");
+    let item = install_item(&plan, "qoder");
     assert_eq!(item["status"], "needsChoice");
     assert_eq!(item["candidates"], json!(["alt", "general"]));
     assert!(
         item["reason"]
             .as_str()
             .expect("needsChoice reason")
-            .contains("--variant cursor="),
+            .contains("--variant qoder="),
         "reason 应指出选择语法：{item}"
     );
     assert_eq!(
@@ -463,27 +463,27 @@ fn decide_variant_without_targets_counts_as_general() {
         "安装计划不得写 Harness 目录"
     );
 
-    verify_library_manual(&fix.iso, &alt, "cursor");
+    verify_library_manual(&fix.iso, &alt, "qoder");
     let output = run_install_confirmed(
         &[
             "library-install",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--variant",
-            "cursor=alt",
+            "qoder=alt",
             "--json",
         ],
         &fix.iso,
         &[],
     );
     let executed = json_stdout(&output, "显式选择 alt 安装");
-    let item = install_item(&executed, "cursor");
+    let item = install_item(&executed, "qoder");
     assert_eq!(item["status"], "installed");
     assert_eq!(item["selection"], "chosen");
     assert_eq!(item["revision"], json!(alt));
     assert_eq!(
-        full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]),
+        full_snapshot(&fix.iso.join("home/.qoder/skills/pdf-tools"), &[]),
         full_snapshot(&revision_content_dir(&fix.iso, &alt), &[]),
         "安装目录应与 alt 推荐修订逐字节一致"
     );
@@ -507,7 +507,7 @@ fn migration_variant_choice_without_targets_counts_as_general() {
     let fix = fixture();
     write_pdf_hub(&fix.iso, "pdf-tools", "第一份正文。");
     write_pdf_hub(&fix.iso, "pdf-tools-alt", "第二份正文。");
-    write_harness_state(&fix.iso, &["cursor"]);
+    write_harness_state(&fix.iso, &["qoder"]);
     migrate(&fix.iso, &["pdf-tools-alt=variant"]);
 
     let show = show(&fix.iso, "pdf-tools");
@@ -517,25 +517,25 @@ fn migration_variant_choice_without_targets_counts_as_general() {
             "library-install",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,
     );
     let plan = json_stdout(&output, "迁移无目标变体安装计划");
-    let item = install_item(&plan, "cursor");
+    let item = install_item(&plan, "qoder");
     assert_eq!(item["status"], "needsChoice");
     assert_eq!(item["candidates"], json!(["general", "pdf-tools-alt"]));
 }
 
 #[test]
 fn draft_promote_into_targetless_variant_is_treated_as_general() {
-    let (fix, general) = cursor_trae_pdf_fixture();
+    let (fix, general) = qoder_trae_pdf_fixture();
     let alt = import_alt_variant(&fix.iso);
-    verify_library_manual(&fix.iso, &general, "cursor");
+    verify_library_manual(&fix.iso, &general, "qoder");
 
     let (draft_id, _) = create_edited_draft(&fix.iso, &alt, "ALT-DRAFT-MARKER");
-    verify_draft_manual(&fix.iso, &draft_id, "cursor");
+    verify_draft_manual(&fix.iso, &draft_id, "qoder");
     let output = confirm::write(|| run(&["draft-promote", &draft_id, "--json"], &fix.iso));
     let promoted = json_stdout(&output, "草稿归入无目标变体");
     assert_eq!(promoted["status"], "added");
@@ -607,8 +607,8 @@ fn synced_variants_without_targets_count_as_general_on_peer() {
         let output = run(&["library-list", "--json"], iso);
         json_stdout(&output, "初始化空资源库");
     }
-    write_harness_state(&iso_a, &["cursor"]);
-    write_harness_state(&iso_b, &["cursor"]);
+    write_harness_state(&iso_a, &["qoder"]);
+    write_harness_state(&iso_b, &["qoder"]);
     configure_sync(&iso_a, &s3.endpoint, "nas-skills");
     configure_sync(&iso_b, &s3.endpoint, "nas-skills");
 
@@ -616,8 +616,8 @@ fn synced_variants_without_targets_count_as_general_on_peer() {
     let dedicated = add_dedicated_variant(
         &iso_a,
         &general,
-        "cursor-only",
-        "cursor",
+        "qoder-only",
+        "qoder",
         "CURSOR-ONLY-MARKER",
     );
     assert_ne!(dedicated, general);
@@ -625,21 +625,21 @@ fn synced_variants_without_targets_count_as_general_on_peer() {
     sync_ok(&iso_b, "B library-sync");
 
     let show_b = show(&iso_b, "pdf-tools");
-    assert_eq!(variant(&show_b, "cursor-only")["targets"], json!(["cursor"]));
+    assert_eq!(variant(&show_b, "qoder-only")["targets"], json!(["qoder"]));
     let output = run(
         &[
             "library-install",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &iso_b,
     );
     let plan = json_stdout(&output, "B 安装计划");
-    let item = install_item(&plan, "cursor");
+    let item = install_item(&plan, "qoder");
     assert_eq!(item["status"], "ready");
-    assert_eq!(item["variant"], "cursor-only");
+    assert_eq!(item["variant"], "qoder-only");
     assert_eq!(item["selection"], "auto");
 }
 
@@ -669,22 +669,22 @@ fn harness_entry<'a>(scan: &'a Value, harness_type: &str) -> &'a Value {
 
 #[test]
 fn registered_install_is_not_listed_as_unmanaged() {
-    let (fix, general) = cursor_trae_pdf_fixture();
-    verify_library_manual(&fix.iso, &general, "cursor");
+    let (fix, general) = qoder_trae_pdf_fixture();
+    verify_library_manual(&fix.iso, &general, "qoder");
     let output = run_install_confirmed(
         &[
             "library-install",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,
         &[("SKILLS_MANAGER_TEST_FAIL_POINT", COPY_ONLY)],
     );
     let installed = json_stdout(&output, "library-install registered-scan seed");
-    assert_eq!(install_item(&installed, "cursor")["status"], "installed");
-    let install_path = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
+    assert_eq!(install_item(&installed, "qoder")["status"], "installed");
+    let install_path = native(fix.iso.join("home/.qoder/skills/pdf-tools"));
 
     let scan = harness_scan(&fix.iso);
     assert!(
@@ -692,9 +692,9 @@ fn registered_install_is_not_listed_as_unmanaged() {
         "已登记安装不应出现在未管理副本中：{scan}"
     );
     assert_eq!(
-        harness_entry(&scan, "cursor")["managed"],
+        harness_entry(&scan, "qoder")["managed"],
         json!(1),
-        "Cursor managed 计数应包含已登记安装：{scan}"
+        "Qoder managed 计数应包含已登记安装：{scan}"
     );
 
     let changed = native(install_path.join("scripts/run.txt"));
@@ -709,9 +709,9 @@ fn registered_install_is_not_listed_as_unmanaged() {
 
 #[test]
 fn pending_takeover_directory_is_not_overwritten_by_install() {
-    let (fix, general) = cursor_trae_pdf_fixture();
-    verify_library_manual(&fix.iso, &general, "cursor");
-    let pending_dir = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
+    let (fix, general) = qoder_trae_pdf_fixture();
+    verify_library_manual(&fix.iso, &general, "qoder");
+    let pending_dir = native(fix.iso.join("home/.qoder/skills/pdf-tools"));
     write_skill(
         &pending_dir,
         "pdf-tools",
@@ -762,20 +762,20 @@ fn pending_takeover_directory_is_not_overwritten_by_install() {
 
     let show = show(&fix.iso, "pdf-tools");
     let recommended = recommended_revision(&show, "general");
-    verify_library_manual(&fix.iso, &recommended, "cursor");
+    verify_library_manual(&fix.iso, &recommended, "qoder");
     let output = run_install_confirmed(
         &[
             "library-install",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,
         &[],
     );
     let install = json_stdout(&output, "接管待确认目录上的安装");
-    let item = install_item(&install, "cursor");
+    let item = install_item(&install, "qoder");
     assert_eq!(item["status"], "skipped");
     assert!(
         item["reason"]
@@ -856,24 +856,24 @@ fn install_records_stay_out_of_new_sync() {
         json_stdout(&output, "初始化空资源库");
         configure_sync(iso, &s3.endpoint, "nas-skills");
     }
-    write_harness_state(&iso_a, &["cursor"]);
+    write_harness_state(&iso_a, &["qoder"]);
 
     let general = add_pdf_general(&iso_a);
-    verify_library_manual(&iso_a, &general, "cursor");
+    verify_library_manual(&iso_a, &general, "qoder");
     let output = run_install_confirmed(
         &[
             "library-install",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &iso_a,
         &[],
     );
     let install = json_stdout(&output, "A library-install");
-    assert_eq!(install_item(&install, "cursor")["status"], "installed");
-    let install_path = native(iso_a.join("home/.cursor/skills/pdf-tools"));
+    assert_eq!(install_item(&install, "qoder")["status"], "installed");
+    let install_path = native(iso_a.join("home/.qoder/skills/pdf-tools"));
     let store: Value = serde_json::from_slice(
         &fs::read(iso_a.join("data/library-installs.json")).expect("安装记录"),
     )
@@ -943,7 +943,7 @@ fn assert_symlink(path: &Path, expected_target: &str) {
 fn symlinked_revision_installs_links_verbatim_and_sync_skips_it() {
     let temp = tempfile::tempdir().unwrap();
     let iso = isolated_instance(temp.path(), "iso");
-    write_harness_state(&iso, &["cursor"]);
+    write_harness_state(&iso, &["qoder"]);
     let skill = native(iso.join("hub/link-skill"));
     fs::create_dir_all(skill.join("docs")).unwrap();
     fs::write(
@@ -958,21 +958,21 @@ fn symlinked_revision_installs_links_verbatim_and_sync_skips_it() {
 
     let detail = show(&iso, "link-skill");
     let revision = recommended_revision(&detail, "general");
-    verify_library_manual(&iso, &revision, "cursor");
+    verify_library_manual(&iso, &revision, "qoder");
     let output = run_install_confirmed(
         &[
             "library-install",
             "link-skill",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &iso,
         &[],
     );
     let installed = json_stdout(&output, "安装带符号链接修订");
-    assert_eq!(install_item(&installed, "cursor")["status"], "installed");
-    let install_dir = native(iso.join("home/.cursor/skills/link-skill"));
+    assert_eq!(install_item(&installed, "qoder")["status"], "installed");
+    let install_dir = native(iso.join("home/.qoder/skills/link-skill"));
     assert_symlink(&install_dir.join("docs/alias.md"), "real.md");
     assert_symlink(&install_dir.join("outside.md"), "docs/real.md");
     assert_eq!(
@@ -1000,7 +1000,7 @@ fn symlinked_revision_installs_links_verbatim_and_sync_skips_it() {
         scan_copy(&scan, &install_dir).is_none(),
         "已登记带链接安装不应列为未管理：{scan}"
     );
-    assert_eq!(harness_entry(&scan, "cursor")["managed"], json!(1));
+    assert_eq!(harness_entry(&scan, "qoder")["managed"], json!(1));
 
     let s3 = LocalS3::start(
         &temp.path().join("s3"),

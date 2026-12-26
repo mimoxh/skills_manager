@@ -22,6 +22,14 @@ pub struct Iso {
 
 impl Iso {
     pub fn new() -> Self {
+        let iso = Self::bare();
+        fs::create_dir_all(iso.path("home/.claude/skills")).unwrap();
+        fs::create_dir_all(iso.path("home/.cursor/skills")).unwrap();
+        iso
+    }
+
+    /// 没有任何工具痕迹的隔离环境。
+    pub fn bare() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = native(temp.path().join("iso"));
         for dir in [
@@ -38,10 +46,7 @@ impl Iso {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         fs::write(root.join(".skills-manager-isolation"), "").unwrap();
-        let iso = Self { _temp: temp, root };
-        fs::create_dir_all(iso.path("home/.claude/skills")).unwrap();
-        fs::create_dir_all(iso.path("home/.cursor/skills")).unwrap();
-        iso
+        Self { _temp: temp, root }
     }
 
     pub fn root(&self) -> &Path {
@@ -68,7 +73,9 @@ impl Iso {
         fs::create_dir_all(dir).unwrap();
         fs::write(
             dir.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: {name} 描述\nversion: \"1.0.0\"\n---\n\n{body}\n"),
+            format!(
+                "---\nname: {name}\ndescription: {name} 描述\nversion: \"1.0.0\"\n---\n\n{body}\n"
+            ),
         )
         .unwrap();
     }
@@ -146,9 +153,11 @@ impl Iso {
             .unwrap()
             .iter()
             .find(|skill| {
-                skill["copies"].as_array().unwrap().iter().any(|copy| {
-                    copy["path"].as_str() == Some(path.to_string_lossy().as_ref())
-                })
+                skill["copies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|copy| copy["path"].as_str() == Some(path.to_string_lossy().as_ref()))
             })
             .unwrap_or_else(|| panic!("没有扫描到 {}：{scan}", path.display()))["id"]
             .as_str()
@@ -156,7 +165,14 @@ impl Iso {
             .to_string();
         let decision = format!("{id}=separate:{name}");
         self.write_json(
-            &["harness-takeover", "--select", &id, "--decide", &decision, "--json"],
+            &[
+                "harness-takeover",
+                "--select",
+                &id,
+                "--decide",
+                &decision,
+                "--json",
+            ],
             &[],
         );
     }
@@ -226,9 +242,16 @@ fn stderr(output: &Output) -> String {
 }
 
 fn parse(output: &Output, args: &[&str]) -> Value {
-    assert!(output.status.success(), "{args:?} 应成功：{}", stderr(output));
+    assert!(
+        output.status.success(),
+        "{args:?} 应成功：{}",
+        stderr(output)
+    );
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!("{args:?}：{error}\n{}", String::from_utf8_lossy(&output.stdout))
+        panic!(
+            "{args:?}：{error}\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        )
     })
 }
 
@@ -268,5 +291,9 @@ pub fn link_dir(target: &Path, link: &Path) {
         .arg(native(target.to_path_buf()))
         .output()
         .unwrap();
-    assert!(output.status.success(), "建立目录联接失败：{}", link.display());
+    assert!(
+        output.status.success(),
+        "建立目录联接失败：{}",
+        link.display()
+    );
 }

@@ -25,7 +25,7 @@ struct Iso {
 }
 
 impl Iso {
-    /// Cursor 与 Trae 两个 Harness；资源库里有一个没有可执行文件的 pdf-tools。
+    /// Qoder 与 Trae 两个 Harness；资源库里有一个没有可执行文件的 pdf-tools。
     fn new() -> Self {
         let iso = Self::empty();
         iso.add_skill("pdf-tools", PLAIN, &[]);
@@ -39,7 +39,7 @@ impl Iso {
             "data",
             "hub",
             "src",
-            "home/.cursor",
+            "home/.qoder",
             "home/.trae",
             "home/.codex",
         ] {
@@ -57,7 +57,7 @@ impl Iso {
         };
         fs::write(
             root.join("data/state.json"),
-            json!({"agents": [agent("cursor", "Cursor"), agent("trae", "Trae"), agent("codex", "Codex")]}).to_string(),
+            json!({"agents": [agent("qoder", "Qoder"), agent("trae", "Trae"), agent("codex", "Codex")]}).to_string(),
         )
         .unwrap();
         let iso = Self { _temp: temp, root };
@@ -88,7 +88,7 @@ impl Iso {
         }
         let added = self.settled(&args);
         let revision = added["revision"].as_str().expect("revision").to_string();
-        for target in ["cursor", "trae"] {
+        for target in ["qoder", "trae"] {
             self.confirmed(&[
                 "library-verify",
                 &revision,
@@ -393,7 +393,7 @@ fn code(response: &Value) -> String {
 fn mcp_install_previews_first_then_runs_once_with_the_returned_code() {
     let iso = Iso::new();
     let mut mcp = McpSession::start(&iso);
-    let request = json!({"name": "pdf-tools", "targets": ["cursor"]});
+    let request = json!({"name": "pdf-tools", "targets": ["qoder"]});
     let before = iso.snapshot();
 
     let preview = mcp.ok("distribute_library_skill", request.clone());
@@ -402,7 +402,7 @@ fn mcp_install_previews_first_then_runs_once_with_the_returned_code() {
     let code = code(&preview);
     assert_eq!(iso.snapshot(), before, "只预览，不改动 Harness 与资源库");
 
-    let confirm = json!({"name": "pdf-tools", "targets": ["cursor"], "confirm_code": code});
+    let confirm = json!({"name": "pdf-tools", "targets": ["qoder"], "confirm_code": code});
     let done = mcp.ok("distribute_library_skill", confirm.clone());
     assert_eq!(done["executed"], true);
     assert_eq!(
@@ -410,7 +410,7 @@ fn mcp_install_previews_first_then_runs_once_with_the_returned_code() {
         "执行的就是预览过的内容"
     );
     assert_eq!(done["summary"]["succeeded"], 1);
-    assert!(iso.installed("cursor", "pdf-tools"));
+    assert!(iso.installed("qoder", "pdf-tools"));
     assert!(!iso.installed("trae", "pdf-tools"));
 
     let after = iso.snapshot();
@@ -441,7 +441,7 @@ fn desktop_decision_process() {
             &loc,
             &skill_sync_manager_lib::distribution::DistributionRequest {
                 skill: id,
-                targets: vec!["cursor".into()],
+                targets: vec!["qoder".into()],
                 removes: vec![],
                 replaces: vec![],
                 choices: vec![],
@@ -496,7 +496,7 @@ fn cli_install_runs_only_with_its_code_and_only_once() {
         "library-install",
         "pdf-tools",
         "--target",
-        "cursor",
+        "qoder",
         "--json",
     ];
     let first = iso.untouched(&args);
@@ -515,7 +515,7 @@ fn cli_install_runs_only_with_its_code_and_only_once() {
     let done = iso.json(&with_code(&old, &code));
     assert_eq!(done["executed"], true);
     assert_eq!(done["previewId"], second["previewId"]);
-    assert!(iso.installed("cursor", "pdf-tools"));
+    assert!(iso.installed("qoder", "pdf-tools"));
 
     let after = iso.snapshot();
     let reason = iso.refused(&with_code(&old, &code));
@@ -536,36 +536,36 @@ fn text_mode_shows_the_code_and_how_to_use_it() {
 #[test]
 fn code_is_void_once_parameters_or_content_differ() {
     let iso = Iso::new();
-    let cursor = [
+    let qoder = [
         "library-install",
         "pdf-tools",
         "--target",
-        "cursor",
+        "qoder",
         "--json",
     ];
     let trae = ["library-install", "pdf-tools", "--target", "trae", "--json"];
 
-    let first = code(&iso.json(&cursor));
+    let first = code(&iso.json(&qoder));
     let before = iso.snapshot();
     let reason = iso.refused(&with_code(&trae, &first));
     assert!(reason.contains("参数"), "{reason}");
     assert_eq!(iso.snapshot(), before, "换了目标不得执行");
 
     // 目标位置在预览之后被放了别的内容：确认码失效，改回去也不能再用。
-    let place = iso.root.join("home/.cursor/skills/pdf-tools");
+    let place = iso.root.join("home/.qoder/skills/pdf-tools");
     write_files(&place, "---\nname: other\n---\n", &[]);
     let changed = iso.snapshot();
-    let reason = iso.refused(&with_code(&cursor, &first));
+    let reason = iso.refused(&with_code(&qoder, &first));
     assert!(reason.contains("变化"), "{reason}");
     assert_eq!(iso.snapshot(), changed, "失效后不得执行");
     fs::remove_dir_all(&place).unwrap();
-    let reason = iso.refused(&with_code(&cursor, &first));
+    let reason = iso.refused(&with_code(&qoder, &first));
     assert!(reason.contains("失效"), "{reason}");
-    assert!(!iso.installed("cursor", "pdf-tools"));
+    assert!(!iso.installed("qoder", "pdf-tools"));
 
     // 重新预览后可以执行。
-    let again = code(&iso.json(&cursor));
-    assert_eq!(iso.json(&with_code(&cursor, &again))["executed"], true);
+    let again = code(&iso.json(&qoder));
+    assert_eq!(iso.json(&with_code(&qoder, &again))["executed"], true);
 }
 
 #[test]
@@ -588,7 +588,7 @@ fn expired_code_is_refused() {
         "library-install",
         "pdf-tools",
         "--target",
-        "cursor",
+        "qoder",
         "--json",
     ];
     let at = |time: &str, args: &[&str]| {
@@ -678,7 +678,7 @@ fn mcp_adds_a_skill_to_the_library_after_confirmation() {
         .iter()
         .filter(|(path, _)| path.starts_with("src/") || path.starts_with("home/"))
         .all(|(path, bytes)| after.get(path) == Some(bytes)));
-    assert!(!iso.installed("cursor", "notes") && !iso.installed("trae", "notes"));
+    assert!(!iso.installed("qoder", "notes") && !iso.installed("trae", "notes"));
     let reason = mcp.refused("add_library_skill", request);
     assert!(reason.contains("已使用"), "{reason}");
     assert_eq!(iso.snapshot(), after);
@@ -691,18 +691,18 @@ fn code_only_works_at_the_entry_that_asked_for_it() {
         "library-install",
         "pdf-tools",
         "--target",
-        "cursor",
+        "qoder",
         "--json",
     ];
     let request =
-        |code: &str| json!({"name": "pdf-tools", "targets": ["cursor"], "confirm_code": code});
+        |code: &str| json!({"name": "pdf-tools", "targets": ["qoder"], "confirm_code": code});
     let mut mcp = McpSession::start(&iso);
     let mut other = McpSession::start(&iso);
 
     let from_cli = code(&iso.json(&args));
     let from_mcp = code(&mcp.ok(
         "distribute_library_skill",
-        json!({"name": "pdf-tools", "targets": ["cursor"]}),
+        json!({"name": "pdf-tools", "targets": ["qoder"]}),
     ));
     let before = iso.snapshot();
     let reason = mcp.refused("distribute_library_skill", request(&from_cli));
@@ -841,7 +841,7 @@ fn every_cli_write_command_stops_for_confirmation() {
             "library-verify",
             &second,
             "--target",
-            "cursor",
+            "qoder",
             "--manual",
             "failed",
         ],
@@ -870,10 +870,10 @@ fn every_cli_write_command_stops_for_confirmation() {
             "--model",
             "m",
         ],
-        vec!["harness-category-link", "cursor", "写作"],
-        vec!["library-install", "pdf-tools", "--target", "cursor"],
-        vec!["library-distribute", "pdf-tools", "--target", "cursor"],
-        vec!["add-agent", "opencode"],
+        vec!["harness-category-link", "qoder", "写作"],
+        vec!["library-install", "pdf-tools", "--target", "qoder"],
+        vec!["library-distribute", "pdf-tools", "--target", "qoder"],
+        vec!["add-agent", "qoderCn"],
         vec!["edit-agent", &custom_id, "--name", "改名"],
         vec!["hide-agent", &custom_id],
         vec!["unhide-agent", &hidden_id],
@@ -910,7 +910,7 @@ fn executable_content_only_creates_a_request_that_the_desktop_must_approve() {
         "library-distribute",
         "runner",
         "--target",
-        "cursor",
+        "qoder",
         "--json",
     ];
 
@@ -941,7 +941,7 @@ fn executable_content_only_creates_a_request_that_the_desktop_must_approve() {
 
     // MCP 只能发起同样的申请，也不能批准。
     let mut mcp = McpSession::start(&iso);
-    let request = json!({"name": "runner", "targets": ["cursor"]});
+    let request = json!({"name": "runner", "targets": ["qoder"]});
     let same = mcp.ok("distribute_library_skill", request);
     assert_eq!(same["status"], "pendingApproval");
     assert_eq!(same["approval"]["id"], json!(id), "相同申请不重复登记");
@@ -952,12 +952,12 @@ fn executable_content_only_creates_a_request_that_the_desktop_must_approve() {
         "MCP 没有批准工具"
     );
     assert!(!iso.run(&["approve-change-request", &id]).status.success());
-    assert!(!iso.installed("cursor", "runner"));
+    assert!(!iso.installed("qoder", "runner"));
 
     let done = iso.desktop("approve", &id);
     assert_eq!(done["status"], "approved");
     assert_eq!(done["result"]["summary"]["succeeded"], 1);
-    assert!(iso.installed("cursor", "runner"));
+    assert!(iso.installed("qoder", "runner"));
     let after = iso.snapshot();
     let again = iso.desktop("approve", &id);
     assert!(
@@ -985,7 +985,7 @@ fn rejected_or_outdated_requests_never_execute() {
             .unwrap()
             .to_string()
     };
-    let refused = ask("cursor");
+    let refused = ask("qoder");
     let outdated = ask("trae");
     let before = iso.snapshot();
     assert_eq!(iso.desktop("reject", &refused)["status"], "rejected");
@@ -1272,10 +1272,10 @@ fn invalid_input_is_refused_with_the_same_reason_everywhere() {
     let iso = Iso::new();
     let mut mcp = McpSession::start(&iso);
     let before = iso.snapshot();
-    let cli = iso.refused(&["library-distribute", "没有的", "--target", "cursor"]);
+    let cli = iso.refused(&["library-distribute", "没有的", "--target", "qoder"]);
     let from_mcp = mcp.refused(
         "distribute_library_skill",
-        json!({"name": "没有的", "targets": ["cursor"]}),
+        json!({"name": "没有的", "targets": ["qoder"]}),
     );
     let desktop = iso.desktop("distribute", "没有的")["error"]
         .as_str()
@@ -1342,20 +1342,20 @@ fn mcp_writes_touch_only_the_confirmed_target() {
         "--json",
     ]);
     iso.add_skill("loose", &PLAIN.replace("pdf-tools", "loose"), &[]);
-    for target in ["cursor", "trae"] {
+    for target in ["qoder", "trae"] {
         iso.confirmed(&["harness-category-link", target, "写作", "--json"]);
         iso.confirmed(&["library-distribute", "loose", "--target", target, "--json"]);
     }
     let mut mcp = McpSession::start(&iso);
 
-    let mut link = json!({"targets": ["cursor"]});
+    let mut link = json!({"targets": ["qoder"]});
     let before = iso.snapshot();
     let preview = mcp.ok("distribute_library_links", link.clone());
     assert_eq!(preview["status"], "needsConfirmation", "{preview}");
     assert_eq!(iso.snapshot(), before, "按分类分发未确认前不得写入");
     link["confirm_code"] = json!(code(&preview));
     mcp.ok("distribute_library_links", link.clone());
-    assert!(iso.installed("cursor", "pdf-tools"));
+    assert!(iso.installed("qoder", "pdf-tools"));
     assert!(!iso.installed("trae", "pdf-tools"), "没选的目标不动");
     let after = iso.snapshot();
     let reason = mcp.refused("distribute_library_links", link);
@@ -1370,26 +1370,26 @@ fn mcp_writes_touch_only_the_confirmed_target() {
         }
         value
     };
-    let first = code(&mcp.ok("uninstall_skill", request("cursor", None)));
+    let first = code(&mcp.ok("uninstall_skill", request("qoder", None)));
     assert_eq!(iso.snapshot(), after, "删除未确认前不得改动");
     let reason = mcp.refused("uninstall_skill", request("trae", Some(&first)));
     assert!(reason.contains("参数"), "{reason}");
     assert_eq!(iso.snapshot(), after);
-    let notes = iso.root.join("home/.cursor/skills/loose/notes.md");
+    let notes = iso.root.join("home/.qoder/skills/loose/notes.md");
     fs::write(&notes, "预览之后加的内容").unwrap();
     let changed = iso.snapshot();
-    let reason = mcp.refused("uninstall_skill", request("cursor", Some(&first)));
+    let reason = mcp.refused("uninstall_skill", request("qoder", Some(&first)));
     assert!(reason.contains("本机已修改"), "{reason}");
     assert_eq!(iso.snapshot(), changed, "没预览过的内容不得被删");
     fs::remove_file(&notes).unwrap();
 
-    let again = code(&mcp.ok("uninstall_skill", request("cursor", None)));
-    mcp.ok("uninstall_skill", request("cursor", Some(&again)));
-    assert!(!iso.installed("cursor", "loose"));
+    let again = code(&mcp.ok("uninstall_skill", request("qoder", None)));
+    mcp.ok("uninstall_skill", request("qoder", Some(&again)));
+    assert!(!iso.installed("qoder", "loose"));
     assert!(iso.installed("trae", "loose"), "没指定的那份要保留");
-    assert!(iso.installed("cursor", "pdf-tools"), "别的 Skill 不受影响");
+    assert!(iso.installed("qoder", "pdf-tools"), "别的 Skill 不受影响");
     let done = iso.snapshot();
-    let reason = mcp.refused("uninstall_skill", request("cursor", Some(&again)));
+    let reason = mcp.refused("uninstall_skill", request("qoder", Some(&again)));
     assert!(
         reason.contains("没有"),
         "已经卸载，没有可卸载的安装：{reason}"
@@ -1499,7 +1499,7 @@ fn old_install_and_uninstall_names_go_through_the_library() {
 
         // 还没入库就要求装到 Harness：说明先入库，什么都不写。
         let before = iso.snapshot();
-        let reason = legacy(&iso, &mut mcp, true, source, Some(&["cursor"])).unwrap_err();
+        let reason = legacy(&iso, &mut mcp, true, source, Some(&["qoder"])).unwrap_err();
         assert!(reason.contains("还没有入库"), "{reason}");
         assert_eq!(iso.snapshot(), before);
 
@@ -1511,14 +1511,14 @@ fn old_install_and_uninstall_names_go_through_the_library() {
             .to_string();
         assert!(iso.library_skill("notes").is_some());
         assert!(!iso.root.join("hub/notes").exists(), "不再写旧中枢");
-        assert!(!iso.installed("cursor", "notes") && !iso.installed("trae", "notes"));
+        assert!(!iso.installed("qoder", "notes") && !iso.installed("trae", "notes"));
 
         // 入库后仍要通过验证才能分发，与新版入口一致。
         let before = iso.snapshot();
-        let reason = legacy(&iso, &mut mcp, true, source, Some(&["cursor"])).unwrap_err();
+        let reason = legacy(&iso, &mut mcp, true, source, Some(&["qoder"])).unwrap_err();
         assert!(reason.contains("验证"), "{reason}");
         assert_eq!(iso.snapshot(), before);
-        for target in ["cursor", "trae"] {
+        for target in ["qoder", "trae"] {
             iso.confirmed(&[
                 "library-verify",
                 &revision,
@@ -1529,9 +1529,9 @@ fn old_install_and_uninstall_names_go_through_the_library() {
                 "--json",
             ]);
         }
-        let done = legacy_confirmed(&iso, &mut mcp, true, source, Some(&["cursor", "trae"]));
+        let done = legacy_confirmed(&iso, &mut mcp, true, source, Some(&["qoder", "trae"]));
         assert_eq!(done["summary"]["succeeded"], 2, "{done}");
-        assert!(iso.installed("cursor", "notes") && iso.installed("trae", "notes"));
+        assert!(iso.installed("qoder", "notes") && iso.installed("trae", "notes"));
         let records = iso.json(&["library-installs", "--json"])["installs"].clone();
         assert_eq!(
             records.as_array().unwrap().len(),
@@ -1539,9 +1539,9 @@ fn old_install_and_uninstall_names_go_through_the_library() {
             "要有安装记录：{records}"
         );
 
-        let done = legacy_confirmed(&iso, &mut mcp, false, "notes", Some(&["cursor"]));
+        let done = legacy_confirmed(&iso, &mut mcp, false, "notes", Some(&["qoder"]));
         assert_eq!(done["summary"]["succeeded"], 1, "{done}");
-        assert!(!iso.installed("cursor", "notes"));
+        assert!(!iso.installed("qoder", "notes"));
         assert!(iso.installed("trae", "notes"), "没指定的那份要保留");
         let records = iso.json(&["library-installs", "--json"])["installs"].clone();
         assert_eq!(records.as_array().unwrap().len(), 1, "{records}");
@@ -1581,7 +1581,7 @@ fn old_install_and_uninstall_names_refuse_whatever_is_ambiguous() {
         ]);
         assert!(newer.starts_with("sha256:"));
         write_files(
-            &iso.root.join("home/.cursor/skills/loose"),
+            &iso.root.join("home/.qoder/skills/loose"),
             &PLAIN.replace("pdf-tools", "loose"),
             &[],
         );
@@ -1605,32 +1605,32 @@ fn old_install_and_uninstall_names_refuse_whatever_is_ambiguous() {
             (
                 true,
                 differs.to_str().unwrap(),
-                &["cursor"],
+                &["qoder"],
                 &["library-compare", "--decide"],
             ),
             (
                 true,
                 same.to_str().unwrap(),
-                &["cursor"],
+                &["qoder"],
                 &["1.3.0", "library-recommend"],
             ),
             (
                 true,
                 many.to_str().unwrap(),
-                &["cursor"],
+                &["qoder"],
                 &["one", "two", "library-distribute"],
             ),
             (
                 true,
                 same.to_str().unwrap(),
-                &["cursor:nowhere"],
+                &["qoder:nowhere"],
                 &["list-agents"],
             ),
             (true, same.to_str().unwrap(), &in_hub, &["中枢"]),
-            (false, "loose", &["cursor"], &["harness-takeover"]),
-            (false, "pdf-tools", &["cursor"], &["没有"]),
+            (false, "loose", &["qoder"], &["harness-takeover"]),
+            (false, "pdf-tools", &["qoder"], &["没有"]),
             (false, "hubbed", &in_hub, &["中枢"]),
-            (false, "pdf-tools", &["cursor:nowhere"], &["list-agents"]),
+            (false, "pdf-tools", &["qoder:nowhere"], &["list-agents"]),
         ];
         for (install, what, targets, expected) in cases {
             let targets = (by_mcp || !targets.is_empty()).then_some(targets);
@@ -1654,7 +1654,7 @@ fn old_install_and_uninstall_names_refuse_whatever_is_ambiguous() {
 #[test]
 fn cli_uninstall_without_targets_needs_every_copy_to_be_ours() {
     let iso = Iso::new();
-    for target in ["cursor", "trae"] {
+    for target in ["qoder", "trae"] {
         iso.confirmed(&[
             "library-distribute",
             "pdf-tools",
@@ -1694,7 +1694,7 @@ fn cli_uninstall_without_targets_needs_every_copy_to_be_ours() {
 
     let done = iso.confirmed(&["uninstall", "pdf-tools", "--json"]);
     assert_eq!(done["summary"]["succeeded"], 2, "{done}");
-    assert!(!iso.installed("cursor", "pdf-tools") && !iso.installed("trae", "pdf-tools"));
+    assert!(!iso.installed("qoder", "pdf-tools") && !iso.installed("trae", "pdf-tools"));
     assert!(original.join("SKILL.md").is_file(), "旧中枢原件保留");
     let gone = stdout(&iso.run(&["uninstall", "never-there"]));
     assert!(gone.contains("未找到技能 'never-there'"), "{gone}");
@@ -1727,18 +1727,18 @@ fn no_cli_or_mcp_call_can_stand_in_for_the_desktop() {
     let mut mcp = McpSession::start(&iso);
     let pending = mcp.ok(
         "distribute_library_skill",
-        json!({"name": "runner", "targets": ["cursor"]}),
+        json!({"name": "runner", "targets": ["qoder"]}),
     );
     let id = pending["approval"]["id"].as_str().unwrap().to_string();
     let from_mcp = code(&mcp.ok(
         "distribute_library_skill",
-        json!({"name": "pdf-tools", "targets": ["cursor"]}),
+        json!({"name": "pdf-tools", "targets": ["qoder"]}),
     ));
     let from_cli = code(&iso.json(&[
         "library-install",
         "pdf-tools",
         "--target",
-        "cursor",
+        "qoder",
         "--json",
     ]));
     let before = iso.snapshot();
@@ -1746,14 +1746,14 @@ fn no_cli_or_mcp_call_can_stand_in_for_the_desktop() {
     for code in [&id, &from_mcp, &from_cli, "AAAA-BBBB-CCCC"] {
         mcp.refused(
             "distribute_library_skill",
-            json!({"name": "runner", "targets": ["cursor"], "confirm_code": code}),
+            json!({"name": "runner", "targets": ["qoder"], "confirm_code": code}),
         );
         for command in ["library-install", "library-distribute"] {
             iso.refused(&[
                 command,
                 "runner",
                 "--target",
-                "cursor",
+                "qoder",
                 "--confirm-code",
                 code,
             ]);
@@ -1787,7 +1787,7 @@ fn no_cli_or_mcp_call_can_stand_in_for_the_desktop() {
     );
     // 只有本人在桌面批准后才执行。
     assert_eq!(iso.desktop("approve", &id)["status"], "approved");
-    assert!(iso.installed("cursor", "runner"));
+    assert!(iso.installed("qoder", "runner"));
 }
 
 #[test]
@@ -1847,8 +1847,8 @@ fn agent_edits_stay_in_drafts_until_confirmed() {
     }
     assert_eq!(iso.snapshot_without_drafts(), outside, "只写入草稿");
 
-    let request = json!({"id": id, "variant": "cursor-only", "targets": ["cursor"]});
-    let steps = mcp.ok("verify_draft", json!({"id": id, "target": "cursor"}));
+    let request = json!({"id": id, "variant": "qoder-only", "targets": ["qoder"]});
+    let steps = mcp.ok("verify_draft", json!({"id": id, "target": "qoder"}));
     assert_eq!(steps["status"], "pending", "人工验收目标只返回步骤");
     let blocked = mcp.refused("promote_draft", request.clone());
     assert!(!blocked.is_empty());
@@ -1857,7 +1857,7 @@ fn agent_edits_stay_in_drafts_until_confirmed() {
         "draft-verify",
         &id,
         "--target",
-        "cursor",
+        "qoder",
         "--manual",
         "passed",
         "--json",
@@ -1897,7 +1897,7 @@ fn same_name_import_waits_for_a_choice() {
 #[test]
 fn batch_update_skips_pinned_installs() {
     let iso = Iso::new();
-    for target in ["cursor", "trae"] {
+    for target in ["qoder", "trae"] {
         iso.confirmed(&["library-install", "pdf-tools", "--target", target, "--json"]);
     }
     iso.confirmed(&["library-pin", "pdf-tools", "--target", "trae", "--json"]);
@@ -1926,7 +1926,7 @@ fn batch_update_skips_pinned_installs() {
         )
         .unwrap()
     };
-    assert!(version("cursor").contains("1.3.0"));
+    assert!(version("qoder").contains("1.3.0"));
     assert!(version("trae").contains("1.2.0"), "固定的安装不动");
 }
 
@@ -1956,10 +1956,10 @@ fn unrelated_changes_do_not_invalidate_a_code() {
             "--json",
         ]
     };
-    let (cursor, trae) = (verify("cursor"), verify("trae"));
+    let (qoder, trae) = (verify("qoder"), verify("trae"));
     let codes = [
         code(&iso.json(&interval)),
-        code(&iso.json(&cursor)),
+        code(&iso.json(&qoder)),
         code(&iso.json(&trae)),
     ];
 
@@ -1973,7 +1973,7 @@ fn unrelated_changes_do_not_invalidate_a_code() {
         iso.json(&with_code(&interval, &codes[0]))["intervalMinutes"],
         30
     );
-    for (args, code) in [(&cursor, &codes[1]), (&trae, &codes[2])] {
+    for (args, code) in [(&qoder, &codes[1]), (&trae, &codes[2])] {
         assert_eq!(iso.json(&with_code(args, code))["status"], "failed");
     }
 

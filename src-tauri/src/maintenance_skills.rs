@@ -236,6 +236,19 @@ fn harness_problem(harness: &LocalHarness, all: &[LocalHarness]) -> Option<Strin
     None
 }
 
+/// 读共享目录的 Harness 装在共享目录里，除非以前已装进它自己的目录。
+fn place<'a>(
+    harnesses: &'a [LocalHarness],
+    harness: &'a LocalHarness,
+    records: &[Record],
+    skill: &str,
+) -> &'a LocalHarness {
+    if find_record(records, skill, &harness.agent_id).is_some() {
+        return harness;
+    }
+    crate::library_install::place_for(harnesses, harness, &[], skill)
+}
+
 fn find_record<'a>(records: &'a [Record], skill: &str, agent_id: &str) -> Option<&'a Record> {
     records
         .iter()
@@ -278,8 +291,10 @@ pub fn list(loc: &LegacyLocations) -> AppResult<MaintenanceSkillList> {
         .map(|builtin| {
             let harnesses = harnesses
                 .iter()
+                .filter(|harness| !harness.is_shared_root())
                 .map(|harness| {
-                    let path = Path::new(&harness.skills_path).join(builtin.name);
+                    let place = place(&harnesses, harness, &records, builtin.name);
+                    let path = Path::new(&place.skills_path).join(builtin.name);
                     let observed = match harness_problem(harness, &harnesses) {
                         Some(reason) => Observed {
                             status: "unsupported",
@@ -289,7 +304,7 @@ pub fn list(loc: &LegacyLocations) -> AppResult<MaintenanceSkillList> {
                         },
                         None => observe(
                             &builtin,
-                            find_record(&records, builtin.name, &harness.agent_id),
+                            find_record(&records, builtin.name, &place.agent_id),
                             &path,
                         )?,
                     };
@@ -351,6 +366,12 @@ struct Item {
     from_version: Option<String>,
     to_version: Option<String>,
     diff: Option<FileDiff>,
+    #[serde(skip)]
+    remove: bool,
+    shared_root: bool,
+    /// 会读到同一个目录的全部 Harness；只有一个时不列。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    affected: Vec<crate::library_install::AffectedHarness>,
     selectable: bool,
     default_selected: bool,
     observed: String,
@@ -486,7 +507,7 @@ pub fn preview(
     let upgrades_only = wanted.is_empty();
     if upgrades_only {
         for builtin in &builtins {
-            for harness in &harnesses {
+            for harness in harnesses.iter().filter(|harness| !harness.is_shared_root()) {
                 wanted.insert((builtin.name, harness.target.clone()), false);
             }
         }
@@ -496,7 +517,7 @@ pub fn preview(
         return Err(crate::distribution::uninitialized_error());
     }
 
-    let mut items = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
     for ((name, target), remove) in wanted {
         let builtin = builtins
             .iter()
@@ -507,8 +528,9 @@ pub fn preview(
                 crate::library_install::unconfigured_reason(loc, &target),
             ));
         };
-        let path = Path::new(&harness.skills_path).join(name);
-        let record = find_record(&records, name, &harness.agent_id);
+        let place = place(&harnesses, harness, &records, name);
+        let path = Path::new(&place.skills_path).join(name);
+        let record = find_record(&records, name, &place.agent_id);
         let problem = harness_problem(harness, &harnesses);
         let observed = match &problem {
             Some(reason) => Observed {
@@ -522,8 +544,30 @@ pub fn preview(
         if upgrades_only && observed.status != "upgradable" {
             continue;
         }
-        let (action, cause, selectable, default_selected) =
-            decide(builtin, &observed, record.is_some(), remove);
+        let path_text = path.to_string_lossy().to_string();
+        let first = items
+            .iter()
+            .find(|item| item.path == path_text)
+            .map(|item| (item.target_name.clone(), item.remove));
+        if upgrades_only && first.is_some() {
+            continue;
+        }
+        let (action, cause, selectable, default_selected) = match first {
+            // 几个 Harness 共用同一处：只执行一次，要求相反时先说清楚。
+            Some((other, removing)) if removing != remove => {
+                return Err(AppError::Message(format!(
+                    "{other} 与 {} 共用共享目录里的 {name}，不能同时安装和移除",
+                    harness.target_name
+                )))
+            }
+            Some((other, _)) => (
+                "keep",
+                format!("和 {other} 共用共享目录，随那一项一起变更"),
+                false,
+                false,
+            ),
+            None => decide(builtin, &observed, record.is_some(), remove),
+        };
         let new = if remove {
             Files::new()
         } else {
@@ -534,10 +578,17 @@ pub fn preview(
             skill: name.to_string(),
             target,
             target_name: harness.target_name.clone(),
-            agent_id: harness.agent_id.clone(),
-            path: path.to_string_lossy().to_string(),
+            agent_id: place.agent_id.clone(),
+            path: path_text,
             action,
-            cause: format!("{} 中的 {name}：{cause}", harness.target_name),
+            cause: format!("{} 中的 {name}：{cause}", place.target_name),
+            remove,
+            shared_root: place.in_shared_root,
+            affected: if place.readers.len() > 1 {
+                place.readers.clone()
+            } else {
+                Vec::new()
+            },
             reason: observed.reason,
             from_version: observed.version,
             to_version: (!remove).then(|| builtin.version.clone()),
@@ -661,10 +712,20 @@ fn execute(loc: &LegacyLocations, builtin: &Builtin, item: &mut Item) -> AppResu
     let previous = find_record(&installs, &item.skill, &item.agent_id).cloned();
     installs.retain(|record| !(record.skill == item.skill && record.agent_id == item.agent_id));
     if item.action != "remove" {
+        // 共享目录里的一份不属于哪一个 Harness。
+        let shared = crate::models::AgentType::Shared.as_str();
+        let (target, target_name) = if item.shared_root {
+            (
+                shared.to_string(),
+                crate::library_install::target_display_name(shared),
+            )
+        } else {
+            (item.target.clone(), item.target_name.clone())
+        };
         installs.push(Record {
             skill: item.skill.clone(),
-            target: item.target.clone(),
-            target_name: item.target_name.clone(),
+            target,
+            target_name,
             agent_id: item.agent_id.clone(),
             path: item.path.clone(),
             version: builtin.version.clone(),

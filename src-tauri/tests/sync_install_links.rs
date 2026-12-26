@@ -157,11 +157,11 @@ fn write_harness_state(iso: &Path, targets: &[&str]) {
         .iter()
         .map(|target| {
             let leaf = match *target {
-                "cursor" => ".cursor/skills",
+                "qoder" => ".qoder/skills",
                 "trae" => ".trae/skills",
                 "codex" => ".codex/skills",
                 "claudeCode" => ".claude/skills",
-                "opencode" => ".config/opencode/skills",
+                "qoderCn" => ".qoder-cn/skills",
                 other => panic!("未知测试 Harness：{other}"),
             };
             let skills = native(iso.join("home").join(leaf));
@@ -169,10 +169,10 @@ fn write_harness_state(iso: &Path, targets: &[&str]) {
                 "id": format!("{}:{}", target, skills.display()),
                 "name": match *target {
                     "claudeCode" => "Claude Code",
-                    "cursor" => "Cursor",
+                    "qoder" => "Qoder",
                     "codex" => "Codex",
                     "trae" => "Trae",
-                    "opencode" => "OpenCode",
+                    "qoderCn" => "Qoder CN",
                     other => other,
                 },
                 "type": target,
@@ -342,11 +342,11 @@ fn link_install_confirmed(iso: &Path) -> Value {
 
 fn skill_dir(iso: &Path, target: &str, skill: &str) -> PathBuf {
     let leaf = match target {
-        "cursor" => ".cursor/skills",
+        "qoder" => ".qoder/skills",
         "trae" => ".trae/skills",
         "codex" => ".codex/skills",
         "claudeCode" => ".claude/skills",
-        "opencode" => ".config/opencode/skills",
+        "qoderCn" => ".qoder-cn/skills",
         other => panic!("未知测试 Harness：{other}"),
     };
     native(iso.join("home").join(leaf).join(skill))
@@ -379,26 +379,26 @@ fn distribute_preview(iso: &Path, args: &[&str], label: &str) -> Value {
 fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
     let temp = tempfile::tempdir().unwrap();
     let iso = isolated_instance(temp.path(), "iso");
-    write_harness_state(&iso, &["cursor", "opencode"]);
+    write_harness_state(&iso, &["qoder", "qoderCn"]);
     migrate(&iso);
 
     let r1 = add_pdf(&iso, "1.0.0", "T1 正文。");
-    verify_revision(&iso, &r1, "cursor");
-    verify_revision(&iso, &r1, "opencode");
+    verify_revision(&iso, &r1, "qoder");
+    verify_revision(&iso, &r1, "qoderCn");
 
-    let manual = install_confirmed(&iso, "pdf-tools", "cursor");
-    assert_eq!(item(&manual, "pdf-tools@cursor")["result"], "succeeded");
+    let manual = install_confirmed(&iso, "pdf-tools", "qoder");
+    assert_eq!(item(&manual, "pdf-tools@qoder")["result"], "succeeded");
 
     set_categories(&iso, "pdf-tools", &["开发"]);
-    link_target(&iso, "opencode", "开发");
+    link_target(&iso, "qoderCn", "开发");
     let linked = link_install_confirmed(&iso);
-    assert_eq!(item(&linked, "pdf-tools@opencode")["result"], "succeeded");
-    assert!(linked_installs(&iso, "opencode").contains(&"pdf-tools".to_string()));
+    assert_eq!(item(&linked, "pdf-tools@qoderCn")["result"], "succeeded");
+    assert!(linked_installs(&iso, "qoderCn").contains(&"pdf-tools".to_string()));
 
-    let cursor_dir = skill_dir(&iso, "cursor", "pdf-tools");
-    let opencode_dir = skill_dir(&iso, "opencode", "pdf-tools");
-    assert!(cursor_dir.exists());
-    assert!(opencode_dir.exists());
+    let qoder_dir = skill_dir(&iso, "qoder", "pdf-tools");
+    let qoder_cn_dir = skill_dir(&iso, "qoderCn", "pdf-tools");
+    assert!(qoder_dir.exists());
+    assert!(qoder_cn_dir.exists());
     let home_before = full_snapshot(&iso.join("home"), &[]);
     let installs_before = fs::read(iso.join("data/library-installs.json")).unwrap();
 
@@ -421,7 +421,7 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
         &["library-distribute", "pdf-tools", "--json"],
         "删除后分发预览",
     );
-    for target in ["cursor", "opencode"] {
+    for target in ["qoder", "qoderCn"] {
         let entry = item(&preview, &format!("pdf-tools@{target}"));
         assert_eq!(entry["action"], "remove", "{target} 应为移除项：{entry}");
         assert_eq!(
@@ -447,7 +447,7 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
         &["library-link-distribute", "--json"],
         "删除后关联分发预览",
     );
-    let link_entry = item(&link_preview, "pdf-tools@opencode");
+    let link_entry = item(&link_preview, "pdf-tools@qoderCn");
     assert_eq!(link_entry["action"], "remove");
     assert_eq!(link_entry["defaultSelected"], false);
     assert!(
@@ -464,7 +464,7 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
             "library-distribute",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &iso,
@@ -505,10 +505,10 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
         )
     });
     json_stdout(&noop, "不带勾选的确认");
-    assert!(cursor_dir.exists(), "未勾选不得移除 cursor 安装");
-    assert!(opencode_dir.exists());
+    assert!(qoder_dir.exists(), "未勾选不得移除 qoder 安装");
+    assert!(qoder_cn_dir.exists());
 
-    // 勾选 cursor 项确认：只移除 cursor。
+    // 勾选 qoder 项确认：只移除 qoder。
     let preview = distribute_preview(
         &iso,
         &["library-distribute", "pdf-tools", "--json"],
@@ -527,15 +527,15 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
                     "--json".to_string(),
                 ],
                 &preview_id,
-                &["--select", "pdf-tools@cursor"],
+                &["--select", "pdf-tools@qoder"],
             ),
             &iso,
         )
     });
-    let confirmed = json_stdout(&confirmed, "勾选 cursor 的确认");
-    assert_eq!(item(&confirmed, "pdf-tools@cursor")["result"], "succeeded");
-    assert!(!cursor_dir.exists(), "勾选确认后 cursor 安装应被移除");
-    assert!(opencode_dir.exists(), "opencode 安装应保持不变");
+    let confirmed = json_stdout(&confirmed, "勾选 qoder 的确认");
+    assert_eq!(item(&confirmed, "pdf-tools@qoder")["result"], "succeeded");
+    assert!(!qoder_dir.exists(), "勾选确认后 qoder 安装应被移除");
+    assert!(qoder_cn_dir.exists(), "qoderCn 安装应保持不变");
     let installs: Value =
         serde_json::from_str(&fs::read_to_string(iso.join("data/library-installs.json")).unwrap())
             .unwrap();
@@ -543,17 +543,17 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
     assert!(
         !records
             .iter()
-            .any(|record| record["target"] == "cursor" && record["skill"] == "pdf-tools"),
-        "cursor 安装记录应被移除：{installs}"
+            .any(|record| record["target"] == "qoder" && record["skill"] == "pdf-tools"),
+        "qoder 安装记录应被移除：{installs}"
     );
     assert!(
         records
             .iter()
-            .any(|record| record["target"] == "opencode" && record["skill"] == "pdf-tools"),
-        "opencode 安装记录应保留：{installs}"
+            .any(|record| record["target"] == "qoderCn" && record["skill"] == "pdf-tools"),
+        "qoderCn 安装记录应保留：{installs}"
     );
 
-    // 经关联分发勾选 opencode 项确认：移除 opencode，linkedInstalls 清理。
+    // 经关联分发勾选 qoderCn 项确认：移除 qoderCn，linkedInstalls 清理。
     let link_preview = distribute_preview(
         &iso,
         &["library-link-distribute", "--json"],
@@ -568,19 +568,16 @@ fn library_delete_keeps_installs_and_suggests_uninstall_unchecked() {
             &confirm_args(
                 vec!["library-link-distribute".to_string(), "--json".to_string()],
                 &link_preview_id,
-                &["--select", "pdf-tools@opencode"],
+                &["--select", "pdf-tools@qoderCn"],
             ),
             &iso,
         )
     });
-    let confirmed = json_stdout(&confirmed, "关联勾选 opencode 的确认");
-    assert_eq!(
-        item(&confirmed, "pdf-tools@opencode")["result"],
-        "succeeded"
-    );
-    assert!(!opencode_dir.exists(), "勾选确认后 opencode 安装应被移除");
+    let confirmed = json_stdout(&confirmed, "关联勾选 qoderCn 的确认");
+    assert_eq!(item(&confirmed, "pdf-tools@qoderCn")["result"], "succeeded");
+    assert!(!qoder_cn_dir.exists(), "勾选确认后 qoderCn 安装应被移除");
     assert!(
-        !linked_installs(&iso, "opencode").contains(&"pdf-tools".to_string()),
+        !linked_installs(&iso, "qoderCn").contains(&"pdf-tools".to_string()),
         "linkedInstalls 不应再含 pdf-tools"
     );
 }
@@ -599,25 +596,25 @@ fn synced_deletion_keeps_peer_installs_and_suggests_uninstall() {
     let iso_b = isolated_instance(temp.path(), "iso-b");
     for iso in [&iso_a, &iso_b] {
         initialize_library(iso);
-        write_harness_state(iso, &["cursor", "opencode"]);
+        write_harness_state(iso, &["qoder", "qoderCn"]);
         configure_sync(iso, &s3.endpoint, "nas-skills");
     }
 
     let r1 = add_pdf(&iso_a, "1.0.0", "T2 正文。");
-    verify_revision(&iso_a, &r1, "cursor");
-    verify_revision(&iso_a, &r1, "opencode");
+    verify_revision(&iso_a, &r1, "qoder");
+    verify_revision(&iso_a, &r1, "qoderCn");
     set_categories(&iso_a, "pdf-tools", &["开发"]);
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
 
-    let manual = install_confirmed(&iso_b, "pdf-tools", "cursor");
-    assert_eq!(item(&manual, "pdf-tools@cursor")["result"], "succeeded");
-    link_target(&iso_b, "opencode", "开发");
+    let manual = install_confirmed(&iso_b, "pdf-tools", "qoder");
+    assert_eq!(item(&manual, "pdf-tools@qoder")["result"], "succeeded");
+    link_target(&iso_b, "qoderCn", "开发");
     let linked = link_install_confirmed(&iso_b);
-    assert_eq!(item(&linked, "pdf-tools@opencode")["result"], "succeeded");
+    assert_eq!(item(&linked, "pdf-tools@qoderCn")["result"], "succeeded");
 
-    let cursor_dir = skill_dir(&iso_b, "cursor", "pdf-tools");
-    let opencode_dir = skill_dir(&iso_b, "opencode", "pdf-tools");
+    let qoder_dir = skill_dir(&iso_b, "qoder", "pdf-tools");
+    let qoder_cn_dir = skill_dir(&iso_b, "qoderCn", "pdf-tools");
     let home_before = full_snapshot(&iso_b.join("home"), &[]);
     let installs_before = fs::read(iso_b.join("data/library-installs.json")).unwrap();
 
@@ -636,8 +633,8 @@ fn synced_deletion_keeps_peer_installs_and_suggests_uninstall() {
         installs_before,
         "同步删除不得改动对端安装记录"
     );
-    assert!(cursor_dir.exists());
-    assert!(opencode_dir.exists());
+    assert!(qoder_dir.exists());
+    assert!(qoder_cn_dir.exists());
 
     let output = run(&["library-sync-status", "--json"], &iso_b);
     let status = json_stdout(&output, "B library-sync-status");
@@ -656,7 +653,7 @@ fn synced_deletion_keeps_peer_installs_and_suggests_uninstall() {
         &["library-distribute", "pdf-tools", "--json"],
         "B 删除后分发预览",
     );
-    for target in ["cursor", "opencode"] {
+    for target in ["qoder", "qoderCn"] {
         let entry = item(&preview, &format!("pdf-tools@{target}"));
         assert_eq!(entry["action"], "remove", "{target} 应为移除项：{entry}");
         assert_eq!(
@@ -678,7 +675,7 @@ fn synced_deletion_keeps_peer_installs_and_suggests_uninstall() {
         &["library-link-distribute", "--json"],
         "B 删除后关联分发预览",
     );
-    let link_entry = item(&link_preview, "pdf-tools@opencode");
+    let link_entry = item(&link_preview, "pdf-tools@qoderCn");
     assert_eq!(link_entry["action"], "remove");
     assert_eq!(link_entry["defaultSelected"], false);
 }
@@ -697,17 +694,17 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
     let iso_b = isolated_instance(temp.path(), "iso-b");
     initialize_library(&iso_a);
     initialize_library(&iso_b);
-    write_harness_state(&iso_a, &["cursor", "opencode", "trae"]);
-    write_harness_state(&iso_b, &["cursor", "opencode", "trae"]);
+    write_harness_state(&iso_a, &["qoder", "qoderCn", "trae"]);
+    write_harness_state(&iso_b, &["qoder", "qoderCn", "trae"]);
 
     let r1 = add_pdf(&iso_a, "1.0.0", "T3 正文。");
-    for target in ["cursor", "opencode", "trae"] {
+    for target in ["qoder", "qoderCn", "trae"] {
         verify_revision(&iso_a, &r1, target);
     }
     set_categories(&iso_a, "pdf-tools", &["开发"]);
 
-    // 接管登记：手放副本到 cursor 并接管为 history（pendingConfirmation）。
-    let pending_dir = native(iso_a.join("home/.cursor/skills/pdf-tools"));
+    // 接管登记：手放副本到 qoder 并接管为 history（pendingConfirmation）。
+    let pending_dir = native(iso_a.join("home/.qoder/skills/pdf-tools"));
     write_skill(
         &pending_dir,
         "pdf-tools",
@@ -753,10 +750,10 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
         "接管登记应存在"
     );
 
-    // 关联安装（follow）到 opencode。
-    link_target(&iso_a, "opencode", "开发");
+    // 关联安装（follow）到 qoderCn。
+    link_target(&iso_a, "qoderCn", "开发");
     let linked = link_install_confirmed(&iso_a);
-    assert_eq!(item(&linked, "pdf-tools@opencode")["result"], "succeeded");
+    assert_eq!(item(&linked, "pdf-tools@qoderCn")["result"], "succeeded");
 
     // 手动安装到 trae 并固定为 pinned。
     let manual = install_confirmed(&iso_a, "pdf-tools", "trae");
@@ -798,9 +795,9 @@ fn library_sync_uploads_no_local_install_link_or_takeover_data() {
     sync_ok(&iso_a, "A 同步");
 
     // 遍历本地 S3 磁盘上的全部对象文件：不得含本机安装/关联/接管数据。
-    let agent_id_a = format!("cursor:{}", iso_a.join("home/.cursor/skills").display());
+    let agent_id_a = format!("qoder:{}", iso_a.join("home/.qoder/skills").display());
     let skills_path_a = iso_a
-        .join("home/.cursor/skills")
+        .join("home/.qoder/skills")
         .to_string_lossy()
         .to_string();
     let forbidden = [
@@ -961,17 +958,17 @@ fn peer_recommendation_advance_suggests_update_for_follow_not_pinned() {
     let iso_b = isolated_instance(temp.path(), "iso-b");
     for iso in [&iso_a, &iso_b] {
         initialize_library(iso);
-        write_harness_state(iso, &["cursor", "opencode"]);
+        write_harness_state(iso, &["qoder", "qoderCn"]);
         configure_sync(iso, &s3.endpoint, "nas-skills");
     }
 
     let r1 = add_pdf(&iso_a, "1.0.0", "T4 正文。");
-    verify_revision(&iso_a, &r1, "cursor");
-    verify_revision(&iso_a, &r1, "opencode");
+    verify_revision(&iso_a, &r1, "qoder");
+    verify_revision(&iso_a, &r1, "qoderCn");
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
 
-    for target in ["cursor", "opencode"] {
+    for target in ["qoder", "qoderCn"] {
         let installed = install_confirmed(&iso_b, "pdf-tools", target);
         assert_eq!(
             item(&installed, &format!("pdf-tools@{target}"))["result"],
@@ -983,15 +980,15 @@ fn peer_recommendation_advance_suggests_update_for_follow_not_pinned() {
             "library-pin".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--json".to_string(),
         ],
         &iso_b,
         "library-pin",
     );
-    assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&pinned, "pdf-tools@qoder")["result"], "succeeded");
 
-    let r2 = promote_higher_revision(&iso_a, &r1, "1.0.0", "1.1.0", &["cursor", "opencode"]);
+    let r2 = promote_higher_revision(&iso_a, &r1, "1.0.0", "1.1.0", &["qoder", "qoderCn"]);
     assert_ne!(r1, r2);
     recommend(&iso_a, "pdf-tools", "general", &r2);
     sync_ok(&iso_a, "A 推荐后同步");
@@ -1003,23 +1000,23 @@ fn peer_recommendation_advance_suggests_update_for_follow_not_pinned() {
         .expect("updateSuggestions 应为数组");
     let follow = suggestions
         .iter()
-        .find(|suggestion| suggestion["target"] == "opencode")
+        .find(|suggestion| suggestion["target"] == "qoderCn")
         .unwrap_or_else(|| panic!("跟随目标应有更新建议：{listing}"));
     assert_eq!(follow["status"], "ready", "跟随项应可更新：{follow}");
     assert_eq!(follow["revision"], json!(r2), "跟随项建议应为 r2：{follow}");
     assert!(
         !suggestions
             .iter()
-            .any(|suggestion| suggestion["target"] == "cursor"),
+            .any(|suggestion| suggestion["target"] == "qoder"),
         "固定目标不应有更新建议：{listing}"
     );
 
     let output = run(&["library-update", "--json"], &iso_b);
     let update = json_stdout(&output, "library-update preview");
-    let follow_item = item(&update, "pdf-tools@opencode");
+    let follow_item = item(&update, "pdf-tools@qoderCn");
     assert_eq!(follow_item["action"], "update", "{follow_item}");
     assert_eq!(follow_item["selectable"], true, "{follow_item}");
-    let pinned_item = item(&update, "pdf-tools@cursor");
+    let pinned_item = item(&update, "pdf-tools@qoder");
     assert_eq!(pinned_item["action"], "keep", "{pinned_item}");
     assert!(
         pinned_item["reason"]
@@ -1044,24 +1041,21 @@ fn recommendation_conflict_pauses_update_suggestions() {
     let iso_b = isolated_instance(temp.path(), "iso-b");
     for iso in [&iso_a, &iso_b] {
         initialize_library(iso);
-        write_harness_state(iso, &["opencode"]);
+        write_harness_state(iso, &["qoderCn"]);
         configure_sync(iso, &s3.endpoint, "nas-skills");
     }
 
     let r1 = add_pdf(&iso_a, "1.0.0", "T5 r1 正文。");
-    let r2 = promote_higher_revision(&iso_a, &r1, "1.0.0", "1.1.0", &["opencode"]);
-    let r3 = promote_higher_revision(&iso_a, &r2, "1.1.0", "1.2.0", &["opencode"]);
-    verify_revision(&iso_a, &r1, "opencode");
+    let r2 = promote_higher_revision(&iso_a, &r1, "1.0.0", "1.1.0", &["qoderCn"]);
+    let r3 = promote_higher_revision(&iso_a, &r2, "1.1.0", "1.2.0", &["qoderCn"]);
+    verify_revision(&iso_a, &r1, "qoderCn");
     recommend(&iso_a, "pdf-tools", "general", &r1);
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
 
     for iso in [&iso_a, &iso_b] {
-        let installed = install_confirmed(iso, "pdf-tools", "opencode");
-        assert_eq!(
-            item(&installed, "pdf-tools@opencode")["result"],
-            "succeeded"
-        );
+        let installed = install_confirmed(iso, "pdf-tools", "qoderCn");
+        assert_eq!(item(&installed, "pdf-tools@qoderCn")["result"], "succeeded");
     }
 
     recommend(&iso_a, "pdf-tools", "general", &r2);
@@ -1098,7 +1092,7 @@ fn recommendation_conflict_pauses_update_suggestions() {
 
         let output = run(&["library-update", "--json"], iso);
         let update = json_stdout(&output, format!("{label} library-update").as_str());
-        let update_item = item(&update, "pdf-tools@opencode");
+        let update_item = item(&update, "pdf-tools@qoderCn");
         assert_eq!(
             update_item["selectable"], false,
             "{label} 冲突暂停时更新项不可勾选：{update_item}"
@@ -1120,13 +1114,13 @@ fn recommendation_conflict_pauses_update_suggestions() {
                 "library-distribute",
                 "pdf-tools",
                 "--target",
-                "opencode",
+                "qoderCn",
                 "--json",
             ],
             iso,
         );
         let distribute = json_stdout(&output, format!("{label} library-distribute").as_str());
-        let distribute_item = item(&distribute, "pdf-tools@opencode");
+        let distribute_item = item(&distribute, "pdf-tools@qoderCn");
         assert_eq!(
             distribute_item["selectable"], false,
             "{label} 冲突暂停时分发项不可勾选：{distribute_item}"
@@ -1177,10 +1171,10 @@ fn recommendation_conflict_pauses_update_suggestions() {
 fn deleted_skill_installed_by_hand_is_suggested_for_uninstall_everywhere() {
     let temp = tempfile::tempdir().unwrap();
     let iso = isolated_instance(temp.path(), "iso");
-    write_harness_state(&iso, &["cursor", "opencode"]);
+    write_harness_state(&iso, &["qoder", "qoderCn"]);
     migrate(&iso);
     let r1 = add_pdf(&iso, "1.0.0", "手动安装。");
-    for target in ["cursor", "opencode"] {
+    for target in ["qoder", "qoderCn"] {
         verify_revision(&iso, &r1, target);
         install_confirmed(&iso, "pdf-tools", target);
     }
@@ -1190,7 +1184,7 @@ fn deleted_skill_installed_by_hand_is_suggested_for_uninstall_everywhere() {
 
     let all = ["library-link-distribute", "--json"];
     let preview = distribute_preview(&iso, &all, "删除后总预览");
-    for target in ["cursor", "opencode"] {
+    for target in ["qoder", "qoderCn"] {
         let entry = item(&preview, &format!("pdf-tools@{target}"));
         assert_eq!(entry["action"], "remove", "{entry}");
         assert_eq!(entry["defaultSelected"], false, "{entry}");
@@ -1203,29 +1197,29 @@ fn deleted_skill_installed_by_hand_is_suggested_for_uninstall_everywhere() {
             "分组里也要有这一项：{preview}"
         );
     }
-    let only = ["library-link-distribute", "--target", "cursor", "--json"];
-    let filtered = distribute_preview(&iso, &only, "只看 Cursor");
+    let only = ["library-link-distribute", "--target", "qoder", "--json"];
+    let filtered = distribute_preview(&iso, &only, "只看 Qoder");
     let ids: Vec<&str> = filtered["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|entry| entry["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["pdf-tools@cursor"], "按目标筛选仍然有效");
+    assert_eq!(ids, ["pdf-tools@qoder"], "按目标筛选仍然有效");
     assert_eq!(full_snapshot(&iso.join("home"), &[]), home_before);
 
     let preview_id = preview["previewId"].as_str().unwrap();
-    let select = ["--select", "pdf-tools@cursor"];
+    let select = ["--select", "pdf-tools@qoder"];
     let args = confirm_args(
         all.iter().map(|arg| arg.to_string()).collect(),
         preview_id,
         &select,
     );
     let done = json_stdout(&confirm::write(|| run_owned(&args, &iso)), "勾选确认");
-    assert_eq!(item(&done, "pdf-tools@cursor")["result"], "succeeded");
-    assert!(!skill_dir(&iso, "cursor", "pdf-tools").exists());
+    assert_eq!(item(&done, "pdf-tools@qoder")["result"], "succeeded");
+    assert!(!skill_dir(&iso, "qoder", "pdf-tools").exists());
     assert!(
-        skill_dir(&iso, "opencode", "pdf-tools").exists(),
+        skill_dir(&iso, "qoderCn", "pdf-tools").exists(),
         "没勾选的安装不动"
     );
 }

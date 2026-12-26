@@ -156,9 +156,9 @@ fn fixture() -> Fixture {
     let mut agents = Vec::new();
     for (target, name, leaf) in [
         ("codex", "Codex", ".codex/skills"),
-        ("opencode", "OpenCode", ".config/opencode/skills"),
+        ("qoderCn", "Qoder CN", ".qoder-cn/skills"),
         ("trae", "Trae", ".trae/skills"),
-        ("cursor", "Cursor", ".cursor/skills"),
+        ("qoder", "Qoder", ".qoder/skills"),
     ] {
         let skills = iso.join("home").join(leaf);
         agents.push(json!({
@@ -295,8 +295,8 @@ fn manual_install(iso: &Path, skill: &str, target: &str) -> Value {
     json_stdout(&output, "library-distribute confirm")
 }
 
-fn opencode_skill_dir(iso: &Path, skill: &str) -> PathBuf {
-    iso.join("home/.config/opencode/skills").join(skill)
+fn qoder_cn_skill_dir(iso: &Path, skill: &str) -> PathBuf {
+    iso.join("home/.qoder-cn/skills").join(skill)
 }
 
 fn linked_installs(iso: &Path, target: &str) -> Value {
@@ -317,7 +317,7 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
     migrate(&fix.iso);
     let output = confirm::write(|| {
         run(
-            &["harness-category-link", "opencode", "开发", "--json"],
+            &["harness-category-link", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
@@ -325,21 +325,21 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
 
     let alpha_revision = add_skill(&fix, "alpha-skill");
     set_categories(&fix.iso, "alpha-skill", &["开发"]);
-    verify_revision(&fix.iso, &alpha_revision, "opencode");
+    verify_revision(&fix.iso, &alpha_revision, "qoderCn");
     let manual_revision = add_skill(&fix, "manual-skill");
     set_categories(&fix.iso, "manual-skill", &["数据"]);
-    verify_revision(&fix.iso, &manual_revision, "opencode");
+    verify_revision(&fix.iso, &manual_revision, "qoderCn");
 
     let linked = link_install(&fix.iso);
     assert_eq!(linked["items"][0]["result"], "succeeded");
-    let manual = manual_install(&fix.iso, "manual-skill", "opencode");
+    let manual = manual_install(&fix.iso, "manual-skill", "qoderCn");
     assert_eq!(manual["items"][0]["result"], "succeeded");
-    assert!(opencode_skill_dir(&fix.iso, "alpha-skill").exists());
-    assert!(opencode_skill_dir(&fix.iso, "manual-skill").exists());
+    assert!(qoder_cn_skill_dir(&fix.iso, "alpha-skill").exists());
+    assert!(qoder_cn_skill_dir(&fix.iso, "manual-skill").exists());
 
     let output = confirm::write(|| {
         run(
-            &["harness-category-unlink", "opencode", "开发", "--json"],
+            &["harness-category-unlink", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
@@ -353,9 +353,9 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
         1,
         "只有 linkedInstalls 中失去关联的 Skill 应建议卸载：{preview}"
     );
-    assert_eq!(items[0]["id"], "alpha-skill@opencode");
+    assert_eq!(items[0]["id"], "alpha-skill@qoderCn");
     assert_eq!(items[0]["skill"], "alpha-skill");
-    assert_eq!(items[0]["target"], "opencode");
+    assert_eq!(items[0]["target"], "qoderCn");
     assert_eq!(items[0]["action"], "remove");
     assert_eq!(items[0]["selectable"], true);
     assert_eq!(items[0]["defaultSelected"], false);
@@ -377,7 +377,7 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
     );
     let human = String::from_utf8_lossy(&human_output.stdout);
     assert!(
-        human.contains("OpenCode（opencode）:"),
+        human.contains("Qoder CN（qoderCn）:"),
         "human 缺少 Harness 分组标题：\n{human}"
     );
     assert!(human.contains("[ ]"), "human 卸载项应标记未勾选：\n{human}");
@@ -394,31 +394,28 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
         .as_array()
         .expect("items")
         .iter()
-        .find(|item| item["id"] == "alpha-skill@opencode")
+        .find(|item| item["id"] == "alpha-skill@qoderCn")
         .expect("alpha item");
     assert_eq!(skipped_item["result"], "skipped");
     assert!(
-        opencode_skill_dir(&fix.iso, "alpha-skill").exists(),
+        qoder_cn_skill_dir(&fix.iso, "alpha-skill").exists(),
         "默认未勾选的卸载不得执行"
     );
-    assert_eq!(
-        linked_installs(&fix.iso, "opencode"),
-        json!(["alpha-skill"])
-    );
+    assert_eq!(linked_installs(&fix.iso, "qoderCn"), json!(["alpha-skill"]));
 
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
     let second = json_stdout(&output, "second unlink preview");
     let second_id = second["previewId"].as_str().expect("previewId");
-    let removed = link_confirm(&fix.iso, second_id, &["--select", "alpha-skill@opencode"]);
+    let removed = link_confirm(&fix.iso, second_id, &["--select", "alpha-skill@qoderCn"]);
     let removed_item = removed["items"]
         .as_array()
         .expect("items")
         .iter()
-        .find(|item| item["id"] == "alpha-skill@opencode")
+        .find(|item| item["id"] == "alpha-skill@qoderCn")
         .expect("alpha item");
     assert_eq!(removed_item["result"], "succeeded");
     assert!(
-        !opencode_skill_dir(&fix.iso, "alpha-skill").exists(),
+        !qoder_cn_skill_dir(&fix.iso, "alpha-skill").exists(),
         "勾选卸载后目录应删除"
     );
     let installs_output = run(&["library-installs", "--json"], &fix.iso);
@@ -428,7 +425,7 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
             .as_array()
             .expect("installs")
             .iter()
-            .any(|record| record["skill"] == "alpha-skill" && record["target"] == "opencode"),
+            .any(|record| record["skill"] == "alpha-skill" && record["target"] == "qoderCn"),
         "alpha 安装记录应删除：{installs}"
     );
     assert!(
@@ -436,10 +433,10 @@ fn losing_all_category_links_causes_unchecked_uninstall_suggestion() {
             .as_array()
             .expect("installs")
             .iter()
-            .any(|record| record["skill"] == "manual-skill" && record["target"] == "opencode"),
+            .any(|record| record["skill"] == "manual-skill" && record["target"] == "qoderCn"),
         "手动安装不受影响：{installs}"
     );
-    assert_eq!(linked_installs(&fix.iso, "opencode"), json!([]));
+    assert_eq!(linked_installs(&fix.iso, "qoderCn"), json!([]));
 }
 
 #[test]
@@ -448,14 +445,14 @@ fn changing_skill_away_from_linked_category_causes_uninstall_suggestion() {
     migrate(&fix.iso);
     let output = confirm::write(|| {
         run(
-            &["harness-category-link", "opencode", "开发", "--json"],
+            &["harness-category-link", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
     json_stdout(&output, "harness-category-link");
     let revision = add_skill(&fix, "moving-skill");
     set_categories(&fix.iso, "moving-skill", &["开发"]);
-    verify_revision(&fix.iso, &revision, "opencode");
+    verify_revision(&fix.iso, &revision, "qoderCn");
     let linked = link_install(&fix.iso);
     assert_eq!(linked["items"][0]["result"], "succeeded");
 
@@ -468,7 +465,7 @@ fn changing_skill_away_from_linked_category_causes_uninstall_suggestion() {
         1,
         "改到未关联分类后应有唯一卸载建议：{preview}"
     );
-    assert_eq!(items[0]["id"], "moving-skill@opencode");
+    assert_eq!(items[0]["id"], "moving-skill@qoderCn");
     assert_eq!(items[0]["action"], "remove");
     assert_eq!(items[0]["defaultSelected"], false);
     assert_eq!(items[0]["linkedBy"], json!([]));
@@ -484,14 +481,14 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
     migrate(&fix.iso);
     let output = confirm::write(|| {
         run(
-            &["harness-category-link", "opencode", "开发", "--json"],
+            &["harness-category-link", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
     json_stdout(&output, "harness-category-link");
     let revision = add_skill(&fix, "keepme-skill");
     set_categories(&fix.iso, "keepme-skill", &["开发"]);
-    verify_revision(&fix.iso, &revision, "opencode");
+    verify_revision(&fix.iso, &revision, "qoderCn");
     let linked = link_install(&fix.iso);
     assert_eq!(linked["items"][0]["result"], "succeeded");
 
@@ -502,7 +499,7 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
                 "library-install-keep",
                 "keepme-skill",
                 "--target",
-                "opencode",
+                "qoderCn",
                 "--json",
             ],
             &fix.iso,
@@ -518,7 +515,7 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
 
     let output = confirm::write(|| {
         run(
-            &["harness-category-unlink", "opencode", "开发", "--json"],
+            &["harness-category-unlink", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
@@ -526,19 +523,19 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
 
     let output = run(&["harness-category-links", "--json"], &fix.iso);
     let links = json_stdout(&output, "harness-category-links");
-    let opencode = links["links"]
+    let qoder_cn = links["links"]
         .as_array()
         .expect("links")
         .iter()
-        .find(|link| link["target"] == "opencode")
-        .expect("opencode 关联");
-    assert_eq!(opencode["keptInstalls"], json!(["keepme-skill"]));
+        .find(|link| link["target"] == "qoderCn")
+        .expect("qoderCn 关联");
+    assert_eq!(qoder_cn["keptInstalls"], json!(["keepme-skill"]));
 
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
     let preview = json_stdout(&output, "kept preview");
     let items = preview["items"].as_array().expect("items");
     assert_eq!(items.len(), 1, "保留项应替代卸载建议：{preview}");
-    assert_eq!(items[0]["id"], "keepme-skill@opencode");
+    assert_eq!(items[0]["id"], "keepme-skill@qoderCn");
     assert_eq!(items[0]["action"], "keep");
     assert_eq!(items[0]["status"], "kept");
     assert_eq!(items[0]["selectable"], false);
@@ -555,7 +552,7 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
             "--preview-id",
             preview_id,
             "--select",
-            "keepme-skill@opencode",
+            "keepme-skill@qoderCn",
             "--json",
         ],
         &fix.iso,
@@ -577,11 +574,11 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
         .as_array()
         .expect("items")
         .iter()
-        .find(|item| item["id"] == "keepme-skill@opencode")
+        .find(|item| item["id"] == "keepme-skill@qoderCn")
         .expect("keepme item");
     assert_eq!(item["result"], "skipped");
     assert!(
-        opencode_skill_dir(&fix.iso, "keepme-skill").exists(),
+        qoder_cn_skill_dir(&fix.iso, "keepme-skill").exists(),
         "保留项不得被卸载"
     );
 
@@ -591,7 +588,7 @@ fn manual_keep_survives_unlink_and_unkeep_restores_remove_suggestion() {
                 "library-install-unkeep",
                 "keepme-skill",
                 "--target",
-                "opencode",
+                "qoderCn",
                 "--json",
             ],
             &fix.iso,
@@ -614,14 +611,14 @@ fn keep_requires_install_record_and_writes_nothing_on_failure() {
     migrate(&fix.iso);
     let output = confirm::write(|| {
         run(
-            &["harness-category-link", "opencode", "开发", "--json"],
+            &["harness-category-link", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
     json_stdout(&output, "harness-category-link");
     let revision = add_skill(&fix, "never-installed");
     set_categories(&fix.iso, "never-installed", &["开发"]);
-    verify_revision(&fix.iso, &revision, "opencode");
+    verify_revision(&fix.iso, &revision, "qoderCn");
 
     let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
     let output = run(
@@ -629,7 +626,7 @@ fn keep_requires_install_record_and_writes_nothing_on_failure() {
             "library-install-keep",
             "never-installed",
             "--target",
-            "opencode",
+            "qoderCn",
             "--json",
         ],
         &fix.iso,
@@ -648,7 +645,7 @@ fn uncategorized_skill_is_not_suggested_and_confirm_tracks_linked_install() {
     migrate(&fix.iso);
     let link_output = confirm::write(|| {
         run(
-            &["harness-category-link", "opencode", "开发", "--json"],
+            &["harness-category-link", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
@@ -670,13 +667,13 @@ fn uncategorized_skill_is_not_suggested_and_confirm_tracks_linked_install() {
     );
 
     set_categories(&fix.iso, "linked-skill", &["开发"]);
-    verify_revision(&fix.iso, &revision, "opencode");
+    verify_revision(&fix.iso, &revision, "qoderCn");
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
     let preview = json_stdout(&output, "categorized library-link-distribute");
     let items = preview["items"].as_array().expect("items");
     assert_eq!(items.len(), 1, "已分类 Skill 应产生一个建议项：{preview}");
     assert_eq!(items[0]["skill"], "linked-skill");
-    assert_eq!(items[0]["target"], "opencode");
+    assert_eq!(items[0]["target"], "qoderCn");
     assert_eq!(items[0]["action"], "install");
     assert_eq!(items[0]["status"], "ready");
     assert_eq!(items[0]["defaultSelected"], true);
@@ -699,9 +696,9 @@ fn uncategorized_skill_is_not_suggested_and_confirm_tracks_linked_install() {
     assert_eq!(confirmed_items[0]["result"], "succeeded");
     assert!(
         fix.iso
-            .join("home/.config/opencode/skills/linked-skill/SKILL.md")
+            .join("home/.qoder-cn/skills/linked-skill/SKILL.md")
             .exists(),
-        "确认后 opencode skills 目录应能读取 linked-skill"
+        "确认后 qoderCn skills 目录应能读取 linked-skill"
     );
 
     let installs_output = run(&["library-installs", "--json"], &fix.iso);
@@ -711,19 +708,19 @@ fn uncategorized_skill_is_not_suggested_and_confirm_tracks_linked_install() {
             .as_array()
             .expect("installs")
             .iter()
-            .any(|record| record["skill"] == "linked-skill" && record["target"] == "opencode"),
-        "安装记录应包含 linked-skill/opencode：{installs}"
+            .any(|record| record["skill"] == "linked-skill" && record["target"] == "qoderCn"),
+        "安装记录应包含 linked-skill/qoderCn：{installs}"
     );
 
     let links_output = run(&["harness-category-links", "--json"], &fix.iso);
     let links = json_stdout(&links_output, "harness-category-links after confirm");
-    let opencode = links["links"]
+    let qoder_cn = links["links"]
         .as_array()
         .expect("links")
         .iter()
-        .find(|link| link["target"] == "opencode")
-        .expect("opencode 关联");
-    assert_eq!(opencode["linkedInstalls"], json!(["linked-skill"]));
+        .find(|link| link["target"] == "qoderCn")
+        .expect("qoderCn 关联");
+    assert_eq!(qoder_cn["linkedInstalls"], json!(["linked-skill"]));
 }
 
 #[test]
@@ -741,13 +738,7 @@ fn category_links_are_local_only_and_preserve_legacy_entries() {
     let before_link = full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES);
     let link_output = confirm::write(|| {
         run(
-            &[
-                "harness-category-link",
-                "opencode",
-                "开发",
-                "设计",
-                "--json",
-            ],
+            &["harness-category-link", "qoderCn", "开发", "设计", "--json"],
             &fix.iso,
         )
     });
@@ -773,26 +764,26 @@ fn category_links_are_local_only_and_preserve_legacy_entries() {
 
     let links_output = run(&["harness-category-links", "--json"], &fix.iso);
     let links = json_stdout(&links_output, "harness-category-links");
-    let opencode = links["links"]
+    let qoder_cn = links["links"]
         .as_array()
         .expect("links")
         .iter()
-        .find(|link| link["target"] == "opencode")
-        .unwrap_or_else(|| panic!("缺少 opencode 关联：{links}"));
+        .find(|link| link["target"] == "qoderCn")
+        .unwrap_or_else(|| panic!("缺少 qoderCn 关联：{links}"));
     assert_eq!(
-        opencode["categories"],
+        qoder_cn["categories"],
         json!([
             {"name": "开发", "exists": true},
             {"name": "设计", "exists": true},
         ])
     );
-    assert_eq!(opencode["linkedInstalls"], json!([]));
-    assert_eq!(opencode["keptInstalls"], json!([]));
+    assert_eq!(qoder_cn["linkedInstalls"], json!([]));
+    assert_eq!(qoder_cn["keptInstalls"], json!([]));
 
     let before_unlink = full_snapshot(&fix.iso, &LINK_WRITE_EXCLUDES);
     let unlink_output = confirm::write(|| {
         run(
-            &["harness-category-unlink", "opencode", "设计", "--json"],
+            &["harness-category-unlink", "qoderCn", "设计", "--json"],
             &fix.iso,
         )
     });
@@ -803,24 +794,24 @@ fn category_links_are_local_only_and_preserve_legacy_entries() {
         "unlink 只能写 data/harness-tags.json"
     );
     let links_output = run(
-        &["harness-category-links", "--target", "opencode", "--json"],
+        &["harness-category-links", "--target", "qoderCn", "--json"],
         &fix.iso,
     );
     let links = json_stdout(&links_output, "harness-category-links filtered");
-    let opencode = links["links"]
+    let qoder_cn = links["links"]
         .as_array()
         .expect("links")
         .iter()
-        .find(|link| link["target"] == "opencode")
-        .expect("opencode 关联");
+        .find(|link| link["target"] == "qoderCn")
+        .expect("qoderCn 关联");
     assert_eq!(
-        opencode["categories"],
+        qoder_cn["categories"],
         json!([{ "name": "开发", "exists": true }]),
         "unlink 后只应保留开发"
     );
 
     for args in [
-        vec!["harness-category-link", "opencode", "不存在", "--json"],
+        vec!["harness-category-link", "qoderCn", "不存在", "--json"],
         vec!["harness-category-link", "nonesuch", "开发", "--json"],
     ] {
         let before_failure = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
@@ -882,14 +873,14 @@ fn link_distribution_suggests_once_for_multiple_matching_categories() {
 fn setup_verified_linked_skill(fix: &Fixture, skill: &str) {
     let output = confirm::write(|| {
         run(
-            &["harness-category-link", "opencode", "开发", "--json"],
+            &["harness-category-link", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
     json_stdout(&output, "harness-category-link");
     let revision = add_skill(fix, skill);
     set_categories(&fix.iso, skill, &["开发"]);
-    verify_revision(&fix.iso, &revision, "opencode");
+    verify_revision(&fix.iso, &revision, "qoderCn");
 }
 
 #[test]
@@ -902,20 +893,20 @@ fn link_keep_unkeep_and_category_set_never_touch_harness_or_install_records() {
 
     let before = home_and_installs_snapshot(&fix.iso);
     for args in [
-        vec!["harness-category-link", "opencode", "文档", "--json"],
-        vec!["harness-category-unlink", "opencode", "文档", "--json"],
+        vec!["harness-category-link", "qoderCn", "文档", "--json"],
+        vec!["harness-category-unlink", "qoderCn", "文档", "--json"],
         vec![
             "library-install-keep",
             "zerowrite-skill",
             "--target",
-            "opencode",
+            "qoderCn",
             "--json",
         ],
         vec![
             "library-install-unkeep",
             "zerowrite-skill",
             "--target",
-            "opencode",
+            "qoderCn",
             "--json",
         ],
     ] {
@@ -969,7 +960,7 @@ fn preview_and_invalid_confirmations_write_nothing() {
         &[
             "library-link-distribute",
             "--select",
-            "readonly-skill@opencode",
+            "readonly-skill@qoderCn",
             "--json",
         ],
         &fix.iso,
@@ -1000,7 +991,7 @@ fn stale_preview_id_is_rejected_with_new_id() {
 
     let output = confirm::write(|| {
         run(
-            &["harness-category-link", "opencode", "设计", "--json"],
+            &["harness-category-link", "qoderCn", "设计", "--json"],
             &fix.iso,
         )
     });
@@ -1032,22 +1023,22 @@ fn migration_guard_blocks_all_new_commands_without_writes() {
     let fix = fixture();
     let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
     for args in [
-        vec!["harness-category-link", "opencode", "开发", "--json"],
-        vec!["harness-category-unlink", "opencode", "开发", "--json"],
+        vec!["harness-category-link", "qoderCn", "开发", "--json"],
+        vec!["harness-category-unlink", "qoderCn", "开发", "--json"],
         vec!["harness-category-links", "--json"],
         vec!["library-link-distribute", "--json"],
         vec![
             "library-install-keep",
             "some-skill",
             "--target",
-            "opencode",
+            "qoderCn",
             "--json",
         ],
         vec![
             "library-install-unkeep",
             "some-skill",
             "--target",
-            "opencode",
+            "qoderCn",
             "--json",
         ],
     ] {
@@ -1076,7 +1067,7 @@ fn per_skill_confirm_failure_does_not_abort_whole_confirmation() {
     migrate(&fix.iso);
     let output = confirm::write(|| {
         run(
-            &["harness-category-link", "opencode", "开发", "--json"],
+            &["harness-category-link", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
@@ -1084,7 +1075,7 @@ fn per_skill_confirm_failure_does_not_abort_whole_confirmation() {
     for skill in ["skill-a", "skill-b"] {
         let revision = add_skill(&fix, skill);
         set_categories(&fix.iso, skill, &["开发"]);
-        verify_revision(&fix.iso, &revision, "opencode");
+        verify_revision(&fix.iso, &revision, "qoderCn");
     }
 
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
@@ -1114,7 +1105,7 @@ fn per_skill_confirm_failure_does_not_abort_whole_confirmation() {
     let items = confirmed["items"].as_array().expect("items");
     let item_a = items
         .iter()
-        .find(|item| item["id"] == "skill-a@opencode")
+        .find(|item| item["id"] == "skill-a@qoderCn")
         .expect("skill-a item");
     assert_eq!(item_a["result"], "failed", "skill-a 应失败：{confirmed}");
     assert!(
@@ -1123,17 +1114,17 @@ fn per_skill_confirm_failure_does_not_abort_whole_confirmation() {
     );
     let item_b = items
         .iter()
-        .find(|item| item["id"] == "skill-b@opencode")
+        .find(|item| item["id"] == "skill-b@qoderCn")
         .expect("skill-b item");
     assert_eq!(item_b["result"], "succeeded", "skill-b 应成功：{confirmed}");
     assert_eq!(confirmed["summary"]["failed"], 1);
     assert_eq!(confirmed["summary"]["succeeded"], 1);
     assert!(
-        opencode_skill_dir(&fix.iso, "skill-b").exists(),
+        qoder_cn_skill_dir(&fix.iso, "skill-b").exists(),
         "skill-b 应已安装"
     );
     assert_eq!(
-        linked_installs(&fix.iso, "opencode"),
+        linked_installs(&fix.iso, "qoderCn"),
         json!(["skill-b"]),
         "只有成功的 Skill 应记录来源"
     );
@@ -1147,7 +1138,7 @@ fn uncategorized_skills_never_trigger_linked_installs() {
         run(
             &[
                 "harness-category-link",
-                "opencode",
+                "qoderCn",
                 "开发",
                 "文档",
                 "数据",
@@ -1161,10 +1152,10 @@ fn uncategorized_skills_never_trigger_linked_installs() {
     json_stdout(&output, "link all categories");
 
     let never_revision = add_skill(&fix, "never-categorized");
-    verify_revision(&fix.iso, &never_revision, "opencode");
+    verify_revision(&fix.iso, &never_revision, "qoderCn");
     let cleared_revision = add_skill(&fix, "cleared-skill");
     set_categories(&fix.iso, "cleared-skill", &["开发"]);
-    verify_revision(&fix.iso, &cleared_revision, "opencode");
+    verify_revision(&fix.iso, &cleared_revision, "qoderCn");
     let output = confirm::write(|| {
         run(
             &["library-category-set", "cleared-skill", "--none", "--json"],
@@ -1183,7 +1174,7 @@ fn uncategorized_skills_never_trigger_linked_installs() {
 
     let linked_revision = add_skill(&fix, "installed-then-cleared");
     set_categories(&fix.iso, "installed-then-cleared", &["开发"]);
-    verify_revision(&fix.iso, &linked_revision, "opencode");
+    verify_revision(&fix.iso, &linked_revision, "qoderCn");
     let linked = link_install(&fix.iso);
     assert_eq!(linked["items"][0]["result"], "succeeded");
     let output = confirm::write(|| {
@@ -1203,7 +1194,7 @@ fn uncategorized_skills_never_trigger_linked_installs() {
     let preview = json_stdout(&output, "cleared-after-install preview");
     let items = preview["items"].as_array().expect("items");
     assert_eq!(items.len(), 1, "清空分类后只能有卸载建议：{preview}");
-    assert_eq!(items[0]["id"], "installed-then-cleared@opencode");
+    assert_eq!(items[0]["id"], "installed-then-cleared@qoderCn");
     assert_eq!(items[0]["action"], "remove");
     assert_eq!(items[0]["defaultSelected"], false);
 }
@@ -1269,14 +1260,14 @@ fn category_delete_reports_linked_harness_and_rename_follows_links() {
 
     let output = confirm::write(|| {
         run(
-            &["harness-category-link", "opencode", "开发", "--json"],
+            &["harness-category-link", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
-    json_stdout(&output, "link opencode 开发");
+    json_stdout(&output, "link qoderCn 开发");
     let revision = add_skill(&fix, "rename-skill");
     set_categories(&fix.iso, "rename-skill", &["开发"]);
-    verify_revision(&fix.iso, &revision, "opencode");
+    verify_revision(&fix.iso, &revision, "qoderCn");
 
     let output = confirm::write(|| {
         run(
@@ -1289,14 +1280,14 @@ fn category_delete_reports_linked_harness_and_rename_follows_links() {
 
     let output = run(&["harness-category-links", "--json"], &fix.iso);
     let links = json_stdout(&output, "harness-category-links after rename");
-    let opencode = links["links"]
+    let qoder_cn = links["links"]
         .as_array()
         .expect("links")
         .iter()
-        .find(|link| link["target"] == "opencode")
-        .expect("opencode 关联");
+        .find(|link| link["target"] == "qoderCn")
+        .expect("qoderCn 关联");
     assert_eq!(
-        opencode["categories"],
+        qoder_cn["categories"],
         json!([{"name": "研发", "exists": true}]),
         "重命名后关联应跟随新名称：{links}"
     );
@@ -1482,7 +1473,7 @@ fn mcp_exposes_no_link_mutation_tools() {
     // 第二个技能形成新的就绪建议，供 previewId/select 诱饵参数使用。
     let revision = add_skill(&fix, "guard-second");
     set_categories(&fix.iso, "guard-second", &["开发"]);
-    verify_revision(&fix.iso, &revision, "opencode");
+    verify_revision(&fix.iso, &revision, "qoderCn");
 
     let output = run(&["library-link-distribute", "--json"], &fix.iso);
     let preview = json_stdout(&output, "library-link-distribute preview");
@@ -1543,19 +1534,19 @@ fn mcp_exposes_no_link_mutation_tools() {
     for (name, args) in [
         (
             "link_harness_categories",
-            json!({"target": "opencode", "categories": ["开发"]}),
+            json!({"target": "qoderCn", "categories": ["开发"]}),
         ),
         (
             "unlink_harness_categories",
-            json!({"target": "opencode", "categories": ["开发"]}),
+            json!({"target": "qoderCn", "categories": ["开发"]}),
         ),
         (
             "keep_library_install",
-            json!({"skill": "guard-skill", "target": "opencode"}),
+            json!({"skill": "guard-skill", "target": "qoderCn"}),
         ),
         (
             "unkeep_library_install",
-            json!({"skill": "guard-skill", "target": "opencode"}),
+            json!({"skill": "guard-skill", "target": "qoderCn"}),
         ),
         (
             "confirm_link_distribution",

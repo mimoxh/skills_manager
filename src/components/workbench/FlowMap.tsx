@@ -5,7 +5,7 @@ const WIDTH = 284;
 const ROW = 31;
 
 const countText = (row: FlowRow) =>
-  row.broken ? "读取失败" : row.loading ? "正在读取" : `${row.count} 个 Skill${row.loose ? `，其中 ${row.loose} 个没有登记` : ""}`;
+  row.broken ? "读取失败" : row.loading ? "正在读取" : [`${row.count} 个 Skill`, row.unmanaged && `其中 ${row.unmanaged} 个未接管`, row.loose && `${row.loose} 个没有登记`].filter(Boolean).join("，");
 
 /** 资源库装到了哪里：线越粗装的 Skill 越多，琥珀色是待更新或待安装。点工具跳到它的卡片。 */
 export function FlowMap({ total, rows, onOpen }: { total: number; rows: FlowRow[]; onOpen: (id: string) => void }) {

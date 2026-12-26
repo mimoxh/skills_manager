@@ -138,6 +138,17 @@ pub struct TakeoverRecord {
     pub registered_at: Option<String>,
 }
 
+impl TakeoverRecord {
+    /// 是否在等用户登记。链接永远登记不了：以前写成待登记的，也按外部链接只读显示。
+    pub(crate) fn awaits_registration(&self) -> bool {
+        self.status == "pending" && !is_link(Path::new(&self.path))
+    }
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TakeoverRegistry {
@@ -251,8 +262,7 @@ pub(crate) fn forget_registration(
 
 /// 之后的更新和卸载都按「技能目录/Skill 名称」操作，链接会写穿到别处；这两种副本不接管。
 pub(crate) fn cannot_manage_reason(skills_path: &Path, skill: &str, path: &Path) -> Option<String> {
-    let linked = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink());
-    if linked {
+    if is_link(path) {
         return Some(format!(
             "未接管：{} 是链接，指向别处的内容；原件和链接保持不变",
             path.display()
@@ -297,6 +307,7 @@ fn harness_type_text(agent_type: &AgentType) -> String {
 
 fn excluded_harness(loc: &LegacyLocations, agent: &AgentProfile) -> bool {
     agent.agent_type == AgentType::Universal
+        || harness::is_read_only(&agent.agent_type)
         || crate::util::is_universal_skills_path(&agent.skills_path)
         || crate::util::is_legacy_universal_skills_path(&agent.skills_path)
         || same_path(Path::new(&agent.skills_path), &loc.hub_dir)
@@ -317,6 +328,9 @@ fn collect_harnesses(
 
     let mut unreadable = Vec::new();
     for location in harness::current_preset_locations() {
+        if harness::is_read_only(&location.agent_type) {
+            continue;
+        }
         let detection = harness::detect(&location);
         if let Some(error) = detection.error {
             let skills_path = location
@@ -356,7 +370,42 @@ fn collect_harnesses(
             by_id.entry(agent.id.clone()).or_insert(agent);
         }
     }
-    Ok((by_id.into_values().collect(), unreadable))
+    let mut agents: Vec<AgentProfile> = by_id.into_values().collect();
+    // 共享目录不属于哪一个工具：单独算一处，接管后对所有读取它的工具生效。
+    if let Some(row) = crate::library_install::local_harnesses(loc)
+        .into_iter()
+        .find(|row| row.is_shared_root() && Path::new(&row.skills_path).is_dir())
+    {
+        agents.push(AgentProfile {
+            id: row.agent_id,
+            name: row.target_name,
+            agent_type: AgentType::Shared,
+            skills_path: row.skills_path,
+            adapter_config: None,
+            user_tags: Vec::new(),
+            supports_universal: false,
+        });
+    }
+    Ok((agents, unreadable))
+}
+
+/// 一个工具自己的全部技能目录：主目录在前，其余是它也会读取的自有目录。
+fn own_roots(agent: &AgentProfile, locations: &[harness::PresetLocation]) -> Vec<PathBuf> {
+    let main = PathBuf::from(&agent.skills_path);
+    let location = locations
+        .iter()
+        .find(|location| location.agent_type == agent.agent_type);
+    let mut roots = vec![main.clone()];
+    if agent.agent_type != AgentType::Shared {
+        roots.extend(
+            harness::read_roots_for(agent, location)
+                .into_iter()
+                .filter(|root| root.kind == harness::RootKind::Own)
+                .map(|root| root.path)
+                .filter(|path| !same_path(path, &main) && path.is_dir()),
+        );
+    }
+    roots
 }
 
 #[derive(Clone)]
@@ -393,12 +442,12 @@ fn managed_by_state(
 fn scan_harness_copies(
     loc: &LegacyLocations,
     agent: &AgentProfile,
+    root: &Path,
     registry: &[TakeoverRecord],
     managed_targets: &[crate::store::ManagedTargetRecord],
     install_records: &[crate::library_install::InstallRecord],
     warnings: &mut Vec<String>,
 ) -> AppResult<(Vec<CopyFact>, usize)> {
-    let root = Path::new(&agent.skills_path);
     let mut copies = Vec::new();
     let mut managed = 0usize;
     let entries = fs::read_dir(root)?;
@@ -488,10 +537,15 @@ fn scan_harness_copies(
         let status = if registry.iter().any(|record| {
             record.harness == agent.id
                 && record.path == path.to_string_lossy()
-                && record.status == "pending"
+                && record.status != "registered"
                 && record.fingerprint == fingerprint
         }) {
-            "pendingConfirmation"
+            // 内容已经入库；链接只读显示，没有下一步。
+            if is_link {
+                "externalLink"
+            } else {
+                "pendingConfirmation"
+            }
         } else {
             "unmanaged"
         };
@@ -549,6 +603,7 @@ pub fn scan_harness(loc: &LegacyLocations) -> AppResult<HarnessScan> {
     let mut warnings = Vec::new();
     let mut entries = unreadable;
     let mut facts = Vec::new();
+    let locations = harness::current_preset_locations();
 
     for agent in agents {
         let root = Path::new(&agent.skills_path);
@@ -563,14 +618,23 @@ pub fn scan_harness(loc: &LegacyLocations) -> AppResult<HarnessScan> {
                 0,
             ),
             Ok(_) => {
-                match scan_harness_copies(
-                    loc,
-                    &agent,
-                    &registry,
-                    &managed_targets,
-                    &install_records,
-                    &mut warnings,
-                ) {
+                let scanned = own_roots(&agent, &locations).iter().try_fold(
+                    (Vec::new(), 0),
+                    |(mut all, known), root| {
+                        let (copies, managed) = scan_harness_copies(
+                            loc,
+                            &agent,
+                            root,
+                            &registry,
+                            &managed_targets,
+                            &install_records,
+                            &mut warnings,
+                        )?;
+                        all.extend(copies);
+                        Ok::<_, AppError>((all, known + managed))
+                    },
+                );
+                match scanned {
                     Ok((copies, managed)) => ("ok", None, copies, managed),
                     Err(error) => (
                         "unreadable",
@@ -581,7 +645,10 @@ pub fn scan_harness(loc: &LegacyLocations) -> AppResult<HarnessScan> {
                 }
             }
         };
-        let unmanaged = copies.len();
+        let unmanaged = copies
+            .iter()
+            .filter(|copy| copy.status != "externalLink")
+            .count();
         facts.extend(copies);
         entries.push(HarnessScanEntry {
             id: agent.id.clone(),
@@ -790,7 +857,12 @@ fn imported_copy_rows(skill: &HarnessSkill) -> Vec<TakeoverImportedCopy> {
             harness: copy.harness.clone(),
             harness_name: copy.harness_name.clone(),
             path: copy.path.clone(),
-            status: "pendingConfirmation".to_string(),
+            status: if copy.link.is_some() {
+                "externalLink"
+            } else {
+                "pendingConfirmation"
+            }
+            .to_string(),
         })
         .collect()
 }
@@ -821,7 +893,13 @@ fn record_takeover(
             version: item.outcome.version.clone(),
             revision: item.outcome.revision.clone(),
             taken_over_at: now.clone(),
-            status: "pending".to_string(),
+            // 链接登记不了，写成待登记只会让人误以为还差一步。
+            status: if copy.link.is_some() {
+                "linked"
+            } else {
+                "pending"
+            }
+            .to_string(),
             registered_at: None,
         });
     }

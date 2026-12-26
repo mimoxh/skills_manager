@@ -1,7 +1,7 @@
 import { CircleCheck, TriangleAlert, X } from "lucide-react";
 import { clashesOf, groupByTarget } from "./groups";
 import { isParked } from "../../lib/changes";
-import { installsStatus } from "../../lib/places";
+import { installsStatus, outsideText } from "../../lib/places";
 import { REQUEST_STATUS, requestLead } from "../../lib/text";
 import { pendingRequests } from "../../lib/todos";
 import { methodText } from "../../lib/utils";
@@ -61,7 +61,7 @@ function Changes() {
   const { wb, state } = useShell();
   const { conflicts } = useSelectedChanges();
   const groups = groupByTarget(wb.changes.filter((change) => !change.conflictPath && change.action !== "register"));
-  const loose = wb.data.installs?.localCopies.length ?? 0;
+  const outside = outsideText(wb.data.installs);
   const broken = state.presets.filter((preset) => preset.status === "unreadable");
   return (
     <>
@@ -94,7 +94,7 @@ function Changes() {
       {!wb.changes.length && !wb.planErrors.length && (
         <Empty icon={CircleCheck} title={wb.planning ? "正在比对资源库与本机安装…" : "没有要执行的变更"}>{!wb.planning && (installsStatus(wb).state === "failed"
           ? "安装记录读取失败，没法和资源库比对。"
-          : loose ? `另有 ${loose} 个本地副本没有登记，不由资源库管理；在 Skills 页可以看到原因。` : "每个工具装的内容都和资源库一致。")}</Empty>
+          : outside ? `另有 ${outside}` : "每个工具装的内容都和资源库一致。")}</Empty>
       )}
     </>
   );

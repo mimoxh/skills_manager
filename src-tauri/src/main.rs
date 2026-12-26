@@ -394,6 +394,14 @@ fn main() {
         return;
     }
 
+    if command == Some("stale-records-clean") {
+        if let Err(e) = cli::stale_records_clean(&args[1..]) {
+            cli::print_error(&e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("library-takeover-register") {
         if let Err(e) = cli::library_takeover_register(&args[1..]) {
             cli::print_error(&e);

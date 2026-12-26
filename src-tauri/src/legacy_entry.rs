@@ -6,7 +6,7 @@
 use crate::{
     change_gate::Ctx,
     error::{AppError, AppResult},
-    library_install::{install_records, local_harnesses, InstallRecord},
+    library_install::{install_records, local_harnesses, record_covers, InstallRecord},
     maintenance::{Choice, Distribute, LibraryImport},
     util::normalize_title,
 };
@@ -294,7 +294,21 @@ fn managed_record<'a>(
     if id.starts_with("universal") {
         return refuse(hub_refusal());
     }
-    if let Some(record) = records.iter().find(|record| record.agent_id == id) {
+    let harnesses = local_harnesses(ctx.loc);
+    let target = harnesses
+        .iter()
+        .find(|harness| harness.agent_id == id)
+        .map(|harness| harness.target.as_str());
+    // 它自己目录里的优先；没有时看它读取的共享目录。
+    if let Some(record) = records
+        .iter()
+        .find(|record| record.agent_id == id)
+        .or_else(|| {
+            records.iter().find(|record| {
+                target.is_some_and(|target| record_covers(&harnesses, record, target))
+            })
+        })
+    {
         return Ok(record);
     }
     let agents = ctx.with_service(|service| service.list_agents())?;

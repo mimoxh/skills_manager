@@ -5,6 +5,8 @@ export interface FlowRow {
   name: string;
   count: number;
   waiting: number;
+  /** 其中资源库里没有的。 */
+  unmanaged: number;
   /** 其中没有登记、不由资源库管理的。 */
   loose: number;
   broken: boolean;

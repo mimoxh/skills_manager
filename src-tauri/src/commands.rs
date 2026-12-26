@@ -567,6 +567,29 @@ pub async fn confirm_takeover_registration(
     .await
 }
 
+/// 只读列出旧版状态里目标已不存在的记录。
+#[tauri::command]
+pub async fn preview_stale_records(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::stale_records::StaleRecordsPreview> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || crate::stale_records::preview(&locations)).await
+}
+
+/// 按预览编号清理勾选的失效记录；先备份 state.json，不动任何 Skill 目录。
+#[tauri::command]
+pub async fn clean_stale_records(
+    preview_id: String,
+    select: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::stale_records::StaleRecordsPreview> {
+    let locations = draft_locations(mode.inner())?;
+    run_change(locations.clone(), move || {
+        crate::stale_records::clean(&locations, &preview_id, &select, &[])
+    })
+    .await
+}
+
 /// 正常模式下只读生成统一分发预览。
 #[tauri::command]
 pub async fn preview_distribution(

@@ -161,9 +161,9 @@ fn fixture() -> Fixture {
 
     let mut agents = Vec::new();
     for (target, name, leaf) in [
-        ("opencode", "OpenCode", ".config/opencode/skills"),
+        ("qoderCn", "Qoder CN", ".qoder-cn/skills"),
         ("trae", "Trae", ".trae/skills"),
-        ("cursor", "Cursor", ".cursor/skills"),
+        ("qoder", "Qoder", ".qoder/skills"),
     ] {
         let skills = iso.join("home").join(leaf);
         agents.push(json!({
@@ -373,7 +373,7 @@ fn upstream_update_imports_new_version_and_advances_recommendation_after_verific
     let c1 = commit_git_repo(&repo, &fix.git_home);
     let url = file_url(&repo);
     let r1 = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "notes-kit");
-    verify_manual(&fix.iso, &r1, "cursor", "passed");
+    verify_manual(&fix.iso, &r1, "qoder", "passed");
 
     write_repo_file(
         &repo,
@@ -458,12 +458,12 @@ fn upstream_update_imports_new_version_and_advances_recommendation_after_verific
     );
     assert_eq!(variant["recommended"]["revision"], r1);
 
-    verify_manual(&fix.iso, &r2, "cursor", "passed");
+    verify_manual(&fix.iso, &r2, "qoder", "passed");
     let second = check(&fix.iso, &[]);
     let item = &second["items"].as_array().expect("items")[0];
     assert_eq!(item["status"], "updateAvailable");
     assert_eq!(item["upstream"]["inLibrary"], true);
-    assert_eq!(item["upstream"]["passedTargets"], json!(["cursor"]));
+    assert_eq!(item["upstream"]["passedTargets"], json!(["qoder"]));
     assert_eq!(item["defaultSelected"], true);
 
     let second_id = second["previewId"].as_str().expect("previewId").to_string();
@@ -544,11 +544,11 @@ fn check_lists_each_source_status_and_only_runs_when_asked() {
     let mut revisions = std::collections::BTreeMap::new();
     for name in ["a-kit", "b-kit", "c-kit"] {
         let revision = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), name);
-        verify_manual(&fix.iso, &revision, "cursor", "passed");
+        verify_manual(&fix.iso, &revision, "qoder", "passed");
         revisions.insert(name.to_string(), revision);
     }
     let d_revision = import_git_skill(&fix.iso, &format!("{d_url}/tree/main/skills"), "d-kit");
-    verify_manual(&fix.iso, &d_revision, "cursor", "passed");
+    verify_manual(&fix.iso, &d_revision, "qoder", "passed");
 
     write_repo_file(
         &repo,
@@ -806,7 +806,7 @@ fn user_can_confirm_only_some_updates() {
     let url = file_url(&repo);
     for name in ["p-kit", "q-kit"] {
         let revision = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), name);
-        verify_manual(&fix.iso, &revision, "cursor", "passed");
+        verify_manual(&fix.iso, &revision, "qoder", "passed");
     }
     for name in ["p-kit", "q-kit"] {
         write_repo_file(
@@ -851,7 +851,7 @@ fn user_can_confirm_only_some_updates() {
     );
 
     let r_revision = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "r-kit");
-    verify_manual(&fix.iso, &r_revision, "cursor", "passed");
+    verify_manual(&fix.iso, &r_revision, "qoder", "passed");
     let second = check(&fix.iso, &[]);
     assert_eq!(
         second["items"].as_array().expect("items").len(),
@@ -926,10 +926,10 @@ fn advanced_recommendation_gives_follow_installs_update_suggestions_but_not_pinn
     commit_git_repo(&repo, &fix.git_home);
     let url = file_url(&repo);
     let r1 = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "notes-kit");
-    for target in ["opencode", "trae"] {
+    for target in ["qoderCn", "trae"] {
         verify_manual(&fix.iso, &r1, target, "passed");
     }
-    let installed = install_skill_confirmed(&fix.iso, "notes-kit", &["opencode", "trae"]);
+    let installed = install_skill_confirmed(&fix.iso, "notes-kit", &["qoderCn", "trae"]);
     assert_eq!(installed["executed"], true);
     let pinned = pin_skill_current_confirmed(&fix.iso, "notes-kit", "trae");
     assert_eq!(pinned["executed"], true);
@@ -959,7 +959,7 @@ fn advanced_recommendation_gives_follow_installs_update_suggestions_but_not_pinn
         "推荐未推进时更新建议应为空：{listing}"
     );
 
-    for target in ["opencode", "trae"] {
+    for target in ["qoderCn", "trae"] {
         verify_manual(&fix.iso, &r2, target, "passed");
     }
     let second = check(&fix.iso, &[]);
@@ -974,11 +974,11 @@ fn advanced_recommendation_gives_follow_installs_update_suggestions_but_not_pinn
     let suggestions = listing["updateSuggestions"]
         .as_array()
         .expect("updateSuggestions");
-    assert_eq!(suggestions.len(), 1, "更新建议应只含 opencode：{listing}");
-    let opencode = update_suggestion(&listing, "opencode").expect("opencode 更新建议");
-    assert_eq!(opencode["status"], "ready");
-    assert_eq!(opencode["version"], "1.1.0");
-    assert_eq!(opencode["revision"], json!(r2));
+    assert_eq!(suggestions.len(), 1, "更新建议应只含 qoderCn：{listing}");
+    let qoder_cn = update_suggestion(&listing, "qoderCn").expect("qoderCn 更新建议");
+    assert_eq!(qoder_cn["status"], "ready");
+    assert_eq!(qoder_cn["version"], "1.1.0");
+    assert_eq!(qoder_cn["revision"], json!(r2));
     assert!(
         update_suggestion(&listing, "trae").is_none(),
         "trae 已固定，不应出现更新建议：{listing}"
@@ -986,8 +986,8 @@ fn advanced_recommendation_gives_follow_installs_update_suggestions_but_not_pinn
 
     let output = run(&["library-update", "--json"], &fix.iso);
     let update = json_stdout(&output, "library-update preview");
-    let opencode_item = preview_item(&update, "notes-kit@opencode");
-    assert_eq!(opencode_item["action"], "update");
+    let qoder_cn_item = preview_item(&update, "notes-kit@qoderCn");
+    assert_eq!(qoder_cn_item["action"], "update");
     let trae_item = preview_item(&update, "notes-kit@trae");
     assert_eq!(trae_item["action"], "keep");
     assert!(
@@ -1022,7 +1022,7 @@ fn one_failing_source_does_not_block_other_sources() {
         let url = file_url(&repo);
         for skill in &skills {
             let revision = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), skill);
-            verify_manual(&fix.iso, &revision, "cursor", "passed");
+            verify_manual(&fix.iso, &revision, "qoder", "passed");
             imported.push((repo.clone(), (*skill).to_string(), revision));
         }
     }
@@ -1119,10 +1119,10 @@ fn unverified_new_version_does_not_advance_and_old_version_keeps_serving() {
     commit_git_repo(&repo, &fix.git_home);
     let url = file_url(&repo);
     let r1 = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "notes-kit");
-    verify_manual(&fix.iso, &r1, "opencode", "passed");
-    let installed = install_skill_confirmed(&fix.iso, "notes-kit", &["opencode"]);
+    verify_manual(&fix.iso, &r1, "qoderCn", "passed");
+    let installed = install_skill_confirmed(&fix.iso, "notes-kit", &["qoderCn"]);
     assert_eq!(installed["executed"], true);
-    let install_path = fix.iso.join("home/.config/opencode/skills/notes-kit");
+    let install_path = fix.iso.join("home/.qoder-cn/skills/notes-kit");
     assert_points_to_revision(&fix.iso, &install_path, &r1);
 
     write_repo_file(
@@ -1154,7 +1154,7 @@ fn unverified_new_version_does_not_advance_and_old_version_keeps_serving() {
     let output = run(&["library-update", "--json"], &fix.iso);
     let update = json_stdout(&output, "library-update preview");
     assert_eq!(
-        preview_item(&update, "notes-kit@opencode")["action"],
+        preview_item(&update, "notes-kit@qoderCn")["action"],
         "keep"
     );
     assert_points_to_revision(&fix.iso, &install_path, &r1);
@@ -1198,7 +1198,7 @@ fn unverified_new_version_does_not_advance_and_old_version_keeps_serving() {
         "拒绝选择不可执行项不应写入任何文件"
     );
 
-    verify_manual(&fix.iso, &r2, "opencode", "failed");
+    verify_manual(&fix.iso, &r2, "qoderCn", "failed");
     let third = check(&fix.iso, &[]);
     let third_item = preview_item(&third, "notes-kit/general");
     assert_eq!(third_item["selectable"], false);
@@ -1311,12 +1311,12 @@ fn check_never_modifies_library_or_harness_and_mcp_matches_cli() {
     commit_git_repo(&update_repo, &fix.git_home);
     let update_url = file_url(&update_repo);
     let u1 = import_git_skill(&fix.iso, &format!("{update_url}/tree/main/skills"), "u-kit");
-    verify_manual(&fix.iso, &u1, "opencode", "passed");
-    let installed = install_skill_confirmed(&fix.iso, "u-kit", &["opencode"]);
+    verify_manual(&fix.iso, &u1, "qoderCn", "passed");
+    let installed = install_skill_confirmed(&fix.iso, "u-kit", &["qoderCn"]);
     assert_eq!(installed["executed"], true);
     assert_points_to_revision(
         &fix.iso,
-        &fix.iso.join("home/.config/opencode/skills/u-kit"),
+        &fix.iso.join("home/.qoder-cn/skills/u-kit"),
         &u1,
     );
     write_repo_file(
@@ -1452,7 +1452,7 @@ fn upstream_lower_than_current_recommendation_is_not_default_selected() {
     commit_git_repo(&repo, &fix.git_home);
     let url = file_url(&repo);
     let r1 = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "notes-kit");
-    verify_manual(&fix.iso, &r1, "cursor", "passed");
+    verify_manual(&fix.iso, &r1, "qoder", "passed");
 
     write_repo_file(
         &repo,
@@ -1504,7 +1504,7 @@ fn upstream_lower_than_current_recommendation_is_not_default_selected() {
     assert_eq!(revision_count(&show(&fix.iso, "notes-kit")), 2);
     assert_eq!(recommended(&fix.iso, "notes-kit")["revision"], json!(r1));
 
-    verify_manual(&fix.iso, &r2, "cursor", "passed");
+    verify_manual(&fix.iso, &r2, "qoder", "passed");
     let second = check(&fix.iso, &[]);
     let second_item = preview_item(&second, "notes-kit/general");
     assert_eq!(second_item["status"], "updateAvailable");
@@ -1570,9 +1570,9 @@ fn install_copy_skill_confirmed(iso: &Path, skill: &str, targets: &[&str]) -> Va
 
 fn install_dir_for_target(iso: &Path, target: &str, skill: &str) -> PathBuf {
     let leaf = match target {
-        "opencode" => ".config/opencode/skills",
+        "qoderCn" => ".qoder-cn/skills",
         "trae" => ".trae/skills",
-        "cursor" => ".cursor/skills",
+        "qoder" => ".qoder/skills",
         other => panic!("未知测试目标 {other}"),
     };
     iso.join("home").join(leaf).join(skill)
@@ -1600,22 +1600,22 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
     commit_git_repo(&repo, &fix.git_home);
     let url = file_url(&repo);
     let r1 = import_git_skill(&fix.iso, &format!("{url}/tree/main/skills"), "notes-kit");
-    for target in ["opencode", "trae", "cursor"] {
+    for target in ["qoderCn", "trae", "qoder"] {
         verify_manual(&fix.iso, &r1, target, "passed");
     }
     let installed =
-        install_copy_skill_confirmed(&fix.iso, "notes-kit", &["opencode", "trae", "cursor"]);
+        install_copy_skill_confirmed(&fix.iso, "notes-kit", &["qoderCn", "trae", "qoder"]);
     assert_eq!(installed["executed"], true);
 
-    append_local_edit(&fix.iso, "opencode", "notes-kit", "X 本机修改\n");
-    append_local_edit(&fix.iso, "cursor", "notes-kit", "Z 本机修改\n");
+    append_local_edit(&fix.iso, "qoderCn", "notes-kit", "X 本机修改\n");
+    append_local_edit(&fix.iso, "qoder", "notes-kit", "Z 本机修改\n");
     let keep = confirm::write(|| {
         run(
             &[
                 "library-local-keep",
                 "notes-kit",
                 "--target",
-                "cursor",
+                "qoder",
                 "--json",
             ],
             &fix.iso,
@@ -1623,9 +1623,9 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
     });
     assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
     let dirs = [
-        install_dir_for_target(&fix.iso, "opencode", "notes-kit"),
+        install_dir_for_target(&fix.iso, "qoderCn", "notes-kit"),
         install_dir_for_target(&fix.iso, "trae", "notes-kit"),
-        install_dir_for_target(&fix.iso, "cursor", "notes-kit"),
+        install_dir_for_target(&fix.iso, "qoder", "notes-kit"),
     ];
     let snapshots_before = dirs
         .iter()
@@ -1659,7 +1659,7 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
         );
     }
 
-    for target in ["opencode", "trae", "cursor"] {
+    for target in ["qoderCn", "trae", "qoder"] {
         verify_manual(&fix.iso, &r2, target, "passed");
     }
     let second = check(&fix.iso, &[]);
@@ -1679,7 +1679,7 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
     }
 
     let listing = list_installs(&fix.iso);
-    let x = update_suggestion(&listing, "opencode").expect("X 更新建议");
+    let x = update_suggestion(&listing, "qoderCn").expect("X 更新建议");
     assert_eq!(x["status"], "blocked", "{x}");
     assert!(
         x["reason"]
@@ -1688,7 +1688,7 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
             .starts_with("本机已修改："),
         "X reason 应以本机已修改开头：{x}"
     );
-    let z = update_suggestion(&listing, "cursor").expect("Z 更新建议");
+    let z = update_suggestion(&listing, "qoder").expect("Z 更新建议");
     assert_eq!(z["status"], "blocked", "{z}");
     assert!(
         z["reason"]
@@ -1702,7 +1702,7 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
 
     let output = run(&["library-update", "--json"], &fix.iso);
     let update = json_stdout(&output, "library-update preview");
-    let x_item = preview_item(&update, "notes-kit@opencode");
+    let x_item = preview_item(&update, "notes-kit@qoderCn");
     assert_eq!(x_item["status"], "blocked", "{x_item}");
     assert_eq!(x_item["selectable"], false, "{x_item}");
     assert!(
@@ -1712,7 +1712,7 @@ fn upstream_and_recommendation_updates_preserve_local_modified_and_kept_installs
             .starts_with("本机已修改："),
         "library-update X reason：{x_item}"
     );
-    let z_item = preview_item(&update, "notes-kit@cursor");
+    let z_item = preview_item(&update, "notes-kit@qoder");
     assert_eq!(z_item["status"], "blocked", "{z_item}");
     assert_eq!(z_item["selectable"], false, "{z_item}");
     assert!(

@@ -1,4 +1,5 @@
-//! Harness 目录里已有、但没有安装记录的副本：只读列出，让各处如实显示。
+//! 本机全部技能目录的只读清单：每个目录只扫一次，各工具按优先级引用并计数。
+//! 已有、但没有安装记录的副本如实列出；资源库里没有的标成「未接管」。
 //!
 //! 归属依次看接管登记、内容指纹、名称；只凭名称对上的一律标成内容不同。
 //! 能不能登记仍由 `cannot_manage_reason` 与登记预览决定，这里只负责说清现状。
@@ -8,7 +9,12 @@ use crate::{
     harness_takeover::{cannot_manage_reason, TakeoverRecord},
     legacy_migration::{revision_fingerprint, LegacyLocations},
     library::LibraryIndex,
-    library_install::{contained_in_isolation, sanitize_component, InstallRecord, LocalHarness},
+    custom_harness::dir_key,
+    harness::RootKind,
+    library_install::{
+        contained_in_isolation, sanitize_component, unsupported_harness, InstallRecord,
+        LocalHarness,
+    },
     library_revisions::has_skill_manifest,
     util::normalize_title,
 };
@@ -29,13 +35,17 @@ pub struct LocalCopy {
     pub target: String,
     pub target_name: String,
     pub agent_id: String,
+    pub root_id: String,
     pub path: String,
     /// 是链接时的指向；真实目录没有。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
-    /// registrable / linked / renamed / modified / unreadable
+    /// registrable / linked / renamed / modified / unmanaged / unreadable；
+    /// 只读清单里是 system / builtin / isolated / foreign。
     pub state: String,
     pub reason: String,
+    /// `skill` 是不是资源库里的名称；不是时就是目录里自己写的名称。
+    pub in_library: bool,
     /// 内容是否等于资源库里该 Skill 的某个修订；没有读到内容时不下结论。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub same_content: Option<bool>,
@@ -43,11 +53,330 @@ pub struct LocalCopy {
     pub taken_over: bool,
 }
 
+/// 工具实际读取的一个目录；`rootId` 指向 `roots` 里的同一行。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadRootView {
+    pub root_id: String,
+    pub path: String,
+    /// 相对这个工具的类别：own / shared / foreign / system / builtin。
+    pub kind: RootKind,
+    /// 从 1 开始；同名时数字小的生效。
+    pub priority: usize,
+    pub verified: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRootView {
+    pub id: String,
+    pub path: String,
+    pub kind: RootKind,
+    pub writable: bool,
+    pub exists: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_error: Option<String>,
+}
+
+/// 一个工具实际能用到的 Skill：同一真实目录、同名的只算优先级最高的那一份。
+/// `system` 与 `builtin` 单独列出，不计入 `total`。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Counts {
+    pub total: usize,
+    pub direct: usize,
+    pub shared: usize,
+    pub foreign: usize,
+    /// `total` 里资源库没有的。
+    pub unmanaged: usize,
+    pub system: usize,
+    pub builtin: usize,
+}
+
+struct Entry {
+    path: String,
+    name: String,
+    real: PathBuf,
+    unmanaged: bool,
+}
+
+struct Root {
+    id: String,
+    key: String,
+    path: PathBuf,
+    kind: RootKind,
+    writable: bool,
+    isolated: bool,
+    /// 副本与记录算在谁名下。
+    owner: LocalHarness,
+    entries: Vec<Entry>,
+    read_error: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct Listing {
     pub(crate) copies: Vec<LocalCopy>,
-    /// 整个目录读不出来的 Harness：agent id → 原因。
-    pub(crate) unreadable: BTreeMap<String, String>,
+    /// 系统内置、应用内置、隔离目录与别家目录里的：只读。
+    pub(crate) readonly: Vec<LocalCopy>,
+    roots: Vec<Root>,
+}
+
+impl Listing {
+    fn root(&self, path: &Path) -> Option<&Root> {
+        let key = dir_key(path);
+        self.roots.iter().find(|root| root.key == key)
+    }
+
+    /// 别家目录在自己那里仍是「别家」；其余以目录本身的类别为准。
+    fn reads<'a>(
+        &'a self,
+        harness: &'a LocalHarness,
+    ) -> impl Iterator<Item = (&'a Root, RootKind, &'static str)> + 'a {
+        let mut seen = BTreeSet::new();
+        harness.reads.iter().filter_map(move |read| {
+            let root = self.root(&read.path)?;
+            if !seen.insert(root.id.clone()) {
+                return None;
+            }
+            let kind = if root.kind == RootKind::Shared {
+                RootKind::Shared
+            } else {
+                read.kind
+            };
+            Some((root, kind, read.verified))
+        })
+    }
+
+    pub(crate) fn root_views(&self) -> Vec<SkillRootView> {
+        self.roots
+            .iter()
+            .map(|root| SkillRootView {
+                id: root.id.clone(),
+                path: root.path.to_string_lossy().into_owned(),
+                kind: root.kind,
+                writable: root.writable,
+                exists: root.path.is_dir(),
+                read_error: root.read_error.clone(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn read_roots(&self, harness: &LocalHarness) -> Vec<ReadRootView> {
+        self.reads(harness)
+            .enumerate()
+            .map(|(index, (root, kind, verified))| ReadRootView {
+                root_id: root.id.clone(),
+                path: root.path.to_string_lossy().into_owned(),
+                kind,
+                priority: index + 1,
+                verified: verified.to_string(),
+            })
+            .collect()
+    }
+
+    /// 任何一个读取目录读不出来，数量就不完整。
+    pub(crate) fn read_error(&self, harness: &LocalHarness) -> Option<String> {
+        self.reads(harness)
+            .find_map(|(root, _, _)| root.read_error.clone())
+    }
+
+    pub(crate) fn root_id(&self, path: &Path) -> Option<String> {
+        self.root(path).map(|root| root.id.clone())
+    }
+
+    /// 数量，以及 `total` 具体数了哪些位置。
+    pub(crate) fn counts(&self, harness: &LocalHarness) -> (Counts, Vec<String>) {
+        let mut counts = Counts::default();
+        let mut paths = Vec::new();
+        let mut names = BTreeSet::new();
+        let mut reals = BTreeSet::new();
+        for (root, kind, _) in self.reads(harness) {
+            match kind {
+                RootKind::System => counts.system += root.entries.len(),
+                RootKind::Builtin => counts.builtin += root.entries.len(),
+                RootKind::Own | RootKind::Shared | RootKind::Foreign => {
+                    for entry in &root.entries {
+                        if !reals.insert(&entry.real) || !names.insert(&entry.name) {
+                            continue;
+                        }
+                        counts.total += 1;
+                        paths.push(entry.path.clone());
+                        counts.unmanaged += usize::from(entry.unmanaged);
+                        match kind {
+                            RootKind::Shared => counts.shared += 1,
+                            RootKind::Foreign => counts.foreign += 1,
+                            _ => counts.direct += 1,
+                        }
+                    }
+                }
+            }
+        }
+        (counts, paths)
+    }
+}
+
+/// 全部要看的目录，每个只出现一次：先共享目录，再各工具自己的，最后是没有主人的别家目录。
+fn collect_roots(harnesses: &[LocalHarness]) -> Vec<Root> {
+    let mut roots: Vec<Root> = Vec::new();
+    for pass in 0..3 {
+        for harness in harnesses {
+            for read in &harness.reads {
+                let mine = match read.kind {
+                    RootKind::Shared => pass == 0,
+                    RootKind::Own | RootKind::System | RootKind::Builtin => pass == 1,
+                    RootKind::Foreign => pass == 2,
+                };
+                if !mine || (pass == 0 && !harness.is_shared_root()) {
+                    continue;
+                }
+                let key = dir_key(&read.path);
+                if roots.iter().any(|root| root.key == key) {
+                    continue;
+                }
+                let own = matches!(read.kind, RootKind::Own | RootKind::Shared);
+                roots.push(Root {
+                    id: key.clone(),
+                    key,
+                    path: read.path.clone(),
+                    kind: read.kind,
+                    writable: own && !unsupported_harness(&harness.agent_type),
+                    isolated: crate::harness::access_of(&harness.agent_type)
+                        == crate::harness::Access::Isolated,
+                    owner: harness.clone(),
+                    entries: Vec::new(),
+                    read_error: None,
+                });
+            }
+        }
+    }
+    roots
+}
+
+/// 只读扫描可见 Harness 读取的全部目录；单个目录读不出来只影响它自己。
+pub(crate) fn list(
+    loc: &LegacyLocations,
+    index: &LibraryIndex,
+    harnesses: &[LocalHarness],
+    installs: &[InstallRecord],
+    skill: Option<&str>,
+) -> Listing {
+    let library = Library::new(index);
+    // 登记表读不出来时仍可按内容与名称认领；登记入口会另外报出这个错误。
+    let taken = crate::harness_takeover::list_takeovers(loc).unwrap_or_default();
+    let mut listing = Listing {
+        roots: collect_roots(harnesses),
+        ..Listing::default()
+    };
+    let wanted = |copy: &LocalCopy| skill.is_none_or(|skill| skill == copy.skill);
+    for root in &mut listing.roots {
+        let paths = match skill_dirs(&root.path) {
+            Ok(paths) => paths,
+            Err(reason) => {
+                root.read_error = Some(reason);
+                continue;
+            }
+        };
+        for path in paths {
+            let real = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let shown_as = |fallback: &str| {
+                let title = title(&path);
+                normalize_title(if title.is_empty() { fallback } else { &title })
+            };
+            if let Some(record) = installs
+                .iter()
+                .find(|record| same_place(Path::new(&record.path), &path))
+            {
+                if path.is_dir() {
+                    root.entries.push(Entry {
+                        path: path.to_string_lossy().into_owned(),
+                        name: shown_as(&record.skill),
+                        real,
+                        unmanaged: false,
+                    });
+                }
+                continue;
+            }
+            let read_only = root.isolated
+                || matches!(root.kind, RootKind::System | RootKind::Builtin);
+            let copy = if read_only {
+                describe_read_only(root, &path)
+            } else {
+                let record = taken.iter().find(|record| {
+                    record.harness == root.owner.agent_id
+                        && same_place(Path::new(&record.path), &path)
+                });
+                describe(&library, root, record, &path)
+            };
+            let Some(copy) = copy else {
+                continue;
+            };
+            if copy.state != "unreadable" {
+                root.entries.push(Entry {
+                    path: copy.path.clone(),
+                    name: shown_as(&copy.skill),
+                    real,
+                    unmanaged: !read_only && !copy.in_library,
+                });
+            }
+            if wanted(&copy) {
+                if read_only || root.kind == RootKind::Foreign {
+                    listing.readonly.push(copy);
+                } else {
+                    listing.copies.push(copy);
+                }
+            }
+        }
+    }
+    for copies in [&mut listing.copies, &mut listing.readonly] {
+        copies.sort_by(|a, b| {
+            (&a.skill, &a.target, &a.agent_id, &a.path).cmp(&(
+                &b.skill,
+                &b.target,
+                &b.agent_id,
+                &b.path,
+            ))
+        });
+    }
+    listing
+}
+
+/// 工具或应用自带的，以及隔离目录里的：只说它在这里，不比对资源库。
+fn describe_read_only(root: &Root, path: &Path) -> Option<LocalCopy> {
+    let real = fs::canonicalize(path).ok()?;
+    if !contained_in_isolation(&real) || !has_skill_manifest(&real) {
+        return None;
+    }
+    let dir_name = path.file_name()?.to_string_lossy().into_owned();
+    let title = title(path);
+    let (state, reason) = match root.kind {
+        RootKind::System => ("system", "工具自带的系统 Skill，由工具自己更新；只读显示"),
+        RootKind::Builtin => ("builtin", "桌面应用内置的引擎 Skill；只读显示，不接管"),
+        _ => ("isolated", "Orca Bot 的私有 Skill；彼此隔离，只读显示"),
+    };
+    Some(LocalCopy {
+        skill: if title.is_empty() { dir_name } else { title },
+        target: root.owner.target.clone(),
+        target_name: root.owner.target_name.clone(),
+        agent_id: root.owner.agent_id.clone(),
+        root_id: root.id.clone(),
+        path: path.to_string_lossy().into_owned(),
+        link: link_target(path),
+        state: state.to_string(),
+        reason: reason.to_string(),
+        in_library: false,
+        same_content: None,
+        taken_over: false,
+    })
+}
+
+fn link_target(path: &Path) -> Option<String> {
+    fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+        .then(|| {
+            fs::read_link(path)
+                .map(|target| target.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
 }
 
 /// 资源库里能用来认领副本的内容。
@@ -116,56 +445,6 @@ impl Library {
     }
 }
 
-/// 只读扫描可见 Harness；单个目录或单个 Harness 读不出来只影响它自己。
-pub(crate) fn list(
-    loc: &LegacyLocations,
-    index: &LibraryIndex,
-    harnesses: &[LocalHarness],
-    installs: &[InstallRecord],
-    skill: Option<&str>,
-) -> Listing {
-    let library = Library::new(index);
-    // 登记表读不出来时仍可按内容与名称认领；登记入口会另外报出这个错误。
-    let taken = crate::harness_takeover::list_takeovers(loc).unwrap_or_default();
-    let mut listing = Listing::default();
-    for harness in harnesses {
-        let root = Path::new(&harness.skills_path);
-        let entries = match skill_dirs(root) {
-            Ok(entries) => entries,
-            Err(reason) => {
-                listing.unreadable.insert(harness.agent_id.clone(), reason);
-                continue;
-            }
-        };
-        for path in entries {
-            if installs
-                .iter()
-                .any(|record| record.agent_id == harness.agent_id
-                    && same_place(Path::new(&record.path), &path))
-            {
-                continue;
-            }
-            let record = taken.iter().find(|record| {
-                record.harness == harness.agent_id && same_place(Path::new(&record.path), &path)
-            });
-            if let Some(copy) = describe(&library, harness, record, &path) {
-                if skill.is_none_or(|skill| skill == copy.skill) {
-                    listing.copies.push(copy);
-                }
-            }
-        }
-    }
-    listing.copies.sort_by(|a, b| {
-        (&a.skill, &a.target, &a.agent_id, &a.path).cmp(&(
-            &b.skill,
-            &b.target,
-            &b.agent_id,
-            &b.path,
-        ))
-    });
-    listing
-}
-
 /// 技能目录下可能是 Skill 的子目录与链接；目录还不存在就是没有。
 fn skill_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
     if !contained_in_isolation(root) {
@@ -189,7 +468,7 @@ fn skill_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// 记录里的位置是否就是这个副本：目录写法可以不同，但不跟随副本自己的链接。
-fn same_place(recorded: &Path, path: &Path) -> bool {
+pub(crate) fn same_place(recorded: &Path, path: &Path) -> bool {
     if recorded == path {
         return true;
     }
@@ -218,18 +497,12 @@ enum Content {
 
 fn describe(
     library: &Library,
-    harness: &LocalHarness,
+    root: &Root,
     taken: Option<&TakeoverRecord>,
     path: &Path,
 ) -> Option<LocalCopy> {
     let dir_name = path.file_name()?.to_string_lossy().into_owned();
-    let link = fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.file_type().is_symlink())
-        .then(|| {
-            fs::read_link(path)
-                .map(|target| target.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        });
+    let link = link_target(path);
     let (content, names) = match read_content(path) {
         Ok(None) => return None,
         Ok(Some(fingerprint)) => (Content::Read(fingerprint), vec![title(path), dir_name.clone()]),
@@ -239,8 +512,16 @@ fn describe(
         Content::Read(fingerprint) => Some(fingerprint.as_str()),
         _ => None,
     };
-    let skill = library.owner(taken, fingerprint, &names)?;
-    let same_content = fingerprint.map(|fingerprint| {
+    let owner = library.owner(taken, fingerprint, &names);
+    let in_library = owner.is_some();
+    let skill = owner.unwrap_or_else(|| {
+        names
+            .iter()
+            .find(|name| !name.is_empty())
+            .unwrap_or(&dir_name)
+            .clone()
+    });
+    let same_content = fingerprint.filter(|_| in_library).map(|fingerprint| {
         library.has_content(&skill, fingerprint)
             || taken.is_some_and(|record| {
                 record.skill == skill && record.fingerprint == fingerprint
@@ -248,35 +529,50 @@ fn describe(
     });
     let (state, reason) = match (&link, &content) {
         (_, Content::Failed(error)) => ("unreadable", format!("{} 无法读取：{error}", path.display())),
-        (Some(_), Content::Outside) => (
-            "linked",
-            "是链接，指向隔离根目录之外，未读取内容；不能登记，原件和链接保持不变".to_string(),
-        ),
         (None, Content::Outside) => (
             "unreadable",
             "不在隔离根目录内，未读取内容".to_string(),
         ),
+        _ if root.kind == RootKind::Foreign => (
+            "foreign",
+            "在别的工具的目录里，这里只读显示".to_string(),
+        ),
+        (link, _) if !in_library => (
+            "unmanaged",
+            match link {
+                Some(target) => format!(
+                    "未接管：资源库里没有这个 Skill；它是链接，指向 {target}。接管只收进内容，原件和链接保持不变"
+                ),
+                None => "未接管：资源库里没有这个 Skill；想统一管理，请先接管，原件保持不变".to_string(),
+            },
+        ),
+        (Some(_), Content::Outside) => (
+            "linked",
+            "外部链接，只读显示：指向隔离根目录之外，未读取内容；原件和链接保持不变".to_string(),
+        ),
         (Some(target), Content::Read(_)) => (
             "linked",
             if same_content == Some(true) {
-                format!("是链接，指向 {target}；登记后更新和卸载会改到原件，所以不能登记，原件和链接保持不变")
+                format!("外部链接，只读显示：指向 {target}；更新和卸载会改到原件，所以不登记，原件和链接保持不变")
             } else {
-                format!("是链接，指向 {target}，内容和资源库里的不同；不能登记，原件和链接保持不变")
+                format!("外部链接，只读显示：指向 {target}，内容和资源库里的不同；原件和链接保持不变")
             },
         ),
         (None, Content::Read(fingerprint)) => {
-            own_folder(harness, taken, path, &dir_name, &skill, fingerprint, same_content)
+            own_folder(root, taken, path, &dir_name, &skill, fingerprint, same_content)
         }
     };
     Some(LocalCopy {
         skill,
-        target: harness.target.clone(),
-        target_name: harness.target_name.clone(),
-        agent_id: harness.agent_id.clone(),
+        target: root.owner.target.clone(),
+        target_name: root.owner.target_name.clone(),
+        agent_id: root.owner.agent_id.clone(),
+        root_id: root.id.clone(),
         path: path.to_string_lossy().into_owned(),
         link,
         state: state.to_string(),
         reason,
+        in_library,
         same_content,
         taken_over: taken.is_some_and(|record| Some(record.fingerprint.as_str()) == fingerprint),
     })
@@ -284,7 +580,7 @@ fn describe(
 
 /// 真实目录（不是链接）的状态与说明。
 fn own_folder(
-    harness: &LocalHarness,
+    root: &Root,
     taken: Option<&TakeoverRecord>,
     path: &Path,
     dir_name: &str,
@@ -302,7 +598,7 @@ fn own_folder(
             },
         );
     }
-    if cannot_manage_reason(Path::new(&harness.skills_path), skill, path).is_some() {
+    if cannot_manage_reason(&root.path, skill, path).is_some() {
         return (
             "renamed",
             format!("目录名「{dir_name}」和 Skill 名称「{skill}」不一致，不能登记；改成同名目录后可重新扫描接管"),

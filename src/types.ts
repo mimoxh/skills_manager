@@ -1,4 +1,5 @@
-export type AgentType = "universal" | "codex" | "claude" | "claudeCode" | "claudeCowork" | "cursor" | "trae" | "custom" | "cherryStudio" | "opencode";
+export type AgentType = "universal" | "codex" | "claude" | "claudeCode" | "claudeCowork" | "cursor" | "trae" | "custom" | "cherryStudio" | "opencode"
+  | "antigravity" | "devin" | "mimocode" | "xiaomiMimo" | "alma" | "qoder" | "qoderCn" | "dsh" | "orcaBots" | "hermes" | "kiro" | "shared";
 export interface AgentSkillCopy {
   agentId: string;
   agentName: string;
@@ -1114,6 +1115,17 @@ export interface InstallItem {
   reason?: string;
   hints?: InstallHint[];
   outsideLinks?: { path: string; target: string }[];
+  /** 这一处在多个工具共用的目录里。 */
+  sharedRoot?: boolean;
+  affected?: AffectedHarness[];
+}
+
+/** 改动共享目录时会受影响的工具；隐藏的工具同样读得到，也要列出。 */
+export interface AffectedHarness {
+  target: string;
+  targetName: string;
+  agentId: string;
+  hidden: boolean;
 }
 
 export interface InstallRecordView {
@@ -1130,8 +1142,34 @@ export interface InstallRecordView {
   method: string;
   linkTarget?: string;
   path: string;
+  /** 所在目录，对应 `InstallListing.roots`。 */
+  rootId?: string;
+  /** 装在共享目录时，当初是为哪些工具装的。 */
+  requestedBy?: string[];
   installedAt: string;
   hints?: InstallHint[];
+}
+
+export type RootKind = "own" | "shared" | "foreign" | "system" | "builtin";
+
+/** 工具实际读取的一个目录；数字小的优先。 */
+export interface ReadRoot {
+  rootId: string;
+  path: string;
+  kind: RootKind;
+  priority: number;
+  verified: string;
+}
+
+/** 一个工具实际能用到的 Skill 数；系统与应用内置的单列，不进 `total`。 */
+export interface HarnessCounts {
+  total: number;
+  direct: number;
+  shared: number;
+  foreign: number;
+  unmanaged: number;
+  system: number;
+  builtin: number;
 }
 
 export interface InstallHarness {
@@ -1140,20 +1178,42 @@ export interface InstallHarness {
   agentId: string;
   skillsPath: string;
   supported: boolean;
+  /** 应用内置与隔离目录只读。 */
+  writable: boolean;
+  isolated: boolean;
+  installRoot?: string;
+  installStrategy: "own" | "shared";
+  readRoots: ReadRoot[];
+  counts: HarnessCounts;
+  /** `counts.total` 数的就是这些位置。 */
+  skills: string[];
+  warnings?: { kind: string; path: string; message: string }[];
   /** 技能目录读不出来的原因。 */
   readError?: string;
 }
 
-/** 已在 Harness 目录里、但没有安装记录的副本。 */
+export interface SkillRootView {
+  id: string;
+  path: string;
+  kind: RootKind;
+  writable: boolean;
+  exists: boolean;
+  readError?: string;
+}
+
+/** 已在 Harness 目录里、但没有安装记录的副本；只读清单也用这个结构。 */
 export interface LocalCopyView {
   skill: string;
   target: string;
   targetName: string;
   agentId: string;
+  rootId: string;
   path: string;
   link?: string;
-  state: "registrable" | "linked" | "renamed" | "modified" | "unreadable";
+  state: "registrable" | "linked" | "renamed" | "modified" | "unmanaged" | "unreadable" | "system" | "builtin" | "isolated" | "foreign";
   reason: string;
+  /** `skill` 是不是资源库里的名称。 */
+  inLibrary: boolean;
   /** 没有读到内容时不给出。 */
   sameContent?: boolean;
   /** 现在的内容接管过；没接管过的要先接管。 */
@@ -1179,6 +1239,35 @@ export interface InstallListing {
   installs: InstallRecordView[];
   updateSuggestions: UpdateSuggestion[];
   localCopies: LocalCopyView[];
+  /** 系统内置、应用内置与隔离目录里的，只供查看。 */
+  readonlyCopies: LocalCopyView[];
+  roots: SkillRootView[];
+  /** 识别到了应用、但没有可用的技能目录。 */
+  notices: { target: string; targetName: string; message: string }[];
+}
+
+/** 指向已不存在目标的旧安装记录。 */
+export interface StaleRecord {
+  id: string;
+  kind: string;
+  kindName: string;
+  skill: string;
+  agentId: string;
+  harnessName: string;
+  path: string;
+  label: string;
+  reason: string;
+  selectable: boolean;
+  defaultSelected: boolean;
+}
+
+export interface StaleRecordsPreview {
+  executed: boolean;
+  previewId: string;
+  items: StaleRecord[];
+  removed?: number;
+  /** 清理前 state.json 的备份位置。 */
+  backup?: string;
 }
 
 export interface RevisionDiff {
@@ -1373,6 +1462,8 @@ export interface MaintenanceSkillItem {
   diff: { added: string[]; removed: string[]; modified: string[] } | null;
   selectable: boolean;
   defaultSelected: boolean;
+  sharedRoot?: boolean;
+  affected?: AffectedHarness[];
   backup?: string;
   result?: "succeeded" | "skipped" | "failed";
 }

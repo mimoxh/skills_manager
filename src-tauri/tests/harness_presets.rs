@@ -23,7 +23,7 @@ use std::{
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
-const PRESETS: [&str; 8] = [
+const PRESETS: [&str; 19] = [
     "codex",
     "claude",
     "claudeCode",
@@ -31,6 +31,17 @@ const PRESETS: [&str; 8] = [
     "cursor",
     "trae",
     "opencode",
+    "antigravity",
+    "devin",
+    "mimocode",
+    "xiaomiMimo",
+    "alma",
+    "qoder",
+    "qoderCn",
+    "dsh",
+    "orcaBots",
+    "hermes",
+    "kiro",
     "cherryStudio",
 ];
 
@@ -263,9 +274,9 @@ fn only_detected_presets_are_in_main_list_and_the_rest_are_in_add_menu() {
             .map(|p| p["type"].as_str().unwrap_or_default().to_string())
             .collect::<BTreeSet<_>>(),
         set(&PRESETS),
-        "应列出全部 8 个预设：{presets:#?}"
+        "应列出全部 19 个预设：{presets:#?}"
     );
-    assert_eq!(presets.len(), 8, "{presets:#?}");
+    assert_eq!(presets.len(), 19, "{presets:#?}");
     assert_eq!(
         types_where(&presets, true),
         set(&["codex", "trae"]),
@@ -273,15 +284,12 @@ fn only_detected_presets_are_in_main_list_and_the_rest_are_in_add_menu() {
     );
     assert_eq!(
         types_where(&presets, false),
-        set(&[
-            "claude",
-            "claudeCode",
-            "claudeCowork",
-            "cursor",
-            "opencode",
-            "cherryStudio"
-        ]),
-        "其余 6 个预设应在「添加」菜单中：{presets:#?}"
+        PRESETS
+            .iter()
+            .filter(|kind| !["codex", "trae"].contains(*kind))
+            .map(|kind| kind.to_string())
+            .collect::<BTreeSet<_>>(),
+        "其余 17 个预设应在「添加」菜单中：{presets:#?}"
     );
     for kind in ["codex", "trae"] {
         assert_eq!(preset(&presets, kind)["status"], "detected", "{presets:#?}");
@@ -396,6 +404,37 @@ fn synthesize(home: &Path, kind: &str) -> (PathBuf, Option<PathBuf>) {
             fs::create_dir_all(&data).unwrap();
             (data.join("Skills"), None)
         }
+        // 以下几个的技能目录就在 <根>/skills，没有本程序会用的 MCP 配置。
+        "antigravity" | "alma" | "qoder" | "qoderCn" | "dsh" | "mimocode" | "devin" => {
+            let dir = match kind {
+                "antigravity" => home.join(".gemini").join("config"),
+                "alma" => home.join(".config").join("alma"),
+                "qoder" => home.join(".qoder"),
+                "qoderCn" => home.join(".qoder-cn"),
+                "dsh" => home.join(".dsh"),
+                "mimocode" => home.join(".config").join("mimocode"),
+                _ if cfg!(windows) => app_data(home).join("devin"),
+                _ => home.join(".config").join("devin"),
+            };
+            fs::create_dir_all(&dir).unwrap();
+            (dir.join("skills"), None)
+        }
+        // 只在本地技能目录确实存在时才算识别到。
+        "hermes" | "kiro" => {
+            let skills = home.join(format!(".{kind}")).join("skills");
+            fs::create_dir_all(&skills).unwrap();
+            (skills, None)
+        }
+        "xiaomiMimo" => {
+            let engine = app_data(home).join("Xiaomi MiMo").join("engine-config");
+            fs::create_dir_all(&engine).unwrap();
+            (engine.join("skills"), None)
+        }
+        "orcaBots" => {
+            let skills = home.join(".orca").join("bots").join("bot").join("skills");
+            fs::create_dir_all(&skills).unwrap();
+            (skills, None)
+        }
         other => panic!("未知预设 {other}"),
     }
 }
@@ -484,7 +523,18 @@ fn detects_cherry_studio_alone() {
 
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
-fn all_eight_presets_are_detected_with_real_skills_dir_and_mcp_config_location() {
+fn detects_each_newer_preset_alone() {
+    for kind in [
+        "antigravity", "devin", "mimocode", "xiaomiMimo", "alma", "qoder", "qoderCn", "dsh",
+        "orcaBots", "hermes", "kiro",
+    ] {
+        assert_only_this_preset_detected(kind);
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn all_presets_are_detected_with_real_skills_dir_and_mcp_config_location() {
     let sb = sandbox();
     let expected: Vec<(&str, PathBuf, Option<PathBuf>)> = PRESETS
         .iter()
@@ -686,7 +736,9 @@ fn detection_is_read_only_and_creates_nothing_in_harness_dirs() {
         before, after,
         "识别过程不得在 Harness 目录中创建或修改任何内容"
     );
-    for (kind, skills) in expected.iter().filter(|(kind, _)| *kind != "claudeCowork") {
+    // 这几种要先有技能目录才算识别到，夹具里本来就有。
+    let present = ["claudeCowork", "orcaBots", "hermes", "kiro"];
+    for (kind, skills) in expected.iter().filter(|(kind, _)| !present.contains(kind)) {
         assert!(
             !skills.exists(),
             "识别不得创建 {kind} 的技能目录 {}",
@@ -896,8 +948,8 @@ fn harness_settings_never_enter_sync_content() {
         .filter_map(|id| id.as_str().map(str::to_string))
         .collect();
     assert!(
-        agent_ids.len() >= 9,
-        "应有 8 个识别到的预设和 1 个手动添加的 Cowork：{presets:#?}"
+        agent_ids.len() > PRESETS.len(),
+        "应有识别到的全部预设和 1 个手动添加的 Cowork：{presets:#?}"
     );
     let mut forbidden: Vec<String> = vec![
         text(&sb.home),

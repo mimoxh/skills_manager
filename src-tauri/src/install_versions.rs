@@ -8,11 +8,12 @@ use crate::{
     error::{AppError, AppResult},
     legacy_migration::{library_initialized, LegacyLocations},
     library_install::{
-        block_outside_links, contained_in_isolation, local_harnesses, read_store,
-        record_matches_disk, target_display_name, unsupported_harness, InstallItem, InstallRecord,
+        block_outside_links, contained_in_isolation, distributable_for, local_harnesses,
+        place_for, read_store, record_at, record_covers, record_matches_disk, resolve_harness,
+        InstallItem, InstallRecord,
     },
     library_recommend::{compare_versions, effective_recommendation},
-    library_revisions::{read_index, revision_distributable_to},
+    library_revisions::read_index,
     variant_verification::canonical_target,
 };
 use serde::{Deserialize, Serialize};
@@ -61,26 +62,6 @@ fn uninitialized_error() -> AppError {
     AppError::Message(
         "新版资源库未初始化，请先完成迁移（migration-preview / migration-confirm）".to_string(),
     )
-}
-
-fn empty_install_item(target: &str) -> InstallItem {
-    InstallItem {
-        target: target.to_string(),
-        target_name: target_display_name(target),
-        agent_id: None,
-        skills_path: None,
-        path: None,
-        status: "skipped".to_string(),
-        variant: None,
-        selection: None,
-        mode: None,
-        version: None,
-        revision: None,
-        candidates: Vec::new(),
-        reason: None,
-        hints: Vec::new(),
-        outside_links: Vec::new(),
-    }
 }
 
 fn unique(values: Vec<String>) -> Vec<String> {
@@ -164,41 +145,23 @@ fn record_item_base(
     target: &str,
     verb: &str,
 ) -> (InstallItem, Option<InstallRecord>) {
-    let target_name = target_display_name(target);
-    let mut item = empty_install_item(target);
-    let matching: Vec<_> = harnesses
-        .iter()
-        .filter(|harness| harness.target == target)
-        .collect();
-    if matching.is_empty() {
-        item.reason = Some(crate::library_install::unconfigured_reason(loc, target));
-        return (item, None);
-    }
-    if matching.len() > 1 {
-        let ids = matching
-            .iter()
-            .map(|harness| harness.agent_id.as_str())
-            .collect::<Vec<_>>()
-            .join("、");
-        item.reason = Some(format!(
-            "本机有多个 {target_name}，请保留一个或稍后再试：{ids}"
-        ));
-        return (item, None);
-    }
-    let harness = matching[0];
+    let mut item = InstallItem::empty(target);
+    let harness = match resolve_harness(loc, harnesses, target) {
+        Ok(harness) => harness,
+        Err((harness, reason)) => {
+            if let Some(harness) = harness {
+                item.target_name = harness.target_name.clone();
+                item.set_place(harness, None);
+            }
+            item.reason = Some(reason);
+            return (item, None);
+        }
+    };
     item.target_name = harness.target_name.clone();
-    item.agent_id = Some(harness.agent_id.clone());
-    item.skills_path = Some(harness.skills_path.clone());
-    if unsupported_harness(&harness.agent_type) {
-        item.reason = Some("该 Harness 需要专用安装方式，暂不支持".to_string());
-        return (item, None);
-    }
-    let Some(record) = store
-        .installs
-        .iter()
-        .find(|record| record.skill == skill_name && record.agent_id == harness.agent_id)
-        .cloned()
-    else {
+    let place = place_for(harnesses, harness, &store.installs, skill_name);
+    let recorded = record_at(&store.installs, skill_name, place).cloned();
+    item.set_place(place, recorded.as_ref());
+    let Some(record) = recorded else {
         item.reason = Some(format!(
             "本程序没有在 {} 安装过 {skill_name}，无法{verb}",
             item.target_name
@@ -359,7 +322,7 @@ fn versioned_install_item(
         VersionOperation::Rollback => "不能回退",
         _ => unreachable!(),
     };
-    if !revision_distributable_to(loc, &target_revision, target) {
+    if !distributable_for(loc, harnesses, Some(&record), &target_revision, target) {
         item.status = "blocked".to_string();
         item.reason = Some(format!(
             "修订 {target_revision} 未通过 {} 的验证（或修订不完整），{gate_verb}",
@@ -547,7 +510,7 @@ fn unpin_item(
 }
 
 fn missing_skill_item(skill_name: &str, target: &str) -> DistributionItem {
-    let mut install = empty_install_item(target);
+    let mut install = InstallItem::empty(target);
     install.reason = Some(format!("Skill {skill_name} 已不在资源库中，跳过"));
     DistributionItem {
         id: format!("{skill_name}@{target}"),
@@ -650,7 +613,7 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
     let targets = normalized_targets(loc, &req.targets)?;
 
     let mut item_skills = Vec::new();
-    let items = match req.operation {
+    let mut items = match req.operation {
         VersionOperation::Update => {
             let skill_filter: BTreeSet<_> = skills.iter().collect();
             let target_filter: BTreeSet<_> = targets.iter().collect();
@@ -664,7 +627,11 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
                 if !skill_filter.is_empty() && !skill_filter.contains(&record.skill) {
                     continue;
                 }
-                if !target_filter.is_empty() && !target_filter.contains(&record.target) {
+                if !target_filter.is_empty()
+                    && !target_filter
+                        .iter()
+                        .any(|target| record_covers(&harnesses, &record, target))
+                {
                     continue;
                 }
                 let skill_name = record.skill.clone();
@@ -730,6 +697,10 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
             items
         }
     };
+    if req.operation != VersionOperation::Update {
+        // 同一个 Skill 的几个目标可能共用一个目录。
+        crate::distribution::merge_same_place(&mut items);
+    }
     finish_preview(req, skills, targets, items, item_skills)
 }
 

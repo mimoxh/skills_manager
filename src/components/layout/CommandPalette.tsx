@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Cable, GitBranch, Inbox, Layers, Moon, Plus, RefreshCw, Search, Sun, Tags, type LucideIcon } from "lucide-react";
+import { isReadonlyTool } from "../../lib/agentType";
 import { names, targetOf } from "../../lib/text";
 import { pendingRequests } from "../../lib/todos";
 import { useShell } from "../../shell";
@@ -47,7 +48,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         words: skill.description ?? "",
         run: () => shell.openSkill(skill.name),
       })).filter(hit).slice(0, 8),
-      ...state.agents.filter((agent) => agent.type !== "universal").map((agent): Command => ({
+      ...state.agents.filter((agent) => agent.type !== "universal" && !isReadonlyTool(agent.type)).map((agent): Command => ({
         icon: toolIcon(targetOf(agent)), label: agent.name, hint: "工具", words: agent.userTags.join(" "), run: () => shell.go("agents", agent.id),
       })).filter(hit),
       ...(wb.data.mcpServers ?? []).map((server): Command => ({

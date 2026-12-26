@@ -167,9 +167,9 @@ fn fixture() -> Fixture {
 
     let mut agents = Vec::new();
     for (target, name, leaf) in [
-        ("opencode", "OpenCode", ".config/opencode/skills"),
+        ("qoderCn", "Qoder CN", ".qoder-cn/skills"),
         ("trae", "Trae", ".trae/skills"),
-        ("cursor", "Cursor", ".cursor/skills"),
+        ("qoder", "Qoder", ".qoder/skills"),
     ] {
         let skills = native(iso.join("home").join(leaf));
         agents.push(json!({
@@ -277,7 +277,7 @@ fn make_r2(iso: &Path, r1: &str) -> String {
     fs::write(&skill_md, text).unwrap();
     fs::write(draft_path.join("notes.txt"), "notes-r2\n").unwrap();
     fs::remove_file(draft_path.join("scripts/run.txt")).unwrap();
-    for target in ["opencode", "trae", "cursor"] {
+    for target in ["qoderCn", "trae", "qoder"] {
         let args = vec![
             "draft-verify",
             &draft_id,
@@ -347,7 +347,7 @@ fn distribute_args() -> Vec<String> {
         "--target".to_string(),
         "trae".to_string(),
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--json".to_string(),
     ]
 }
@@ -367,14 +367,14 @@ fn prepare_copy_installs() -> (Fixture, String) {
     let fix = fixture();
     migrate(&fix.iso);
     let r1 = general_revision(&fix.iso, "pdf-tools");
-    for target in ["trae", "cursor"] {
+    for target in ["trae", "qoder"] {
         verify_revision(&fix.iso, &r1, target);
     }
-    let installed = install_copy_confirmed(&fix.iso, &["trae", "cursor"]);
+    let installed = install_copy_confirmed(&fix.iso, &["trae", "qoder"]);
     assert_eq!(installed["executed"], true);
     let records_output = run(&["library-installs", "--json"], &fix.iso);
     let records = json_stdout(&records_output, "library-installs");
-    for target in ["trae", "cursor"] {
+    for target in ["trae", "qoder"] {
         let record = records["installs"]
             .as_array()
             .expect("installs")
@@ -411,7 +411,7 @@ fn locally_modified_install_is_paused_while_other_targets_update() {
 
     let r2 = make_r2(&fix.iso, &r1);
     recommend_revision(&fix.iso, &r2);
-    for target in ["trae", "cursor"] {
+    for target in ["trae", "qoder"] {
         verify_revision(&fix.iso, &r2, target);
     }
 
@@ -429,21 +429,21 @@ fn locally_modified_install_is_paused_while_other_targets_update() {
             .contains("本机已修改"),
         "trae reason 应说明本机已修改：{trae}"
     );
-    let cursor = item(&preview, "pdf-tools@cursor");
-    assert_eq!(cursor["action"], "update");
-    assert_eq!(cursor["status"], "ready");
+    let qoder = item(&preview, "pdf-tools@qoder");
+    assert_eq!(qoder["action"], "update");
+    assert_eq!(qoder["status"], "ready");
 
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let confirm_output =
         confirm::write(|| run_owned(&confirm_args(distribute_args(), preview_id, &[]), &fix.iso));
     let confirmed = json_stdout(&confirm_output, "library-distribute confirm");
-    let cursor_result = item(&confirmed, "pdf-tools@cursor");
-    assert_eq!(cursor_result["result"], "succeeded");
-    assert_eq!(cursor_result["status"], "updated");
+    let qoder_result = item(&confirmed, "pdf-tools@qoder");
+    assert_eq!(qoder_result["result"], "succeeded");
+    assert_eq!(qoder_result["status"], "updated");
     assert_eq!(
-        full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]),
+        full_snapshot(&fix.iso.join("home/.qoder/skills/pdf-tools"), &[]),
         revision_content_snapshot(&fix.iso, &r2),
-        "cursor 应更新到 R2"
+        "qoder 应更新到 R2"
     );
     assert_eq!(
         full_snapshot(&trae_dir, &[]),
@@ -462,13 +462,13 @@ fn locally_modified_install_is_paused_while_other_targets_update() {
         *trae_record_after, trae_record_before,
         "trae 安装记录不得变化"
     );
-    let cursor_record = records_after["installs"]
+    let qoder_record = records_after["installs"]
         .as_array()
         .expect("installs")
         .iter()
-        .find(|record| record["target"] == "cursor")
-        .expect("cursor 记录");
-    assert_eq!(cursor_record["revision"], json!(r2));
+        .find(|record| record["target"] == "qoder")
+        .expect("qoder 记录");
+    assert_eq!(qoder_record["revision"], json!(r2));
 }
 
 #[test]
@@ -511,8 +511,8 @@ fn local_edits_lists_paused_item_with_diff_and_options() {
     );
     assert_eq!(entry["options"], json!(["keep", "save", "replace"]));
     assert!(
-        !installs.iter().any(|entry| entry["target"] == "cursor"),
-        "未修改的 cursor 不应列出：{listing}"
+        !installs.iter().any(|entry| entry["target"] == "qoder"),
+        "未修改的 qoder 不应列出：{listing}"
     );
     assert_eq!(listing["revisions"], json!([]));
     assert_eq!(listing["backups"], json!([]));
@@ -619,7 +619,7 @@ fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
 
     let r2 = make_r2(&fix.iso, &r1);
     recommend_revision(&fix.iso, &r2);
-    for target in ["trae", "cursor"] {
+    for target in ["trae", "qoder"] {
         verify_revision(&fix.iso, &r2, target);
     }
     let preview_output = run_owned(&distribute_args(), &fix.iso);
@@ -637,9 +637,9 @@ fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
             .contains("本机自管"),
         "trae reason 应说明本机自管：{trae}"
     );
-    let cursor = item(&preview, "pdf-tools@cursor");
-    assert_eq!(cursor["action"], "update");
-    assert_eq!(cursor["status"], "ready");
+    let qoder = item(&preview, "pdf-tools@qoder");
+    assert_eq!(qoder["action"], "update");
+    assert_eq!(qoder["status"], "ready");
 
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let before_invalid = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
@@ -656,11 +656,11 @@ fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
     let confirm_output =
         confirm::write(|| run_owned(&confirm_args(distribute_args(), preview_id, &[]), &fix.iso));
     let confirmed = json_stdout(&confirm_output, "kept distribution confirm");
-    assert_eq!(item(&confirmed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&confirmed, "pdf-tools@qoder")["result"], "succeeded");
     assert_eq!(
-        full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]),
+        full_snapshot(&fix.iso.join("home/.qoder/skills/pdf-tools"), &[]),
         revision_content_snapshot(&fix.iso, &r2),
-        "cursor 应正常更新"
+        "qoder 应正常更新"
     );
     assert_eq!(
         full_snapshot(&trae_dir, &[]),
@@ -704,7 +704,7 @@ fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
             "library-local-keep",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         vec![
@@ -718,14 +718,14 @@ fn keep_turns_item_local_managed_and_distribution_never_overwrites_it() {
             "library-local-keep",
             "pdf-tools",
             "--target",
-            "opencode",
+            "qoderCn",
             "--json",
         ],
     ] {
         let before_failure = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
         let output = run(&args, &fix.iso);
         assert_zero_writes(&output, "非法 keep", &fix.iso, &before_failure);
-        if args[3] == "cursor" {
+        if args[3] == "qoder" {
             assert!(
                 String::from_utf8_lossy(&output.stderr).contains("没有本机修改"),
                 "未修改安装的 keep 应说明没有本机修改：{}",
@@ -858,7 +858,7 @@ fn save_copies_local_content_into_draft_that_must_pass_verification() {
             "library-local-save",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,
@@ -895,23 +895,21 @@ fn guarded_states_expose_actionable_reasons_and_correct_labels() {
     let fix = fixture();
     migrate(&fix.iso);
     let r1 = general_revision(&fix.iso, "pdf-tools");
-    for target in ["opencode", "trae", "cursor"] {
+    for target in ["qoderCn", "trae", "qoder"] {
         verify_revision(&fix.iso, &r1, target);
     }
     assert_eq!(
-        install_link_confirmed(&fix.iso, &["cursor"])["executed"],
+        install_link_confirmed(&fix.iso, &["qoder"])["executed"],
         true
     );
     assert_eq!(
-        install_copy_confirmed(&fix.iso, &["opencode", "trae"])["executed"],
+        install_copy_confirmed(&fix.iso, &["qoderCn", "trae"])["executed"],
         true
     );
-    let opencode_skill = fix
-        .iso
-        .join("home/.config/opencode/skills/pdf-tools/SKILL.md");
-    let mut text = fs::read_to_string(&opencode_skill).unwrap();
+    let qoder_cn_skill = fix.iso.join("home/.qoder-cn/skills/pdf-tools/SKILL.md");
+    let mut text = fs::read_to_string(&qoder_cn_skill).unwrap();
     text.push_str("本机手工修改\n");
-    fs::write(opencode_skill, text).unwrap();
+    fs::write(qoder_cn_skill, text).unwrap();
     fs::remove_dir_all(fix.iso.join("home/.trae/skills/pdf-tools")).unwrap();
     let revision_skill = fix
         .iso
@@ -934,19 +932,19 @@ fn guarded_states_expose_actionable_reasons_and_correct_labels() {
     assert_eq!(missing["options"], json!([]));
     let library = installs
         .iter()
-        .find(|entry| entry["id"] == "pdf-tools@cursor")
+        .find(|entry| entry["id"] == "pdf-tools@qoder")
         .expect("libraryModified entry");
     assert_eq!(library["state"], "libraryModified");
     assert_eq!(library["label"], "资源库内容被直接修改");
     let local = installs
         .iter()
-        .find(|entry| entry["id"] == "pdf-tools@opencode")
+        .find(|entry| entry["id"] == "pdf-tools@qoderCn")
         .expect("localModified entry");
     let reason = local["reason"].as_str().expect("local reason");
     for expected in [
-        "library-local-keep pdf-tools --target opencode",
-        "library-local-save pdf-tools --target opencode",
-        "library-distribute pdf-tools --replace opencode",
+        "library-local-keep pdf-tools --target qoderCn",
+        "library-local-save pdf-tools --target qoderCn",
+        "library-distribute pdf-tools --replace qoderCn",
     ] {
         assert!(
             reason.contains(expected),
@@ -960,7 +958,7 @@ fn guarded_states_expose_actionable_reasons_and_correct_labels() {
                 "library-local-keep",
                 "pdf-tools",
                 "--target",
-                "opencode",
+                "qoderCn",
                 "--json",
             ],
             &fix.iso,
@@ -973,13 +971,13 @@ fn guarded_states_expose_actionable_reasons_and_correct_labels() {
         .as_array()
         .expect("installs")
         .iter()
-        .find(|entry| entry["id"] == "pdf-tools@opencode")
+        .find(|entry| entry["id"] == "pdf-tools@qoderCn")
         .expect("kept entry");
     assert!(
         kept["reason"]
             .as_str()
             .expect("kept reason")
-            .contains("library-distribute pdf-tools --replace opencode"),
+            .contains("library-distribute pdf-tools --replace qoderCn"),
         "kept reason 应含具体替换命令：{kept}"
     );
 }
@@ -1015,7 +1013,7 @@ fn prepare_replace_scenario() -> (Fixture, String, String, BTreeMap<String, Snap
         .to_string();
     let r2 = make_r2(&fix.iso, &r1);
     recommend_revision(&fix.iso, &r2);
-    for target in ["trae", "cursor"] {
+    for target in ["trae", "qoder"] {
         verify_revision(&fix.iso, &r2, target);
     }
     let trae_snapshot = full_snapshot(&fix.iso.join("home/.trae/skills/pdf-tools"), &[]);
@@ -1026,7 +1024,7 @@ fn prepare_replace_scenario() -> (Fixture, String, String, BTreeMap<String, Snap
 fn replace_shows_diff_backs_up_local_content_and_restores_tracking() {
     let (fix, _r1, r2, trae_before, local_fingerprint) = prepare_replace_scenario();
     let trae_dir = native(fix.iso.join("home/.trae/skills/pdf-tools"));
-    let cursor_before = full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]);
+    let qoder_before = full_snapshot(&fix.iso.join("home/.qoder/skills/pdf-tools"), &[]);
     let before_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
 
     let preview_output = run_owned(&replace_args("trae"), &fix.iso);
@@ -1155,9 +1153,9 @@ fn replace_shows_diff_backs_up_local_content_and_restores_tracking() {
         "trae 替换后应能读取 R2"
     );
     assert_eq!(
-        full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]),
-        cursor_before,
-        "replace trae 不得触碰 cursor"
+        full_snapshot(&fix.iso.join("home/.qoder/skills/pdf-tools"), &[]),
+        qoder_before,
+        "replace trae 不得触碰 qoder"
     );
     let records_output = run(&["library-installs", "--json"], &fix.iso);
     let records = json_stdout(&records_output, "library-installs after replace");
@@ -1218,24 +1216,24 @@ fn replace_shows_diff_backs_up_local_content_and_restores_tracking() {
         "跟踪恢复后不应再有 localEdit：{next_item}"
     );
 
-    let unmodified_output = run_owned(&replace_args("cursor"), &fix.iso);
-    let unmodified = json_stdout(&unmodified_output, "replace unmodified cursor");
-    let cursor_item = item(&unmodified, "pdf-tools@cursor");
-    assert_eq!(cursor_item["status"], "skipped");
-    assert_eq!(cursor_item["selectable"], false);
+    let unmodified_output = run_owned(&replace_args("qoder"), &fix.iso);
+    let unmodified = json_stdout(&unmodified_output, "replace unmodified qoder");
+    let qoder_item = item(&unmodified, "pdf-tools@qoder");
+    assert_eq!(qoder_item["status"], "skipped");
+    assert_eq!(qoder_item["selectable"], false);
     assert!(
-        cursor_item["reason"]
+        qoder_item["reason"]
             .as_str()
-            .expect("cursor reason")
+            .expect("qoder reason")
             .contains("没有本机修改"),
-        "cursor reason：{cursor_item}"
+        "qoder reason：{qoder_item}"
     );
     assert!(
         unmodified["items"]
             .as_array()
             .expect("items")
             .iter()
-            .all(|entry| entry["id"] != "pdf-tools@cursor#local"),
+            .all(|entry| entry["id"] != "pdf-tools@qoder#local"),
         "一致安装不应有 keepLocal 伴随项：{unmodified}"
     );
     assert_eq!(unmodified["conflicts"], json!([]));
@@ -1272,7 +1270,7 @@ fn replace_without_backup_never_touches_local_content() {
     .unwrap();
     let r2 = make_r2(&fix.iso, &r1);
     recommend_revision(&fix.iso, &r2);
-    for target in ["trae", "cursor"] {
+    for target in ["trae", "qoder"] {
         verify_revision(&fix.iso, &r2, target);
     }
     let harness_root = fix.iso.join("home");
@@ -1381,29 +1379,29 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
     let fix = fixture();
     migrate(&fix.iso);
     let r1 = general_revision(&fix.iso, "pdf-tools");
-    verify_revision(&fix.iso, &r1, "cursor");
-    let cursor_dir = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
-    fs::create_dir_all(&cursor_dir).unwrap();
+    verify_revision(&fix.iso, &r1, "qoder");
+    let qoder_dir = native(fix.iso.join("home/.qoder/skills/pdf-tools"));
+    fs::create_dir_all(&qoder_dir).unwrap();
     fs::write(
-        cursor_dir.join("SKILL.md"),
+        qoder_dir.join("SKILL.md"),
         "---\nname: pdf-tools\ndescription: foreign\n---\n\n外来实现。\n",
     )
     .unwrap();
-    fs::write(cursor_dir.join("foreign.txt"), "foreign\n").unwrap();
-    let foreign_snapshot = full_snapshot(&cursor_dir, &[]);
+    fs::write(qoder_dir.join("foreign.txt"), "foreign\n").unwrap();
+    let foreign_snapshot = full_snapshot(&qoder_dir, &[]);
 
     let default_preview = run(
         &[
             "library-distribute",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,
     );
     let default_json = json_stdout(&default_preview, "occupied default preview");
-    let default_item = item(&default_json, "pdf-tools@cursor");
+    let default_item = item(&default_json, "pdf-tools@qoder");
     assert_eq!(default_item["status"], "skipped");
     assert!(
         default_item["reason"]
@@ -1414,31 +1412,31 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
     );
 
     let before_replace_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
-    let replace_output = run_owned(&replace_args("cursor"), &fix.iso);
+    let replace_output = run_owned(&replace_args("qoder"), &fix.iso);
     let replace = json_stdout(&replace_output, "occupied replace preview");
     assert_eq!(
         full_snapshot(&fix.iso, &CACHE_EXCLUDES),
         before_replace_preview,
         "occupied 替换预览必须零写入"
     );
-    let replace_item = item(&replace, "pdf-tools@cursor");
+    let replace_item = item(&replace, "pdf-tools@qoder");
     assert_eq!(replace_item["action"], "replace");
     assert_eq!(replace_item["status"], "ready");
     assert_eq!(replace_item["defaultSelected"], false);
     assert_eq!(replace_item["localEdit"]["state"], "occupied");
     assert_eq!(replace_item["localEdit"]["label"], "目录已被其他来源占用");
-    let local_item = item(&replace, "pdf-tools@cursor#local");
+    let local_item = item(&replace, "pdf-tools@qoder#local");
     assert_eq!(local_item["action"], "keepLocal");
     assert_eq!(local_item["status"], "ready");
     let conflicts = replace["conflicts"].as_array().expect("conflicts");
     assert_eq!(conflicts.len(), 1);
     assert_eq!(
         conflicts[0]["path"],
-        cursor_dir.to_string_lossy().to_string()
+        qoder_dir.to_string_lossy().to_string()
     );
     assert_eq!(
         conflicts[0]["items"],
-        json!(["pdf-tools@cursor", "pdf-tools@cursor#local"])
+        json!(["pdf-tools@qoder", "pdf-tools@qoder#local"])
     );
 
     let preview_id = replace["previewId"]
@@ -1449,13 +1447,13 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
         vec![],
         vec![
             "--select",
-            "pdf-tools@cursor",
+            "pdf-tools@qoder",
             "--select",
-            "pdf-tools@cursor#local",
+            "pdf-tools@qoder#local",
         ],
     ] {
         let before = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
-        let mut args = replace_args("cursor");
+        let mut args = replace_args("qoder");
         args.insert(2, preview_id.clone());
         args.insert(2, "--preview-id".to_string());
         args.extend(extra.iter().map(|value| (*value).to_string()));
@@ -1469,18 +1467,18 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
     }
 
     let before_keep = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
-    let mut keep_args = replace_args("cursor");
+    let mut keep_args = replace_args("qoder");
     keep_args.insert(2, preview_id.clone());
     keep_args.insert(2, "--preview-id".to_string());
     keep_args.push("--select".to_string());
-    keep_args.push("pdf-tools@cursor#local".to_string());
+    keep_args.push("pdf-tools@qoder#local".to_string());
     let keep_output = confirm::write(|| run_owned(&keep_args, &fix.iso));
     let kept_result = json_stdout(&keep_output, "occupied keepLocal confirm");
     assert_eq!(
-        item(&kept_result, "pdf-tools@cursor#local")["status"],
+        item(&kept_result, "pdf-tools@qoder#local")["status"],
         "kept"
     );
-    assert_eq!(full_snapshot(&cursor_dir, &[]), foreign_snapshot);
+    assert_eq!(full_snapshot(&qoder_dir, &[]), foreign_snapshot);
     let changed = changed_snapshot_keys(&before_keep, &full_snapshot(&fix.iso, &CACHE_EXCLUDES));
     assert!(
         !changed.is_empty()
@@ -1495,8 +1493,8 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
             .as_array()
             .expect("installs")
             .iter()
-            .any(|record| record["target"] == "cursor"),
-        "keepLocal 不得创建 cursor 安装记录"
+            .any(|record| record["target"] == "qoder"),
+        "keepLocal 不得创建 qoder 安装记录"
     );
 
     let default_after = run(
@@ -1504,13 +1502,13 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
             "library-distribute",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,
     );
     let default_after = json_stdout(&default_after, "occupied default after keep");
-    let guarded = item(&default_after, "pdf-tools@cursor");
+    let guarded = item(&default_after, "pdf-tools@qoder");
     assert_eq!(guarded["status"], "skipped");
     assert_eq!(guarded["localEdit"]["state"], "kept");
     let reason = guarded["reason"].as_str().expect("kept default reason");
@@ -1523,7 +1521,7 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
         .as_array()
         .expect("installs")
         .iter()
-        .find(|entry| entry["id"] == "pdf-tools@cursor")
+        .find(|entry| entry["id"] == "pdf-tools@qoder")
         .expect("kept unmanaged entry");
     assert_eq!(entry["state"], "kept");
     assert_eq!(entry["method"], "unmanaged");
@@ -1533,9 +1531,9 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
     );
     assert_eq!(entry["options"], json!(["replace"]));
 
-    let second_output = run_owned(&replace_args("cursor"), &fix.iso);
+    let second_output = run_owned(&replace_args("qoder"), &fix.iso);
     let second = json_stdout(&second_output, "occupied second replace preview");
-    let second_item = item(&second, "pdf-tools@cursor");
+    let second_item = item(&second, "pdf-tools@qoder");
     assert_eq!(second_item["status"], "ready");
     assert_eq!(second_item["localEdit"]["state"], "kept");
     assert!(
@@ -1543,20 +1541,20 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
             .as_array()
             .expect("items")
             .iter()
-            .any(|entry| entry["id"] == "pdf-tools@cursor#local"),
+            .any(|entry| entry["id"] == "pdf-tools@qoder#local"),
         "kept 后不应再出现 keepLocal 竞争项"
     );
     assert_eq!(second["conflicts"], json!([]));
 
     let second_id = second["previewId"].as_str().expect("previewId").to_string();
-    let mut confirm = replace_args("cursor");
+    let mut confirm = replace_args("qoder");
     confirm.insert(2, second_id);
     confirm.insert(2, "--preview-id".to_string());
     confirm.push("--select".to_string());
-    confirm.push("pdf-tools@cursor".to_string());
+    confirm.push("pdf-tools@qoder".to_string());
     let confirm_output = confirm::write(|| run_owned(&confirm, &fix.iso));
     let confirmed = json_stdout(&confirm_output, "occupied replace confirm");
-    let replaced = item(&confirmed, "pdf-tools@cursor");
+    let replaced = item(&confirmed, "pdf-tools@qoder");
     assert_eq!(replaced["status"], "replaced");
     let backup_path = replaced["backup"]["path"]
         .as_str()
@@ -1573,17 +1571,17 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
         .join(revision_hex(&r1))
         .join("content");
     assert_eq!(
-        fs::read_link(&cursor_dir).unwrap(),
+        fs::read_link(&qoder_dir).unwrap(),
         revision_content,
-        "替换后 cursor 应链接到 R1"
+        "替换后 qoder 应链接到 R1"
     );
     let records = install_records_json(&fix.iso);
     let record = records["installs"]
         .as_array()
         .expect("installs")
         .iter()
-        .find(|record| record["target"] == "cursor")
-        .expect("replace 后应有 cursor 安装记录");
+        .find(|record| record["target"] == "qoder")
+        .expect("replace 后应有 qoder 安装记录");
     assert_eq!(record["revision"], json!(r1));
     assert!(
         is_link_install(record["method"].as_str()),
@@ -1596,8 +1594,8 @@ fn occupied_directory_requires_choosing_local_or_library_source() {
             .as_array()
             .expect("installs")
             .iter()
-            .any(|entry| entry["id"] == "pdf-tools@cursor"),
-        "替换后 cursor 不应再列入本机修改"
+            .any(|entry| entry["id"] == "pdf-tools@qoder"),
+        "替换后 qoder 不应再列入本机修改"
     );
 }
 
@@ -1620,13 +1618,13 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
     let fix = fixture();
     migrate(&fix.iso);
     let r1 = general_revision(&fix.iso, "pdf-tools");
-    for target in ["opencode", "trae", "cursor"] {
+    for target in ["qoderCn", "trae", "qoder"] {
         verify_revision(&fix.iso, &r1, target);
     }
-    let installed = install_link_confirmed(&fix.iso, &["trae", "cursor"]);
+    let installed = install_link_confirmed(&fix.iso, &["trae", "qoder"]);
     assert_eq!(installed["executed"], true);
     let records = install_records_json(&fix.iso);
-    for target in ["trae", "cursor"] {
+    for target in ["trae", "qoder"] {
         let record = records["installs"]
             .as_array()
             .expect("installs")
@@ -1639,7 +1637,7 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
         );
     }
     let other_revision = add_other_skill(&fix.iso);
-    verify_revision(&fix.iso, &other_revision, "cursor");
+    verify_revision(&fix.iso, &other_revision, "qoder");
     let original_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
 
     let linked_file = native(fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md"));
@@ -1658,9 +1656,9 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
             "--target",
             "trae",
             "--target",
-            "cursor",
+            "qoder",
             "--target",
-            "opencode",
+            "qoderCn",
             "--json",
         ],
         &fix.iso,
@@ -1671,7 +1669,7 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
         before_preview,
         "libraryModified 预览必须零写入"
     );
-    for target in ["trae", "cursor"] {
+    for target in ["trae", "qoder"] {
         let entry = item(&preview, &format!("pdf-tools@{target}"));
         assert_eq!(entry["status"], "blocked");
         assert_eq!(entry["selectable"], false);
@@ -1682,15 +1680,15 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
         assert!(reason.contains("资源库内容被直接修改"), "{reason}");
         assert!(reason.contains("library-revision-import"), "{reason}");
     }
-    let opencode = item(&preview, "pdf-tools@opencode");
-    assert_eq!(opencode["status"], "blocked");
-    assert_eq!(opencode["localEdit"]["state"], "libraryModified");
+    let qoder_cn = item(&preview, "pdf-tools@qoderCn");
+    assert_eq!(qoder_cn["status"], "blocked");
+    assert_eq!(qoder_cn["localEdit"]["state"], "libraryModified");
     assert!(
-        opencode["reason"]
+        qoder_cn["reason"]
             .as_str()
-            .expect("opencode reason")
+            .expect("qoderCn reason")
             .starts_with("资源库内容被直接修改："),
-        "opencode reason 应以资源库修改说明开头：{opencode}"
+        "qoderCn reason 应以资源库修改说明开头：{qoder_cn}"
     );
 
     let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
@@ -1718,7 +1716,7 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
     );
     assert_eq!(
         entry["affectedInstalls"],
-        json!(["pdf-tools@cursor", "pdf-tools@trae"])
+        json!(["pdf-tools@qoder", "pdf-tools@trae"])
     );
     assert_eq!(entry["restoreSources"], json!([]));
     assert_eq!(entry["restorable"], false);
@@ -1727,7 +1725,7 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
     assert!(reason.contains("library-revision-import"), "{reason}");
     assert_eq!(entry["options"], json!(["import"]));
     assert_eq!(entry["importedDrafts"], json!([]));
-    for target in ["trae", "cursor"] {
+    for target in ["trae", "qoder"] {
         let install_entry = listing["installs"]
             .as_array()
             .expect("installs")
@@ -1832,16 +1830,13 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
             "library-distribute",
             "other-skill",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,
     );
     let other_preview = json_stdout(&other_preview_output, "other-skill preview");
-    assert_eq!(
-        item(&other_preview, "other-skill@cursor")["status"],
-        "ready"
-    );
+    assert_eq!(item(&other_preview, "other-skill@qoder")["status"], "ready");
     let preview_id = other_preview["previewId"].as_str().expect("previewId");
     let confirm = confirm::write(|| {
         run(
@@ -1849,7 +1844,7 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
                 "library-distribute",
                 "other-skill",
                 "--target",
-                "cursor",
+                "qoder",
                 "--preview-id",
                 preview_id,
                 "--json",
@@ -1858,10 +1853,7 @@ fn library_modified_through_link_pauses_distribution_and_offers_import_only_with
         )
     });
     let confirmed = json_stdout(&confirm, "other-skill confirm");
-    assert_eq!(
-        item(&confirmed, "other-skill@cursor")["status"],
-        "installed"
-    );
+    assert_eq!(item(&confirmed, "other-skill@qoder")["status"], "installed");
 }
 
 #[test]
@@ -1869,7 +1861,7 @@ fn library_modified_revision_restores_from_intact_copy_install() {
     let fix = fixture();
     migrate(&fix.iso);
     let r1 = general_revision(&fix.iso, "pdf-tools");
-    for target in ["trae", "cursor"] {
+    for target in ["trae", "qoder"] {
         verify_revision(&fix.iso, &r1, target);
     }
     assert_eq!(
@@ -1877,11 +1869,11 @@ fn library_modified_revision_restores_from_intact_copy_install() {
         true
     );
     assert_eq!(
-        install_copy_confirmed(&fix.iso, &["cursor"])["executed"],
+        install_copy_confirmed(&fix.iso, &["qoder"])["executed"],
         true
     );
-    let cursor_dir = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
-    let cursor_before = full_snapshot(&cursor_dir, &[]);
+    let qoder_dir = native(fix.iso.join("home/.qoder/skills/pdf-tools"));
+    let qoder_before = full_snapshot(&qoder_dir, &[]);
     let original_revision_snapshot = revision_content_snapshot(&fix.iso, &r1);
 
     let linked_file = native(fix.iso.join("home/.trae/skills/pdf-tools/SKILL.md"));
@@ -1899,8 +1891,8 @@ fn library_modified_revision_restores_from_intact_copy_install() {
         entry["restoreSources"],
         json!([{
             "kind": "install",
-            "id": "pdf-tools@cursor",
-            "path": cursor_dir.to_string_lossy().to_string(),
+            "id": "pdf-tools@qoder",
+            "path": qoder_dir.to_string_lossy().to_string(),
         }])
     );
     assert_eq!(entry["restorable"], true);
@@ -1927,7 +1919,7 @@ fn library_modified_revision_restores_from_intact_copy_install() {
             .as_array()
             .expect("affected")
             .iter()
-            .any(|item| item["id"] == "pdf-tools@cursor"),
+            .any(|item| item["id"] == "pdf-tools@qoder"),
         "copy 来源不应列为受影响链接安装：{preview}"
     );
     assert_eq!(
@@ -2003,7 +1995,7 @@ fn library_modified_revision_restores_from_intact_copy_install() {
         original_revision_snapshot,
         "恢复后修订内容必须回到原状"
     );
-    assert_eq!(full_snapshot(&cursor_dir, &[]), cursor_before);
+    assert_eq!(full_snapshot(&qoder_dir, &[]), qoder_before);
 
     let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
     let listing = json_stdout(&listing_output, "listing after copy restore");
@@ -2032,7 +2024,7 @@ fn library_modified_revision_restores_from_intact_copy_install() {
         trae.get("localEdit").is_none(),
         "恢复后不应再有 localEdit：{trae}"
     );
-    assert_eq!(full_snapshot(&cursor_dir, &[]), cursor_before);
+    assert_eq!(full_snapshot(&qoder_dir, &[]), qoder_before);
 }
 
 const S9_ACCESS_KEY: &str = "FAKEAKIDSM23TEST";
@@ -2268,11 +2260,11 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
     let beta_r1 = add_structured_skill(&fix.iso, "beta-skill");
     set_category(&fix.iso, "alpha-skill", "开发");
     set_category(&fix.iso, "beta-skill", "开发");
-    verify_revision(&fix.iso, &alpha_r1, "opencode");
-    verify_revision(&fix.iso, &beta_r1, "opencode");
+    verify_revision(&fix.iso, &alpha_r1, "qoderCn");
+    verify_revision(&fix.iso, &beta_r1, "qoderCn");
     let output = confirm::write(|| {
         run(
-            &["harness-category-link", "opencode", "开发", "--json"],
+            &["harness-category-link", "qoderCn", "开发", "--json"],
             &fix.iso,
         )
     });
@@ -2303,7 +2295,7 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
         assert_eq!(item["result"], "succeeded");
     }
 
-    let alpha_dir = native(fix.iso.join("home/.config/opencode/skills/alpha-skill"));
+    let alpha_dir = native(fix.iso.join("home/.qoder-cn/skills/alpha-skill"));
     let alpha_before_edit = full_snapshot(&alpha_dir, &[]);
     let mut alpha_text = fs::read_to_string(alpha_dir.join("SKILL.md")).unwrap();
     alpha_text.push_str("alpha 本机修改\n");
@@ -2325,7 +2317,7 @@ fn paused_skill_does_not_block_link_distribution_of_other_skills() {
         )
     });
     json_stdout(&output, "beta library-recommend R2");
-    verify_revision(&fix.iso, &beta_r2, "opencode");
+    verify_revision(&fix.iso, &beta_r2, "qoderCn");
     let alpha_record_before = install_records_json(&fix.iso)["installs"]
         .as_array()
         .expect("installs")
@@ -2631,30 +2623,28 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     let fix = fixture();
     migrate(&fix.iso);
     let r1 = general_revision(&fix.iso, "pdf-tools");
-    for target in ["opencode", "trae", "cursor"] {
+    for target in ["qoderCn", "trae", "qoder"] {
         verify_revision(&fix.iso, &r1, target);
     }
-    let installed = install_copy_confirmed(&fix.iso, &["opencode", "trae", "cursor"]);
+    let installed = install_copy_confirmed(&fix.iso, &["qoderCn", "trae", "qoder"]);
     assert_eq!(installed["executed"], true);
 
-    let modified_opencode = fix
-        .iso
-        .join("home/.config/opencode/skills/pdf-tools/SKILL.md");
-    let mut opencode_text = fs::read_to_string(&modified_opencode).unwrap();
-    opencode_text.push_str("X 本机修改\n");
-    fs::write(&modified_opencode, opencode_text).unwrap();
+    let modified_qoder_cn = fix.iso.join("home/.qoder-cn/skills/pdf-tools/SKILL.md");
+    let mut qoder_cn_text = fs::read_to_string(&modified_qoder_cn).unwrap();
+    qoder_cn_text.push_str("X 本机修改\n");
+    fs::write(&modified_qoder_cn, qoder_cn_text).unwrap();
 
-    let modified_cursor = native(fix.iso.join("home/.cursor/skills/pdf-tools/SKILL.md"));
-    let mut cursor_text = fs::read_to_string(&modified_cursor).unwrap();
-    cursor_text.push_str("Z 本机修改\n");
-    fs::write(&modified_cursor, cursor_text).unwrap();
+    let modified_qoder = native(fix.iso.join("home/.qoder/skills/pdf-tools/SKILL.md"));
+    let mut qoder_text = fs::read_to_string(&modified_qoder).unwrap();
+    qoder_text.push_str("Z 本机修改\n");
+    fs::write(&modified_qoder, qoder_text).unwrap();
     let keep = confirm::write(|| {
         run(
             &[
                 "library-local-keep",
                 "pdf-tools",
                 "--target",
-                "cursor",
+                "qoder",
                 "--json",
             ],
             &fix.iso,
@@ -2662,11 +2652,11 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     });
     assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
 
-    let opencode_dir = native(fix.iso.join("home/.config/opencode/skills/pdf-tools"));
+    let qoder_cn_dir = native(fix.iso.join("home/.qoder-cn/skills/pdf-tools"));
     let trae_dir = native(fix.iso.join("home/.trae/skills/pdf-tools"));
-    let cursor_dir = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
-    let opencode_before = full_snapshot(&opencode_dir, &[]);
-    let cursor_before = full_snapshot(&cursor_dir, &[]);
+    let qoder_dir = native(fix.iso.join("home/.qoder/skills/pdf-tools"));
+    let qoder_cn_before = full_snapshot(&qoder_cn_dir, &[]);
+    let qoder_before = full_snapshot(&qoder_dir, &[]);
 
     let delete = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &fix.iso));
     json_stdout(&delete, "library-delete");
@@ -2679,30 +2669,30 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     let preview_output = run_owned(&args, &fix.iso);
     let preview = json_stdout(&preview_output, "deleted distribution preview");
 
-    let opencode = item(&preview, "pdf-tools@opencode");
-    assert_eq!(opencode["action"], "remove", "{opencode}");
-    assert_eq!(opencode["status"], "blocked", "{opencode}");
-    assert_eq!(opencode["selectable"], false, "{opencode}");
-    assert_eq!(opencode["defaultSelected"], false, "{opencode}");
+    let qoder_cn = item(&preview, "pdf-tools@qoderCn");
+    assert_eq!(qoder_cn["action"], "remove", "{qoder_cn}");
+    assert_eq!(qoder_cn["status"], "blocked", "{qoder_cn}");
+    assert_eq!(qoder_cn["selectable"], false, "{qoder_cn}");
+    assert_eq!(qoder_cn["defaultSelected"], false, "{qoder_cn}");
     assert!(
-        opencode["reason"]
+        qoder_cn["reason"]
             .as_str()
-            .expect("opencode reason")
+            .expect("qoderCn reason")
             .contains("本机已修改"),
-        "opencode reason 应说明本机已修改：{opencode}"
+        "qoderCn reason 应说明本机已修改：{qoder_cn}"
     );
 
-    let cursor = item(&preview, "pdf-tools@cursor");
-    assert_eq!(cursor["action"], "keep", "{cursor}");
-    assert_eq!(cursor["status"], "blocked", "{cursor}");
-    assert_eq!(cursor["selectable"], false, "{cursor}");
-    assert_eq!(cursor["defaultSelected"], false, "{cursor}");
+    let qoder = item(&preview, "pdf-tools@qoder");
+    assert_eq!(qoder["action"], "keep", "{qoder}");
+    assert_eq!(qoder["status"], "blocked", "{qoder}");
+    assert_eq!(qoder["selectable"], false, "{qoder}");
+    assert_eq!(qoder["defaultSelected"], false, "{qoder}");
     assert!(
-        cursor["reason"]
+        qoder["reason"]
             .as_str()
-            .expect("cursor reason")
+            .expect("qoder reason")
             .contains("本机自管的内容不会被移除"),
-        "cursor reason 应说明本机自管不会被移除：{cursor}"
+        "qoder reason 应说明本机自管不会被移除：{qoder}"
     );
 
     let trae = item(&preview, "pdf-tools@trae");
@@ -2721,11 +2711,7 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let before_reject = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
     let rejected = run_owned(
-        &confirm_args(
-            args.clone(),
-            preview_id,
-            &["--select", "pdf-tools@opencode"],
-        ),
+        &confirm_args(args.clone(), preview_id, &["--select", "pdf-tools@qoderCn"]),
         &fix.iso,
     );
     assert!(
@@ -2764,14 +2750,14 @@ fn deleted_skill_uninstall_suggestions_preserve_modified_and_kept_installs() {
     );
     assert!(!trae_dir.exists(), "勾选的 trae 卸载建议应移除目录");
     assert_eq!(
-        full_snapshot(&opencode_dir, &[]),
-        opencode_before,
-        "本机修改的 opencode 目录必须逐字节不变"
+        full_snapshot(&qoder_cn_dir, &[]),
+        qoder_cn_before,
+        "本机修改的 qoderCn 目录必须逐字节不变"
     );
     assert_eq!(
-        full_snapshot(&cursor_dir, &[]),
-        cursor_before,
-        "本机自管的 cursor 目录必须逐字节不变"
+        full_snapshot(&qoder_dir, &[]),
+        qoder_before,
+        "本机自管的 qoder 目录必须逐字节不变"
     );
 }
 
@@ -2780,28 +2766,26 @@ fn deleted_skill_modified_install_offers_only_keep_or_save_not_replace() {
     let fix = fixture();
     migrate(&fix.iso);
     let r1 = general_revision(&fix.iso, "pdf-tools");
-    for target in ["opencode", "trae"] {
+    for target in ["qoderCn", "trae"] {
         verify_revision(&fix.iso, &r1, target);
     }
-    let installed = install_copy_confirmed(&fix.iso, &["opencode", "trae"]);
+    let installed = install_copy_confirmed(&fix.iso, &["qoderCn", "trae"]);
     assert_eq!(installed["executed"], true);
 
-    let modified_opencode = fix
-        .iso
-        .join("home/.config/opencode/skills/pdf-tools/SKILL.md");
-    let mut opencode_text = fs::read_to_string(&modified_opencode).unwrap();
-    opencode_text.push_str("X 本机修改\n");
-    fs::write(&modified_opencode, opencode_text).unwrap();
+    let modified_qoder_cn = fix.iso.join("home/.qoder-cn/skills/pdf-tools/SKILL.md");
+    let mut qoder_cn_text = fs::read_to_string(&modified_qoder_cn).unwrap();
+    qoder_cn_text.push_str("X 本机修改\n");
+    fs::write(&modified_qoder_cn, qoder_cn_text).unwrap();
 
     let delete = confirm::write(|| run(&["library-delete", "pdf-tools", "--json"], &fix.iso));
     json_stdout(&delete, "library-delete");
 
     let preview_output = run(&["library-distribute", "pdf-tools", "--json"], &fix.iso);
     let preview = json_stdout(&preview_output, "deleted distribution preview");
-    let opencode = item(&preview, "pdf-tools@opencode");
-    assert_eq!(opencode["action"], "remove", "{opencode}");
-    assert_eq!(opencode["status"], "blocked", "{opencode}");
-    let reason = opencode["reason"].as_str().expect("opencode reason");
+    let qoder_cn = item(&preview, "pdf-tools@qoderCn");
+    assert_eq!(qoder_cn["action"], "remove", "{qoder_cn}");
+    assert_eq!(qoder_cn["status"], "blocked", "{qoder_cn}");
+    let reason = qoder_cn["reason"].as_str().expect("qoderCn reason");
     assert!(
         reason.contains("本机已修改"),
         "reason 应说明本机已修改：{reason}"
@@ -2815,8 +2799,8 @@ fn deleted_skill_modified_install_offers_only_keep_or_save_not_replace() {
         "已删除技能的卸载建议不得提供替换选项：{reason}"
     );
     for expected in [
-        "library-local-keep pdf-tools --target opencode",
-        "library-local-save pdf-tools --target opencode",
+        "library-local-keep pdf-tools --target qoderCn",
+        "library-local-save pdf-tools --target qoderCn",
     ] {
         assert!(
             reason.contains(expected),
@@ -2824,9 +2808,9 @@ fn deleted_skill_modified_install_offers_only_keep_or_save_not_replace() {
         );
     }
     assert_eq!(
-        opencode["localEdit"]["options"],
+        qoder_cn["localEdit"]["options"],
         json!(["keep", "save"]),
-        "已删除技能的本机修改项只应提供 keep/save：{opencode}"
+        "已删除技能的本机修改项只应提供 keep/save：{qoder_cn}"
     );
 
     let save = run(
@@ -2834,7 +2818,7 @@ fn deleted_skill_modified_install_offers_only_keep_or_save_not_replace() {
             "library-local-save",
             "pdf-tools",
             "--target",
-            "opencode",
+            "qoderCn",
             "--json",
         ],
         &fix.iso,
@@ -2850,7 +2834,7 @@ fn deleted_skill_modified_install_offers_only_keep_or_save_not_replace() {
                 "library-local-keep",
                 "pdf-tools",
                 "--target",
-                "opencode",
+                "qoderCn",
                 "--json",
             ],
             &fix.iso,
@@ -2881,8 +2865,8 @@ fn replace_with_other_items_write_failure_keeps_local_managed_mark_and_reports_b
     assert_eq!(json_stdout(&keep, "library-local-keep")["status"], "kept");
 
     let trae_dir = fix.iso.join("home/.trae/skills/pdf-tools");
-    let cursor_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
-    let cursor_before = full_snapshot(&cursor_dir, &[]);
+    let qoder_dir = fix.iso.join("home/.qoder/skills/pdf-tools");
+    let qoder_before = full_snapshot(&qoder_dir, &[]);
     let records_before_output = run(&["library-installs", "--json"], &fix.iso);
     let records_before = json_stdout(&records_before_output, "library-installs before");
     let installs_before = records_before["installs"].clone();
@@ -2890,7 +2874,7 @@ fn replace_with_other_items_write_failure_keeps_local_managed_mark_and_reports_b
     let mut args = replace_args("trae");
     assert_eq!(args.pop().as_deref(), Some("--json"));
     args.push("--target".to_string());
-    args.push("cursor".to_string());
+    args.push("qoder".to_string());
     args.push("--json".to_string());
 
     let preview_output = run_owned(&args, &fix.iso);
@@ -2898,15 +2882,15 @@ fn replace_with_other_items_write_failure_keeps_local_managed_mark_and_reports_b
     let trae_item = item(&preview, "pdf-tools@trae");
     assert_eq!(trae_item["action"], "replace", "{trae_item}");
     assert_eq!(trae_item["status"], "ready", "{trae_item}");
-    let cursor_item = item(&preview, "pdf-tools@cursor");
-    assert_eq!(cursor_item["action"], "update", "{cursor_item}");
-    assert_eq!(cursor_item["status"], "ready", "{cursor_item}");
+    let qoder_item = item(&preview, "pdf-tools@qoder");
+    assert_eq!(qoder_item["action"], "update", "{qoder_item}");
+    assert_eq!(qoder_item["status"], "ready", "{qoder_item}");
 
     let preview_id = preview["previewId"].as_str().expect("previewId");
     let confirm = confirm_args(
         args,
         preview_id,
-        &["--select", "pdf-tools@trae", "--select", "pdf-tools@cursor"],
+        &["--select", "pdf-tools@trae", "--select", "pdf-tools@qoder"],
     );
     let confirm_output =
         confirm::write(|| run_owned_with_fail_point(&confirm, &fix.iso, "library-installs:write"));
@@ -2945,12 +2929,12 @@ fn replace_with_other_items_write_failure_keeps_local_managed_mark_and_reports_b
         "写入失败后 trae 目录必须逐字节恢复"
     );
     assert_eq!(
-        full_snapshot(&cursor_dir, &[]),
-        cursor_before,
-        "写入失败后 cursor 目录必须逐字节不变"
+        full_snapshot(&qoder_dir, &[]),
+        qoder_before,
+        "写入失败后 qoder 目录必须逐字节不变"
     );
-    let cursor_result = item(&confirmed, "pdf-tools@cursor");
-    assert_eq!(cursor_result["result"], "failed", "{cursor_result}");
+    let qoder_result = item(&confirmed, "pdf-tools@qoder");
+    assert_eq!(qoder_result["result"], "failed", "{qoder_result}");
 
     let records_after_output = run(&["library-installs", "--json"], &fix.iso);
     let records_after = json_stdout(&records_after_output, "library-installs after");
@@ -2985,42 +2969,42 @@ fn pin_and_rollback_of_locally_modified_install_reuse_local_edit_reason() {
     let (fix, r1) = prepare_copy_installs();
     let _r2 = make_r2(&fix.iso, &r1);
 
-    let mut pin_cursor_args = vec![
+    let mut pin_qoder_args = vec![
         "library-pin".to_string(),
         "pdf-tools".to_string(),
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--version".to_string(),
         "1.3.0".to_string(),
         "--json".to_string(),
     ];
-    let pin_preview_output = run_owned_with_fail_point(&pin_cursor_args, &fix.iso, COPY_ONLY);
+    let pin_preview_output = run_owned_with_fail_point(&pin_qoder_args, &fix.iso, COPY_ONLY);
     let pin_preview = json_stdout(&pin_preview_output, "library-pin preview");
     let pin_preview_id = pin_preview["previewId"]
         .as_str()
         .expect("pin previewId")
         .to_string();
-    pin_cursor_args.insert(pin_cursor_args.len() - 1, "--preview-id".to_string());
-    pin_cursor_args.insert(pin_cursor_args.len() - 1, pin_preview_id);
+    pin_qoder_args.insert(pin_qoder_args.len() - 1, "--preview-id".to_string());
+    pin_qoder_args.insert(pin_qoder_args.len() - 1, pin_preview_id);
     let pin_confirm_output =
-        confirm::write(|| run_owned_with_fail_point(&pin_cursor_args, &fix.iso, COPY_ONLY));
+        confirm::write(|| run_owned_with_fail_point(&pin_qoder_args, &fix.iso, COPY_ONLY));
     let pin_confirmed = json_stdout(&pin_confirm_output, "library-pin confirm");
     assert_eq!(
-        item(&pin_confirmed, "pdf-tools@cursor")["result"],
+        item(&pin_confirmed, "pdf-tools@qoder")["result"],
         "succeeded",
         "{pin_confirmed}"
     );
 
-    let cursor_skill = fix.iso.join("home/.cursor/skills/pdf-tools/SKILL.md");
-    let mut cursor_text = fs::read_to_string(&cursor_skill).unwrap();
-    cursor_text.push_str("本机手工修改\n");
-    fs::write(&cursor_skill, cursor_text).unwrap();
+    let qoder_skill = fix.iso.join("home/.qoder/skills/pdf-tools/SKILL.md");
+    let mut qoder_text = fs::read_to_string(&qoder_skill).unwrap();
+    qoder_text.push_str("本机手工修改\n");
+    fs::write(&qoder_skill, qoder_text).unwrap();
 
     let rollback_args = vec![
         "library-rollback".to_string(),
         "pdf-tools".to_string(),
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--version".to_string(),
         "1.2.0".to_string(),
         "--json".to_string(),
@@ -3033,15 +3017,15 @@ fn pin_and_rollback_of_locally_modified_install_reuse_local_edit_reason() {
         before_rollback_preview,
         "rollback 预览必须零写入"
     );
-    let rollback_item = item(&rollback_preview, "pdf-tools@cursor");
+    let rollback_item = item(&rollback_preview, "pdf-tools@qoder");
     assert_eq!(rollback_item["status"], "blocked", "{rollback_item}");
     assert_eq!(rollback_item["selectable"], false, "{rollback_item}");
     let rollback_reason = rollback_item["reason"].as_str().expect("rollback reason");
     for expected in [
         "本机已修改",
-        "library-local-keep pdf-tools --target cursor",
-        "library-local-save pdf-tools --target cursor",
-        "library-distribute pdf-tools --replace cursor",
+        "library-local-keep pdf-tools --target qoder",
+        "library-local-save pdf-tools --target qoder",
+        "library-distribute pdf-tools --replace qoder",
         "暂不回退",
     ] {
         assert!(
@@ -3091,30 +3075,28 @@ fn deleted_skill_kept_items_and_local_edits_listing_offer_no_replace() {
     let fix = fixture();
     migrate(&fix.iso);
     let r1 = general_revision(&fix.iso, "pdf-tools");
-    for target in ["opencode", "trae", "cursor"] {
+    for target in ["qoderCn", "trae", "qoder"] {
         verify_revision(&fix.iso, &r1, target);
     }
-    let installed = install_copy_confirmed(&fix.iso, &["opencode", "cursor"]);
+    let installed = install_copy_confirmed(&fix.iso, &["qoderCn", "qoder"]);
     assert_eq!(installed["executed"], true);
 
-    let modified_opencode = fix
-        .iso
-        .join("home/.config/opencode/skills/pdf-tools/SKILL.md");
-    let mut opencode_text = fs::read_to_string(&modified_opencode).unwrap();
-    opencode_text.push_str("X 本机修改\n");
-    fs::write(&modified_opencode, opencode_text).unwrap();
+    let modified_qoder_cn = fix.iso.join("home/.qoder-cn/skills/pdf-tools/SKILL.md");
+    let mut qoder_cn_text = fs::read_to_string(&modified_qoder_cn).unwrap();
+    qoder_cn_text.push_str("X 本机修改\n");
+    fs::write(&modified_qoder_cn, qoder_cn_text).unwrap();
 
-    let modified_cursor = fix.iso.join("home/.cursor/skills/pdf-tools/SKILL.md");
-    let mut cursor_text = fs::read_to_string(&modified_cursor).unwrap();
-    cursor_text.push_str("Z 本机修改\n");
-    fs::write(&modified_cursor, cursor_text).unwrap();
+    let modified_qoder = fix.iso.join("home/.qoder/skills/pdf-tools/SKILL.md");
+    let mut qoder_text = fs::read_to_string(&modified_qoder).unwrap();
+    qoder_text.push_str("Z 本机修改\n");
+    fs::write(&modified_qoder, qoder_text).unwrap();
     let keep = confirm::write(|| {
         run(
             &[
                 "library-local-keep",
                 "pdf-tools",
                 "--target",
-                "cursor",
+                "qoder",
                 "--json",
             ],
             &fix.iso,
@@ -3157,25 +3139,25 @@ fn deleted_skill_kept_items_and_local_edits_listing_offer_no_replace() {
 
     let preview_output = run(&["library-distribute", "pdf-tools", "--json"], &fix.iso);
     let preview = json_stdout(&preview_output, "deleted distribution preview");
-    let cursor = item(&preview, "pdf-tools@cursor");
-    assert_eq!(cursor["status"], "blocked", "{cursor}");
-    let cursor_reason = cursor["reason"].as_str().expect("cursor reason");
+    let qoder = item(&preview, "pdf-tools@qoder");
+    assert_eq!(qoder["status"], "blocked", "{qoder}");
+    let qoder_reason = qoder["reason"].as_str().expect("qoder reason");
     assert!(
-        cursor_reason.contains("本机自管的内容不会被移除"),
-        "cursor reason 应说明本机自管不会被移除：{cursor_reason}"
+        qoder_reason.contains("本机自管的内容不会被移除"),
+        "qoder reason 应说明本机自管不会被移除：{qoder_reason}"
     );
     assert!(
-        cursor_reason.contains("library-local-save pdf-tools --target cursor"),
-        "cursor reason 应提供存回命令：{cursor_reason}"
+        qoder_reason.contains("library-local-save pdf-tools --target qoder"),
+        "qoder reason 应提供存回命令：{qoder_reason}"
     );
     assert!(
-        !cursor_reason.contains("--replace"),
-        "已删除技能的本机自管项不得提供 --replace：{cursor_reason}"
+        !qoder_reason.contains("--replace"),
+        "已删除技能的本机自管项不得提供 --replace：{qoder_reason}"
     );
     assert_eq!(
-        cursor["localEdit"]["options"],
+        qoder["localEdit"]["options"],
         json!(["save"]),
-        "已删除技能的本机自管项只应提供 save：{cursor}"
+        "已删除技能的本机自管项只应提供 save：{qoder}"
     );
 
     let listing_output = run(&["library-local-edits", "--json"], &fix.iso);
@@ -3196,34 +3178,34 @@ fn deleted_skill_kept_items_and_local_edits_listing_offer_no_replace() {
             "已删除技能的条目不得含 replace 选项：{entry}"
         );
     }
-    let opencode = installs
+    let qoder_cn = installs
         .iter()
-        .find(|entry| entry["id"] == "pdf-tools@opencode")
-        .expect("opencode entry");
-    assert_eq!(opencode["state"], "localModified", "{opencode}");
-    assert_eq!(opencode["options"], json!(["keep", "save"]), "{opencode}");
-    let opencode_reason = opencode["reason"].as_str().expect("opencode reason");
+        .find(|entry| entry["id"] == "pdf-tools@qoderCn")
+        .expect("qoderCn entry");
+    assert_eq!(qoder_cn["state"], "localModified", "{qoder_cn}");
+    assert_eq!(qoder_cn["options"], json!(["keep", "save"]), "{qoder_cn}");
+    let qoder_cn_reason = qoder_cn["reason"].as_str().expect("qoderCn reason");
     for expected in [
-        "library-local-keep pdf-tools --target opencode",
-        "library-local-save pdf-tools --target opencode",
+        "library-local-keep pdf-tools --target qoderCn",
+        "library-local-save pdf-tools --target qoderCn",
     ] {
         assert!(
-            opencode_reason.contains(expected),
-            "opencode reason 缺少 {expected}：{opencode_reason}"
+            qoder_cn_reason.contains(expected),
+            "qoderCn reason 缺少 {expected}：{qoder_cn_reason}"
         );
     }
-    let cursor_entry = installs
+    let qoder_entry = installs
         .iter()
-        .find(|entry| entry["id"] == "pdf-tools@cursor")
-        .expect("cursor entry");
-    assert_eq!(cursor_entry["state"], "kept", "{cursor_entry}");
-    assert_eq!(cursor_entry["options"], json!(["save"]), "{cursor_entry}");
+        .find(|entry| entry["id"] == "pdf-tools@qoder")
+        .expect("qoder entry");
+    assert_eq!(qoder_entry["state"], "kept", "{qoder_entry}");
+    assert_eq!(qoder_entry["options"], json!(["save"]), "{qoder_entry}");
     assert!(
-        cursor_entry["reason"]
+        qoder_entry["reason"]
             .as_str()
-            .expect("cursor entry reason")
-            .contains("library-local-save pdf-tools --target cursor"),
-        "cursor entry reason 应提供存回命令：{cursor_entry}"
+            .expect("qoder entry reason")
+            .contains("library-local-save pdf-tools --target qoder"),
+        "qoder entry reason 应提供存回命令：{qoder_entry}"
     );
     let trae_entry = installs
         .iter()
@@ -3244,7 +3226,7 @@ fn deleted_skill_kept_items_and_local_edits_listing_offer_no_replace() {
             "library-local-save",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,

@@ -3,7 +3,7 @@ import {
   FileText, FolderInput, GitBranch, Layers, ListChecks, PackageOpen, PencilLine, Plus, Search, Trash2, TriangleAlert, WandSparkles, X,
 } from "lucide-react";
 import { api } from "../../api";
-import { installsStatus, placeText, placesOf, whereText, type InstallsStatus, type Place } from "../../lib/places";
+import { installsStatus, placeText, placesOf, unmanagedSkills, whereText, type InstallsStatus, type Place } from "../../lib/places";
 import { names } from "../../lib/text";
 import { editedCount } from "../../lib/todos";
 import { cx } from "../../lib/utils";
@@ -14,6 +14,7 @@ import { Button, CheckBox, Empty, Icon, IconButton, Monogram, Note } from "../ui
 import { Menu } from "../ui/Menu";
 import { toolIcon } from "../ui/toolIcon";
 import { brokenTargets, filterLabel, filterSkills, integrityFlag, recommendedVersion } from "./model";
+import { ReadonlySkills } from "./ReadonlySkills";
 import { SkillDetail } from "./SkillDetail";
 import { TaskPane } from "./tasks/TaskPane";
 
@@ -30,6 +31,9 @@ export function SkillsView() {
   const broken = useMemo(() => brokenTargets(state.presets, state.agents), [state.presets, state.agents]);
   const edits = editedCount(wb.data);
   const status = installsStatus(wb);
+  // 不在资源库里的没有分类，只在「全部」里列出。
+  const words = query.trim().toLowerCase();
+  const unmanaged = place.filter.kind === "all" ? unmanagedSkills(wb.data.installs).filter((item) => item.skill.toLowerCase().includes(words)) : [];
   // 选中的不在当前筛选里时，看列表第一个。
   const picked = shown.some((skill) => skill.name === place.skill) ? place.skill : shown[0]?.name ?? null;
 
@@ -123,6 +127,25 @@ export function SkillsView() {
           {library && !shown.length && (all.length
             ? <Empty icon={Search} title="没有找到">{query ? "换个词，或者选「全部」分类再找。" : "这个分类里还没有 Skill。"}</Empty>
             : <Empty icon={PackageOpen} title="资源库还是空的">点「导入」从文件夹、ZIP 或 Git 添加，或在「更多」里接管工具里已有的 Skill。</Empty>)}
+          {!many && unmanaged.length > 0 && (
+            <section aria-label="未接管" className="sm-group" data-group="unmanaged">
+              <div className="sm-row">
+                <h2>未接管</h2>
+                <span className="sm-t3 sm-num sm-grow">{unmanaged.length} 个，资源库里没有</span>
+                <Button kind="tint" onClick={() => openTask("adopt")} small>去接管</Button>
+              </div>
+              {unmanaged.map((item) => (
+                <div className="sm-r" data-unmanaged={item.skill} key={item.skill} title={item.copies.map((copy) => `${copy.targetName}：${copy.path}\n${copy.reason}`).join("\n")}>
+                  <Monogram name={item.skill} size={32} />
+                  <span className="sm-grow">
+                    <span className="sm-row"><strong className="sm-cut">{item.skill}</strong><span className="sm-grow" /><span className="sm-flag sm-t-amber">未接管</span></span>
+                    <span className="sm-row"><span className="sm-t3 sm-cut">{names(item.where)}</span></span>
+                  </span>
+                </div>
+              ))}
+            </section>
+          )}
+          {!many && place.filter.kind === "all" && !words && <ReadonlySkills />}
         </div>
         {many && (
           <div className="sm-batch">
@@ -158,7 +181,7 @@ function Row({ skill, places, status, pressed, checked, onOpen }: { skill: Libra
   const selecting = checked !== undefined;
   const updates = places.filter((place) => place.change?.action === "update" && place.change.selectable).length;
   const flag = integrityFlag(skill);
-  const installed = places.filter((place) => place.record || place.copy);
+  const installed = places.filter((place) => place.record || place.copy || place.from === "foreign");
   const where = whereText(places, status);
   const missed = status.state === "failed" ? [status.reason ?? "安装记录读取失败"] : places.filter((place) => place.broken).map((place) => `${place.harness.targetName}：${place.broken}`);
   const title = [...installed.filter((place) => !place.broken).map((place) => `${place.harness.targetName}：${placeText(place)}`), ...missed].join("\n") || where;

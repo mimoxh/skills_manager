@@ -4,3 +4,6 @@ import type { AgentType } from "../types";
 export function normalizeAgentType(type: string): AgentType {
   return (type === "openCode" ? "opencode" : type) as AgentType;
 }
+
+/** 应用内置引擎和彼此隔离的 Bot 目录：只供查看，不进工具列表，也不写入。 */
+export const isReadonlyTool = (type: AgentType) => type === "xiaomiMimo" || type === "orcaBots";

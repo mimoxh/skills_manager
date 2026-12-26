@@ -751,7 +751,7 @@ fn write_skill(root: &Path, skill_md: &str) {
     fs::write(root.join("SKILL.md"), skill_md).unwrap();
 }
 
-fn cursor_trae_fixture() -> Fixture {
+fn qoder_trae_fixture() -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let iso = temp.path().join("iso");
     fs::create_dir_all(&iso).unwrap();
@@ -765,17 +765,17 @@ fn cursor_trae_fixture() -> Fixture {
         &[("scripts/run.txt", "run-script-bytes\n")],
     );
 
-    let cursor_skills = iso.join("home/.cursor/skills");
+    let qoder_skills = iso.join("home/.qoder/skills");
     let trae_skills = iso.join("home/.trae/skills");
-    let cursor_id = format!("cursor:{}", cursor_skills.display());
+    let qoder_id = format!("qoder:{}", qoder_skills.display());
     let trae_id = format!("trae:{}", trae_skills.display());
     let state = json!({
         "agents": [
             {
-                "id": cursor_id,
-                "name": "Cursor",
-                "type": "cursor",
-                "skillsPath": cursor_skills.to_string_lossy(),
+                "id": qoder_id,
+                "name": "Qoder",
+                "type": "qoder",
+                "skillsPath": qoder_skills.to_string_lossy(),
             },
             {
                 "id": trae_id,
@@ -952,25 +952,25 @@ fn run_install_confirmed(args: &[String], iso: &Path) -> Output {
 
 #[test]
 fn multiple_dedicated_variants_for_one_harness_require_a_choice() {
-    let fix = cursor_trae_fixture();
+    let fix = qoder_trae_fixture();
     migrate(&fix.iso);
     let general = general_revision(&fix.iso, "pdf-tools");
-    let (_cursor_a_revision, _cursor_a_marker) =
-        promote_edited_draft(&fix.iso, &general, "cursor-a", "cursor", "CURSOR-A");
-    let (cursor_b_revision, cursor_b_marker) =
-        promote_edited_draft(&fix.iso, &general, "cursor-b", "cursor", "CURSOR-B");
+    let (_qoder_a_revision, _qoder_a_marker) =
+        promote_edited_draft(&fix.iso, &general, "qoder-a", "qoder", "CURSOR-A");
+    let (qoder_b_revision, qoder_b_marker) =
+        promote_edited_draft(&fix.iso, &general, "qoder-b", "qoder", "CURSOR-B");
 
     let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
-    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["qoder"], true), &fix.iso);
     let plan = json_stdout(&output, "library-install needsChoice");
     let items = plan["items"].as_array().expect("items");
     assert_eq!(items.len(), 1);
     let item = &items[0];
     assert_eq!(item["status"], "needsChoice");
-    assert_eq!(item["candidates"], json!(["cursor-a", "cursor-b"]));
+    assert_eq!(item["candidates"], json!(["qoder-a", "qoder-b"]));
     let reason = item["reason"].as_str().expect("needsChoice reason");
     assert!(
-        reason.contains("--variant cursor="),
+        reason.contains("--variant qoder="),
         "reason 应提示选择变体：{reason}"
     );
     assert!(
@@ -978,8 +978,8 @@ fn multiple_dedicated_variants_for_one_harness_require_a_choice() {
         "needsChoice 不得写安装记录"
     );
     assert!(
-        !fix.iso.join("home/.cursor/skills/pdf-tools").exists(),
-        "needsChoice 不得写 Cursor 技能目录"
+        !fix.iso.join("home/.qoder/skills/pdf-tools").exists(),
+        "needsChoice 不得写 Qoder 技能目录"
     );
     assert_eq!(
         full_snapshot(&fix.iso.join("data/library"), &[]),
@@ -987,28 +987,28 @@ fn multiple_dedicated_variants_for_one_harness_require_a_choice() {
         "needsChoice 不得改资源库"
     );
 
-    let mut args = install_args("pdf-tools", &["cursor"], true);
+    let mut args = install_args("pdf-tools", &["qoder"], true);
     args.insert(args.len() - 1, "--variant".to_string());
-    args.insert(args.len() - 1, "cursor=cursor-b".to_string());
+    args.insert(args.len() - 1, "qoder=qoder-b".to_string());
     let output = run_install_confirmed(&args, &fix.iso);
-    let installed = json_stdout(&output, "library-install chosen cursor-b");
+    let installed = json_stdout(&output, "library-install chosen qoder-b");
     let item = &installed["items"][0];
     assert_eq!(item["status"], "installed");
-    assert_eq!(item["variant"], "cursor-b");
+    assert_eq!(item["variant"], "qoder-b");
     assert_eq!(item["selection"], "chosen");
     assert_eq!(
-        full_snapshot(&fix.iso.join("home/.cursor/skills/pdf-tools"), &[]),
-        revision_content_snapshot(&fix.iso, &cursor_b_revision),
-        "安装内容应等于 cursor-b 修订"
+        full_snapshot(&fix.iso.join("home/.qoder/skills/pdf-tools"), &[]),
+        revision_content_snapshot(&fix.iso, &qoder_b_revision),
+        "安装内容应等于 qoder-b 修订"
     );
-    let skill_md = fs::read_to_string(fix.iso.join("home/.cursor/skills/pdf-tools/SKILL.md"))
+    let skill_md = fs::read_to_string(fix.iso.join("home/.qoder/skills/pdf-tools/SKILL.md"))
         .expect("installed SKILL.md");
-    assert!(skill_md.contains(&cursor_b_marker));
+    assert!(skill_md.contains(&qoder_b_marker));
 }
 
 #[test]
 fn harness_without_matching_variant_is_skipped_with_reason() {
-    let fix = cursor_trae_fixture();
+    let fix = qoder_trae_fixture();
     migrate(&fix.iso);
 
     let external = fix.iso.join("inbox/ext-tool");
@@ -1050,18 +1050,18 @@ fn harness_without_matching_variant_is_skipped_with_reason() {
     let skill = promoted["skill"].as_str().expect("skill").to_string();
     assert_eq!(skill, "ext-tool");
 
-    let output = run_install_confirmed(&install_args(&skill, &["cursor", "trae"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args(&skill, &["qoder", "trae"], true), &fix.iso);
     let result = json_stdout(&output, "library-install noMatch plus install");
     let items = result["items"].as_array().expect("items");
     assert_eq!(items.len(), 2);
-    let cursor = items
+    let qoder = items
         .iter()
-        .find(|item| item["target"] == "cursor")
-        .expect("cursor item");
-    assert_eq!(cursor["status"], "noMatch");
-    let reason = cursor["reason"].as_str().expect("noMatch reason");
+        .find(|item| item["target"] == "qoder")
+        .expect("qoder item");
+    assert_eq!(qoder["status"], "noMatch");
+    let reason = qoder["reason"].as_str().expect("noMatch reason");
     assert!(
-        reason.contains("没有面向 Cursor 的专用变体，也没有通用变体"),
+        reason.contains("没有面向 Qoder 的专用变体，也没有通用变体"),
         "noMatch reason 不符合：{reason}"
     );
     let trae = items
@@ -1072,8 +1072,8 @@ fn harness_without_matching_variant_is_skipped_with_reason() {
     assert_eq!(trae["variant"], "trae-only");
 
     assert!(
-        !fix.iso.join("home/.cursor/skills").exists(),
-        "无匹配目标不得创建 Cursor skills 目录"
+        !fix.iso.join("home/.qoder/skills").exists(),
+        "无匹配目标不得创建 Qoder skills 目录"
     );
     let list_output = run(&["library-installs", "--json"], &fix.iso);
     let listing = json_stdout(&list_output, "library-installs noMatch");
@@ -1127,13 +1127,13 @@ fn import_trae_only_skill(iso: &Path) -> (String, String) {
 
 #[test]
 fn trial_variant_for_unmatched_harness_requires_verification_first() {
-    let fix = cursor_trae_fixture();
+    let fix = qoder_trae_fixture();
     migrate(&fix.iso);
     let (skill, revision) = import_trae_only_skill(&fix.iso);
 
-    let mut args = install_args(&skill, &["cursor"], true);
+    let mut args = install_args(&skill, &["qoder"], true);
     args.insert(args.len() - 1, "--variant".to_string());
-    args.insert(args.len() - 1, "cursor=trae-only".to_string());
+    args.insert(args.len() - 1, "qoder=trae-only".to_string());
     let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
     let output = run_install_confirmed(&args, &fix.iso);
     let blocked = json_stdout(&output, "library-install trial blocked");
@@ -1142,7 +1142,7 @@ fn trial_variant_for_unmatched_harness_requires_verification_first() {
     assert_eq!(item["selection"], "trial");
     let reason = item["reason"].as_str().expect("trial blocked reason");
     assert!(
-        reason.contains("试用前必须先对 Cursor 验证通过"),
+        reason.contains("试用前必须先对 Qoder 验证通过"),
         "trial reason 不符合：{reason}"
     );
     assert!(
@@ -1154,8 +1154,8 @@ fn trial_variant_for_unmatched_harness_requires_verification_first() {
         "blocked 不得写安装记录"
     );
     assert!(
-        !fix.iso.join("home/.cursor/skills/ext-tool").exists(),
-        "blocked 不得写 Cursor 技能目录"
+        !fix.iso.join("home/.qoder/skills/ext-tool").exists(),
+        "blocked 不得写 Qoder 技能目录"
     );
     assert_eq!(
         full_snapshot(&fix.iso.join("data/library"), &[]),
@@ -1169,7 +1169,7 @@ fn trial_variant_for_unmatched_harness_requires_verification_first() {
                 "library-verify",
                 &revision,
                 "--target",
-                "cursor",
+                "qoder",
                 "--manual",
                 "passed",
                 "--json",
@@ -1177,7 +1177,7 @@ fn trial_variant_for_unmatched_harness_requires_verification_first() {
             &fix.iso,
         )
     });
-    let verified = json_stdout(&verify_output, "library-verify cursor manual passed");
+    let verified = json_stdout(&verify_output, "library-verify qoder manual passed");
     assert_eq!(verified["status"], "passed");
 
     let output = run_install_confirmed(&args, &fix.iso);
@@ -1187,7 +1187,7 @@ fn trial_variant_for_unmatched_harness_requires_verification_first() {
     assert_eq!(item["selection"], "trial");
     assert_eq!(item["mode"], "follow");
     assert_eq!(
-        full_snapshot(&fix.iso.join("home/.cursor/skills/ext-tool"), &[]),
+        full_snapshot(&fix.iso.join("home/.qoder/skills/ext-tool"), &[]),
         revision_content_snapshot(&fix.iso, &revision),
         "试用安装内容应等于已验证修订"
     );
@@ -1202,7 +1202,7 @@ fn trial_variant_for_unmatched_harness_requires_verification_first() {
 
 #[test]
 fn better_dedicated_variant_after_install_only_hints() {
-    let fix = cursor_trae_fixture();
+    let fix = qoder_trae_fixture();
     migrate(&fix.iso);
     let general = general_revision(&fix.iso, "pdf-tools");
     let verify_output = confirm::write(|| {
@@ -1211,7 +1211,7 @@ fn better_dedicated_variant_after_install_only_hints() {
                 "library-verify",
                 &general,
                 "--target",
-                "cursor",
+                "qoder",
                 "--manual",
                 "passed",
                 "--json",
@@ -1220,21 +1220,21 @@ fn better_dedicated_variant_after_install_only_hints() {
         )
     });
     assert_eq!(
-        json_stdout(&verify_output, "library-verify general cursor")["status"],
+        json_stdout(&verify_output, "library-verify general qoder")["status"],
         "passed"
     );
 
-    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["qoder"], true), &fix.iso);
     let installed = json_stdout(&output, "library-install initial general");
     assert_eq!(installed["items"][0]["status"], "installed");
     assert_eq!(installed["items"][0]["variant"], "general");
-    let install_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let install_dir = fix.iso.join("home/.qoder/skills/pdf-tools");
     let installed_snapshot = full_snapshot(&install_dir, &[]);
     let installs_path = fix.iso.join("data/library-installs.json");
     let installs_bytes = fs::read(&installs_path).expect("installs record bytes");
 
-    let (_cursor_revision, _cursor_marker) =
-        promote_edited_draft(&fix.iso, &general, "cursor-only", "cursor", "CURSOR-ONLY");
+    let (_qoder_revision, _qoder_marker) =
+        promote_edited_draft(&fix.iso, &general, "qoder-only", "qoder", "CURSOR-ONLY");
 
     let list_output = run(&["library-installs", "--json"], &fix.iso);
     let listing = json_stdout(&list_output, "library-installs better variant");
@@ -1245,21 +1245,21 @@ fn better_dedicated_variant_after_install_only_hints() {
     let hints = record["hints"].as_array().expect("hints");
     assert_eq!(hints.len(), 1);
     assert_eq!(hints[0]["kind"], "betterVariant");
-    assert_eq!(hints[0]["variants"], json!(["cursor-only"]));
+    assert_eq!(hints[0]["variants"], json!(["qoder-only"]));
     let message = hints[0]["message"].as_str().expect("hint message");
     assert!(
         message.contains("现有安装未改动"),
         "hint message 不符合：{message}"
     );
 
-    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["qoder"], true), &fix.iso);
     let again = json_stdout(&output, "library-install alreadyInstalled");
     let item = &again["items"][0];
     assert_eq!(item["status"], "alreadyInstalled");
     assert_eq!(item["variant"], "general");
     let hints = item["hints"].as_array().expect("item hints");
     assert_eq!(hints.len(), 1);
-    assert_eq!(hints[0]["variants"], json!(["cursor-only"]));
+    assert_eq!(hints[0]["variants"], json!(["qoder-only"]));
     assert_eq!(
         full_snapshot(&install_dir, &[]),
         installed_snapshot,
@@ -1280,14 +1280,14 @@ fn better_dedicated_variant_after_install_only_hints() {
     let stdout = String::from_utf8_lossy(&human_output.stdout);
     assert!(stdout.contains("提示："), "人类输出应含提示：{stdout}");
     assert!(
-        stdout.contains("cursor-only"),
-        "人类输出应含 cursor-only：{stdout}"
+        stdout.contains("qoder-only"),
+        "人类输出应含 qoder-only：{stdout}"
     );
 }
 
 #[test]
 fn variant_choice_for_target_not_requested_is_rejected() {
-    let fix = cursor_trae_fixture();
+    let fix = qoder_trae_fixture();
     migrate(&fix.iso);
     let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
     let args = vec![
@@ -1296,7 +1296,7 @@ fn variant_choice_for_target_not_requested_is_rejected() {
         "--target".to_string(),
         "trae".to_string(),
         "--variant".to_string(),
-        "cursor=general".to_string(),
+        "qoder=general".to_string(),
     ];
     let output = run_owned(&args, &fix.iso);
     assert!(
@@ -1327,14 +1327,14 @@ fn variant_choice_for_target_not_requested_is_rejected() {
 #[test]
 fn new_install_follows_recommendation_and_record_stays_local() {
     let fix = fixture();
-    let cursor_skills = fix.iso.join("home/.cursor/skills");
-    fs::create_dir_all(&cursor_skills).unwrap();
+    let qoder_skills = fix.iso.join("home/.qoder/skills");
+    fs::create_dir_all(&qoder_skills).unwrap();
     let state = json!({
         "agents": [{
-            "id": format!("cursor:{}", cursor_skills.display()),
-            "name": "Cursor",
-            "type": "cursor",
-            "skillsPath": cursor_skills.to_string_lossy(),
+            "id": format!("qoder:{}", qoder_skills.display()),
+            "name": "Qoder",
+            "type": "qoder",
+            "skillsPath": qoder_skills.to_string_lossy(),
         }],
         "skillTags": { "pdf-tools": ["文档"] },
         "syncConfig": {
@@ -1359,13 +1359,13 @@ fn new_install_follows_recommendation_and_record_stays_local() {
         "library-verify".to_string(),
         general.clone(),
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--manual".to_string(),
         "passed".to_string(),
         "--json".to_string(),
     ];
     let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
-    json_stdout(&verify_output, "library-verify cursor");
+    json_stdout(&verify_output, "library-verify qoder");
 
     let show_output = run(&["library-show", "pdf-tools", "--json"], &fix.iso);
     let show = json_stdout(&show_output, "library-show recommended");
@@ -1381,7 +1381,7 @@ fn new_install_follows_recommendation_and_record_stays_local() {
     assert_eq!(recommended, general);
     let library_before = full_snapshot(&fix.iso.join("data/library"), &[]);
 
-    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["qoder"], true), &fix.iso);
     let installed = json_stdout(&output, "library-install sync fixture");
     let item = &installed["items"][0];
     assert_eq!(item["status"], "installed");
@@ -1404,7 +1404,7 @@ fn new_install_follows_recommendation_and_record_stays_local() {
         "安装记录不得位于 data/library 内"
     );
 
-    let install_dir = fix.iso.join("home/.cursor/skills/pdf-tools");
+    let install_dir = fix.iso.join("home/.qoder/skills/pdf-tools");
     let installed_snapshot = full_snapshot(&install_dir, &[]);
     // 负责人决定：资源库初始化后旧版同步停用（#3、#26）
     let remote = fix.iso.join("remote");
@@ -1484,7 +1484,7 @@ fn new_install_follows_recommendation_and_record_stays_local() {
 
 #[test]
 fn revision_not_verified_for_target_is_not_installed() {
-    let fix = cursor_trae_fixture();
+    let fix = qoder_trae_fixture();
     write_hub_skill(
         &fix.iso,
         "note-taker",
@@ -1507,27 +1507,27 @@ fn revision_not_verified_for_target_is_not_installed() {
     json_stdout(&verify_output, "library-verify pdf trae");
 
     let output = run_install_confirmed(
-        &install_args("pdf-tools", &["cursor", "trae"], true),
+        &install_args("pdf-tools", &["qoder", "trae"], true),
         &fix.iso,
     );
-    let installed = json_stdout(&output, "library-install unverified cursor");
+    let installed = json_stdout(&output, "library-install unverified qoder");
     let items = installed["items"].as_array().expect("items");
-    let cursor = items
+    let qoder = items
         .iter()
-        .find(|item| item["target"] == "cursor")
-        .expect("cursor item");
+        .find(|item| item["target"] == "qoder")
+        .expect("qoder item");
     let trae = items
         .iter()
         .find(|item| item["target"] == "trae")
         .expect("trae item");
-    assert_eq!(cursor["status"], "blocked");
-    let reason = cursor["reason"].as_str().expect("cursor blocked reason");
+    assert_eq!(qoder["status"], "blocked");
+    let reason = qoder["reason"].as_str().expect("qoder blocked reason");
     assert!(reason.contains("未通过"), "原因应说明未通过：{reason}");
-    assert!(reason.contains("Cursor"), "原因应含 Cursor：{reason}");
+    assert!(reason.contains("Qoder"), "原因应含 Qoder：{reason}");
     assert_eq!(trae["status"], "installed");
     assert!(
-        !fix.iso.join("home/.cursor/skills/pdf-tools").exists(),
-        "未验证目标不得写入 Cursor 技能目录"
+        !fix.iso.join("home/.qoder/skills/pdf-tools").exists(),
+        "未验证目标不得写入 Qoder 技能目录"
     );
     assert!(
         fix.iso.join("home/.trae/skills/pdf-tools").exists(),
@@ -1543,24 +1543,24 @@ fn revision_not_verified_for_target_is_not_installed() {
         "library-verify".to_string(),
         pdf_revision.clone(),
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--manual".to_string(),
         "failed".to_string(),
         "--json".to_string(),
     ];
     let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
-    let verified = json_stdout(&verify_output, "library-verify pdf cursor failed");
+    let verified = json_stdout(&verify_output, "library-verify pdf qoder failed");
     assert_eq!(verified["status"], "failed");
     let installs_path = fix.iso.join("data/library-installs.json");
     let installs_before = fs::read(&installs_path).expect("install records before failed retry");
-    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("pdf-tools", &["qoder"], true), &fix.iso);
     let retry = json_stdout(&output, "library-install failed verification retry");
     assert_eq!(retry["items"][0]["status"], "blocked");
     let reason = retry["items"][0]["reason"].as_str().expect("retry reason");
     assert!(reason.contains("未通过"), "失败验证仍应阻止：{reason}");
     assert!(
-        !fix.iso.join("home/.cursor/skills/pdf-tools").exists(),
-        "failed 验证不得写入 Cursor 技能目录"
+        !fix.iso.join("home/.qoder/skills/pdf-tools").exists(),
+        "failed 验证不得写入 Qoder 技能目录"
     );
     assert_eq!(
         fs::read(&installs_path).expect("install records after failed retry"),
@@ -1572,13 +1572,13 @@ fn revision_not_verified_for_target_is_not_installed() {
         "library-verify".to_string(),
         note_revision.clone(),
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--manual".to_string(),
         "passed".to_string(),
         "--json".to_string(),
     ];
     let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
-    json_stdout(&verify_output, "library-verify note cursor passed");
+    json_stdout(&verify_output, "library-verify note qoder passed");
     let content_path = fix
         .iso
         .join("data/library/revisions")
@@ -1590,7 +1590,7 @@ fn revision_not_verified_for_target_is_not_installed() {
     fs::write(&content_path, bytes).unwrap();
     let installs_before =
         fs::read(&installs_path).expect("install records before tampered install");
-    let output = run_install_confirmed(&install_args("note-taker", &["cursor"], true), &fix.iso);
+    let output = run_install_confirmed(&install_args("note-taker", &["qoder"], true), &fix.iso);
     let tampered = json_stdout(&output, "library-install tampered revision");
     assert_eq!(tampered["items"][0]["status"], "blocked");
     let reason = tampered["items"][0]["reason"]
@@ -1601,8 +1601,8 @@ fn revision_not_verified_for_target_is_not_installed() {
         "篡改后原因应说明不可分发：{reason}"
     );
     assert!(
-        !fix.iso.join("home/.cursor/skills/note-taker").exists(),
-        "篡改修订不得写入 Cursor 技能目录"
+        !fix.iso.join("home/.qoder/skills/note-taker").exists(),
+        "篡改修订不得写入 Qoder 技能目录"
     );
     assert_eq!(
         fs::read(&installs_path).expect("install records after tampered install"),
@@ -1613,24 +1613,24 @@ fn revision_not_verified_for_target_is_not_installed() {
 
 #[test]
 fn install_choices_on_one_machine_do_not_change_another() {
-    let fix = cursor_trae_fixture();
+    let fix = qoder_trae_fixture();
     migrate(&fix.iso);
     let general = general_revision(&fix.iso, "pdf-tools");
     let verify_args = vec![
         "library-verify".to_string(),
         general.clone(),
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--manual".to_string(),
         "passed".to_string(),
         "--json".to_string(),
     ];
     let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
-    json_stdout(&verify_output, "A library-verify general cursor");
-    let (_cursor_a_revision, cursor_a_marker) =
-        promote_edited_draft(&fix.iso, &general, "cursor-a", "cursor", "CURSOR-A");
-    let (_cursor_b_revision, cursor_b_marker) =
-        promote_edited_draft(&fix.iso, &general, "cursor-b", "cursor", "CURSOR-B");
+    json_stdout(&verify_output, "A library-verify general qoder");
+    let (_qoder_a_revision, qoder_a_marker) =
+        promote_edited_draft(&fix.iso, &general, "qoder-a", "qoder", "CURSOR-A");
+    let (_qoder_b_revision, qoder_b_marker) =
+        promote_edited_draft(&fix.iso, &general, "qoder-b", "qoder", "CURSOR-B");
 
     let (_temp_b, iso_b) = empty_isolation();
     let initial_output = run(&["library-list", "--json"], &iso_b);
@@ -1638,14 +1638,14 @@ fn install_choices_on_one_machine_do_not_change_another() {
         json_stdout(&initial_output, "B initial library-list")["initialized"],
         json!(true)
     );
-    let cursor_skills_b = iso_b.join("home/.cursor/skills");
-    fs::create_dir_all(&cursor_skills_b).unwrap();
+    let qoder_skills_b = iso_b.join("home/.qoder/skills");
+    fs::create_dir_all(&qoder_skills_b).unwrap();
     let state_b = json!({
         "agents": [{
-            "id": format!("cursor:{}", cursor_skills_b.display()),
-            "name": "Cursor",
-            "type": "cursor",
-            "skillsPath": cursor_skills_b.to_string_lossy(),
+            "id": format!("qoder:{}", qoder_skills_b.display()),
+            "name": "Qoder",
+            "type": "qoder",
+            "skillsPath": qoder_skills_b.to_string_lossy(),
         }],
         "skillTags": {},
     });
@@ -1662,21 +1662,21 @@ fn install_choices_on_one_machine_do_not_change_another() {
         "library-install".to_string(),
         "pdf-tools".to_string(),
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--variant".to_string(),
-        "cursor=cursor-a".to_string(),
+        "qoder=qoder-a".to_string(),
         "--json".to_string(),
     ];
     let output = run_install_confirmed(&install_a_args, &fix.iso);
-    let installed_a = json_stdout(&output, "A install cursor-a");
+    let installed_a = json_stdout(&output, "A install qoder-a");
     assert_eq!(installed_a["items"][0]["status"], "installed");
-    assert_eq!(installed_a["items"][0]["variant"], "cursor-a");
-    let install_dir_a = fix.iso.join("home/.cursor/skills/pdf-tools");
+    assert_eq!(installed_a["items"][0]["variant"], "qoder-a");
+    let install_dir_a = fix.iso.join("home/.qoder/skills/pdf-tools");
     let install_snapshot_a = full_snapshot(&install_dir_a, &[]);
     let skill_md_a = fs::read_to_string(install_dir_a.join("SKILL.md")).unwrap();
     assert!(
-        skill_md_a.contains(&cursor_a_marker),
-        "A 应安装 cursor-a 内容"
+        skill_md_a.contains(&qoder_a_marker),
+        "A 应安装 qoder-a 内容"
     );
     let installs_path_a = fix.iso.join("data/library-installs.json");
     let installs_bytes_a = fs::read(&installs_path_a).expect("A install record bytes");
@@ -1689,34 +1689,34 @@ fn install_choices_on_one_machine_do_not_change_another() {
         "A 的本机安装记录不得出现在 B"
     );
     assert!(
-        !iso_b.join("home/.cursor/skills/pdf-tools").exists(),
-        "A 的安装不得写入 B 的 Cursor 目录"
+        !iso_b.join("home/.qoder/skills/pdf-tools").exists(),
+        "A 的安装不得写入 B 的 Qoder 目录"
     );
 
     let install_b_args = vec![
         "library-install".to_string(),
         "pdf-tools".to_string(),
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--variant".to_string(),
-        "cursor=cursor-b".to_string(),
+        "qoder=qoder-b".to_string(),
         "--json".to_string(),
     ];
     let output = run_install_confirmed(&install_b_args, &iso_b);
-    let installed_b = json_stdout(&output, "B install cursor-b");
+    let installed_b = json_stdout(&output, "B install qoder-b");
     assert_eq!(installed_b["items"][0]["status"], "installed");
-    assert_eq!(installed_b["items"][0]["variant"], "cursor-b");
-    let install_dir_b = iso_b.join("home/.cursor/skills/pdf-tools");
+    assert_eq!(installed_b["items"][0]["variant"], "qoder-b");
+    let install_dir_b = iso_b.join("home/.qoder/skills/pdf-tools");
     let install_snapshot_b = full_snapshot(&install_dir_b, &[]);
     let skill_md_b = fs::read_to_string(install_dir_b.join("SKILL.md")).unwrap();
     assert!(
-        skill_md_b.contains(&cursor_b_marker),
-        "B 应安装 cursor-b 内容"
+        skill_md_b.contains(&qoder_b_marker),
+        "B 应安装 qoder-b 内容"
     );
 
     let list_output = run(&["library-installs", "--json"], &fix.iso);
     let listing_a = json_stdout(&list_output, "A library-installs after B choice");
-    assert_eq!(listing_a["installs"][0]["variant"], "cursor-a");
+    assert_eq!(listing_a["installs"][0]["variant"], "qoder-a");
     assert_eq!(
         full_snapshot(&install_dir_a, &[]),
         install_snapshot_a,
@@ -1732,7 +1732,7 @@ fn install_choices_on_one_machine_do_not_change_another() {
         "B library-installs after simulated library sync",
     );
     assert_eq!(
-        listing_b["installs"][0]["variant"], "cursor-b",
+        listing_b["installs"][0]["variant"], "qoder-b",
         "再次同步资源库不得覆盖 B 的本机选择"
     );
     assert_eq!(
@@ -1749,21 +1749,21 @@ fn install_choices_on_one_machine_do_not_change_another() {
 
 #[test]
 fn mcp_reports_install_status_and_match_results_read_only() {
-    let fix = cursor_trae_fixture();
+    let fix = qoder_trae_fixture();
     migrate(&fix.iso);
     let general = general_revision(&fix.iso, "pdf-tools");
     let verify_args = vec![
         "library-verify".to_string(),
         general,
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--manual".to_string(),
         "passed".to_string(),
         "--json".to_string(),
     ];
     let verify_output = confirm::write(|| run_owned(&verify_args, &fix.iso));
-    json_stdout(&verify_output, "library-verify cursor for MCP");
-    let output = run_install_confirmed(&install_args("pdf-tools", &["cursor"], true), &fix.iso);
+    json_stdout(&verify_output, "library-verify qoder for MCP");
+    let output = run_install_confirmed(&install_args("pdf-tools", &["qoder"], true), &fix.iso);
     let installed = json_stdout(&output, "library-install before MCP");
     assert_eq!(installed["items"][0]["status"], "installed");
 
@@ -1798,7 +1798,7 @@ fn mcp_reports_install_status_and_match_results_read_only() {
         "match_library_variants",
         json!({
             "name":"pdf-tools",
-            "targets":["cursor","trae"],
+            "targets":["qoder","trae"],
             "choices":{"trae":"general"}
         }),
     );
@@ -1820,7 +1820,7 @@ fn mcp_reports_install_status_and_match_results_read_only() {
         "library-install".to_string(),
         "pdf-tools".to_string(),
         "--target".to_string(),
-        "cursor".to_string(),
+        "qoder".to_string(),
         "--target".to_string(),
         "trae".to_string(),
         "--variant".to_string(),
@@ -1845,16 +1845,10 @@ fn mcp_reports_install_status_and_match_results_read_only() {
 
 #[test]
 fn install_commands_and_mcp_tools_refused_before_migration() {
-    let fix = cursor_trae_fixture();
+    let fix = qoder_trae_fixture();
     let before = full_snapshot(&fix.iso, &[]);
     for args in [
-        vec![
-            "library-install",
-            "pdf-tools",
-            "--target",
-            "cursor",
-            "--yes",
-        ],
+        vec!["library-install", "pdf-tools", "--target", "qoder", "--yes"],
         vec!["library-installs"],
     ] {
         let output = run(&args, &fix.iso);
@@ -1890,7 +1884,7 @@ fn install_commands_and_mcp_tools_refused_before_migration() {
     let mut mcp = McpSession::start(&fix.iso);
     for tool in ["list_library_installs", "match_library_variants"] {
         let arguments = if tool == "match_library_variants" {
-            json!({"name":"pdf-tools","targets":["cursor"]})
+            json!({"name":"pdf-tools","targets":["qoder"]})
         } else {
             json!({})
         };
@@ -1924,7 +1918,7 @@ fn install_commands_and_mcp_tools_refused_before_migration() {
         "迁移前不得创建安装记录"
     );
     assert!(
-        !fix.iso.join("home/.cursor/skills/pdf-tools").exists(),
+        !fix.iso.join("home/.qoder/skills/pdf-tools").exists(),
         "迁移前不得写入 Harness 技能目录"
     );
 }

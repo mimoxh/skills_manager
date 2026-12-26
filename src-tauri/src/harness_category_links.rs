@@ -232,10 +232,11 @@ pub fn keep_install(
     }
     let target = canonical_target(loc, target)?;
     let records = install_records(loc)?;
-    let Some(record) = records
-        .iter()
-        .find(|record| normalize(&record.skill) == normalize(skill) && record.target == target)
-    else {
+    let harnesses = local_harnesses(loc);
+    let Some(record) = records.iter().find(|record| {
+        normalize(&record.skill) == normalize(skill)
+            && crate::library_install::record_covers(&harnesses, record, &target)
+    }) else {
         return Err(AppError::Message(format!(
             "{skill} 未安装到 {target}，无法手动保留"
         )));
@@ -454,6 +455,7 @@ struct LinkPreviewFingerprint<'a> {
 /// 手动保留且不匹配任何关联分类的项直接由安装记录构造，不经过 per-skill 分发预览。
 fn kept_item_value(
     loc: &LegacyLocations,
+    target: &str,
     record: crate::library_install::InstallRecord,
 ) -> serde_json::Value {
     let harness = local_harnesses(loc)
@@ -465,11 +467,11 @@ fn kept_item_value(
         "absent"
     };
     serde_json::json!({
-        "id": format!("{}@{}", record.skill, record.target),
+        "id": format!("{}@{target}", record.skill),
         "action": "keep",
         "cause": "已手动保留，不受关联变化影响",
-        "target": record.target,
-        "targetName": record.target_name,
+        "target": target,
+        "targetName": target_name(loc, target),
         "agentId": record.agent_id,
         "skillsPath": harness.map(|harness| harness.skills_path),
         "path": record.path,
@@ -537,6 +539,7 @@ pub fn preview_link_distribution(
     let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
     let mut installs = install_records(loc)?;
     installs.retain(|record| !hidden.contains(&record.agent_id));
+    let harnesses = local_harnesses(loc);
     let mut items = Vec::new();
     let mut conflicts = Vec::new();
     let mut per_skill_preview_ids = BTreeMap::new();
@@ -563,16 +566,17 @@ pub fn preview_link_distribution(
                 targets.push(link.target.clone());
                 linked_by.insert(link.target.clone(), matched);
             } else {
-                let install_record = installs
-                    .iter()
-                    .find(|record| record.skill == skill.name && record.target == link.target);
+                let install_record = installs.iter().find(|record| {
+                    record.skill == skill.name
+                        && crate::library_install::record_covers(&harnesses, record, &link.target)
+                });
                 let is_kept = link
                     .kept_installs
                     .iter()
                     .any(|name| normalize(name) == normalize(&skill.name));
                 if is_kept {
                     if let Some(record) = install_record {
-                        kept_records.push(record.clone());
+                        kept_records.push((link.target.clone(), record.clone()));
                     }
                     continue;
                 }
@@ -585,8 +589,8 @@ pub fn preview_link_distribution(
                 }
             }
         }
-        for record in kept_records {
-            items.push(kept_item_value(loc, record));
+        for (target, record) in kept_records {
+            items.push(kept_item_value(loc, &target, record));
         }
         if targets.is_empty() && removes.is_empty() {
             continue;

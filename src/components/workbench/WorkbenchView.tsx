@@ -3,8 +3,9 @@ import {
   ArrowRight, ArrowUp, ChevronLeft, ChevronRight, CircleCheck, ClipboardCheck, GitPullRequestArrow, KeyRound, LoaderCircle, Minus, PackageOpen, PencilLine,
   Plus, RefreshCw, ShieldAlert, WandSparkles, type LucideIcon,
 } from "lucide-react";
-import { isParked, isSelected } from "../../lib/changes";
-import { copiesOf, installsStatus } from "../../lib/places";
+import { isReadonlyTool } from "../../lib/agentType";
+import { isParked, isSelected, touches } from "../../lib/changes";
+import { installsStatus, outsideText, skillsIn } from "../../lib/places";
 import { ACTIONS, readable, requestLead, targetOf } from "../../lib/text";
 import { requestDelta } from "../../lib/requests";
 import { headline, pendingRequests, todosOf, type TodoId } from "../../lib/todos";
@@ -27,14 +28,12 @@ const TODO_ICONS: Record<TodoId, LucideIcon> = {
 
 const ACTION_ICONS: Record<string, LucideIcon> = { install: Plus, update: ArrowUp, remove: Minus, register: ClipboardCheck };
 
-const looseText = (count: number) => `${count} 个本地副本没有登记，不由资源库管理；在 Skills 页可以看到原因。`;
-
 export function WorkbenchView() {
   const { wb, state, go, openTask, openDrawer, refreshAll } = useShell();
   const { data, loading } = wb;
   const changes = useMemo(() => wb.changes.filter((change) => !isParked(change)), [wb.changes]);
   const status = installsStatus(wb).state;
-  const loose = data.installs?.localCopies.length ?? 0;
+  const outside = outsideText(data.installs);
   const pending = pendingRequests(data);
   const todos = todosOf(data);
   const { skipped } = useSelectedChanges();
@@ -54,17 +53,22 @@ export function WorkbenchView() {
 
   const flow = useMemo(() => {
     const unreadable = new Map(state.presets.filter((preset) => preset.status === "unreadable").flatMap((preset) => preset.agentIds.map((id) => [id, preset] as const)));
-    const rows = state.agents.filter((agent) => agent.type !== "universal").map((agent) => ({
-      id: agent.id,
-      name: agent.name,
-      count: (data.installs?.installs ?? []).filter((install) => install.agentId === agent.id).length + copiesOf(data.installs, agent.id).length,
-      loose: copiesOf(data.installs, agent.id).length,
-      waiting: changes.filter((change) => change.target === targetOf(agent) && change.source !== "mcp" && change.selectable && change.action !== "remove" && change.action !== "register").length,
-      broken: unreadable.has(agent.id) || status === "failed" || Boolean(data.installs?.harnesses.find((harness) => harness.agentId === agent.id)?.readError),
-      loading: status === "loading",
-    }));
+    const rows = state.agents.filter((agent) => agent.type !== "universal" && !isReadonlyTool(agent.type)).map((agent) => {
+      const harness = data.installs?.harnesses.find((entry) => entry.agentId === agent.id);
+      const here = skillsIn(data.installs, harness);
+      return {
+        id: agent.id,
+        name: agent.name,
+        count: harness?.counts.total ?? 0,
+        unmanaged: here.filter((item) => item.state === "unmanaged").length,
+        loose: here.filter((item) => item.state !== "managed" && item.state !== "unmanaged").length,
+        waiting: changes.filter((change) => touches(change, targetOf(agent)) && change.source !== "mcp" && change.selectable && change.action !== "remove" && change.action !== "register").length,
+        broken: unreadable.has(agent.id) || status === "failed" || Boolean(harness?.readError),
+        loading: status === "loading",
+      };
+    });
     for (const preset of state.presets) {
-      if (preset.status === "unreadable" && !preset.agentIds.length) rows.push({ id: preset.type, name: preset.name, count: 0, loose: 0, waiting: 0, broken: true, loading: false });
+      if (preset.status === "unreadable" && !preset.agentIds.length) rows.push({ id: preset.type, name: preset.name, count: 0, unmanaged: 0, loose: 0, waiting: 0, broken: true, loading: false });
     }
     return rows;
   }, [changes, data.installs, state.agents, state.presets, status]);
@@ -154,8 +158,8 @@ export function WorkbenchView() {
         )}
         {!libraryEmpty && !changes.length && !errors.length && !wb.planning && !loading && (
           todos.length || pending.length
-            ? <p className="sm-t2 sm-row sm-calm"><Icon className="sm-t-ok" icon={CircleCheck} />{loose ? looseText(loose) : "每个工具装的内容都和资源库一致。"}</p>
-            : <div className="sm-list"><Empty icon={CircleCheck} title="没有等你处理的事">{loose ? looseText(loose) : "每个工具都和资源库一致。"}有新的变更会出现在这里。</Empty></div>
+            ? <p className="sm-t2 sm-row sm-calm"><Icon className="sm-t-ok" icon={CircleCheck} />{outside || "每个工具装的内容都和资源库一致。"}</p>
+            : <div className="sm-list"><Empty icon={CircleCheck} title="没有等你处理的事">{outside || "每个工具都和资源库一致。"}有新的变更会出现在这里。</Empty></div>
         )}
         {wb.planning && !changes.length && !libraryEmpty && (
           <p className="sm-t2 sm-row sm-calm"><Icon className="sm-spin" icon={LoaderCircle} />正在比对资源库与本机安装…</p>

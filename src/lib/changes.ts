@@ -5,6 +5,7 @@
  * 确认时必须带着同一份请求和它自己的预览编号。这里全是纯函数，规则由 tests/ui 覆盖。
  */
 import type {
+  AffectedHarness,
   DistributionItem,
   DistributionPreview,
   InstallHint,
@@ -193,6 +194,9 @@ export interface BatchItem {
   candidates: string[];
   linkedBy: string[];
   kept: boolean;
+  /** 改的是共享目录；`affected` 是会读到它的全部工具。 */
+  sharedRoot: boolean;
+  affected: AffectedHarness[];
   backup?: string;
   observed?: string;
   selectable: boolean;
@@ -238,6 +242,8 @@ function skillItem(item: DistributionItem, name: string): BatchItem {
     candidates: item.candidates ?? [],
     linkedBy: [],
     kept: false,
+    sharedRoot: item.sharedRoot ?? false,
+    affected: item.affected ?? [],
     backup: item.backup?.path,
     observed: item.observed,
     selectable: item.selectable,
@@ -317,6 +323,8 @@ export function mcpBatch(key: string, pairs: Pairs, preview: McpDistributionOutp
       candidates: [],
       linkedBy: [],
       kept: false,
+      sharedRoot: false,
+      affected: [],
       observed: item.observed,
       selectable: item.selectable,
       defaultSelected: item.defaultSelected && item.action !== "remove",
@@ -350,6 +358,8 @@ export function maintenanceBatch(key: string, pairs: Pairs, preview: Maintenance
       candidates: [],
       linkedBy: [],
       kept: false,
+      sharedRoot: item.sharedRoot ?? false,
+      affected: item.affected ?? [],
       selectable: item.selectable,
       defaultSelected: item.defaultSelected && item.action !== "remove",
       backendSelected: item.defaultSelected,
@@ -373,8 +383,19 @@ export interface WorkbenchChange extends BatchItem {
 const SETTLED = new Set(["alreadyInstalled", "unchanged", "kept"]);
 const WAITING = new Set(["blocked", "pendingFill", "needsChoice", "noMatch"]);
 
+/** 几个工具共用一处时，后端只留第一项执行，其余随它一起变更。 */
+const isMerged = (item: BatchItem) => item.sharedRoot && item.status === "skipped" && !item.selectable;
+
+/** 执行前要让本人看到会影响哪些工具。 */
+export const affectsMany = (item: Pick<BatchItem, "sharedRoot" | "affected">) => item.sharedRoot && item.affected.length > 1;
+
+/** 这项变更会不会改到某个工具用的内容。 */
+export const touches = (change: Pick<BatchItem, "target" | "sharedRoot" | "affected">, target: string) =>
+  change.target === target || (change.sharedRoot && change.affected.some((tool) => tool.target === target));
+
 /** 没有动作、也没被拦下的项不显示；被拦下或要先选变体的要写明原因。 */
 function worthShowing(item: BatchItem) {
+  if (isMerged(item)) return false;
   if (WAITING.has(item.status)) return true;
   return item.action !== "keep" && !SETTLED.has(item.status);
 }
@@ -518,6 +539,8 @@ export async function executeBatches(
           outcome.succeeded += 1;
           const shown = batch.items.find((entry) => entry.id === item.id);
           if (shown) outcome.done.push([batch.key, shown.name, shown.target]);
+          const along = batch.items.filter((entry) => shown?.sharedRoot && isMerged(entry) && entry.path === shown.path && entry.name === shown.name && entry.action === shown.action);
+          outcome.done.push(...along.map((entry): [string, string, string] => [batch.key, entry.name, entry.target]));
         }
         if (item.result === "failed") outcome.failures.push(`${item.id}：${item.reason ?? "执行失败"}`);
       }

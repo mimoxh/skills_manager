@@ -1,4 +1,7 @@
-import { Asterisk, Box, Boxes, Braces, Cherry, Code, Hexagon, Sparkles, SquareTerminal, type LucideIcon } from "lucide-react";
+import {
+  Asterisk, Bot, Box, Boxes, Braces, Cherry, CircleDot, Code, Compass, Cpu, Feather, FolderSymlink, Hexagon, Orbit, Rabbit, Send, Shell, Sparkles, SquareTerminal,
+  Workflow, type LucideIcon,
+} from "lucide-react";
 
 const ICONS: Record<string, LucideIcon> = {
   claudeCode: Asterisk,
@@ -9,6 +12,18 @@ const ICONS: Record<string, LucideIcon> = {
   claudeCowork: Boxes,
   opencode: Code,
   cherryStudio: Cherry,
+  antigravity: Orbit,
+  devin: Workflow,
+  mimocode: Rabbit,
+  xiaomiMimo: Cpu,
+  alma: Feather,
+  qoder: CircleDot,
+  qoderCn: CircleDot,
+  dsh: Shell,
+  orcaBots: Bot,
+  hermes: Send,
+  kiro: Compass,
+  shared: FolderSymlink,
 };
 
 /** 工具图标；自定义工具（`custom:…`）用终端。 */

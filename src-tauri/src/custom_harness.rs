@@ -51,15 +51,14 @@ fn lexical_path_key(path: &str) -> String {
     }
 }
 
+/// 用来判断两个目录是不是同一处：存在时取真实位置，否则比较写法。
+pub(crate) fn dir_key(path: &Path) -> String {
+    let real = path.canonicalize();
+    lexical_path_key(&real.as_deref().unwrap_or(path).to_string_lossy())
+}
+
 pub(crate) fn same_skills_path(left: &str, right: &str) -> bool {
-    let left_path = Path::new(left);
-    let right_path = Path::new(right);
-    if left_path.exists() && right_path.exists() {
-        if let (Ok(left), Ok(right)) = (left_path.canonicalize(), right_path.canonicalize()) {
-            return left == right;
-        }
-    }
-    lexical_path_key(left) == lexical_path_key(right)
+    dir_key(Path::new(left)) == dir_key(Path::new(right))
 }
 
 /// 检测到的 Harness 是否就是某个已保存的 Harness：同类型且指向同一技能目录（写法可以不同）。
@@ -71,6 +70,16 @@ pub(crate) fn is_already_saved<'a>(
         agent.agent_type == detected.agent_type
             && same_skills_path(&agent.skills_path, &detected.skills_path)
     })
+}
+
+/// 共享目录不是某一个工具：加成自定义 Harness 会和各工具的共享计数、安装互相矛盾，一律拒绝。
+pub(crate) fn refuse_shared_folder(skills_path: &str) -> AppResult<()> {
+    if crate::harness::is_shared_skills_path(skills_path) {
+        return Err(AppError::Message(format!(
+            "{skills_path} 已作为原生共享目录管理，不能再添加成单独的 Harness；读取它的工具会自动显示共享生效的 Skill"
+        )));
+    }
+    Ok(())
 }
 
 fn mcp_format_extensions(format: &str) -> &'static [&'static str] {
@@ -97,6 +106,7 @@ pub fn validate_and_normalize(
     if profile.skills_path.is_empty() {
         return Err(AppError::Message("自定义 Harness 需要技能目录".to_string()));
     }
+    refuse_shared_folder(&profile.skills_path)?;
     if let Some(existing) = existing_agents.iter().find(|existing| {
         existing.id != profile.id && same_skills_path(&existing.skills_path, &profile.skills_path)
     }) {

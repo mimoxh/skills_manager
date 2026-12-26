@@ -132,6 +132,7 @@ const GATED_COMMANDS: &[&str] = &[
     "migration-confirm",
     "migration-rollback",
     "remove-library-mcp",
+    "stale-records-clean",
     "unhide-agent",
     "unhide-harness",
     "uninstall",
@@ -1268,6 +1269,7 @@ pub fn print_help() {
     println!("  skills-manager library-link-distribute [--target <目标>]... 预览关联分类建议的 Skill 分发");
     println!("    --preview-id <编号>            确认执行预览中的勾选项");
     println!("    --select/--deselect <项>       调整勾选项（可重复）");
+    println!("  skills-manager stale-records-clean 列出旧版状态里目标已不存在的记录，备份 state.json 后清理（支持 --json）");
     println!("  skills-manager library-takeover-register 列出全部已接管、待登记的副本并批量登记（支持 --json）");
     println!("    --preview-id <编号> --all      登记全部可登记的；也可用 --select/--deselect <项> 逐个勾选");
     println!("  skills-manager library-install-keep <Skill> --target <目标> 手动保留安装，不受关联变化影响（支持 --json）");
@@ -4699,9 +4701,16 @@ fn print_registrations(preview: &crate::distribution::RegistrationPreview) {
     }
 }
 
-/// 批量登记接管待确认的副本：不带 --preview-id 只读预览。
-pub fn library_takeover_register(args: &[String]) -> AppResult<()> {
-    attach_console_if_needed(Some("library-takeover-register"));
+/// `--preview-id`、`--all`、`--select`、`--deselect` 与 `--json`。
+struct BatchArgs {
+    json: bool,
+    all: bool,
+    preview_id: Option<String>,
+    select: Vec<String>,
+    deselect: Vec<String>,
+}
+
+fn batch_args(args: &[String]) -> AppResult<BatchArgs> {
     let (mut json, mut all) = (false, false);
     let (mut preview_id, mut select, mut deselect) = (None, Vec::new(), Vec::new());
     let mut rest = args.iter();
@@ -4725,6 +4734,77 @@ pub fn library_takeover_register(args: &[String]) -> AppResult<()> {
             "--all、--select 与 --deselect 只能与 --preview-id 一起使用".to_string(),
         ));
     }
+    Ok(BatchArgs {
+        json,
+        all,
+        preview_id,
+        select,
+        deselect,
+    })
+}
+
+fn print_stale_records(preview: &crate::stale_records::StaleRecordsPreview) {
+    if preview.items.is_empty() {
+        println!("没有失效的记录");
+        return;
+    }
+    println!(
+        "{}（共 {} 条）：",
+        if preview.executed { "已清理的失效记录" } else { "记录已失效，未清理" },
+        preview.items.len()
+    );
+    for item in &preview.items {
+        println!(
+            "  {} — {} → {}（{}）",
+            item.id, item.skill, item.harness_name, item.kind_name
+        );
+        println!("    目录 {}", item.path);
+        println!("    {}", item.reason);
+    }
+    match &preview.backup {
+        Some(backup) => println!(
+            "已清理 {} 条；清理前的 state.json 备份在 {backup}",
+            preview.removed.unwrap_or_default()
+        ),
+        None => println!(
+            "清理前会自动备份 state.json；全部清理请使用 --preview-id {} --all",
+            preview.preview_id
+        ),
+    }
+}
+
+/// 清理旧状态里目标已不存在的记录：不带 --preview-id 只读预览。
+pub fn stale_records_clean(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("stale-records-clean"));
+    let BatchArgs { json, all, preview_id, mut select, deselect } = batch_args(args)?;
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let ctx = crate::change_gate::Ctx::new(&locations, None);
+    if all {
+        let items = crate::stale_records::preview(&locations)?.items;
+        select.extend(items.into_iter().map(|item| item.id));
+    }
+    let op = crate::maintenance::StaleRecordsClean {
+        choice: cli_choice(preview_id, select, deselect),
+    };
+    let show = || {
+        print_stale_records(&op.preview(&ctx)?);
+        Ok(())
+    };
+    let Some(preview) = submit_with(&ctx, &op, json, show)? else {
+        return Ok(());
+    };
+    if json {
+        print_json(&preview)?;
+    } else {
+        print_stale_records(&preview);
+    }
+    Ok(())
+}
+
+/// 批量登记接管待确认的副本：不带 --preview-id 只读预览。
+pub fn library_takeover_register(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-takeover-register"));
+    let BatchArgs { json, all, preview_id, mut select, deselect } = batch_args(args)?;
     let locations = crate::legacy_migration::LegacyLocations::from_env()?;
     let ctx = crate::change_gate::Ctx::new(&locations, None);
     if all {
@@ -4752,6 +4832,23 @@ pub fn library_takeover_register(args: &[String]) -> AppResult<()> {
         print_registrations(&preview);
     }
     Ok(())
+}
+
+fn counts_text(counts: &crate::local_copies::Counts) -> String {
+    let mut parts = vec![format!("共 {} 个 Skill", counts.total)];
+    for (name, count) in [
+        ("自己目录", counts.direct),
+        ("共享目录", counts.shared),
+        ("其他 Harness 的目录", counts.foreign),
+        ("其中未接管", counts.unmanaged),
+        ("另有系统内置（不计入）", counts.system),
+        ("应用内置（不计入）", counts.builtin),
+    ] {
+        if count > 0 {
+            parts.push(format!("{name} {count}"));
+        }
+    }
+    parts.join("，")
 }
 
 /// 只读列出本机 Harness、资源库独立安装记录与未登记的本地副本。
@@ -4796,9 +4893,19 @@ pub fn library_installs(args: &[String]) -> AppResult<()> {
             "  {}（{}，{}）{}",
             harness.target_name, harness.target, supported, harness.skills_path
         );
+        if let Some(root) = &harness.install_root {
+            println!("    新安装写到 {root}");
+        }
+        println!("    {}", counts_text(&harness.counts));
         if let Some(reason) = &harness.read_error {
             println!("    读取失败：{reason}");
         }
+        for warning in &harness.warnings {
+            println!("    提示：{}（{}）", warning.message, warning.path);
+        }
+    }
+    for notice in &listing.notices {
+        println!("  {}：{}", notice.target_name, notice.message);
     }
     println!("安装记录（共 {} 条）：", listing.installs.len());
     for view in &listing.installs {
@@ -4840,6 +4947,7 @@ pub fn library_installs(args: &[String]) -> AppResult<()> {
                 "linked" => "链接",
                 "renamed" => "目录名不同",
                 "modified" => "内容不同",
+                "unmanaged" => "未接管",
                 _ => "读取失败",
             }
         );

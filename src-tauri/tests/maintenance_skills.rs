@@ -26,7 +26,7 @@ const IMPORT: &str = "skills-manager-import";
 const ALL: [&str; 5] = [VARIANT, IMPORT, UPDATE, CLASSIFY, MCP];
 const TARGETS: [(&str, &str, &str); 3] = [
     ("claudeCode", "Claude Code", ".claude"),
-    ("cursor", "Cursor", ".cursor"),
+    ("qoder", "Qoder", ".qoder"),
     ("trae", "Trae", ".trae"),
 ];
 
@@ -36,7 +36,7 @@ struct Iso {
 }
 
 impl Iso {
-    /// Claude Code、Cursor、Trae 三个 Harness；资源库已初始化，内有一个 pdf-tools。
+    /// Claude Code、Qoder、Trae 三个 Harness；资源库已初始化，内有一个 pdf-tools。
     fn new() -> Self {
         let iso = Self::unmigrated();
         let preview = iso.json(&["migration-preview", "--json"]);
@@ -280,7 +280,7 @@ fn chosen_skill_is_installed_recognized_and_stays_out_of_the_library_and_sync() 
         .join("SKILL.md")
         .is_file());
     assert_eq!(iso.status(IMPORT, "claudeCode")["status"], "notInstalled");
-    assert_eq!(iso.status(VARIANT, "cursor")["status"], "notInstalled");
+    assert_eq!(iso.status(VARIANT, "qoder")["status"], "notInstalled");
     // 除了 Harness 里的这一份和本机安装记录，其他都没变。
     let after = iso.snapshot();
     let touched: Vec<&String> = after
@@ -318,7 +318,7 @@ fn chosen_skill_is_installed_recognized_and_stays_out_of_the_library_and_sync() 
 #[test]
 fn maintenance_skills_are_not_synced() {
     let iso = Iso::new();
-    iso.install(&ALL.map(|name| (name, "cursor")));
+    iso.install(&ALL.map(|name| (name, "qoder")));
     let s3 = local_s3::LocalS3::start(
         &iso.root.join("../s3"),
         &["demo"],
@@ -391,8 +391,8 @@ fn upgrade_is_previewed_then_applied_only_after_confirmation() {
     let iso = Iso::new();
     iso.install(&[
         (VARIANT, "claudeCode"),
-        (VARIANT, "cursor"),
-        (IMPORT, "cursor"),
+        (VARIANT, "qoder"),
+        (IMPORT, "qoder"),
     ]);
     let version = iso.json(&["maintenance-skills", "--json"])["skills"][0]["version"].clone();
     let old = installed_by_other_version(&iso, VARIANT, "claudeCode", "0.9.0");
@@ -421,7 +421,7 @@ fn upgrade_is_previewed_then_applied_only_after_confirmation() {
     assert_eq!(iso.status(VARIANT, "claudeCode")["status"], "current");
     assert_eq!(
         installed_text(&iso, VARIANT, "claudeCode"),
-        installed_text(&iso, VARIANT, "cursor")
+        installed_text(&iso, VARIANT, "qoder")
     );
     let names: Vec<_> = fs::read_dir(iso.skills_dir("claudeCode"))
         .unwrap()
@@ -437,9 +437,9 @@ fn upgrade_is_previewed_then_applied_only_after_confirmation() {
 #[test]
 fn newer_install_is_not_downgraded() {
     let iso = Iso::new();
-    iso.install(&[(VARIANT, "cursor")]);
-    let newer = installed_by_other_version(&iso, VARIANT, "cursor", "99.0.0");
-    let pair = format!("{VARIANT}=cursor");
+    iso.install(&[(VARIANT, "qoder")]);
+    let newer = installed_by_other_version(&iso, VARIANT, "qoder", "99.0.0");
+    let pair = format!("{VARIANT}=qoder");
     let preview = iso.json(&["maintenance-skills-distribute", "--target", &pair, "--json"]);
     assert_eq!(preview["status"], "previewOnly", "{preview}");
     assert_eq!(preview["items"][0]["action"], "keep");
@@ -447,16 +447,16 @@ fn newer_install_is_not_downgraded() {
         .as_str()
         .unwrap()
         .contains("不会降级"));
-    assert_eq!(installed_text(&iso, VARIANT, "cursor"), newer);
+    assert_eq!(installed_text(&iso, VARIANT, "qoder"), newer);
 }
 
 /// 本机改过的安装与别人放的同名目录：默认不动；明确勾选后先备份再换。
 #[test]
 fn local_edits_and_foreign_directories_are_kept_unless_chosen_and_then_backed_up() {
     let iso = Iso::new();
-    iso.install(&[(VARIANT, "cursor")]);
+    iso.install(&[(VARIANT, "qoder")]);
     fs::write(
-        iso.installed("cursor", VARIANT).join("SKILL.md"),
+        iso.installed("qoder", VARIANT).join("SKILL.md"),
         "我改过的说明",
     )
     .unwrap();
@@ -467,10 +467,10 @@ fn local_edits_and_foreign_directories_are_kept_unless_chosen_and_then_backed_up
         skill_md(VARIANT, "3.0.0", "别人的"),
     )
     .unwrap();
-    assert_eq!(iso.status(VARIANT, "cursor")["status"], "modified");
+    assert_eq!(iso.status(VARIANT, "qoder")["status"], "modified");
     assert_eq!(iso.status(VARIANT, "trae")["status"], "occupied");
 
-    let pairs = [format!("{VARIANT}=cursor"), format!("{VARIANT}=trae")];
+    let pairs = [format!("{VARIANT}=qoder"), format!("{VARIANT}=trae")];
     let base = [
         "maintenance-skills-distribute",
         "--target",
@@ -487,7 +487,7 @@ fn local_edits_and_foreign_directories_are_kept_unless_chosen_and_then_backed_up
         assert_eq!(item["selectable"], true);
     }
 
-    let id = format!("{VARIANT}@cursor");
+    let id = format!("{VARIANT}@qoder");
     let mut args = base.to_vec();
     args.extend(["--select", &id]);
     let done = iso.write(&args);
@@ -499,7 +499,7 @@ fn local_edits_and_foreign_directories_are_kept_unless_chosen_and_then_backed_up
         .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
         .collect();
     assert!(saved.iter().any(|text| text == "我改过的说明"), "{saved:?}");
-    assert_eq!(iso.status(VARIANT, "cursor")["status"], "current");
+    assert_eq!(iso.status(VARIANT, "qoder")["status"], "current");
     assert_eq!(iso.status(VARIANT, "trae")["status"], "occupied");
     assert!(fs::read_to_string(foreign.join("SKILL.md"))
         .unwrap()
@@ -510,12 +510,12 @@ fn local_edits_and_foreign_directories_are_kept_unless_chosen_and_then_backed_up
 #[test]
 fn replacing_a_directory_with_executables_needs_desktop_approval() {
     let iso = Iso::new();
-    let foreign = iso.installed("cursor", IMPORT);
+    let foreign = iso.installed("qoder", IMPORT);
     fs::create_dir_all(foreign.join("scripts")).unwrap();
     fs::write(foreign.join("SKILL.md"), skill_md(IMPORT, "1.0.0", "别的")).unwrap();
     fs::write(foreign.join("scripts/run.sh"), "#!/bin/sh\necho 1\n").unwrap();
     let before = iso.snapshot();
-    let (pair, id) = (format!("{IMPORT}=cursor"), format!("{IMPORT}@cursor"));
+    let (pair, id) = (format!("{IMPORT}=qoder"), format!("{IMPORT}@qoder"));
     let args = [
         "maintenance-skills-distribute",
         "--target",
@@ -545,15 +545,15 @@ fn replacing_a_directory_with_executables_needs_desktop_approval() {
 #[test]
 fn a_target_changed_after_the_preview_is_left_alone() {
     let iso = Iso::new();
-    iso.install(&[(VARIANT, "cursor")]);
-    installed_by_other_version(&iso, VARIANT, "cursor", "0.9.0");
+    iso.install(&[(VARIANT, "qoder")]);
+    installed_by_other_version(&iso, VARIANT, "qoder", "0.9.0");
     let args = ["maintenance-skills-distribute", "--json"];
     let first = iso.run(&args);
     let preview: Value = serde_json::from_slice(&first.stdout).unwrap();
     let id = preview["previewId"].as_str().unwrap();
     let code = confirm::code_of(&first);
     // 另一版旧内容：仍可升级，但已不是预览过的那一份。
-    installed_by_other_version(&iso, VARIANT, "cursor", "0.8.0");
+    installed_by_other_version(&iso, VARIANT, "qoder", "0.8.0");
     let before = iso.snapshot();
     iso.refused(&confirm::with_code(&args, &code));
     let error = iso.refused(&[
@@ -571,8 +571,8 @@ fn a_target_changed_after_the_preview_is_left_alone() {
 #[test]
 fn failed_upgrade_restores_the_previous_install() {
     let iso = Iso::new();
-    iso.install(&[(VARIANT, "cursor")]);
-    let old = installed_by_other_version(&iso, VARIANT, "cursor", "0.9.0");
+    iso.install(&[(VARIANT, "qoder")]);
+    let old = installed_by_other_version(&iso, VARIANT, "qoder", "0.9.0");
     let args = ["maintenance-skills-distribute", "--json"];
     let code = confirm::code_of(&iso.run(&args));
     let before = iso.snapshot();
@@ -586,8 +586,8 @@ fn failed_upgrade_restores_the_previous_install() {
         .unwrap();
     assert!(!output.status.success(), "{}", text(&output));
     assert_same(&before, &iso.snapshot(), "失败后应恢复原样");
-    assert_eq!(installed_text(&iso, VARIANT, "cursor"), old);
-    assert_eq!(iso.status(VARIANT, "cursor")["status"], "upgradable");
+    assert_eq!(installed_text(&iso, VARIANT, "qoder"), old);
+    assert_eq!(iso.status(VARIANT, "qoder")["status"], "upgradable");
 }
 
 // ── 移除 ──────────────────────────────────────────────────────────────
@@ -604,10 +604,10 @@ fn removing_only_uninstalls_the_chosen_copy() {
     let iso = Iso::new();
     iso.install(&[
         (VARIANT, "claudeCode"),
-        (VARIANT, "cursor"),
-        (IMPORT, "cursor"),
+        (VARIANT, "qoder"),
+        (IMPORT, "qoder"),
     ]);
-    let user_skill = iso.skills_dir("cursor").join("my-own");
+    let user_skill = iso.skills_dir("qoder").join("my-own");
     fs::create_dir_all(&user_skill).unwrap();
     fs::write(
         user_skill.join("SKILL.md"),
@@ -616,7 +616,7 @@ fn removing_only_uninstalls_the_chosen_copy() {
     .unwrap();
     let before = iso.snapshot();
     let library = library_only(&iso);
-    let pair = format!("{VARIANT}=cursor");
+    let pair = format!("{VARIANT}=qoder");
     let args = ["maintenance-skills-distribute", "--remove", &pair, "--json"];
     let first = iso.run(&args);
     let preview: Value = serde_json::from_slice(&first.stdout).unwrap();
@@ -628,15 +628,15 @@ fn removing_only_uninstalls_the_chosen_copy() {
     assert_eq!(preview["status"], "previewOnly", "{preview}");
     assert_same(&before, &iso.snapshot(), "预览不得写入");
 
-    let id = format!("{VARIANT}@cursor");
+    let id = format!("{VARIANT}@qoder");
     let mut chosen = args.to_vec();
     chosen.extend(["--select", &id]);
     let done = iso.write(&chosen);
     assert_eq!(done["summary"]["succeeded"], 1, "{done}");
-    assert_eq!(iso.status(VARIANT, "cursor")["status"], "notInstalled");
-    assert!(!iso.installed("cursor", VARIANT).exists());
+    assert_eq!(iso.status(VARIANT, "qoder")["status"], "notInstalled");
+    assert!(!iso.installed("qoder", VARIANT).exists());
     assert_eq!(iso.status(VARIANT, "claudeCode")["status"], "current");
-    assert_eq!(iso.status(IMPORT, "cursor")["status"], "current");
+    assert_eq!(iso.status(IMPORT, "qoder")["status"], "current");
     assert_same(&library, &library_only(&iso), "移除不得影响资源库");
     // 只少了这一份与它的安装记录。
     let after = iso.snapshot();
@@ -649,8 +649,8 @@ fn removing_only_uninstalls_the_chosen_copy() {
         changed,
         [
             "data/maintenance-skills.json",
-            &format!("home/.cursor/skills/{VARIANT}"),
-            &format!("home/.cursor/skills/{VARIANT}/SKILL.md"),
+            &format!("home/.qoder/skills/{VARIANT}"),
+            &format!("home/.qoder/skills/{VARIANT}/SKILL.md"),
         ]
     );
     let again = iso.json(&args);
@@ -661,14 +661,14 @@ fn removing_only_uninstalls_the_chosen_copy() {
 #[test]
 fn removing_an_edited_copy_backs_it_up_and_foreign_directories_are_never_removed() {
     let iso = Iso::new();
-    iso.install(&[(VARIANT, "cursor")]);
-    let edited = iso.installed("cursor", VARIANT);
+    iso.install(&[(VARIANT, "qoder")]);
+    let edited = iso.installed("qoder", VARIANT);
     fs::write(edited.join("SKILL.md"), "我改过的说明").unwrap();
     let foreign = iso.installed("trae", VARIANT);
     fs::create_dir_all(&foreign).unwrap();
     fs::write(foreign.join("SKILL.md"), "别人的").unwrap();
-    let pairs = [format!("{VARIANT}=cursor"), format!("{VARIANT}=trae")];
-    let ids = [format!("{VARIANT}@cursor"), format!("{VARIANT}@trae")];
+    let pairs = [format!("{VARIANT}=qoder"), format!("{VARIANT}=trae")];
+    let ids = [format!("{VARIANT}@qoder"), format!("{VARIANT}@trae")];
     let refused = iso.refused(&[
         "maintenance-skills-distribute",
         "--remove",
@@ -703,18 +703,18 @@ fn removing_an_edited_copy_backs_it_up_and_foreign_directories_are_never_removed
 #[test]
 fn rollback_lists_the_leftover_installs_and_migration_protection_still_holds() {
     let iso = Iso::new();
-    iso.install(&[(IMPORT, "cursor"), (VARIANT, "trae")]);
+    iso.install(&[(IMPORT, "qoder"), (VARIANT, "trae")]);
     let plan = iso.json(&["migration-rollback", "--json"]);
     let left = find(&plan["harnessInstalls"], "skill", IMPORT);
-    assert_eq!(left["target"], "cursor", "{plan}");
+    assert_eq!(left["target"], "qoder", "{plan}");
     assert_eq!(left["linked"], false);
     let next = left["next"].as_str().unwrap();
     assert_eq!(
         next,
-        format!("maintenance-skills-distribute --remove {IMPORT}=cursor")
+        format!("maintenance-skills-distribute --remove {IMPORT}=qoder")
     );
     // 列出的命令确实能移除它。
-    let id = format!("{IMPORT}@cursor");
+    let id = format!("{IMPORT}@qoder");
     let mut args: Vec<&str> = next.split(' ').collect();
     args.extend(["--select", &id, "--json"]);
     assert_eq!(iso.write(&args)["summary"]["succeeded"], 1);
@@ -722,7 +722,7 @@ fn rollback_lists_the_leftover_installs_and_migration_protection_still_holds() {
     iso.write(&["migration-rollback", "--yes", "--json"]);
     let before = iso.snapshot();
     for (flag, pair) in [
-        ("--target", format!("{IMPORT}=cursor")),
+        ("--target", format!("{IMPORT}=qoder")),
         ("--remove", format!("{VARIANT}=trae")),
     ] {
         let error = iso.refused(&["maintenance-skills-distribute", flag, &pair, "--json"]);
@@ -876,9 +876,9 @@ fn external_agents_install_maintenance_skills_through_the_same_confirmation() {
 #[test]
 fn maintenance_skills_cannot_enter_the_library_or_the_old_hub_list() {
     let iso = Iso::new();
-    iso.install(&[(VARIANT, "cursor"), (IMPORT, "cursor")]);
+    iso.install(&[(VARIANT, "qoder"), (IMPORT, "qoder")]);
     let library = library_only(&iso);
-    let installed = iso.installed("cursor", VARIANT);
+    let installed = iso.installed("qoder", VARIANT);
     let installed = installed.to_str().unwrap();
     let error = iso.refused(&["library-add", installed, "--json"]);
     assert!(error.contains("内置的维护 Skill"), "{error}");
@@ -973,9 +973,9 @@ fn outside_drafts(iso: &Iso) -> BTreeMap<String, Vec<u8>> {
 #[test]
 fn variant_skill_flow_edits_only_drafts_and_confirms_library_and_install_separately() {
     let iso = Iso::new();
-    iso.install(&[(VARIANT, "cursor")]);
+    iso.install(&[(VARIANT, "qoder")]);
     let mut mcp = McpSession::start(&iso);
-    required_tools(&iso, &mut mcp, VARIANT, "cursor");
+    required_tools(&iso, &mut mcp, VARIANT, "qoder");
 
     // 选原版、建草稿、只在草稿里改。
     assert!(mcp
@@ -987,18 +987,18 @@ fn variant_skill_flow_edits_only_drafts_and_confirms_library_and_install_separat
     let outside = outside_drafts(&iso);
     let draft = mcp.ok("create_draft", json!({"revision": original}));
     let id = draft["id"].as_str().unwrap().to_string();
-    let content = skill_md("pdf-tools", "1.3.0", "给 Cursor 改写的正文");
+    let content = skill_md("pdf-tools", "1.3.0", "给 Qoder 改写的正文");
     mcp.ok(
         "write_draft_file",
         json!({"id": id, "path": "SKILL.md", "content": content}),
     );
 
     // 逐个目标验证；人工验收由本人完成。验证后再改，结论作废。
-    let request = json!({"id": id, "variant": "for-cursor", "targets": ["cursor"]});
-    let step = mcp.ok("verify_draft", json!({"id": id, "target": "cursor"}));
+    let request = json!({"id": id, "variant": "for-qoder", "targets": ["qoder"]});
+    let step = mcp.ok("verify_draft", json!({"id": id, "target": "qoder"}));
     assert_eq!(step["status"], "pending", "{step}");
     mcp.refused("promote_draft", request.clone());
-    accept_draft(&iso, &id, "cursor");
+    accept_draft(&iso, &id, "qoder");
     assert_eq!(
         mcp.ok("promote_draft", request.clone())["status"],
         "needsConfirmation"
@@ -1009,7 +1009,7 @@ fn variant_skill_flow_edits_only_drafts_and_confirms_library_and_install_separat
         json!({"id": id, "path": "SKILL.md", "content": content}),
     );
     mcp.refused("promote_draft", request.clone());
-    accept_draft(&iso, &id, "cursor");
+    accept_draft(&iso, &id, "qoder");
     let wrong = json!({"id": id, "variant": "for-trae", "targets": ["trae"]});
     mcp.refused("promote_draft", wrong);
     assert_same(&outside, &outside_drafts(&iso), "入库前只能写草稿");
@@ -1018,7 +1018,7 @@ fn variant_skill_flow_edits_only_drafts_and_confirms_library_and_install_separat
     let revision = promoted["revision"].as_str().unwrap().to_string();
     let skill = mcp.ok("get_library_skill", json!({"name": "pdf-tools"}));
     assert_eq!(revision_of(&skill, "general"), original, "原版修订不变");
-    assert_eq!(revision_of(&skill, "for-cursor"), revision);
+    assert_eq!(revision_of(&skill, "for-qoder"), revision);
     for (path, bytes) in outside
         .iter()
         .filter(|(path, _)| path.starts_with("data/library/revisions/"))
@@ -1027,16 +1027,16 @@ fn variant_skill_flow_edits_only_drafts_and_confirms_library_and_install_separat
     }
 
     // 入库没有安装；安装另走一次预览与确认，没验证过的目标装不了。
-    for target in ["claudeCode", "cursor", "trae"] {
+    for target in ["claudeCode", "qoder", "trae"] {
         assert!(!iso.installed(target, "pdf-tools").exists());
     }
     let to = |target: &str| json!({"name": "pdf-tools", "targets": [target]});
     let blocked = mcp.call("distribute_library_skill", to("trae"));
     assert!(!blocked.to_string().contains("needsConfirmation"));
     assert!(!iso.installed("trae", "pdf-tools").exists());
-    mcp.confirmed("distribute_library_skill", to("cursor"));
+    mcp.confirmed("distribute_library_skill", to("qoder"));
     assert!(
-        fs::read_to_string(iso.installed("cursor", "pdf-tools").join("SKILL.md"))
+        fs::read_to_string(iso.installed("qoder", "pdf-tools").join("SKILL.md"))
             .unwrap()
             .contains("再次改写的正文")
     );
@@ -1061,9 +1061,9 @@ fn variant_with_a_script_waits_for_desktop_approval() {
             json!({"id": id, "path": path, "content": content}),
         );
     }
-    accept_draft(&iso, &id, "cursor");
+    accept_draft(&iso, &id, "qoder");
     let library = library_only(&iso);
-    let request = json!({"id": id, "variant": "scripted", "targets": ["cursor"]});
+    let request = json!({"id": id, "variant": "scripted", "targets": ["qoder"]});
     let response = mcp.call("promote_draft", request.clone());
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
     let pending: Value = serde_json::from_str(text).unwrap();
@@ -1172,23 +1172,23 @@ fn import_skill_flow_returns_differences_and_waits_for_a_choice_per_same_name_it
     assert_same(&untouched, &originals(&iso), "来源文件不变");
 
     // 导入没有安装；验证通过后，安装另走一次确认。
-    assert!(!iso.installed("cursor", "notes-imported").exists());
+    assert!(!iso.installed("qoder", "notes-imported").exists());
     let revision = revision_of(&separate, "general");
-    let to_cursor = json!({"name": "notes-imported", "targets": ["cursor"]});
-    let blocked = mcp.call("distribute_library_skill", to_cursor.clone());
+    let to_qoder = json!({"name": "notes-imported", "targets": ["qoder"]});
+    let blocked = mcp.call("distribute_library_skill", to_qoder.clone());
     assert!(!blocked.to_string().contains("needsConfirmation"));
     iso.write(&[
         "library-verify",
         &revision,
         "--target",
-        "cursor",
+        "qoder",
         "--manual",
         "passed",
         "--json",
     ]);
-    mcp.confirmed("distribute_library_skill", to_cursor);
+    mcp.confirmed("distribute_library_skill", to_qoder);
     assert!(iso
-        .installed("cursor", "notes-imported")
+        .installed("qoder", "notes-imported")
         .join("SKILL.md")
         .is_file());
 }
@@ -1217,7 +1217,7 @@ fn unavailable_tools_fail_with_a_reason_and_write_nothing() {
         ),
         (
             "distribute_maintenance_skills",
-            json!({"targets": [format!("{VARIANT}=cursor")]}),
+            json!({"targets": [format!("{VARIANT}=qoder")]}),
         ),
     ] {
         let reason = mcp.refused(tool, arguments);
@@ -1324,9 +1324,9 @@ fn mcp_skill_flow_can_only_request_launch_command_changes() {
     let iso = Iso::new();
     let claude = claude_mcp_config(&iso);
     let original = fs::read_to_string(&claude).unwrap();
-    iso.install(&[(MCP, "cursor")]);
+    iso.install(&[(MCP, "qoder")]);
     let mut mcp = McpSession::start(&iso);
-    required_tools(&iso, &mut mcp, MCP, "cursor");
+    required_tools(&iso, &mut mcp, MCP, "qoder");
 
     // 扫描只读、不带密钥，与 CLI 给出相同候选。
     let before = iso.snapshot();
@@ -1654,7 +1654,7 @@ fn accept_revision(iso: &Iso, revision: &str, target: &str) {
     ]);
 }
 
-/// 从上游导入 kit 1.0.0，装到 cursor（跟随）与 trae（固定）。
+/// 从上游导入 kit 1.0.0，装到 qoder（跟随）与 trae（固定）。
 fn installed_from_upstream(iso: &Iso) -> String {
     let repo = publish(iso, "1.0.0", &[]);
     let path = repo.to_string_lossy().replace('\\', "/");
@@ -1667,7 +1667,7 @@ fn installed_from_upstream(iso: &Iso) -> String {
         .as_str()
         .unwrap()
         .to_string();
-    for target in ["cursor", "trae"] {
+    for target in ["qoder", "trae"] {
         accept_revision(iso, &revision, target);
         iso.write(&["library-distribute", "kit", "--target", target, "--json"]);
     }
@@ -1683,11 +1683,11 @@ fn kit_version(iso: &Iso, target: &str) -> String {
 #[test]
 fn update_skill_flow_skips_pinned_installs_and_confirms_every_step() {
     let iso = Iso::new();
-    iso.install(&[(UPDATE, "cursor")]);
+    iso.install(&[(UPDATE, "qoder")]);
     let old = installed_from_upstream(&iso);
     publish(&iso, "1.1.0", &[]);
     let mut mcp = McpSession::start(&iso);
-    required_tools(&iso, &mut mcp, UPDATE, "cursor");
+    required_tools(&iso, &mut mcp, UPDATE, "qoder");
 
     // 没有更新时也只读。
     let before = iso.snapshot();
@@ -1702,14 +1702,14 @@ fn update_skill_flow_skips_pinned_installs_and_confirms_every_step() {
         "{stored}"
     );
     let new = check["items"][0]["upstream"]["revision"].as_str().unwrap();
-    assert!(kit_version(&iso, "cursor").contains("上游 1.0.0"));
+    assert!(kit_version(&iso, "qoder").contains("上游 1.0.0"));
     // 新修订没有验证：不能推进推荐，也没有可更新的安装。
     let early = mcp.ok("update_library_installs", only_kit.clone());
     assert_eq!(early["status"], "previewOnly", "{early}");
-    let request = json!({"revision": new, "target": "cursor"});
+    let request = json!({"revision": new, "target": "qoder"});
     let step = mcp.ok("verify_library_revision", request);
     assert_eq!(step["status"], "pending", "人工验收由本人完成：{step}");
-    accept_revision(&iso, new, "cursor");
+    accept_revision(&iso, new, "qoder");
     accept_revision(&iso, new, "trae");
     let advanced = mcp.confirmed("apply_library_upstream", only_kit.clone());
     assert_eq!(
@@ -1723,7 +1723,7 @@ fn update_skill_flow_skips_pinned_installs_and_confirms_every_step() {
     let pinned = find(&preview["items"], "target", "trae");
     assert_eq!(pinned["selectable"], false, "{pinned}");
     let preview = mcp.ok("update_library_installs", only_kit.clone());
-    assert_eq!(preview["selected"], json!(["kit@cursor"]), "{preview}");
+    assert_eq!(preview["selected"], json!(["kit@qoder"]), "{preview}");
     assert_same(&before, &iso.snapshot(), "确认前不得更新");
     let mut forced = only_kit.clone();
     forced["select"] = json!(["kit@trae"]);
@@ -1732,7 +1732,7 @@ fn update_skill_flow_skips_pinned_installs_and_confirms_every_step() {
     let confirm = with_mcp_code(&only_kit, &preview);
     let done = mcp.ok("update_library_installs", confirm.clone());
     assert_eq!(done["summary"]["succeeded"], 1, "{done}");
-    assert!(kit_version(&iso, "cursor").contains("上游 1.1.0"));
+    assert!(kit_version(&iso, "qoder").contains("上游 1.1.0"));
     assert!(
         kit_version(&iso, "trae").contains("上游 1.0.0"),
         "固定的不动"
@@ -1748,17 +1748,17 @@ fn update_skill_flow_skips_pinned_installs_and_confirms_every_step() {
         files
     };
     let library = content();
-    let back = json!({"name": "kit", "targets": ["cursor"], "version": "1.0.0"});
+    let back = json!({"name": "kit", "targets": ["qoder"], "version": "1.0.0"});
     mcp.confirmed("rollback_library_install", back);
-    assert!(kit_version(&iso, "cursor").contains("上游 1.0.0"));
+    assert!(kit_version(&iso, "qoder").contains("上游 1.0.0"));
     let mode = |mcp: &mut McpSession| {
         let installs = mcp.ok("list_library_installs", json!({"skill": "kit"}));
-        find(&installs["installs"], "target", "cursor")["mode"].clone()
+        find(&installs["installs"], "target", "qoder")["mode"].clone()
     };
     assert_eq!(mode(&mut mcp), "pinned");
     let none = mcp.ok("update_library_installs", only_kit.clone());
     assert_eq!(none["status"], "previewOnly", "{none}");
-    let release = json!({"name": "kit", "targets": ["cursor"]});
+    let release = json!({"name": "kit", "targets": ["qoder"]});
     mcp.confirmed("unpin_library_install", release.clone());
     assert_ne!(mode(&mut mcp), "pinned");
     mcp.confirmed("pin_library_install", release);
@@ -1783,7 +1783,7 @@ fn update_skill_flow_requests_approval_for_scripts_and_keeps_local_edits() {
 
     let check = mcp.ok("check_library_upstream", json!({"skills": ["kit"]}));
     let new = check["items"][0]["upstream"]["revision"].as_str().unwrap();
-    for target in ["cursor", "trae"] {
+    for target in ["qoder", "trae"] {
         accept_revision(&iso, new, target);
     }
     mcp.confirmed("apply_library_upstream", json!({"skills": ["kit"]}));
@@ -1791,7 +1791,7 @@ fn update_skill_flow_requests_approval_for_scripts_and_keeps_local_edits() {
     let update = json!({"skills": ["kit"]});
     only_requested(&iso, &mut mcp, "update_library_installs", update.clone());
 
-    let copy = iso.installed("cursor", "kit");
+    let copy = iso.installed("qoder", "kit");
     let edited = skill_md("kit", "1.0.0", "我在本机改过");
     if fs::read_link(&copy).is_ok() {
         // 链接安装指向只读修订：换成内容相同、改过的本机副本。
@@ -1803,7 +1803,7 @@ fn update_skill_flow_requests_approval_for_scripts_and_keeps_local_edits() {
     assert!(edits.to_string().contains("kit"), "{edits}");
     let preview = mcp.ok("update_library_installs", update);
     assert_eq!(preview["status"], "previewOnly", "{preview}");
-    assert_eq!(kit_version(&iso, "cursor"), edited);
+    assert_eq!(kit_version(&iso, "qoder"), edited);
 }
 
 // ── 分类与分发 ────────────────────────────────────────────────────────
@@ -1872,11 +1872,11 @@ fn classify_skill_flow_only_proposes_and_distributes_after_confirmation() {
     }
 
     // 关联由用户自己设置。待分类的 Skill 不会随关联分发。
-    iso.write(&["harness-category-link", "cursor", "文档", "--json"]);
-    accept_revision(&iso, &locked, "cursor");
-    let links = mcp.ok("list_harness_links", json!({"target": "cursor"}));
+    iso.write(&["harness-category-link", "qoder", "文档", "--json"]);
+    accept_revision(&iso, &locked, "qoder");
+    let links = mcp.ok("list_harness_links", json!({"target": "qoder"}));
     assert!(links.to_string().contains("文档"), "{links}");
-    let targets = json!({"targets": ["cursor"]});
+    let targets = json!({"targets": ["qoder"]});
     let preview = mcp.ok("preview_link_distribution", targets.clone());
     let items = preview["items"].as_array().unwrap();
     assert_eq!(items.len(), 1, "只有已分类的那一个：{preview}");
@@ -1890,8 +1890,8 @@ fn classify_skill_flow_only_proposes_and_distributes_after_confirmation() {
         "distribute_library_links",
         with_mcp_code(&targets, &preview),
     );
-    assert!(iso.installed("cursor", "notes").join("SKILL.md").is_file());
-    assert!(!iso.installed("cursor", "pdf-tools").exists());
+    assert!(iso.installed("qoder", "notes").join("SKILL.md").is_file());
+    assert!(!iso.installed("qoder", "pdf-tools").exists());
     assert!(!iso.installed("trae", "notes").exists());
 
     // 用户采用建议后才有分类，并从待审里消失。
@@ -1944,7 +1944,7 @@ fn all_five_load_in_the_real_harness_and_never_become_library_skills() {
         // 经草稿入库也一样。
         let draft = mcp.ok("import_draft", json!({"folder": copy}));
         let id = draft["id"].as_str().unwrap();
-        accept_draft(&iso, id, "cursor");
+        accept_draft(&iso, id, "qoder");
         let reason = mcp.refused("promote_draft", json!({"id": id}));
         assert!(reason.contains("内置的维护 Skill"), "{name}：{reason}");
         // 接管要指定修订编号；扫描已不列出，编造的编号也会被拒绝。
@@ -1993,11 +1993,11 @@ fn every_tool_the_skills_rely_on_stops_when_the_library_is_unavailable() {
 #[test]
 fn upgrades_cover_all_five_and_can_be_picked_one_by_one() {
     let iso = Iso::new();
-    iso.install(&ALL.map(|name| (name, "cursor")));
+    iso.install(&ALL.map(|name| (name, "qoder")));
     for name in [UPDATE, CLASSIFY, MCP] {
-        installed_by_other_version(&iso, name, "cursor", "0.9.0");
+        installed_by_other_version(&iso, name, "qoder", "0.9.0");
     }
-    let skip = format!("{MCP}@cursor");
+    let skip = format!("{MCP}@qoder");
     let args = [
         "maintenance-skills-distribute",
         "--deselect",
@@ -2013,7 +2013,7 @@ fn upgrades_cover_all_five_and_can_be_picked_one_by_one() {
     assert_eq!(done["summary"]["succeeded"], 2, "{done}");
     for name in ALL {
         let wanted = if name == MCP { "upgradable" } else { "current" };
-        assert_eq!(iso.status(name, "cursor")["status"], wanted, "{name}");
+        assert_eq!(iso.status(name, "qoder")["status"], wanted, "{name}");
     }
 }
 

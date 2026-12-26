@@ -201,6 +201,16 @@ pub fn xdg_config_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// 工具自己的目录变量（如 `CODEX_HOME`）；只认绝对路径，隔离时不采用宿主值。
+pub fn tool_home(variable: &str) -> Option<PathBuf> {
+    if root().is_some() {
+        return None;
+    }
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
 /// 隔离根目录中的标记文件；只有带标记的目录才会被复用或清理。
 pub const MARKER_FILE: &str = ".skills-manager-isolation";
 
@@ -240,9 +250,17 @@ fn real_user_locations() -> Vec<PathBuf> {
             ".claude.json",
             ".cursor",
             ".trae",
+            ".trae-cn",
             ".agents",
             ".config",
             ".opencode.json",
+            ".gemini",
+            ".qoder",
+            ".qoder-cn",
+            ".dsh",
+            ".orca",
+            ".hermes",
+            ".kiro",
         ] {
             locations.push(home.join(name));
         }
@@ -251,11 +269,33 @@ fn real_user_locations() -> Vec<PathBuf> {
         locations.push(local.join("skill-sync-manager"));
         locations.push(local.join("Claude-3p"));
         locations.push(local.join("opencode"));
+        locations.push(local.join("hermes"));
     }
     if let Some(config) = dirs::config_dir() {
-        for name in ["Claude", "CherryStudio", "Trae"] {
+        for name in [
+            "Claude",
+            "CherryStudio",
+            "Trae",
+            "devin",
+            "cognition",
+            "Xiaomi MiMo",
+            "hermes-studio",
+            "kirocrew-desktop",
+        ] {
             locations.push(config.join(name));
         }
+    }
+    for variable in [
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "DSH_AGENTS_HOME",
+    ] {
+        locations.extend(
+            std::env::var_os(variable)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute()),
+        );
     }
     if let Some(exe_dir) = std::env::current_exe()
         .ok()
@@ -334,17 +374,13 @@ pub fn host_paths() -> Vec<(String, Option<PathBuf>)> {
         ("用户主目录".into(), home_dir()),
         ("技能锁".into(), crate::skill_scan::skill_lock_path()),
     ];
-    for agent_type in [
-        AgentType::Codex,
-        AgentType::Claude,
-        AgentType::ClaudeCode,
-        AgentType::Cursor,
-        AgentType::Trae,
-        AgentType::OpenCode,
-        AgentType::CherryStudio,
-    ] {
-        if let Some(path) = crate::adapter::default_skills_path(&agent_type) {
-            paths.push((format!("{} 技能目录", agent_type.as_str()), Some(path)));
+    // 同一目录可能有几个工具读，这里只为做越界检查，逐个列出即可。
+    for location in crate::harness::current_preset_locations() {
+        for root in location.read_roots {
+            paths.push((
+                format!("{} 技能目录", location.agent_type.as_str()),
+                Some(root.path),
+            ));
         }
     }
     let mcp: [(&dyn McpAdapter, AgentType); 4] = [

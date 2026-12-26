@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   EMPTY_INTENTS,
+  affectsMany,
   changesOf,
   distributionBatch,
   executeBatches,
@@ -15,6 +16,7 @@ import {
   registerBatch,
   selectedIds,
   settleIntents,
+  touches,
   unresolvedConflicts,
   versionBatch,
   wantMaintenance,
@@ -232,4 +234,40 @@ test("登记项默认不勾，被拦的只说明原因、不算待执行", async
   });
   assert.deepEqual(sent, [["tr-1", ["pdf@codex#pdf"], []]]);
   assert.deepEqual([outcome.succeeded, outcome.failures], [1, []]);
+});
+
+// —— 共享目录 ——
+
+const readers = [["codex", "Codex"], ["cursor", "Cursor"], ["opencode", "OpenCode"]].map(([target, targetName]) => ({ target, targetName, agentId: `${target}:1`, hidden: target === "opencode" }));
+const inShared = (id, action, extra = {}) => item(id, action, { path: "C:/.agents/skills/pdf", sharedRoot: true, affected: readers, ...extra });
+
+test("写进共享目录的一项，带着全部受影响的工具，每个工具都能看到它", () => {
+  const [change] = changesOf([distributionBatch("pdf", { targets: ["cursor"], removes: [], choices: {} }, preview("dp-1", [inShared("pdf@cursor", "install")]))]);
+  assert.deepEqual(change.affected.map((tool) => tool.targetName), ["Codex", "Cursor", "OpenCode"]);
+  assert.equal(affectsMany(change), true);
+  assert.deepEqual(["cursor", "codex", "claudeCode"].map((target) => touches(change, target)), [true, true, false]);
+  const [own] = changesOf([distributionBatch("pdf", { targets: ["codex"], removes: [], choices: {} }, preview("dp-2", [item("pdf@codex", "install")]))]);
+  assert.equal(affectsMany(own), false);
+  assert.deepEqual([touches(own, "codex"), touches(own, "cursor")], [true, false]);
+});
+
+test("几个工具同要一份共享的：只列一项、只写一次，写完两边的意图都算完成", async () => {
+  const intents = wantSkill(wantSkill(EMPTY_INTENTS, "pdf", "cursor", "install"), "pdf", "codex", "install");
+  const batch = distributionBatch("pdf", intents.skills.pdf, preview("dp-1", [
+    inShared("pdf@cursor", "install"),
+    inShared("pdf@codex", "install", { status: "skipped", selectable: false, defaultSelected: false, reason: "和 Cursor 共用共享目录，随那一项一起变更，不重复执行" }),
+  ]));
+  const changes = changesOf([batch]);
+  assert.deepEqual(changes.map((change) => change.id), ["pdf@cursor"], "随别的项一起变更的不另占一行，也不说暂停");
+  const outcome = await executeBatches([{ batch, wanted: selectedIds(batch, changes, none) }], {
+    refresh: async (now) => now,
+    confirm: async () => [{ id: "pdf@cursor", result: "succeeded" }, { id: "pdf@codex", result: "skipped" }],
+  });
+  assert.equal(outcome.succeeded, 1);
+  assert.deepEqual(settleIntents(intents, outcome.done).skills, {});
+});
+
+test("维护 Skill 装进共享目录时，同样列出受影响的工具", () => {
+  const batch = maintenanceBatch("maintenance", { targets: [], removes: [] }, preview("ms-1", [{ id: "m@codex", skill: "m", target: "codex", targetName: "Codex", path: "p", action: "update", cause: "", reason: null, fromVersion: "1", toVersion: "2", diff: null, selectable: true, defaultSelected: true, sharedRoot: true, affected: readers }]));
+  assert.equal(affectsMany(batch.items[0]), true);
 });

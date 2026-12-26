@@ -3,7 +3,9 @@
 //! 纯路径计算（不访问文件系统），因此能在任一主机上同时断言两个平台的规则；
 //! Windows 真机上的实测另列为 Windows 待验。
 
-use skill_sync_manager_lib::harness::{preset_locations, PlatformRoots, PresetLocation};
+use skill_sync_manager_lib::harness::{
+    preset_locations, Access, InstallStrategy, PlatformRoots, PresetLocation, RootKind,
+};
 use std::path::{Path, PathBuf};
 
 fn roots(xdg_config_home: Option<PathBuf>) -> PlatformRoots {
@@ -14,6 +16,7 @@ fn roots(xdg_config_home: Option<PathBuf>) -> PlatformRoots {
         app_support: Some(home.join("Library").join("Application Support")),
         home,
         xdg_config_home,
+        ..PlatformRoots::default()
     }
 }
 
@@ -56,7 +59,7 @@ fn windows_uses_appdata_and_macos_uses_application_support() {
         ("macos", &support, &support, home.join("AppData")),
     ] {
         let locations = preset_locations(os, &roots);
-        assert_eq!(locations.len(), 8, "{os} 应有 8 个预设");
+        assert_eq!(locations.len(), 19, "{os} 应有 19 个预设");
 
         assert_location(
             &locations,
@@ -161,5 +164,213 @@ fn opencode_follows_xdg_config_home_on_both_platforms() {
             Some(xdg.join("opencode").join("opencode.json")),
             "{os}"
         );
+    }
+}
+
+/// 某个工具按优先级读取的目录：（路径，类别）。
+fn reads(location: &PresetLocation) -> Vec<(PathBuf, RootKind)> {
+    location
+        .read_roots
+        .iter()
+        .map(|root| (root.path.clone(), root.kind))
+        .collect()
+}
+
+#[test]
+fn every_harness_declares_where_it_reads_and_where_it_installs() {
+    let roots = roots(None);
+    let home = roots.home.clone();
+    let roaming = home.join("AppData").join("Roaming");
+    let at = |path: &str| {
+        path.split('/')
+            .fold(home.clone(), |base, part| base.join(part))
+    };
+    let shared = (at(".agents/skills"), RootKind::Shared);
+    let claude = (at(".claude/skills"), RootKind::Foreign);
+    let own = |path: PathBuf| (path, RootKind::Own);
+    let locations = preset_locations("windows", &roots);
+
+    for (kind, strategy, expected) in [
+        (
+            "claudeCode",
+            InstallStrategy::Own,
+            vec![own(at(".claude/skills"))],
+        ),
+        (
+            "codex",
+            InstallStrategy::Shared,
+            vec![
+                own(at(".codex/skills")),
+                shared.clone(),
+                (at(".codex/skills/.system"), RootKind::System),
+            ],
+        ),
+        (
+            "opencode",
+            InstallStrategy::Shared,
+            vec![
+                own(at(".config/opencode/skills")),
+                claude.clone(),
+                shared.clone(),
+            ],
+        ),
+        (
+            "cursor",
+            InstallStrategy::Shared,
+            vec![own(at(".cursor/skills")), shared.clone()],
+        ),
+        (
+            "antigravity",
+            InstallStrategy::Shared,
+            vec![
+                own(at(".gemini/config/skills")),
+                own(at(".gemini/antigravity-cli/skills")),
+                own(at(".gemini/skills")),
+                shared.clone(),
+            ],
+        ),
+        (
+            "devin",
+            InstallStrategy::Shared,
+            vec![
+                own(roaming.join("devin").join("skills")),
+                own(roaming.join("cognition").join("skills")),
+                shared.clone(),
+            ],
+        ),
+        (
+            "mimocode",
+            InstallStrategy::Shared,
+            vec![own(at(".config/mimocode/skills")), shared.clone()],
+        ),
+        (
+            "dsh",
+            InstallStrategy::Shared,
+            vec![own(at(".dsh/skills")), shared.clone()],
+        ),
+        (
+            "xiaomiMimo",
+            InstallStrategy::Own,
+            vec![(
+                roaming
+                    .join("Xiaomi MiMo")
+                    .join("engine-config")
+                    .join("skills"),
+                RootKind::Builtin,
+            )],
+        ),
+        (
+            "alma",
+            InstallStrategy::Own,
+            vec![own(at(".config/alma/skills")), claude.clone()],
+        ),
+        (
+            "qoder",
+            InstallStrategy::Own,
+            vec![own(at(".qoder/skills"))],
+        ),
+        (
+            "qoderCn",
+            InstallStrategy::Own,
+            vec![own(at(".qoder-cn/skills"))],
+        ),
+        ("kiro", InstallStrategy::Own, vec![own(at(".kiro/skills"))]),
+        (
+            "trae",
+            InstallStrategy::Own,
+            vec![own(at(".trae/skills")), own(at(".trae-cn/skills"))],
+        ),
+    ] {
+        let location = find(&locations, kind);
+        assert_eq!(location.strategy, strategy, "{kind} 的安装方式");
+        assert_eq!(reads(location), expected, "{kind} 的读取目录");
+        assert!(
+            location
+                .read_roots
+                .iter()
+                .all(|root| !root.verified.is_empty()),
+            "{kind} 的每个读取目录都要写明依据"
+        );
+    }
+    for (kind, access) in [
+        ("codex", Access::Writable),
+        ("claudeCowork", Access::Special),
+        ("cherryStudio", Access::Special),
+        ("xiaomiMimo", Access::Builtin),
+        ("orcaBots", Access::Isolated),
+    ] {
+        assert_eq!(find(&locations, kind).access, access, "{kind}");
+    }
+    // 切换工具自己的仓库不是 Harness。
+    assert!(!locations
+        .iter()
+        .flat_map(|location| &location.read_roots)
+        .any(|root| root.path.to_string_lossy().contains("cc-switch")));
+}
+
+#[test]
+fn devin_only_warns_about_the_misplaced_folder_on_windows() {
+    let roots = roots(None);
+    let misplaced = roots.home.join(".config").join("devin").join("skills");
+    let windows = preset_locations("windows", &roots);
+    assert_eq!(find(&windows, "devin").misplaced, vec![misplaced.clone()]);
+    let macos = preset_locations("macos", &roots);
+    assert!(find(&macos, "devin").misplaced.is_empty());
+    assert_eq!(find(&macos, "devin").skills_path, Some(misplaced));
+}
+
+#[test]
+fn tool_specific_environment_variables_move_their_own_folders() {
+    let codex = PathBuf::from("/synthetic-codex");
+    let claude = PathBuf::from("/synthetic-claude");
+    let dsh = PathBuf::from("/synthetic-dsh");
+    let agents = PathBuf::from("/synthetic-agents");
+    let base = roots(None);
+    let home = base.home.clone();
+    let moved = PlatformRoots {
+        codex_home: Some(codex.clone()),
+        claude_config_dir: Some(claude.clone()),
+        dsh_home: Some(dsh.clone()),
+        dsh_agents_home: Some(agents.clone()),
+        ..base
+    };
+    for os in ["windows", "macos"] {
+        let locations = preset_locations(os, &moved);
+        let of = |kind: &str| find(&locations, kind);
+        assert_eq!(of("codex").skills_path, Some(codex.join("skills")), "{os}");
+        assert_eq!(
+            of("codex").mcp_config_path,
+            Some(codex.join("config.toml")),
+            "{os}"
+        );
+        assert_eq!(
+            reads(of("codex")).last().unwrap(),
+            &(codex.join("skills").join(".system"), RootKind::System),
+            "{os}"
+        );
+        assert_eq!(
+            of("claudeCode").skills_path,
+            Some(claude.join("skills")),
+            "{os}"
+        );
+        assert_eq!(
+            of("claudeCode").mcp_config_path,
+            Some(claude.join(".claude.json")),
+            "{os}"
+        );
+        assert_eq!(of("dsh").skills_path, Some(dsh.join("skills")), "{os}");
+        // 改过的 agents 目录只有 dsh 自己读，不再是大家共用的那一个。
+        assert_eq!(of("dsh").strategy, InstallStrategy::Own, "{os}");
+        assert_eq!(
+            reads(of("dsh")),
+            vec![
+                (dsh.join("skills"), RootKind::Own),
+                (agents.join("skills"), RootKind::Foreign),
+            ],
+            "{os}"
+        );
+        // 其他工具仍读用户目录下的共享目录与 Claude 目录。
+        assert!(reads(of("opencode"))
+            .contains(&(home.join(".claude").join("skills"), RootKind::Foreign)));
     }
 }

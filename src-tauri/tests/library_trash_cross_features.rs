@@ -334,9 +334,9 @@ fn skill_leaf(target: &str) -> &'static str {
     match target {
         "codex" => ".codex/skills",
         "claudeCode" => ".claude/skills",
-        "cursor" => ".cursor/skills",
+        "qoder" => ".qoder/skills",
         "trae" => ".trae/skills",
-        "opencode" => ".config/opencode/skills",
+        "qoderCn" => ".qoder-cn/skills",
         other => panic!("未知测试目标 {other}"),
     }
 }
@@ -830,18 +830,18 @@ fn backup_manifest(preview: &Value) -> Value {
 fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
     let temp = tempfile::tempdir().unwrap();
     let iso = isolated_instance(temp.path(), "iso");
-    fresh_library(&iso, &["cursor", "trae", "opencode"]);
+    fresh_library(&iso, &["qoder", "trae", "qoderCn"]);
 
     let r1 = add_skill(&iso, "notes-kit", "1.0.0", "s1-r1", false);
-    for target in ["cursor", "trae", "opencode"] {
+    for target in ["qoder", "trae", "qoderCn"] {
         verify_revision(&iso, &r1, target);
     }
-    let installed = install_copy_confirmed(&iso, "notes-kit", &["cursor", "trae", "opencode"]);
+    let installed = install_copy_confirmed(&iso, "notes-kit", &["qoder", "trae", "qoderCn"]);
     assert_eq!(installed["executed"], true);
 
-    let x_dir = skill_dir(&iso, "cursor", "notes-kit");
+    let x_dir = skill_dir(&iso, "qoder", "notes-kit");
     let y_dir = skill_dir(&iso, "trae", "notes-kit");
-    let z_dir = skill_dir(&iso, "opencode", "notes-kit");
+    let z_dir = skill_dir(&iso, "qoderCn", "notes-kit");
     hand_edit(&x_dir, "X 本机修改");
     hand_edit(&z_dir, "Z 本机修改后自管");
     let keep = confirm::write(|| {
@@ -850,7 +850,7 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
                 "library-local-keep",
                 "notes-kit",
                 "--target",
-                "opencode",
+                "qoderCn",
                 "--json",
             ],
             &iso,
@@ -910,10 +910,10 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
         &iso,
     );
     let edits = json_stdout(&output, "library-local-edits");
-    let x_edit = local_edit_entry(&edits, "notes-kit", "cursor").expect("X 本机修改项");
+    let x_edit = local_edit_entry(&edits, "notes-kit", "qoder").expect("X 本机修改项");
     assert_eq!(x_edit["state"], "localModified");
     assert_eq!(x_edit["label"], "本机已修改");
-    let z_edit = local_edit_entry(&edits, "notes-kit", "opencode").expect("Z 自管项");
+    let z_edit = local_edit_entry(&edits, "notes-kit", "qoderCn").expect("Z 自管项");
     assert_eq!(z_edit["state"], "kept");
     assert_eq!(z_edit["label"], "本机自管");
 
@@ -923,9 +923,9 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
                 "library-distribute",
                 "notes-kit",
                 "--target",
-                "cursor",
+                "qoder",
                 "--target",
-                "opencode",
+                "qoderCn",
                 "--json",
             ],
             &iso,
@@ -933,8 +933,8 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
         "library-distribute guarded preview",
     );
     for (target, state, label) in [
-        ("cursor", "localModified", "本机已修改"),
-        ("opencode", "kept", "本机自管"),
+        ("qoder", "localModified", "本机已修改"),
+        ("qoderCn", "kept", "本机自管"),
     ] {
         let entry = distribution_item(&distribute, &format!("notes-kit@{target}"));
         assert_eq!(entry["selectable"], false, "{entry}");
@@ -951,11 +951,11 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
 
     let r2 = add_skill(&iso, "notes-kit", "1.1.0", "s1-r2", true);
     recommend_revision(&iso, "notes-kit", &r2);
-    for target in ["cursor", "trae", "opencode"] {
+    for target in ["qoder", "trae", "qoderCn"] {
         verify_revision(&iso, &r2, target);
     }
     let listing = list_installs(&iso, "notes-kit");
-    for (target, label) in [("cursor", "本机已修改"), ("opencode", "本机自管")] {
+    for (target, label) in [("qoder", "本机已修改"), ("qoderCn", "本机自管")] {
         let entry = suggestion(&listing, "notes-kit", target)
             .unwrap_or_else(|| panic!("{target} 应有带守护原因的更新建议：{listing}"));
         assert_eq!(entry["status"], "blocked");
@@ -1045,11 +1045,11 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
         "library-local-edits after version restore",
     );
     assert_eq!(
-        local_edit_entry(&edits, "notes-kit", "cursor").expect("X")["state"],
+        local_edit_entry(&edits, "notes-kit", "qoder").expect("X")["state"],
         "localModified"
     );
     assert_eq!(
-        local_edit_entry(&edits, "notes-kit", "opencode").expect("Z")["state"],
+        local_edit_entry(&edits, "notes-kit", "qoderCn").expect("Z")["state"],
         "kept"
     );
 
@@ -1118,7 +1118,7 @@ fn s1_deleting_and_restoring_skill_keeps_local_edit_pauses() {
 fn s2_upstream_imported_version_goes_through_trash_and_history() {
     let temp = tempfile::tempdir().unwrap();
     let iso = isolated_instance(temp.path(), "iso");
-    fresh_library(&iso, &["cursor"]);
+    fresh_library(&iso, &["qoder"]);
     let git_home = iso.join("githome");
     let repo = iso.join("inbox/up-repo");
     init_git_repo(&repo, &git_home);
@@ -1130,7 +1130,7 @@ fn s2_upstream_imported_version_goes_through_trash_and_history() {
     commit_git_repo(&repo, &git_home);
     let url = file_url(&repo);
     let r1 = import_git_skill(&iso, &format!("{url}/tree/main/skills"), "up-kit");
-    verify_revision(&iso, &r1, "cursor");
+    verify_revision(&iso, &r1, "qoder");
 
     write_repo_file(
         &repo,
@@ -1138,7 +1138,7 @@ fn s2_upstream_imported_version_goes_through_trash_and_history() {
         &upstream_skill_md("up-kit", "1.1.0", "V2"),
     );
     commit_git_repo(&repo, &git_home);
-    let r2 = import_upstream_update_flow(&iso, "up-kit", "cursor");
+    let r2 = import_upstream_update_flow(&iso, "up-kit", "qoder");
     assert_ne!(r1, r2);
 
     let history = skill_history(&iso, "up-kit");
@@ -1511,7 +1511,7 @@ fn s3_mcp_delete_and_restore_only_suggest_uninstall_or_rewrite() {
 fn s4_ai_classify_leaves_self_managed_installs_and_skips_locked_on_upstream() {
     let temp = tempfile::tempdir().unwrap();
     let iso = isolated_instance(temp.path(), "iso");
-    fresh_library(&iso, &["cursor", "opencode"]);
+    fresh_library(&iso, &["qoder", "qoderCn"]);
     let git_home = iso.join("githome");
     let repo = iso.join("inbox/ai-repo");
     init_git_repo(&repo, &git_home);
@@ -1523,13 +1523,13 @@ fn s4_ai_classify_leaves_self_managed_installs_and_skips_locked_on_upstream() {
     commit_git_repo(&repo, &git_home);
     let url = file_url(&repo);
     let r1 = import_git_skill(&iso, &format!("{url}/tree/main/skills"), "ai-kit");
-    for target in ["cursor", "opencode"] {
+    for target in ["qoder", "qoderCn"] {
         verify_revision(&iso, &r1, target);
     }
-    install_copy_confirmed(&iso, "ai-kit", &["cursor", "opencode"]);
+    install_copy_confirmed(&iso, "ai-kit", &["qoder", "qoderCn"]);
 
-    let x_dir = skill_dir(&iso, "cursor", "ai-kit");
-    let z_dir = skill_dir(&iso, "opencode", "ai-kit");
+    let x_dir = skill_dir(&iso, "qoder", "ai-kit");
+    let z_dir = skill_dir(&iso, "qoderCn", "ai-kit");
     hand_edit(&x_dir, "X 本机修改");
     hand_edit(&z_dir, "Z 本机自管");
     json_stdout(
@@ -1539,7 +1539,7 @@ fn s4_ai_classify_leaves_self_managed_installs_and_skips_locked_on_upstream() {
                     "library-local-keep",
                     "ai-kit",
                     "--target",
-                    "opencode",
+                    "qoderCn",
                     "--json",
                 ],
                 &iso,
@@ -1547,7 +1547,7 @@ fn s4_ai_classify_leaves_self_managed_installs_and_skips_locked_on_upstream() {
         }),
         "library-local-keep ai-kit",
     );
-    for target in ["cursor", "opencode"] {
+    for target in ["qoder", "qoderCn"] {
         json_stdout(
             &confirm::write(|| run(&["harness-category-link", target, "开发", "--json"], &iso)),
             "harness-category-link 开发",
@@ -1590,8 +1590,8 @@ fn s4_ai_classify_leaves_self_managed_installs_and_skips_locked_on_upstream() {
     let output = run(&["library-link-distribute", "--json"], &iso);
     let linked = json_stdout(&output, "library-link-distribute");
     for (target, state, label) in [
-        ("cursor", "localModified", "本机已修改"),
-        ("opencode", "kept", "本机自管"),
+        ("qoder", "localModified", "本机已修改"),
+        ("qoderCn", "kept", "本机自管"),
     ] {
         let entry = linked["items"]
             .as_array()
@@ -1635,7 +1635,7 @@ fn s4_ai_classify_leaves_self_managed_installs_and_skips_locked_on_upstream() {
         &upstream_skill_md("ai-kit", "1.1.0", "V2"),
     );
     commit_git_repo(&repo, &git_home);
-    let _r2 = import_upstream_update_flow(&iso, "ai-kit", "cursor");
+    let _r2 = import_upstream_update_flow(&iso, "ai-kit", "qoder");
     assert_eq!(
         server.requests().len(),
         request_count,
@@ -1740,12 +1740,12 @@ fn s5_local_only_data_stays_out_of_backup_and_sync() {
     }
 
     add_agent(&iso_a, "codex");
-    add_agent(&iso_a, "cursor");
+    add_agent(&iso_a, "qoder");
     let shown_a = show_json(&iso_a, "pdf-tools");
     let r1 = recommended_revision(&shown_a);
-    verify_revision(&iso_a, &r1, "cursor");
-    install_copy_confirmed(&iso_a, "pdf-tools", &["cursor"]);
-    let install_dir = skill_dir(&iso_a, "cursor", "pdf-tools");
+    verify_revision(&iso_a, &r1, "qoder");
+    install_copy_confirmed(&iso_a, "pdf-tools", &["qoder"]);
+    let install_dir = skill_dir(&iso_a, "qoder", "pdf-tools");
     hand_edit(&install_dir, "A 本机自管标记");
     json_stdout(
         &confirm::write(|| {
@@ -1754,7 +1754,7 @@ fn s5_local_only_data_stays_out_of_backup_and_sync() {
                     "library-local-keep",
                     "pdf-tools",
                     "--target",
-                    "cursor",
+                    "qoder",
                     "--json",
                 ],
                 &iso_a,
@@ -1763,7 +1763,7 @@ fn s5_local_only_data_stays_out_of_backup_and_sync() {
         "A library-local-keep",
     );
     let r11 = add_skill(&iso_a, "pdf-tools", "1.1.0", "s5-r11", true);
-    verify_revision(&iso_a, &r11, "cursor");
+    verify_revision(&iso_a, &r11, "qoder");
     json_stdout(
         &confirm::write(|| {
             run(
@@ -1952,8 +1952,8 @@ fn impact_entry<'a>(outcome: &'a Value, target: &str) -> &'a Value {
 /// 不能像普通安装那样建议分发或更新；未修改的安装保持原建议。
 fn assert_guarded_impact(outcome: &Value, label: &str, normal_next: &str) {
     for (target, state, state_label) in [
-        ("cursor", "localModified", "本机已修改"),
-        ("opencode", "kept", "本机自管"),
+        ("qoder", "localModified", "本机已修改"),
+        ("qoderCn", "kept", "本机自管"),
     ] {
         let entry = impact_entry(outcome, target);
         assert_eq!(
@@ -1981,7 +1981,7 @@ fn assert_guarded_impact(outcome: &Value, label: &str, normal_next: &str) {
 fn s6_restore_impact_reports_local_edit_guard() {
     let temp = tempfile::tempdir().unwrap();
     let iso = isolated_instance(temp.path(), "iso");
-    let targets = ["cursor", "trae", "opencode"];
+    let targets = ["qoder", "trae", "qoderCn"];
     fresh_library(&iso, &targets);
     let r1 = add_skill(&iso, "notes-kit", "1.0.0", "s6-r1", false);
     let r2 = add_skill(&iso, "notes-kit", "1.1.0", "s6-r2", true);
@@ -1994,8 +1994,8 @@ fn s6_restore_impact_reports_local_edit_guard() {
     recommend_revision(&iso, "notes-kit", &r1);
     install_copy_confirmed(&iso, "notes-kit", &targets);
 
-    let x_dir = skill_dir(&iso, "cursor", "notes-kit");
-    let z_dir = skill_dir(&iso, "opencode", "notes-kit");
+    let x_dir = skill_dir(&iso, "qoder", "notes-kit");
+    let z_dir = skill_dir(&iso, "qoderCn", "notes-kit");
     hand_edit(&x_dir, "X 本机修改");
     hand_edit(&z_dir, "Z 本机自管");
     json_stdout(
@@ -2005,7 +2005,7 @@ fn s6_restore_impact_reports_local_edit_guard() {
                     "library-local-keep",
                     "notes-kit",
                     "--target",
-                    "opencode",
+                    "qoderCn",
                     "--json",
                 ],
                 &iso,

@@ -782,6 +782,44 @@ impl ChangeOp for TakeoverRegister {
     }
 }
 
+/// 清理 state.json 里目标已不存在的旧记录；先备份，不动 Skill 目录。
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StaleRecordsClean {
+    pub(crate) choice: Choice,
+}
+
+impl StaleRecordsClean {
+    /// 只读预览。
+    pub(crate) fn preview(&self, ctx: &Ctx) -> AppResult<crate::stale_records::StaleRecordsPreview> {
+        crate::stale_records::preview(ctx.loc)
+    }
+}
+
+impl ChangeOp for StaleRecordsClean {
+    const NAME: &'static str = "stale-records-clean";
+    type Out = crate::stale_records::StaleRecordsPreview;
+
+    fn title(&self) -> String {
+        "清理已失效的旧安装记录".to_string()
+    }
+
+    fn apply(&self, ctx: &Ctx, token: &str) -> AppResult<Self::Out> {
+        crate::stale_records::clean(ctx.loc, token, &self.choice.select, &self.choice.deselect)
+    }
+
+    fn plan(&self, ctx: &Ctx) -> AppResult<Plan<Self::Out>> {
+        let preview = self.preview(ctx)?;
+        let selected = crate::stale_records::check(
+            &preview,
+            &self.choice.id_or(&preview.preview_id),
+            &self.choice.select,
+            &self.choice.deselect,
+        );
+        self.choice
+            .plan(&preview, &preview.preview_id, selected, |_, _| Ok(Vec::new()))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct McpDistribute {
     pub(crate) targets: Vec<String>,
@@ -1249,6 +1287,7 @@ registry!(
     Versions,
     LinkDistribute,
     TakeoverRegister,
+    StaleRecordsClean,
     McpDistribute,
     MaintenanceSkills,
     Upstream,

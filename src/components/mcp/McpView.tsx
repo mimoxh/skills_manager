@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Plug, Plus } from "lucide-react";
+import { isReadonlyTool } from "../../lib/agentType";
 import { mcpAccess, names, targetOf } from "../../lib/text";
 import { useShell } from "../../shell";
 import { Button, Empty } from "../ui/kit";
@@ -18,7 +19,7 @@ export function McpView() {
     if (flash?.id === "add") setDialog("paste");
   }, [flash]);
 
-  const agents = state.agents.filter((agent) => agent.type !== "universal");
+  const agents = state.agents.filter((agent) => agent.type !== "universal" && !isReadonlyTool(agent.type));
   const access = (id: string) => mcpAccess(agents.find((agent) => agent.id === id)!, presetOf.get(id));
   const targets: McpTarget[] = agents.filter((agent) => access(agent.id) === "writable").map((agent) => ({
     target: targetOf(agent),

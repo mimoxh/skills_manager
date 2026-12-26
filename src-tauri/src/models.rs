@@ -105,6 +105,20 @@ pub enum AgentType {
     CherryStudio,
     #[serde(alias = "opencode")]
     OpenCode,
+    Antigravity,
+    Devin,
+    #[serde(rename = "mimocode")]
+    MimoCode,
+    XiaomiMimo,
+    Alma,
+    Qoder,
+    QoderCn,
+    Dsh,
+    OrcaBots,
+    Hermes,
+    Kiro,
+    /// 多个工具共同读取的 `~/.agents/skills`；它是一个目录，不是预设，也不会存进设置。
+    Shared,
 }
 
 impl AgentType {
@@ -120,6 +134,18 @@ impl AgentType {
             AgentType::Custom => "custom",
             AgentType::CherryStudio => "cherryStudio",
             AgentType::OpenCode => "opencode",
+            AgentType::Antigravity => "antigravity",
+            AgentType::Devin => "devin",
+            AgentType::MimoCode => "mimocode",
+            AgentType::XiaomiMimo => "xiaomiMimo",
+            AgentType::Alma => "alma",
+            AgentType::Qoder => "qoder",
+            AgentType::QoderCn => "qoderCn",
+            AgentType::Dsh => "dsh",
+            AgentType::OrcaBots => "orcaBots",
+            AgentType::Hermes => "hermes",
+            AgentType::Kiro => "kiro",
+            AgentType::Shared => "shared",
         }
     }
 
@@ -135,6 +161,18 @@ impl AgentType {
             AgentType::Trae => Some("Trae"),
             AgentType::CherryStudio => Some("Cherry Studio"),
             AgentType::OpenCode => Some("OpenCode"),
+            AgentType::Antigravity => Some("Antigravity"),
+            AgentType::Devin => Some("Devin CLI"),
+            AgentType::MimoCode => Some("MiMo Code"),
+            AgentType::XiaomiMimo => Some("小米 MiMo 桌面版"),
+            AgentType::Alma => Some("Alma"),
+            AgentType::Qoder => Some("Qoder"),
+            AgentType::QoderCn => Some("Qoder CN"),
+            AgentType::Dsh => Some("DSH"),
+            AgentType::OrcaBots => Some("Orca Bot"),
+            AgentType::Hermes => Some("Hermes"),
+            AgentType::Kiro => Some("Kiro"),
+            AgentType::Shared => Some("共享目录"),
             AgentType::Custom => None,
         }
     }

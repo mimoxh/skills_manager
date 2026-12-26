@@ -142,7 +142,7 @@ fn a_link_to_the_old_hub_is_listed_after_migration() {
 }
 
 #[test]
-fn hidden_harnesses_and_skills_outside_the_library_are_left_out() {
+fn hidden_harnesses_are_left_out_and_skills_outside_the_library_are_unmanaged() {
     let iso = Iso::new();
     iso.write_skill(&iso.claude("notes"), "notes", "正文");
     iso.write_skill(&iso.cursor("notes"), "notes", "正文");
@@ -151,12 +151,18 @@ fn hidden_harnesses_and_skills_outside_the_library_are_left_out() {
     fs::create_dir_all(iso.cursor("not-a-skill")).unwrap();
 
     let listing = iso.installs();
-    assert_eq!(iso.copies(&listing).len(), 2, "{listing}");
+    assert_eq!(iso.copies(&listing).len(), 3, "没有 SKILL.md 的目录不算：{listing}");
+    let stranger = iso.copy(&listing, &iso.cursor("stranger"));
+    assert_eq!(stranger["state"], "unmanaged");
+    assert_eq!(stranger["inLibrary"], false);
+    assert_eq!(stranger["takenOver"], false);
+    assert!(stranger["reason"].as_str().unwrap().starts_with("未接管"), "{stranger}");
+
     iso.hide("claudeCode");
     let listing = iso.installs();
     let copies = iso.copies(&listing);
-    assert_eq!(copies.len(), 1, "{listing}");
-    assert_eq!(copies[0]["target"], "cursor");
+    assert_eq!(copies.len(), 2, "{listing}");
+    assert!(copies.iter().all(|copy| copy["target"] == "cursor"), "{listing}");
 }
 
 #[test]
@@ -236,11 +242,13 @@ fn listing_never_writes_and_the_skill_filter_applies_to_copies() {
 
     let before = snapshot(iso.root());
     let listing = iso.installs();
-    assert_eq!(iso.copies(&listing).len(), 3);
+    // 三处接管的，加上共享目录里那份原件。
+    assert_eq!(iso.copies(&listing).len(), 4);
+    assert_eq!(iso.copy(&listing, &original)["target"], "shared");
     let only = iso.json(&["library-installs", "--skill", "notes", "--json"]);
     assert_eq!(iso.copies(&only).len(), 1);
     assert_eq!(only["localCopies"][0]["skill"], "notes");
     let text = iso.text(&["library-installs"]);
-    assert!(text.contains("未登记的本地副本（共 3 个）"), "{text}");
+    assert!(text.contains("未登记的本地副本（共 4 个）"), "{text}");
     assert_eq!(snapshot(iso.root()), before, "只读列表不得写入任何文件");
 }

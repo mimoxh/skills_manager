@@ -34,6 +34,19 @@
     agent("claudeCowork:1", "claudeCowork", "Claude Desktop Cowork", `${U}AppData\\Local\\Claude-3p\\local-agent-mode-sessions\\skills-plugin\\ws-1\\plugin-1\\skills`),
     agent("opencode:1", "opencode", "OpenCode", `${U}.config\\opencode\\skills`),
   ];
+  // `machine`：一台装满各种工具的机器。Codex 与 Cursor 共用 ~/.agents/skills，OpenCode 已隐藏但同样会读。
+  const machine = Boolean(options.machine);
+  const COMMONS = { id: "shared:1", type: "shared", name: "共享目录", skillsPath: `${U}.agents\\skills` };
+  const SHARING = machine ? ["codex", "cursor", "opencode"] : [];
+  const ENGINE = `${U}AppData\\Roaming\\Xiaomi MiMo\\engine-config\\skills`;
+  if (machine) {
+    agents.push(
+      agent("devin:1", "devin", "Devin CLI", `${U}AppData\\Roaming\\devin\\skills`),
+      agent("xiaomiMimo:1", "xiaomiMimo", "小米 MiMo 桌面版", ENGINE),
+      agent("orcaBots:bot", "orcaBots", "Orca Bot: bot", `${U}.orca\\bots\\bot\\skills`),
+      agent("orcaBots:release-notes", "orcaBots", "Orca Bot: release-notes", `${U}.orca\\bots\\release-notes\\skills`),
+    );
+  }
   /** 内置工具的安装痕迹：一直在磁盘上，每次读取列表都会重新识别，从列表里拿掉也会回来。 */
   const traces = clone(agents.filter((item) => item.type !== "custom"));
   const hiddenIds = [];
@@ -43,7 +56,7 @@
   };
   const isShown = (target) => listAgents().some((item) => targetOf(item) === target);
   const targetOf = (item) => (item.type === "custom" ? `custom:${item.id}` : item.type);
-  const byTarget = (target) => agents.find((item) => targetOf(item) === target);
+  const byTarget = (target) => (target === "shared" ? COMMONS : agents.find((item) => targetOf(item) === target));
   const WRITABLE = ["claudeCode", "codex", "trae", "opencode"];
   const configs = {
     claudeCode: `${U}.claude.json`, codex: `${U}.codex\\config.toml`, trae: `${U}AppData\\Roaming\\Trae\\User\\mcp.json`,
@@ -130,21 +143,64 @@
   const onDisk = (skill, target, extra = {}) => ({ skill, target, dir: skill, takenOver: false, link: undefined, ...extra });
   const disk = [
     onDisk("quick-notes", "claudeCode"),
-    onDisk("chart-studio", "codex", { takenOver: true, link: `${U}.agents\\skills\\chart-studio` }),
+    onDisk("chart-studio", "codex", { link: `${U}Documents\\skills\\chart-studio` }),
+    ...(machine ? [onDisk("plain-words", "shared", { foreign: true }), onDisk("plain-words", "claudeCode", { foreign: true, link: `${COMMONS.skillsPath}\\plain-words` }), onDisk("alma-notes", "claudeCode", { foreign: true })] : []),
   ];
+  if (machine) {
+    hiddenIds.push("opencode:1");
+    installs.push(record("web-clipper", "shared", "1.2.0", { requestedBy: ["codex"] }));
+    links.devin = [];
+  }
   const diskPath = (item) => `${byTarget(item.target).skillsPath}\\${item.dir}`;
   const localCopy = (item) => ({
-    skill: item.skill, target: item.target, targetName: byTarget(item.target).name, agentId: byTarget(item.target).id, path: diskPath(item), link: item.link,
-    state: item.link ? "linked" : "registrable", sameContent: true, takenOver: item.takenOver,
-    reason: item.link ? `是链接，指向 ${item.link}；登记后更新和卸载会改到原件，所以不能登记，原件和链接保持不变`
+    skill: item.skill, target: item.target, targetName: byTarget(item.target).name, agentId: byTarget(item.target).id, rootId: rootOf(item.target), path: diskPath(item), link: item.link,
+    state: !skillBy(item.skill) ? "unmanaged" : item.link ? "linked" : "registrable", inLibrary: Boolean(skillBy(item.skill)), sameContent: skillBy(item.skill) ? true : undefined, takenOver: item.takenOver,
+    reason: !skillBy(item.skill) ? "未接管：资源库里没有这个 Skill；想统一管理，请先接管，原件保持不变"
+      : item.link ? `外部链接，只读显示：指向 ${item.link}；更新和卸载会改到原件，所以不登记，原件和链接保持不变`
       : item.takenOver ? "已接管，登记后由本程序管理更新和卸载" : "内容和资源库里的相同，但还没有接管；先接管，再登记",
   });
-  const registerPreview = () => issue("tr", disk.filter((item) => item.takenOver && isShown(item.target)).map((item) => ({
+  const registerPreview = () => issue("tr", disk.filter((item) => item.takenOver && !item.link && (item.target === "shared" || isShown(item.target))).map((item) => ({
     id: `${item.skill}@${item.target}#${item.dir}`, skill: item.skill, target: item.target, targetName: byTarget(item.target).name, agentId: byTarget(item.target).id, path: diskPath(item),
-    action: "register", status: item.link ? "blocked" : "ready", cause: `接管登记：${byTarget(item.target).name} 中的 ${diskPath(item)} 已接管，待确认；勾选后登记为本程序管理`,
-    reason: item.link ? `未接管：${diskPath(item)} 是链接，指向别处的内容；原件和链接保持不变` : undefined,
-    variant: "general", version: "1.0.0", revision: rev(`${item.skill}@1.0.0`), observed: item.link ? `link:${item.link}` : "dir", selectable: !item.link, defaultSelected: false,
+    action: "register", status: item.blocked ? "blocked" : "ready", cause: `接管登记：${byTarget(item.target).name} 中的 ${diskPath(item)} 已接管，待确认；勾选后登记为本程序管理`,
+    reason: item.blocked, sharedRoot: item.target === "shared", affected: item.target === "shared" ? affected() : undefined,
+    variant: "general", version: "1.0.0", revision: rev(`${item.skill}@1.0.0`), observed: "dir", selectable: !item.blocked, defaultSelected: false,
   })));
+
+  // —— 目录与计数 ——
+  const rootOf = (target) => `root:${target}`;
+  const affected = () => SHARING.map((target) => ({ target, targetName: byTarget(target).name, agentId: byTarget(target).id, hidden: hiddenIds.includes(byTarget(target).id) }));
+  /** 装到哪里：共用目录的工具，自己目录里没有单独一份时用共享目录。 */
+  const placeOf = (skill, target) => (SHARING.includes(target) && !installs.some((item) => item.skill === skill && item.target === target) && !disk.some((item) => item.skill === skill && item.target === target) ? "shared" : target);
+  const SYSTEM = machine ? ["imagegen", "openai-docs", "skill-creator"] : [];
+  const readonlyCopy = (skill, target, state, path) => ({ skill, target, targetName: byTarget(target)?.name, agentId: byTarget(target)?.id, rootId: `root:${target}:${state}`, path, state, inLibrary: false, takenOver: false, reason: "只读显示" });
+  const readonlyCopies = () => (machine ? [
+    ...SYSTEM.map((name) => readonlyCopy(name, "codex", "system", `${U}.codex\\skills\\.system\\${name}`)),
+    ...Array.from({ length: 15 }, (_, index) => readonlyCopy(`mimo-engine-${index + 1}`, "xiaomiMimo", "builtin", `${ENGINE}\\mimo-engine-${index + 1}`)),
+    ...agents.filter((item) => item.type === "orcaBots").map((item) => ({ ...readonlyCopy(`${item.id.split(":")[1]}-skill`, "orcaBots", "isolated", `${item.skillsPath}\\one`), targetName: item.name, agentId: item.id, rootId: `root:${item.id}` })),
+  ] : []);
+  const harnessRow = (item) => {
+    const target = targetOf(item);
+    const readonly = ["xiaomiMimo", "orcaBots"].includes(item.type);
+    const kinds = readonly ? [[item.type === "xiaomiMimo" ? "root:xiaomiMimo:builtin" : `root:${item.id}`, item.type === "xiaomiMimo" ? "builtin" : "own"]]
+      : [[rootOf(target), "own"], ...(SHARING.includes(target) ? [["root:shared", "shared"]] : []), ...(machine && target === "codex" ? [["root:codex:system", "system"]] : [])];
+    const seen = new Map();
+    const here = (rootId) => [...installs.filter((entry) => rootOf(entry.target) === rootId), ...disk.filter((entry) => rootOf(entry.target) === rootId).map((entry) => ({ ...entry, path: diskPath(entry) }))];
+    for (const [rootId, kind] of kinds) for (const entry of here(rootId)) if (!seen.has(entry.skill)) seen.set(entry.skill, { kind, path: entry.path, unmanaged: !skillBy(entry.skill) });
+    const list = [...seen.values()];
+    const own = item.type === "orcaBots" ? 1 : list.filter((entry) => entry.kind === "own").length;
+    const shared = list.filter((entry) => entry.kind === "shared").length;
+    return {
+      target, targetName: item.name, agentId: item.id, skillsPath: item.skillsPath, supported: !readonly && item.type !== "cherryStudio", writable: !readonly, isolated: item.type === "orcaBots",
+      installStrategy: SHARING.includes(target) ? "shared" : "own",
+      readRoots: kinds.map(([rootId, kind], index) => ({ rootId, kind, priority: index + 1, verified: "实测", path: kind === "shared" ? COMMONS.skillsPath : kind === "system" ? `${item.skillsPath}\\.system` : item.skillsPath })),
+      counts: { total: own + shared, direct: own, shared, foreign: 0, unmanaged: list.filter((entry) => entry.unmanaged).length, system: target === "codex" ? SYSTEM.length : 0, builtin: item.type === "xiaomiMimo" ? 15 : 0 },
+      skills: list.map((entry) => entry.path),
+      warnings: item.type === "devin" ? [{ kind: "unscanned", path: `${U}.config\\devin\\skills`, message: "不在 Devin 实际扫描路径：这里的内容 Devin 读不到，本程序不移动也不删除" }] : [],
+    };
+  };
+  const roots = () => (machine ? [{ id: "root:shared", path: COMMONS.skillsPath, kind: "shared", writable: true, exists: true }] : []);
+  const notices = () => (machine ? [["hermes", "HermesStudio"], ["kiro", "KiroCrew"]].map(([target, targetName]) => ({ target, targetName, message: "已检测到桌面端，未发现本地 Skills 目录" })) : []);
+  const stalePreview = () => ({ executed: false, previewId: id("st", state.stale), items: state.stale });
 
   // —— MCP ——
   const server = (name, transport, extra) => ({
@@ -230,7 +286,8 @@
     ["skills-manager-classify", "查看待分类与待审建议、提出分类建议并按关联分发", { claudeCode: "modified" }],
     ["skills-manager-mcp", "维护 MCP 服务：导入、新增、改启动命令、补填、写入或移出 Harness", {}],
   ];
-  const state = { healed: false, aiKey: true, edits: 0, updated: false, maintenance: Object.fromEntries(MAINTENANCE.map(([name, , on]) => [name, { ...on }])), verified: [], kept: [] };
+  const state = { healed: false, aiKey: true, edits: 0, updated: false, maintenance: Object.fromEntries(MAINTENANCE.map(([name, , on]) => [name, { ...on }])), verified: [], kept: [],
+    stale: machine ? Array.from({ length: 18 }, (_, index) => ({ id: `st-${index}`, kind: "installs", kindName: "旧版安装记录", skill: `old-skill-${index + 1}`, agentId: "cursor:1", harnessName: "Cursor", path: `${U}.cursor\\skills\\old-skill-${index + 1}`, label: "记录已失效", reason: "这个位置已经没有内容；记录不再起作用，也不会据此重新分发", selectable: true, defaultSelected: false })) : [] };
 
   // —— 预览 ——
   const fail = (text) => { throw text; };
@@ -252,10 +309,11 @@
   };
   const find = (skill, target) => installs.find((item) => item.skill === skill && item.target === target);
   const skillItem = (skill, target, action, cause, extra = {}) => {
-    const now = find(skill, target);
+    const place = placeOf(skill, target);
+    const now = find(skill, place);
     const wanted = skillBy(skill) && general(skillBy(skill)).recommended;
     return {
-      id: `${skill}@${target}`, target, targetName: byTarget(target).name, agentId: byTarget(target).id, path: `${byTarget(target).skillsPath}\\${skill}`, action, status: "ready", cause, observed: now?.fingerprint ?? "absent",
+      id: `${skill}@${target}`, target, targetName: byTarget(target).name, agentId: byTarget(target).id, path: `${byTarget(place).skillsPath}\\${skill}`, sharedRoot: place === "shared", affected: place === "shared" ? affected() : undefined, action, status: "ready", cause, observed: now?.fingerprint ?? "absent",
       method: target.startsWith("custom") ? "copy" : "junction", variant: "general", version: action === "remove" ? undefined : wanted?.version, revision: action === "remove" ? undefined : wanted?.revision, fromRevision: now?.revision,
       diff: action === "install" ? { added: FILES, removed: [], modified: [] } : action === "remove" ? { added: [], removed: FILES, modified: [] } : { added: [], removed: [], modified: ["SKILL.md", "scripts/run.py"] },
       selectable: true, defaultSelected: action !== "remove", ...extra,
@@ -263,9 +321,10 @@
   };
   const applySkill = (item) => {
     const skill = item.skill ?? item.id.slice(0, item.id.lastIndexOf(`@${item.target}`));
-    const now = find(skill, item.target);
+    const place = placeOf(skill, item.target);
+    const now = find(skill, place);
     if (now) installs.splice(installs.indexOf(now), 1);
-    if (item.action !== "remove") installs.push(record(skill, item.target, item.version, now ? { mode: now.mode } : {}));
+    if (item.action !== "remove") installs.push(record(skill, place, item.version, now ? { mode: now.mode } : {}));
   };
   const updatesFor = (item) => item.mode !== "pinned" && skillBy(item.skill) && general(skillBy(item.skill)).recommended.version !== item.version;
   const linkPreview = () => {
@@ -274,13 +333,13 @@
       if (target === "opencode") continue;
       for (const skill of skills) {
         const belongs = skill.categories.some((category) => wanted.includes(category.name));
-        const now = find(skill.name, target);
+        const now = find(skill.name, placeOf(skill.name, target));
         const by = skill.categories.filter((category) => wanted.includes(category.name)).map((category) => category.name);
         if (belongs && !now) {
           if (skill.name === "invoice-ocr") items.push({ ...skillItem(skill.name, target, "install", `${byTarget(target).name} 关联了分类「${by[0]}」`, { status: "blocked", reason: "推荐修订的内容和指纹不符，不能分发", selectable: false, defaultSelected: false }), skill: skill.name, linkedBy: by, kept: false });
           else items.push({ ...skillItem(skill.name, target, "install", `${byTarget(target).name} 关联了分类「${by[0]}」，还没有安装 ${skill.name}`), skill: skill.name, linkedBy: by, kept: false });
         }
-        if (!belongs && now && !state.kept.includes(`${skill.name}@${target}`)) items.push({ ...skillItem(skill.name, target, "remove", `${skill.name} 已不属于 ${byTarget(target).name} 关联的任何分类`), skill: skill.name, linkedBy: [], kept: false });
+        if (!belongs && now && now.target !== "shared" && !state.kept.includes(`${skill.name}@${target}`)) items.push({ ...skillItem(skill.name, target, "remove", `${skill.name} 已不属于 ${byTarget(target).name} 关联的任何分类`), skill: skill.name, linkedBy: [], kept: false });
       }
     }
     return issue("lp", items, { links: [] });
@@ -298,7 +357,7 @@
   const SHARED = `${U}.agents\\skills\\meeting-notes`;
   const distributionPreview = (args) => {
     const items = [
-      ...args.targets.map((target) => (find(args.skill, target)
+      ...args.targets.map((target) => (find(args.skill, placeOf(args.skill, target))
         ? skillItem(args.skill, target, "keep", "已经是推荐版本", { status: "alreadyInstalled", selectable: false, defaultSelected: false })
         : skillBy(args.skill).variants.length > 1 && target === "trae" && !args.choices[target]
           ? skillItem(args.skill, target, "install", "有多个变体都适用", { status: "needsChoice", candidates: ["general", "lite"], selectable: false, defaultSelected: false })
@@ -307,7 +366,13 @@
       ...args.replaces.map((target) => skillItem(args.skill, target, "replace", "用资源库内容替换本机改动", { defaultSelected: false })),
     ];
     // meeting-notes 装到 Codex 和 Trae 时写进同一个目录。
-    const both = args.skill === "meeting-notes" ? items.filter((item) => item.action === "install" && ["codex", "trae"].includes(item.target)) : [];
+    const seen = new Map();
+    for (const item of items.filter((entry) => entry.sharedRoot && entry.selectable)) {
+      const key = `${item.action}|${item.path}`;
+      if (seen.has(key)) Object.assign(item, { status: "skipped", selectable: false, defaultSelected: false, reason: `和 ${seen.get(key)} 共用共享目录，随那一项一起变更，不重复执行` });
+      else seen.set(key, item.targetName);
+    }
+    const both = !machine && args.skill === "meeting-notes" ? items.filter((item) => item.action === "install" && ["codex", "trae"].includes(item.target)) : [];
     if (both.length === 2) both.forEach((item) => Object.assign(item, { path: SHARED, defaultSelected: false }));
     return issue("dp", items, { skill: args.skill, conflicts: both.length === 2 ? [{ path: SHARED, items: both.map((item) => item.id) }] : [] });
   };
@@ -440,8 +505,15 @@
     import_draft: () => drafts[0],
     verify_draft: (args) => verification(args, drafts.find((item) => item.id === args.id)),
     promote_draft: ({ id: wanted }) => { const draft = take(drafts, (item) => item.id === wanted); return { status: "added", skill: draft.name, variant: "general", targets: [], version: "2.1.0", versionInferred: false, revision: rev("p"), newSkill: false, newVariant: false }; },
-    list_library_installs: ({ skill }) => options.installsError ? fail(options.installsError) : ({ harnesses: listAgents().map((item) => ({ target: targetOf(item), targetName: item.name, agentId: item.id, skillsPath: item.skillsPath, supported: item.type !== "cherryStudio" })), installs: installs.filter((item) => isShown(item.target) && (!skill || item.skill === skill)), updateSuggestions: [],
-      localCopies: disk.filter((item) => isShown(item.target) && skillBy(item.skill) && (!skill || item.skill === skill)).map(localCopy) }),
+    list_library_installs: ({ skill }) => options.installsError ? fail(options.installsError) : ({ harnesses: listAgents().map(harnessRow), roots: roots(), notices: notices(), readonlyCopies: readonlyCopies(), installs: installs.filter((item) => (item.target === "shared" || isShown(item.target)) && (!skill || item.skill === skill)).map((item) => ({ ...item, rootId: rootOf(item.target) })), updateSuggestions: [],
+      localCopies: disk.filter((item) => (item.target === "shared" || isShown(item.target)) && (!skill || item.skill === skill)).map(localCopy) }),
+    preview_stale_records: stalePreview,
+    clean_stale_records: ({ previewId, select }) => {
+      const preview = stalePreview();
+      if (previewId !== preview.previewId) fail("预览编号已失效，需要重新确认");
+      state.stale = state.stale.filter((item) => !select.includes(item.id));
+      return { ...preview, executed: true, removed: select.length, backup: `${U}AppData\\Local\\skill-sync-manager\\backups\\stale-records\\demo\\state.json` };
+    },
     preview_takeover_registration: registerPreview,
     confirm_takeover_registration: (args) => {
       const preview = registerPreview();
@@ -486,8 +558,11 @@
       }
       return { source: { kind: "folder", input: source, location: source }, imported, pending: [] };
     },
-    scan_harness_skills: () => ({ harnesses: [], warnings: [], skills: state.adopted ? [] : [{ id: "h1", revision: rev("q"), name: "quick-notes", description: "随手记", version: null, harnesses: [{ id: "claudeCode:1", name: "Claude Code", type: "claudeCode" }], copies: [{ harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\quick-notes`, status: "unmanaged" }], existingSkill: null, inLibrary: null, selected: false }] }),
-    take_over_harness_skills: () => { state.adopted = true; disk.find((item) => item.skill === "quick-notes").takenOver = true; skills.push({ name: "quick-notes", description: "随手记", categories: [], categoriesLocked: false, variants: [variant("general", "quick-notes", ["1.0.0"], folder, [], 1, "ok")] }); return { imported: [{ id: "h1", name: "quick-notes", status: "added", skill: "quick-notes", variant: "general", version: "1.0.0", versionInferred: true, revision: rev("q"), newSkill: true, decision: null, copies: [] }], pending: [] }; },
+    scan_harness_skills: () => ({ harnesses: [], warnings: [], skills: state.adopted ? [] : [...(machine ? [{ id: "h2", revision: rev("h"), name: "plain-words", description: "改写得更自然", version: null, harnesses: [{ id: "shared:1", name: "共享目录", type: "shared" }, { id: "claudeCode:1", name: "Claude Code", type: "claudeCode" }], copies: [{ harness: "shared:1", harnessName: "共享目录", path: `${COMMONS.skillsPath}\\plain-words`, status: "unmanaged" }, { harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\plain-words`, link: `${COMMONS.skillsPath}\\plain-words`, status: "externalLink" }], existingSkill: null, inLibrary: null, selected: false },
+      { id: "h3", revision: rev("c"), name: "chart-studio", description: "图形选择", version: null, harnesses: [{ id: "codex:1", name: "Codex", type: "codex" }], copies: [{ harness: "codex:1", harnessName: "Codex", path: `${U}.codex\\skills\\chart-studio`, link: `${U}Documents\\skills\\chart-studio`, status: "externalLink" }], existingSkill: "chart-studio", inLibrary: { skill: "chart-studio", variant: "general", version: "1.6.0" }, selected: false },
+      { id: "h5", revision: rev("k"), name: "team-kit", description: "团队工具包", version: null, harnesses: [{ id: "claudeCode:1", name: "Claude Code", type: "claudeCode" }], copies: [{ harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\team-kit`, link: "D:\\team\\kit", status: "unmanaged" }], existingSkill: null, inLibrary: null, selected: false }] : []), { id: "h1", revision: rev("q"), name: "quick-notes", description: "随手记", version: null, harnesses: [{ id: "claudeCode:1", name: "Claude Code", type: "claudeCode" }], copies: [{ harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\quick-notes`, status: "unmanaged" }], existingSkill: null, inLibrary: null, selected: false }] }),
+    take_over_harness_skills: ({ ids }) => {
+      if (ids[0] === "h5") return { imported: [{ id: "h5", name: "team-kit", status: "added", skill: "team-kit", variant: "general", version: "1.0.0", versionInferred: true, revision: rev("k"), newSkill: true, decision: null, copies: [{ harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\team-kit`, link: "D:\\team\\kit", status: "externalLink" }] }], pending: [] }; state.adopted = true; disk.find((item) => item.skill === "quick-notes").takenOver = true; skills.push({ name: "quick-notes", description: "随手记", categories: [], categoriesLocked: false, variants: [variant("general", "quick-notes", ["1.0.0"], folder, [], 1, "ok")] }); return { imported: [{ id: "h1", name: "quick-notes", status: "added", skill: "quick-notes", variant: "general", version: "1.0.0", versionInferred: true, revision: rev("q"), newSkill: true, decision: null, copies: [] }], pending: [] }; },
     preview_library_upstream: upstreamPreview,
     confirm_library_upstream: (args) => { const preview = upstreamPreview(); const chosen = check(preview, args); return { ...preview, executed: true, items: preview.items.map((item) => ({ ...item, result: chosen.has(item.id) ? { status: "imported", reason: "已入库，待验证" } : { status: "skipped" } })), summary: { advanced: 0, imported: chosen.size, skipped: preview.items.length - chosen.size, failed: 0 } }; },
     get_library_sync_status: () => ({ ...sync, metadataConflicts: [] }),

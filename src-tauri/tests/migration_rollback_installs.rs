@@ -79,7 +79,7 @@ fn migrated() -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let iso = temp.path().join("iso");
     let skill = iso.join("hub/pdf-tools");
-    for dir in ["data", "home/.cursor/skills", "home/.codex"] {
+    for dir in ["data", "home/.qoder/skills", "home/.codex"] {
         fs::create_dir_all(iso.join(dir)).unwrap();
     }
     fs::create_dir_all(&skill).unwrap();
@@ -90,13 +90,13 @@ fn migrated() -> Fixture {
         "---\nname: pdf-tools\ndescription: 合成\nversion: \"1.2.0\"\n---\n\n正文。\n",
     )
     .unwrap();
-    let skills: PathBuf = iso.join("home/.cursor/skills").components().collect();
+    let skills: PathBuf = iso.join("home/.qoder/skills").components().collect();
     fs::write(
         iso.join("data/state.json"),
         json!({"agents": [{
-            "id": format!("cursor:{}", skills.display()),
-            "name": "Cursor",
-            "type": "cursor",
+            "id": format!("qoder:{}", skills.display()),
+            "name": "Qoder",
+            "type": "qoder",
             "skillsPath": skills.to_string_lossy(),
         }]})
         .to_string(),
@@ -121,7 +121,7 @@ fn migrated_with_installs() -> Fixture {
                 "library-verify",
                 revision,
                 "--target",
-                "cursor",
+                "qoder",
                 "--manual",
                 "passed",
                 "--json",
@@ -134,7 +134,7 @@ fn migrated_with_installs() -> Fixture {
             "library-install",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,
@@ -157,7 +157,7 @@ fn migrated_with_installs() -> Fixture {
     );
     assert!(
         fix.iso
-            .join("home/.cursor/skills/pdf-tools/SKILL.md")
+            .join("home/.qoder/skills/pdf-tools/SKILL.md")
             .is_file(),
         "{installed}"
     );
@@ -173,12 +173,12 @@ fn assert_lists_left_behind(value: &Value) {
         .expect("harnessInstalls");
     assert_eq!(installs.len(), 1, "{value}");
     assert_eq!(installs[0]["skill"], "pdf-tools");
-    assert_eq!(installs[0]["target"], "cursor");
-    assert_eq!(installs[0]["targetName"], "Cursor");
+    assert_eq!(installs[0]["target"], "qoder");
+    assert_eq!(installs[0]["targetName"], "Qoder");
     assert!(installs[0]["path"].as_str().unwrap().contains("pdf-tools"));
     assert_eq!(
         installs[0]["next"],
-        "library-distribute pdf-tools --remove cursor"
+        "library-distribute pdf-tools --remove qoder"
     );
     let writes = value["mcpWrites"].as_array().expect("mcpWrites");
     assert_eq!(writes.len(), 1, "{value}");
@@ -208,7 +208,7 @@ fn rollback_plan_lists_installs_and_mcp_writes_and_rollback_leaves_harness_alone
     for expected in [
         "先卸载",
         "pdf-tools",
-        "library-distribute pdf-tools --remove cursor",
+        "library-distribute pdf-tools --remove qoder",
         "notes",
         "library-mcp-distribute --remove notes=codex",
         "不会改动 Harness",
@@ -228,7 +228,7 @@ fn rollback_plan_lists_installs_and_mcp_writes_and_rollback_leaves_harness_alone
         home[&fix.iso.join("home/.codex/config.toml")]
     );
     assert!(
-        fs::symlink_metadata(fix.iso.join("home/.cursor/skills/pdf-tools")).is_ok(),
+        fs::symlink_metadata(fix.iso.join("home/.qoder/skills/pdf-tools")).is_ok(),
         "回退不得移除 Harness 里的安装"
     );
 }
@@ -248,7 +248,7 @@ fn suggested_commands_uninstall_everything_and_clear_the_reminder() {
         args.extend(["--preview-id", id, "--select", item]);
         confirm::write(|| run_json(&args, &fix.iso));
     }
-    assert!(!fix.iso.join("home/.cursor/skills/pdf-tools").exists());
+    assert!(!fix.iso.join("home/.qoder/skills/pdf-tools").exists());
     assert_eq!(
         fs::read_to_string(fix.iso.join("home/.codex/config.toml")).unwrap(),
         CODEX_CONFIG

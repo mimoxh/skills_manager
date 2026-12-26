@@ -66,6 +66,7 @@ pub mod remote_source;
 pub mod service;
 pub mod skill_scan;
 pub mod skill_update;
+pub mod stale_records;
 pub mod store;
 pub mod sync;
 pub mod util;
@@ -215,6 +216,8 @@ pub fn run() {
             list_library_installs,
             preview_takeover_registration,
             confirm_takeover_registration,
+            preview_stale_records,
+            clean_stale_records,
             preview_distribution,
             confirm_distribution,
             list_mcp_installs,

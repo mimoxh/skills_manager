@@ -391,9 +391,8 @@ pub(crate) fn keep_local_edit(
     target: &str,
 ) -> AppResult<KeepLocalEditOutcome> {
     let target = crate::variant_verification::canonical_target(loc, target)?;
-    let record = crate::library_install::install_records(loc)?
-        .into_iter()
-        .find(|record| record.skill == skill && record.target == target)
+    let records = crate::library_install::install_records(loc)?;
+    let record = crate::library_install::record_for_target(loc, &records, skill, &target)
         .ok_or_else(|| AppError::Message(format!("没有 {skill} 在 {target} 的安装记录")))?;
     let mut state = read_state(loc)?;
     let Some(view) = classify_record(loc, &state, &record) else {
@@ -451,9 +450,8 @@ pub(crate) fn save_local_edit(
     target: &str,
 ) -> AppResult<SaveLocalEditOutcome> {
     let target = crate::variant_verification::canonical_target(loc, target)?;
-    let record = crate::library_install::install_records(loc)?
-        .into_iter()
-        .find(|record| record.skill == skill && record.target == target)
+    let records = crate::library_install::install_records(loc)?;
+    let record = crate::library_install::record_for_target(loc, &records, skill, &target)
         .ok_or_else(|| AppError::Message(format!("没有 {skill} 在 {target} 的安装记录")))?;
     let mut state = read_state(loc)?;
     let Some(view) = classify_record(loc, &state, &record) else {
@@ -628,13 +626,13 @@ fn new_backup_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
-/// 清除指定目标的自管标记（若存在）。
-pub(crate) fn clear_kept(loc: &LegacyLocations, skill: &str, target: &str) -> AppResult<()> {
+/// 清除指定位置的自管标记（若存在）。
+pub(crate) fn clear_kept(loc: &LegacyLocations, skill: &str, agent_id: &str) -> AppResult<()> {
     let mut state = read_state(loc)?;
     let before = state.kept.len();
     state
         .kept
-        .retain(|entry| !(entry.skill == skill && entry.target == target));
+        .retain(|entry| !(entry.skill == skill && entry.agent_id == agent_id));
     if state.kept.len() != before {
         write_state(loc, &state)?;
     }

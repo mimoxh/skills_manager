@@ -5,9 +5,9 @@ use crate::{
     legacy_migration::{library_initialized, revision_fingerprint, LegacyLocations},
     library::RevisionIndex,
     library_install::{
-        contained_in_isolation, local_harnesses, plan_item, read_store, record_matches_disk,
-        revision_content_dir, target_display_name, unsupported_harness, write_store, InstallItem,
-        InstallRecord,
+        contained_in_isolation, distributable_for, local_harnesses, place_for, plan_item,
+        read_store, record_at, record_for_target, record_matches_disk, resolve_harness,
+        revision_content_dir, target_display_name, write_store, InstallItem, InstallRecord,
     },
     library_revisions::read_index,
     variant_verification::canonical_target,
@@ -136,26 +136,6 @@ pub(crate) fn observed_state(path: &Path) -> String {
     }
 }
 
-fn empty_install_item(target: &str) -> InstallItem {
-    InstallItem {
-        target: target.to_string(),
-        target_name: target_display_name(target),
-        agent_id: None,
-        skills_path: None,
-        path: None,
-        status: "skipped".to_string(),
-        variant: None,
-        selection: None,
-        mode: None,
-        version: None,
-        revision: None,
-        candidates: Vec::new(),
-        reason: None,
-        hints: Vec::new(),
-        outside_links: Vec::new(),
-    }
-}
-
 fn remove_item(
     loc: &LegacyLocations,
     skill_name: &str,
@@ -163,40 +143,23 @@ fn remove_item(
     store: &crate::library_install::InstallStore,
     target: &str,
 ) -> InstallItem {
-    let target_name = target_display_name(target);
-    let mut item = empty_install_item(target);
-    let matching: Vec<_> = harnesses
-        .iter()
-        .filter(|harness| harness.target == target)
-        .collect();
-    if matching.is_empty() {
-        item.reason = Some(crate::library_install::unconfigured_reason(loc, target));
-        return item;
-    }
-    if matching.len() > 1 {
-        let ids = matching
-            .iter()
-            .map(|harness| harness.agent_id.as_str())
-            .collect::<Vec<_>>()
-            .join("、");
-        item.reason = Some(format!(
-            "本机有多个 {target_name}，请保留一个或稍后再试：{ids}"
-        ));
-        return item;
-    }
-    let harness = matching[0];
+    let mut item = InstallItem::empty(target);
+    let harness = match resolve_harness(loc, harnesses, target) {
+        Ok(harness) => harness,
+        Err((harness, reason)) => {
+            if let Some(harness) = harness {
+                item.target_name = harness.target_name.clone();
+                item.set_place(harness, None);
+            }
+            item.reason = Some(reason);
+            return item;
+        }
+    };
     item.target_name = harness.target_name.clone();
-    item.agent_id = Some(harness.agent_id.clone());
-    item.skills_path = Some(harness.skills_path.clone());
-    if unsupported_harness(&harness.agent_type) {
-        item.reason = Some("该 Harness 需要专用安装方式，暂不支持".to_string());
-        return item;
-    }
-    let Some(record) = store
-        .installs
-        .iter()
-        .find(|record| record.skill == skill_name && record.agent_id == harness.agent_id)
-    else {
+    let place = place_for(harnesses, harness, &store.installs, skill_name);
+    let recorded = record_at(&store.installs, skill_name, place);
+    item.set_place(place, recorded);
+    let Some(record) = recorded else {
         item.reason = Some(format!(
             "本程序没有在 {} 安装过 {skill_name}，无法移除",
             item.target_name
@@ -354,7 +317,7 @@ fn takeover_registration_items(
     let mut items: Vec<(String, DistributionItem)> = Vec::new();
     for record in crate::harness_takeover::list_takeovers(loc)?
         .into_iter()
-        .filter(|record| record.status == "pending")
+        .filter(|record| record.awaits_registration())
         .filter(|record| only.is_none_or(|skill| skill == record.skill))
         .filter(|record| !hidden.contains(&record.harness))
     {
@@ -362,37 +325,27 @@ fn takeover_registration_items(
         let harness = harnesses
             .iter()
             .find(|harness| harness.agent_id == record.harness);
-        let (target, target_name, agent_id, skills_path) = match harness {
-            Some(harness) => (
-                harness.target.clone(),
-                harness.target_name.clone(),
-                harness.agent_id.clone(),
-                Some(harness.skills_path.clone()),
-            ),
-            None => (
-                record.harness_type.clone(),
-                record.harness_name.clone(),
-                record.harness.clone(),
-                None,
-            ),
+        let (target, target_name) = match harness {
+            Some(harness) => (harness.target.clone(), harness.target_name.clone()),
+            None => (record.harness_type.clone(), record.harness_name.clone()),
         };
-        let mut item = InstallItem {
-            target: target.clone(),
-            target_name: target_name.clone(),
-            agent_id: Some(agent_id),
-            skills_path,
-            path: Some(record.path.clone()),
-            status: "skipped".to_string(),
-            variant: Some(record.variant.clone()),
-            selection: None,
-            mode: None,
-            version: Some(record.version.clone()),
-            revision: Some(record.revision.clone()),
-            candidates: Vec::new(),
-            reason: None,
-            hints: Vec::new(),
-            outside_links: Vec::new(),
-        };
+        let mut item = InstallItem::empty(&target);
+        item.target_name = target_name.clone();
+        item.agent_id = Some(record.harness.clone());
+        if let Some(harness) = harness {
+            item.set_place(harness, None);
+            // 副本可能在这个工具的另一个目录里；登记的是它实际所在的那一个。
+            let parent = Path::new(&record.path).parent();
+            if let Some(root) = harness.reads.iter().find(|root| {
+                root.kind == crate::harness::RootKind::Own && parent == Some(root.path.as_path())
+            }) {
+                item.skills_path = Some(root.path.to_string_lossy().to_string());
+            }
+        }
+        item.path = Some(record.path.clone());
+        item.variant = Some(record.variant.clone());
+        item.version = Some(record.version.clone());
+        item.revision = Some(record.revision.clone());
         if harness.is_none() {
             item.status = "blocked".to_string();
             item.reason = Some(format!(
@@ -597,7 +550,7 @@ fn replace_preview_items(
         install.reason = Some("没有本机修改，不能替换".to_string());
     } else {
         let revision = revision.clone().unwrap_or_default();
-        if !crate::library_revisions::revision_distributable_to(loc, &revision, target) {
+        if !distributable_for(loc, harnesses, record, &revision, target) {
             install.status = "blocked".to_string();
             install.reason = Some(format!(
                 "目标修订未通过对 {} 的验证，不能替换",
@@ -885,6 +838,57 @@ fn finish_preview(
     })
 }
 
+/// 几个工具共用同一个目录时，同一处只执行一次：后面的并到第一项。
+/// 内容不同的不合并，仍由目录冲突要求选择其一。
+pub(crate) fn merge_same_place(items: &mut Vec<DistributionItem>) {
+    let mut first: BTreeMap<(String, String, Option<String>), String> = BTreeMap::new();
+    let mut merged = BTreeSet::new();
+    for item in items.iter_mut() {
+        let Some(path) = item.install.path.clone().filter(|_| item.selectable) else {
+            continue;
+        };
+        if item.action == "keepLocal" {
+            continue;
+        }
+        let key = (path, item.action.clone(), item.install.revision.clone());
+        let Some(name) = first.get(&key) else {
+            first.insert(key, item.install.target_name.clone());
+            continue;
+        };
+        item.install.status = "skipped".to_string();
+        item.install.reason = Some(format!("和 {name} 共用共享目录，随那一项一起变更，不重复执行"));
+        item.selectable = false;
+        item.default_selected = false;
+        merged.insert(item.install.target.clone());
+    }
+    items.retain(|item| {
+        item.action != "keepLocal" || !merged.contains(&item.install.target)
+    });
+}
+
+/// 同一次请求里还有工具要用共享目录里的这一份时，不能从另一个工具移除它。
+fn block_needed_removes(items: &mut [DistributionItem], targets: &[String]) {
+    let needed: BTreeMap<String, String> = items
+        .iter()
+        .filter(|item| item.action != "remove" && targets.contains(&item.install.target))
+        .filter_map(|item| {
+            Some((item.install.path.clone()?, item.install.target_name.clone()))
+        })
+        .collect();
+    for item in items.iter_mut().filter(|item| item.action == "remove" && item.selectable) {
+        let Some(name) = item.install.path.as_ref().and_then(|path| needed.get(path)) else {
+            continue;
+        };
+        item.install.status = "blocked".to_string();
+        item.install.reason = Some(format!(
+            "{name} 仍要用共享目录里的这一份，不能只从 {} 移除",
+            item.install.target_name
+        ));
+        item.selectable = false;
+        item.default_selected = false;
+    }
+}
+
 /// 生成一个目标上的安装/保持/更新项；分发预览与批量更新共用同一判定。
 pub(crate) fn target_item(
     loc: &LegacyLocations,
@@ -1137,6 +1141,8 @@ pub fn preview_distribution(
             .into_iter()
             .map(|(_, item)| item),
     );
+    block_needed_removes(&mut items, &normalized.targets);
+    merge_same_place(&mut items);
     finish_preview(&req.skill, &normalized, items)
 }
 
@@ -1188,11 +1194,16 @@ fn preview_deleted_distribution(
     };
     let mut items = Vec::new();
     for target in &normalized.removes {
-        let record = store.installs.iter().find(|record| {
-            record.target == *target
-                && crate::util::normalize_title(&record.skill) == normalized_name
-        });
+        let record_skill = store
+            .installs
+            .iter()
+            .find(|record| crate::util::normalize_title(&record.skill) == normalized_name)
+            .map(|record| record.skill.clone());
+        let record = record_skill
+            .as_deref()
+            .and_then(|skill| record_for_target(loc, &store.installs, skill, target));
         let record_skill = record
+            .as_ref()
             .map(|record| record.skill.clone())
             .unwrap_or_else(|| display.to_string());
         let install = remove_item(loc, &record_skill, &harnesses, &store, target);
@@ -1216,8 +1227,7 @@ fn preview_deleted_distribution(
         &mut items,
         display,
         |record, item| {
-            record.target == item.install.target
-                && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
+            Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
                 && crate::util::normalize_title(&record.skill) == normalized_name
         },
     );
@@ -1226,8 +1236,7 @@ fn preview_deleted_distribution(
             continue;
         };
         let record = store.installs.iter().find(|record| {
-            record.target == item.install.target
-                && Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
+            Some(record.agent_id.as_str()) == item.install.agent_id.as_deref()
                 && crate::util::normalize_title(&record.skill) == normalized_name
         });
         let record_skill = record
@@ -1243,6 +1252,7 @@ fn preview_deleted_distribution(
             local_edit.options = options;
         }
     }
+    merge_same_place(&mut items);
     finish_preview(display, &normalized, items)
 }
 
@@ -1651,11 +1661,25 @@ fn execute_item(
                 item.method = Some(method.clone());
             }
             let revision = item.install.revision.clone().unwrap_or_default();
+            // 共享目录里的一份不属于哪一个工具；只记下是为谁装的。
+            let requested = item.install.target.clone();
+            let shared = crate::models::AgentType::Shared.as_str();
+            let (target, target_name, requested_by) = if item.install.shared_root {
+                let requested_by = if requested == shared || item.action == "register" {
+                    Vec::new()
+                } else {
+                    vec![requested]
+                };
+                (shared.to_string(), target_display_name(shared), requested_by)
+            } else {
+                (requested, item.install.target_name.clone(), Vec::new())
+            };
             Some(ItemExecution {
                 record: Some(InstallRecord {
                     skill: skill.to_string(),
-                    target: item.install.target.clone(),
-                    target_name: item.install.target_name.clone(),
+                    target,
+                    target_name,
+                    requested_by,
                     agent_id: item.install.agent_id.clone().unwrap_or_default(),
                     variant: item.install.variant.clone().unwrap_or_default(),
                     selection: item.install.selection.clone().unwrap_or_default(),
@@ -1819,7 +1843,15 @@ pub(crate) fn execute_selected(
                 clear_kept,
             } = execution;
             let record_changed = record.is_some() || remove_record;
-            if let Some(record) = record {
+            if let Some(mut record) = record {
+                if let Some(existing) = store.installs.iter().find(|existing| {
+                    existing.skill == record.skill && existing.agent_id == record.agent_id
+                }) {
+                    // 换内容不改变这份安装算在谁名下、是为谁装的。
+                    record.target = existing.target.clone();
+                    record.target_name = existing.target_name.clone();
+                    record.requested_by = existing.requested_by.clone();
+                }
                 store.installs.retain(|existing| {
                     !(existing.skill == record.skill && existing.agent_id == record.agent_id)
                 });
@@ -1859,7 +1891,11 @@ pub(crate) fn execute_selected(
                     }
                     if change.clear_kept {
                         let (skill, item) = &entries[change.index];
-                        let _ = crate::local_edits::clear_kept(loc, skill, &item.install.target);
+                        let _ = crate::local_edits::clear_kept(
+                            loc,
+                            skill,
+                            item.install.agent_id.as_deref().unwrap_or_default(),
+                        );
                     }
                 }
             }

@@ -170,6 +170,10 @@ pub(crate) fn scan_agent_skill_copies_with_lock(
             .map(|ids| ids.contains(&dir_id))
             .unwrap_or(true);
         let metadata = fs::metadata(&path).ok();
+        // 没有清单的普通目录不是 Skill；断开的链接读不到内容，照旧列出。
+        if metadata.is_some() && !crate::library_revisions::has_skill_manifest(&path) {
+            continue;
+        }
         let (title, version, description, readme) = read_agent_skill_info(&path, false);
         let normalized = normalize_title(&title);
         let (source_url, lock_installed_at, lock_updated_at) = if let Some(entry) = lock_map

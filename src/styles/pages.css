@@ -262,6 +262,52 @@
   background: linear-gradient(160deg, var(--sm-bs), var(--sm-bl));
 }
 
+/* 资源库之外的内容：未接管一组，和默认折叠的只读一组。 */
+.sm-group {
+  margin: 14px 8px 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--sm-line);
+}
+
+.sm-group h2,
+.sm-group > summary {
+  font-size: 13px;
+  font-weight: 640;
+}
+
+.sm-group .sm-r {
+  margin: 0 -8px;
+  width: calc(100% + 16px);
+}
+
+.sm-group .sm-r:hover {
+  background: none;
+}
+
+.sm-ro-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 4px 14px;
+  margin-top: 8px;
+  color: var(--sm-text2);
+  font-size: 13px;
+}
+
+.sm-ro summary {
+  width: 100%;
+  color: var(--sm-text);
+}
+
+.sm-ro summary > .sm-row {
+  display: inline-flex;
+  max-width: calc(100% - 20px);
+  vertical-align: middle;
+}
+
+.sm-lines {
+  white-space: pre-line;
+}
+
 .sm-ver {
   font-size: 12px;
   color: var(--sm-text3);

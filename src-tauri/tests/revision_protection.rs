@@ -53,7 +53,7 @@ fn scaffold(iso: &Path) {
         fs::create_dir_all(iso.join(dir)).unwrap();
     }
     fs::write(iso.join(MARKER), "").unwrap();
-    let agents: Vec<Value> = [("trae", "Trae"), ("cursor", "Cursor")]
+    let agents: Vec<Value> = [("trae", "Trae"), ("qoder", "Qoder")]
         .iter()
         .map(|(target, name)| {
             let skills = native(iso.join(format!("home/.{target}/skills")));
@@ -347,12 +347,12 @@ fn restore(iso: &Path, revision: &str) -> PathBuf {
 fn edits_through_a_linked_install_fail_and_never_reach_the_library() {
     let fix = fixture();
     let revision = migrate(&fix.iso);
-    verify(&fix.iso, &revision, "cursor");
-    let record = install(&fix.iso, "pdf-tools", "cursor", false);
+    verify(&fix.iso, &revision, "qoder");
+    let record = install(&fix.iso, "pdf-tools", "qoder", false);
     assert!(is_link_install(record["method"].as_str()), "{record}");
     let before = snapshot(&content_dir(&fix.iso, &revision));
 
-    let installed = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
+    let installed = native(fix.iso.join("home/.qoder/skills/pdf-tools"));
     let edits = successful_edits(&installed, &fix.root.join("scratch"));
     assert!(edits.is_empty(), "经链接的改写不应成功：{edits:?}");
     assert_eq!(snapshot(&content_dir(&fix.iso, &revision)), before);
@@ -399,7 +399,7 @@ fn drafts_stay_editable_and_promoted_revisions_are_protected() {
     fs::write(path.join("SKILL.md"), skill_md.replace("1.2.0", "1.3.0")).unwrap();
     fs::remove_file(path.join("scripts/run.txt")).unwrap();
     fs::write(path.join("scripts/run.txt"), "草稿脚本\n").unwrap();
-    for target in ["cursor", "trae"] {
+    for target in ["qoder", "trae"] {
         let args = [
             "draft-verify",
             &draft,
@@ -555,8 +555,8 @@ fn copy_installs_stay_editable_after_being_kept_as_local() {
 fn failed_restore_keeps_previous_content_protected_and_retry_succeeds() {
     let fix = fixture();
     let revision = migrate(&fix.iso);
-    verify(&fix.iso, &revision, "cursor");
-    install(&fix.iso, "pdf-tools", "cursor", true);
+    verify(&fix.iso, &revision, "qoder");
+    install(&fix.iso, "pdf-tools", "qoder", true);
     let original = snapshot(&content_dir(&fix.iso, &revision));
     tamper(&fix.iso, &revision);
     let tampered = snapshot(&content_dir(&fix.iso, &revision));

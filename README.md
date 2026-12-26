@@ -16,7 +16,7 @@ Skills Manager 是一个本地 Windows 桌面工具，用于管理多个 AI 客�
 - **变更中心**：从标题栏打开。各页的开关只记下你想要的状态，和自动比对出来的安装、更新、移除一起列在这里，逐项写明原因、文件差异和启动命令，勾选后才执行；移除默认不勾选，同一目录有多个来源时由你选一个。
 - **搜索**：`Ctrl/⌘ + K` 找 Skill、工具和 MCP，或执行没有风险的操作。
 - **Skills 资源库**：分类在导航里展开，列表和详情并排。文件夹、ZIP 和 Git 地址共用一个「导入」入口，也能接管各 Harness 里已有的技能。每个 Skill 保留变体、版本、来源与验证记录，可改选推荐版本、固定、回退和从回收站恢复。
-- **Harness 管理**：自动识别 Codex、Claude、Claude Code、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 8 个预设。每个 Harness 一张卡片，只显示检测到或手动添加的，其余预设在「添加工具」里，也可以添加自定义 Harness。直接在卡片上勾选要安装的分类，该分类的 Skill 会持续出现在变更里。
+- **Harness 管理**：自动识别 19 个预设：Codex、Claude、Claude Code、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio、Antigravity、Devin CLI、MiMo Code、小米 MiMo 桌面版、Alma、Qoder、Qoder CN、DSH、Orca Bot、Hermes、Kiro（安装位置与只读规则见[技能目录一览](#技能目录一览)）。每个 Harness 一张卡片，只显示检测到或手动添加的，其余预设在「添加工具」里，也可以添加自定义 Harness。直接在卡片上勾选要安装的分类，该分类的 Skill 会持续出现在变更里。
 - **MCP 资源库**：从本机 Harness 勾选导入，或粘贴 JSON 添加；再逐个服务选择要写入的 Harness，预览启动命令后确认。支持 `stdio`、`http`、`sse`，密钥只存系统钥匙串。
 - **多设备同步**：通过你自己的 S3 桶同步资源库，可选客户端加密。冲突项单独暂停，其他内容照常同步；Harness 设置和安装记录只留在本机。
 - **外部 Agent 接入（MCP Server 与 CLI）**：内置 stdio MCP Server（`SkillsManager.exe mcp`）与命令行工具，另有五个维护 Skill 教 Agent 如何安全地使用它们。涉及可执行文件、MCP 启动命令或权限的变更只能由本人在桌面批准；对外输出默认遮盖用途不明的 MCP 启动参数。
@@ -81,7 +81,7 @@ npm run test:ui:browser
 
 Skills Manager 只按安装痕迹读取本机目录来识别预设 Harness，识别过程不会创建或修改 Harness 目录。主列表只显示已检测到或手动添加的 Harness；未检测到的预设保留在 Harness 页的「添加工具」中，可手动加入。某个预设目录不可读时只在主列表标记该项为「异常」，不影响其他预设识别。
 
-CLI 可使用 `harness-presets [--json]`（别名 `presets`）查看同一结果（加 `--include-hidden` 连同已隐藏的），用 `add-agent <type> [--path <技能目录>]`（别名 `add-harness`）添加 8 个预设之一；MCP 工具 `list_harness_presets` 返回相同 JSON。名称和技能目录留空时由程序补默认值。
+CLI 可使用 `harness-presets [--json]`（别名 `presets`）查看同一结果（加 `--include-hidden` 连同已隐藏的），用 `add-agent <type> [--path <技能目录>]`（别名 `add-harness`）添加其中一个预设；MCP 工具 `list_harness_presets` 返回相同 JSON。名称和技能目录留空时由程序补默认值。
 
 不想看到的 Harness 可以隐藏，预设和自定义都一样：在卡片菜单里点「隐藏」，或运行 `hide-agent <id>`（别名 `hide-harness`）。隐藏后它不再出现在列表和分发目标里，也不参与安装与同步，重新检测不会让它回来；它的目录、配置、安装记录、标签和验收记录都原样保留。在 Harness 页打开「显示已隐藏」或运行 `unhide-agent <id>`（别名 `unhide-harness`）即可恢复。隐藏名单只保存在本机。
 
@@ -98,9 +98,35 @@ Harness 设置只保存在本机、不进入同步内容：技能目录、MCP �
 | OpenCode | `%XDG_CONFIG_HOME%\opencode\skills`，未设置时为 `%USERPROFILE%\.config\opencode\skills` | 同目录 `opencode.json` | `$XDG_CONFIG_HOME/opencode/skills`，未设置时为 `~/.config/opencode/skills` | 同目录 `opencode.json` |
 | Cherry Studio | `%APPDATA%\CherryStudio\Data\Skills` | 由 Cherry Studio 应用内部管理 | `~/Library/Application Support/CherryStudio/Data/Skills` | 由 Cherry Studio 应用内部管理 |
 
+#### 技能目录一览
+
+每个 Harness 按顺序读一个或多个目录，同名时靠前的生效；卡片、工作台和 Skills 页的数字都由这张表算出。
+
+| Harness | 自己的目录（按优先级） | 还会读取 | 新安装写到 |
+|---|---|---|---|
+| Codex | `$CODEX_HOME/skills`，默认 `~/.codex/skills` | `~/.agents/skills`；`.system`（系统自带，只读） | 共享目录 |
+| Cursor | `~/.cursor/skills` | `~/.agents/skills` | 共享目录 |
+| OpenCode | `~/.config/opencode/skills` | `~/.claude/skills`、`~/.agents/skills` | 共享目录 |
+| Antigravity | `~/.gemini/config/skills`、`~/.gemini/antigravity-cli/skills`、`~/.gemini/skills` | `~/.agents/skills` | 共享目录 |
+| Devin CLI | Windows：`%APPDATA%\devin\skills`、`%APPDATA%\cognition\skills`；macOS：`~/.config/devin/skills`、`~/.config/cognition/skills` | `~/.agents/skills` | 共享目录 |
+| MiMo Code | `~/.config/mimocode/skills` | `~/.agents/skills` | 共享目录 |
+| DSH | `$DSH_HOME/skills`，默认 `~/.dsh/skills` | `~/.agents/skills`（可由 `DSH_AGENTS_HOME` 改到别处） | 共享目录；`DSH_AGENTS_HOME` 指向别处时写自己的目录 |
+| Claude Code | `$CLAUDE_CONFIG_DIR/skills`，默认 `~/.claude/skills` | — | 自己的目录 |
+| Alma | `~/.config/alma/skills` | `~/.claude/skills` | 自己的目录 |
+| Claude、Trae、Qoder、Qoder CN | 见上表；Qoder 为 `~/.qoder/skills`，Qoder CN 为 `~/.qoder-cn/skills` | — | 自己的目录 |
+| Hermes、Kiro | `%LOCALAPPDATA%\hermes\skills` 或 `~/.hermes/skills`；`~/.kiro/skills` | — | 自己的目录，且只在目录已存在时可用 |
+| 小米 MiMo 桌面版 | `%APPDATA%\Xiaomi MiMo\engine-config\skills`（应用内置） | — | 只读，不写入也不接管 |
+| Orca Bot: <名称> | `~/.orca/bots/<名称>/skills`，逐个识别 | — | 只读，彼此隔离，不分发 |
+
+- **共享目录**：`~/.agents/skills` 被多个 Harness 直接读取。装到其中任何一个，都只在共享目录写入一次。安装、更新、移除的预览用 `sharedRoot` 与 `affected` 列出全部受影响的 Harness（含已隐藏的），桌面确认前弹窗逐个列明。某个 Harness 自己的目录里已有单独的同名副本时，仍操作它自己那一份。给 Harness 改过技能目录后，新安装写到改过的目录。
+- **只读内容**：系统自带（`.system`）、应用内置和 Orca Bot 的 Skill 默认折叠，不计入主计数。
+- **Devin（Windows）**：`~/.config/devin/skills` 不在 Devin 的实际扫描路径里；里面有内容时只给出提示，不移动也不删除。
+- **Hermes、Kiro**：只装了桌面端、没有本地技能目录时，只提示「已检测到桌面端，未发现本地 Skills 目录」，不猜路径，也不创建目录。
+- Skills 页把资源库里没有的本机 Skill 列为「未接管」，并给出接管入口，不会自动导入。
+
 ### 自定义 Harness
 
-除 8 个预设外，可以登记任意本地 Harness。只填名称和技能目录即可作为 Skills 分发目标；此时它不会出现在 MCP 写入目标中。若要写入 MCP 配置，`mcpConfigPath` 与 `mcpFormat` 必须同时填写；格式支持 `generic`、`claude`、`codex`、`opencode`、`trae`。写入前会按所选格式检查既有文件内容：目标文件不存在或为空可以创建；若文件语法不符，或服务段键显示它是其他 MCP 格式，本程序拒绝写入并保持文件不变，避免误改其他 Harness 的配置。`generic` / `claude` / `trae` 使用 JSON 的 `mcpServers`，`opencode` 使用 JSON/JSONC 的 `mcp`，`codex` 使用 TOML 的 `mcp_servers`。
+除内置预设外，可以登记任意本地 Harness；`~/.agents/skills` 由本程序作为共享目录管理，不能再登记成自定义 Harness。只填名称和技能目录即可作为 Skills 分发目标；此时它不会出现在 MCP 写入目标中。若要写入 MCP 配置，`mcpConfigPath` 与 `mcpFormat` 必须同时填写；格式支持 `generic`、`claude`、`codex`、`opencode`、`trae`。写入前会按所选格式检查既有文件内容：目标文件不存在或为空可以创建；若文件语法不符，或服务段键显示它是其他 MCP 格式，本程序拒绝写入并保持文件不变，避免误改其他 Harness 的配置。`generic` / `claude` / `trae` 使用 JSON 的 `mcpServers`，`opencode` 使用 JSON/JSONC 的 `mcp`，`codex` 使用 TOML 的 `mcp_servers`。
 
 自定义 Harness 的目录不能与其他已保存或已识别 Harness（包括中枢）重复。不再使用时可以隐藏，设置、人工验收记录和技能目录中的文件都会保留。由于程序无法自动启动或刷新未知 Harness，验收采用人工流程：详情页或 CLI 会列出检查步骤，可针对全部技能或某个已安装技能记录「通过 / 未通过」与备注，历史只保存在本机。
 
@@ -176,7 +202,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - `library-verify` 按目标验证一个不可变修订：先检查 `SKILL.md` 与 frontmatter 中的 `name` / `description`，再与同一变体中上一次入库的修订比较内容，标出新增或变化的敏感文件、可执行文件与越界符号链接（解析后指向技能目录之外的链接；不跟随读取其目标）。
 - Codex 与 Claude Code 目标会把修订复制到一次性隔离 HOME 中，运行真实 Harness 的离线加载探测；验证只读取技能清单或初始化事件，不执行 `SKILL.md` 内联命令或修订附带脚本。macOS 上使用 `sandbox-exec` 禁止网络并只允许写运行目录，运行目录在结束后删除。缺少可执行文件、隔离环境不可用、加载超时或输出无法识别时记为「未验证」；未验证不会覆盖已有的「通过 / 未通过」结果。
-- Claude、Claude Desktop Cowork、Cursor、Trae、OpenCode、Cherry Studio 6 个预设与自定义 Harness 一样返回人工验收步骤；人工放入技能目录并确认后，再用 `--manual passed|failed [--note <说明>]` 记录结果。MCP 对这些目标只返回待人工验收与步骤，不写入记录。结构检查未通过时不能记录人工通过。Codex 与 Claude Code 仍只由真实程序自动验证，不提供人工验收。
+- 除 Codex 与 Claude Code 外，其余可安装的预设与自定义 Harness 一样返回人工验收步骤；人工放入技能目录并确认后，再用 `--manual passed|failed [--note <说明>]` 记录结果。MCP 对这些目标只返回待人工验收与步骤，不写入记录。结构检查未通过时不能记录人工通过。Codex 与 Claude Code 仍只由真实程序自动验证，不提供人工验收。
 - 验证结果按「修订 × 目标」保存在 `<数据目录>\library\verifications.json`，并显示在 CLI / MCP / 桌面详情中。自定义 Harness 被隐藏后历史记录仍保留，并标注「本机未配置」。
 
 ### 草稿与变体
@@ -195,9 +221,10 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 匹配规则：优先使用该 Harness 的专用变体；否则使用通用变体（`general` 或没有目标的变体，例如导入 `--decide …=variant`、迁移选「新变体」）；新版同步从其他设备拉下的变体带着同步来的目标，专用变体在对端仍按其目标匹配。同一 Harness 有多个专用变体，或有多个通用变体时，必须用 `--variant <目标>=<变体>` 明确选择；没有匹配的专用或通用变体时该目标跳过并说明原因。试用其他变体也可用 `--variant` 指定，但必须先对该目标验证通过。安装后若出现更合适的专用变体，只在本机记录和再次预览中提示，现有安装不改动。
 - 新安装默认跟随推荐版本（`follow`）；只有推荐修订指纹完整且已通过该目标验证，才允许安装或更新。
 - 安装写入 `<Harness 技能目录>/<Skill 名称>`，分发方式与确认流程见下节「分发预览与确认」。修订里指向技能目录内部的符号链接保持原目标，不跟随、不复制目标内容；含越界符号链接的修订不安装也不更新，判定规则见下节。目标目录已存在（包括接管待确认的副本）且不是本程序从资源库安装时绝不覆盖，会保留并跳过。
-- `library-installs` 的 `localCopies` 列出已在 Harness 目录里、但没有安装记录的资源库 Skill，字段有 `skill`、`target`、`agentId`、`path`、`link`、`state`、`reason`、`sameContent`、`takenOver`。每次现场读取，不写任何文件，升级后不需要重新接管或迁移。归属依次按接管登记、内容指纹、名称判断；只有名称相同的一律标成 `modified`，不会当成相同内容。`state` 取值：
+- `library-installs` 的 `localCopies` 列出已在 Harness 目录里、但没有安装记录的 Skill，字段有 `skill`、`target`、`agentId`、`rootId`、`path`、`inLibrary`、`link`、`state`、`reason`、`sameContent`、`takenOver`。每次现场读取，不写任何文件，升级后不需要重新接管或迁移。归属依次按接管登记、内容指纹、名称判断；只有名称相同的一律标成 `modified`，不会当成相同内容。`state` 取值：
   - `registrable`：真实目录，名称与内容都对得上；接管过的可以登记，没接管过的先接管（看 `takenOver`）。
-  - `linked`：是链接（符号链接或目录联接，包括指向旧中枢的）。不能登记，因为之后的更新和卸载会改到链接指向的原件。
+  - `linked`：是链接（符号链接或目录联接，包括指向旧中枢的）。显示为「外部链接，只读」，不能登记，也不再算待登记，因为之后的更新和卸载会改到链接指向的原件；原件和链接都不改动。
+  - `unmanaged`：未接管，资源库里没有这个 Skill。
   - `renamed`：目录名与 Skill 名称不同；`modified`：内容不同；`unreadable`：在目录里但读不出来。
   - 某个 Harness 的技能目录整个读不出来时，只在它自己的 `harnesses[].readError` 写明原因，其他 Harness 照常列出。隔离运行时不读取隔离根目录之外的链接目标，此时不给出 `sameContent`。
 - 安装记录保存在 `<数据目录>\library-installs.json`，包含目标、变体、版本、修订、安装时校验指纹、方式、可选 `linkTarget`、路径与时间；该文件只属于本机，不同步，也不计入旧版备份与指纹。已登记的安装在 `harness-scan` 中算作已管理；复制安装的目录被改动后不再算作已管理；链接/联接安装指向资源库，`harness-scan` 始终算作已管理（在 Harness 里修改会改到资源库修订，见下节）。
@@ -286,10 +313,16 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 ### 发现并接管已有技能
 
-- 桌面资源库列表的「发现已有技能」和 CLI `harness-scan` / `harness-takeover` 扫描各 Harness 中尚未管理的技能：范围是预设识别到的以及已保存/自建的 Harness 技能目录，程序旁的 Skills 中枢（`skills/`）和旧版中枢位置 `~/.agents/skills` 不参与扫描。
+- 桌面资源库列表的「发现已有技能」和 CLI `harness-scan` / `harness-takeover` 扫描各 Harness 中尚未管理的技能：范围是预设识别到的以及已保存/自建的 Harness 技能目录，也包括共享目录 `~/.agents/skills`；程序旁的 Skills 中枢（`skills/`）、系统自带、应用内置和 Orca Bot 的目录不参与扫描。指向别处的链接标为 `externalLink`，只读显示。
 - 以下副本算作已管理、不再列出：链接进 hub 或资源库的副本；旧版分发记录中内容未变化的副本；接管后经分发预览确认登记的副本。同一内容按修订指纹合并为一行，显示它出现的全部 Harness 与各副本位置（含链接标记）。
 - 接管走统一导入流程，同名技能同样经过 `library-compare` 查看差异并用 `--decide` 确认归并方式，不会自动合并。Harness 原件绝不删除、移动或改写；指向资源库外的符号链接只读取，不跟随写入。接管的副本在分发预览确认前保持「待确认」，确认后才登记为本程序管理（桌面点「全部登记」，命令行用 `library-takeover-register`，或在分发预览中勾选对应的接管登记项并确认）。
 - MCP 只提供只读工具 `scan_harness_skills`（结果与 CLI `harness-scan --json` 相同），不提供接管工具。
+
+### 清理失效的旧安装记录
+
+- 旧版 `state.json` 里目标位置已不存在的安装记录标为「记录已失效」，不会据此重新分发。所在磁盘没接上或读不出来时不算失效。
+- Harness 页会列出条数；点「查看并清理」核对后一次清理。命令行用 `stale-records-clean [--json]` 列出，`--preview-id <编号> --all` 清理全部，也可以用 `--select` 逐条勾选。
+- 绝不自动删除：清理前先把 `state.json` 原样备份到 `<数据目录>\backups\stale-records\`，备份失败就不清理。清理只去掉记录，不改动任何 Skill 目录。
 
 ### 分类与锁定
 
@@ -602,6 +635,10 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 列出并批量登记已接管的副本
 .\SkillsManager.exe library-takeover-register --json
 .\SkillsManager.exe library-takeover-register --preview-id <预览编号> --all --json
+
+# 列出失效的旧安装记录；备份 state.json 后清理
+.\SkillsManager.exe stale-records-clean --json
+.\SkillsManager.exe stale-records-clean --preview-id <预览编号> --all --json
 
 # 配置并运行 AI 自动分类；密钥只从环境变量写入本机机密存储
 .\SkillsManager.exe library-ai-config --endpoint https://api.example.com/v1 --model <model> --api-key-env OPENAI_API_KEY

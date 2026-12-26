@@ -85,9 +85,9 @@ function ToolRow({ skill, place }: { skill: LibrarySkillEntry; place: Place }) {
     },
     {
       icon: Trash2,
-      label: `从 ${targetName} 移除…`,
+      label: place.from === "shared" ? "从共享目录移除…" : `从 ${targetName} 移除…`,
       danger: true,
-      onSelect: () => queue(`已加入变更中心：从 ${targetName} 移除 ${skill.name}`, (intents) => wantSkill(intents, skill.name, target, "remove")),
+      onSelect: () => queue(`已加入变更中心：从${place.from === "shared" ? "共享目录" : ` ${targetName} `}移除 ${skill.name}`, (intents) => wantSkill(intents, skill.name, target, "remove")),
     },
   ] : [];
 

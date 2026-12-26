@@ -1,14 +1,14 @@
 import { useState } from "react";
-import { Eye, EyeOff, Folder, Layers, PencilLine, RefreshCw } from "lucide-react";
+import { Eye, EyeOff, Folder, Layers, PencilLine, RefreshCw, TriangleAlert } from "lucide-react";
 import { api } from "../../api";
 import { adapterText } from "./adapter";
-import { isParked } from "../../lib/changes";
-import { copiesOf, installsStatus } from "../../lib/places";
+import { isParked, touches } from "../../lib/changes";
+import { cardText, installsStatus } from "../../lib/places";
 import { mcpAccess, targetOf } from "../../lib/text";
 import { cx } from "../../lib/utils";
 import { useShell } from "../../shell";
 import type { AgentProfile, HarnessPreset } from "../../types";
-import { Button, Icon, Pick, Tag, Tile } from "../ui/kit";
+import { Button, Icon, Note, Pick, Tag, Tile } from "../ui/kit";
 import { Menu } from "../ui/Menu";
 import { toolIcon } from "../ui/toolIcon";
 import { useFlash } from "../ui/useFlash";
@@ -20,17 +20,19 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
   const [saving, setSaving] = useState<string | null>(null);
   const { ref, className } = useFlash(agent.id);
   const target = targetOf(agent);
-  const installed = state.skills.filter((skill) => skill.installedAgentIds.includes(agent.id));
-  const unregistered = agent.type === "claudeCowork" && installed.some((skill) => skill.copies.some((copy) => copy.agentId === agent.id && copy.isRegistered === false));
+  const harness = wb.data.installs?.harnesses.find((entry) => entry.agentId === agent.id);
+  // 插件清单里漏登的只有 Cowork 才有，来自它自己的清单文件。
+  const unlisted = new Set(agent.type === "claudeCowork" ? state.skills.filter((skill) => skill.copies.some((copy) => copy.agentId === agent.id && copy.isRegistered === false)).map((skill) => skill.title) : []);
   const mcp = wb.data.mcpInstalls.filter((install) => install.target === target);
   const access = mcpAccess(agent, preset);
   const linked = wb.data.links.find((entry) => entry.target === target)?.categories ?? [];
   const names = [...(wb.data.categories?.categories.map((category) => category.name) ?? []), ...linked.filter((category) => !category.exists).map((category) => category.name)];
-  const supported = wb.data.installs?.harnesses.find((harness) => harness.agentId === agent.id)?.supported ?? true;
-  const here = wb.changes.filter((change) => change.target === target);
+  const supported = harness?.supported ?? true;
+  const here = wb.changes.filter((change) => touches(change, target));
   const waiting = here.filter((change) => !isParked(change)).length;
-  const loose = copiesOf(wb.data.installs, agent.id).length;
   const status = installsStatus(wb);
+  const verdict = cardText(wb.data.installs, harness);
+  const count = harness ? `${harness.counts.total} 个 Skill` : status.state === "loading" ? "正在读取…" : "Skill 数未知";
   const broken = preset?.status === "unreadable" ? preset.message ?? "目录不可读" : null;
   const linkedNow = (name: string) => linked.some((category) => category.name === name);
 
@@ -50,7 +52,7 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
         <Tile icon={toolIcon(target)} large />
         <div className="sm-grow">
           <h2 className="sm-cut" title={agent.name}>{agent.name}</h2>
-          <p className="sm-t3 sm-cut">{installed.length} 个 Skill · {mcpText}{agent.type === "custom" ? " · 自定义" : ""}</p>
+          <p className="sm-t3 sm-cut">{count} · {mcpText}{agent.type === "custom" ? " · 自定义" : ""}</p>
         </div>
         <Menu
           items={[
@@ -63,6 +65,9 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
         />
       </div>
       <p className="sm-t3 sm-row sm-path"><Icon icon={Folder} size={14} /><span className="sm-mono">{agent.skillsPath}</span></p>
+      {harness?.warnings?.map((warning) => (
+        <Note icon={TriangleAlert} key={warning.path} tone="amber">{warning.message}<span className="sm-block sm-mono">{warning.path}</span></Note>
+      ))}
       {agent.userTags.length > 0 && (
         <div aria-label="本机标签" className="sm-row sm-wrap" role="group">{agent.userTags.map((tag) => <Tag key={tag} title="本机标签，不同步，也不影响按分类安装">{tag}</Tag>)}</div>
       )}
@@ -91,21 +96,21 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
       <div className="sm-row sm-state">
         {broken
           ? <><span className="sm-grow sm-t-red sm-brk">读取失败：{broken}</span><Button disabled={wb.loading} onClick={() => void refreshAll()} small>重新检测</Button></>
-          : unregistered
+          : unlisted.size > 0
             ? <><span className="sm-grow sm-t2">有 Skill 没有登记到插件清单</span><Button disabled={state.busy} onClick={() => void state.repairCowork(agent.id)} small>修复清单</Button></>
             : !supported
               ? <span className="sm-grow sm-t2">暂不支持从资源库安装</span>
               : waiting
-                ? <><span className="sm-grow sm-t-amber">{waiting} 项变更待执行</span><Button onClick={() => openDrawer("change")} small>查看</Button></>
+                ? <><span className="sm-grow sm-t-amber">{waiting} 项变更待执行{verdict.act && `，${verdict.text}`}</span><Button onClick={() => openDrawer("change")} small>查看</Button></>
                 : status.state === "failed"
                   ? <><span className="sm-grow sm-t-red">安装记录读取失败</span><Button disabled={wb.loading} onClick={() => void refreshAll()} small>重新读取</Button></>
                   : wb.planning || status.state === "loading"
                     ? <span className="sm-grow sm-t2">正在比对…</span>
-                    : loose
-                      ? <><span className="sm-grow sm-t2">{loose} 个 Skill 没有登记，不由资源库管理</span><Button onClick={() => (here.some(isParked) ? openDrawer("change") : openTask("adopt"))} small>{here.some(isParked) ? "查看原因" : "去接管"}</Button></>
-                      : <span className="sm-grow sm-t2">和资源库一致</span>}
+                    : verdict.act
+                      ? <><span className="sm-grow sm-t2">{verdict.text}</span><Button onClick={() => (here.some(isParked) ? openDrawer("change") : openTask("adopt"))} small>{here.some(isParked) ? "查看原因" : "去接管"}</Button></>
+                      : <span className="sm-grow sm-t2">{verdict.text}</span>}
       </div>
-      {detail && <ToolDetail access={access} agent={agent} installed={installed} mcp={mcp.map((install) => install.server)} mcpPath={adapterText(agent, "mcpConfigPath") || preset?.mcpConfigPath || ""} onClose={() => setDetail(false)} onEdit={onEdit} />}
+      {detail && <ToolDetail access={access} agent={agent} harness={harness} unlisted={unlisted} mcp={mcp.map((install) => install.server)} mcpPath={adapterText(agent, "mcpConfigPath") || preset?.mcpConfigPath || ""} onClose={() => setDetail(false)} onEdit={onEdit} />}
     </article>
   );
 }

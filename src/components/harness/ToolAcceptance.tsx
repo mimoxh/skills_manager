@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { errorText } from "../../lib/text";
 import { formatTime } from "../../lib/utils";
-import type { AgentProfile, GroupedSkill, HarnessVerification } from "../../types";
+import type { AgentProfile, HarnessVerification } from "../../types";
 import { Button, Field, Note, Select, Tag } from "../ui/kit";
 
 /** 自定义工具没法自动验证：按步骤打开看一眼，再把结果记下来。 */
-export function ToolAcceptance({ agent, installed }: { agent: AgentProfile; installed: GroupedSkill[] }) {
+export function ToolAcceptance({ agent, skills }: { agent: AgentProfile; skills: string[] }) {
   const [skill, setSkill] = useState("");
   const [note, setNote] = useState("");
   const [view, setView] = useState<HarnessVerification | null>(null);
@@ -42,7 +42,7 @@ export function ToolAcceptance({ agent, installed }: { agent: AgentProfile; inst
       <div><h3>人工验收</h3><p className="sm-t3">自定义工具不能自动验证，按下面的步骤确认后记录结果。</p></div>
       <ol className="sm-numbered">{view?.steps.map((step) => <li key={step}>{step}</li>)}</ol>
       <div className="sm-form">
-        <Select disabled={busy} label="验收哪个 Skill" onChange={setSkill} options={[{ value: "", label: "全部，不指定" }, ...installed.map((item) => ({ value: item.title, label: item.title }))]} value={skill} />
+        <Select disabled={busy} label="验收哪个 Skill" onChange={setSkill} options={[{ value: "", label: "全部，不指定" }, ...skills.map((name) => ({ value: name, label: name }))]} value={skill} />
         <Field disabled={busy} label="备注（可以不填）" onChange={(event) => setNote(event.target.value)} value={note} />
       </div>
       {error && <Note tone="red">{error}</Note>}

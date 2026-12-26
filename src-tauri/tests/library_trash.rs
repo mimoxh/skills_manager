@@ -104,13 +104,13 @@ fn write_harness_state(iso: &Path, targets: &[&str]) {
         .iter()
         .map(|target| {
             let leaf = match *target {
-                "cursor" => ".cursor/skills",
+                "qoder" => ".qoder/skills",
                 other => panic!("未知测试 Harness：{other}"),
             };
             let skills = iso.join("home").join(leaf);
             json!({
                 "id": format!("{}:{}", target, skills.display()),
-                "name": "Cursor",
+                "name": "Qoder",
                 "type": target,
                 "skillsPath": skills.to_string_lossy(),
             })
@@ -414,7 +414,7 @@ fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protectio
         initialize_library(iso);
         configure_sync(iso, &s3.endpoint);
     }
-    write_harness_state(&iso_b, &["cursor"]);
+    write_harness_state(&iso_b, &["qoder"]);
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "v2 正文", true);
@@ -447,26 +447,26 @@ fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protectio
     assert!(revisions.contains(&r1.as_str()), "B 应看到 r1：{shown}");
     assert!(revisions.contains(&r2.as_str()), "B 应看到 r2：{shown}");
 
-    verify_revision(&iso_b, &r1, "cursor");
-    verify_revision(&iso_b, &r2, "cursor");
+    verify_revision(&iso_b, &r1, "qoder");
+    verify_revision(&iso_b, &r2, "qoder");
     let installed = confirmed(
         vec![
             "library-install".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--json".to_string(),
         ],
         &iso_b,
         "library-install",
     );
-    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&installed, "pdf-tools@qoder")["result"], "succeeded");
     let pinned = confirmed(
         vec![
             "library-pin".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--version".to_string(),
             "1.0.0".to_string(),
             "--json".to_string(),
@@ -474,15 +474,15 @@ fn peer_pinned_old_revision_survives_purge_after_thirty_days_and_shows_protectio
         &iso_b,
         "library-pin",
     );
-    assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&pinned, "pdf-tools@qoder")["result"], "succeeded");
     let output = run(&["library-installs", "--json"], &iso_b);
     let installs = json_stdout(&output, "B library-installs");
     let record = installs["installs"]
         .as_array()
         .expect("installs")
         .iter()
-        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor")
-        .unwrap_or_else(|| panic!("缺少 cursor 安装记录：{installs}"));
+        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "qoder")
+        .unwrap_or_else(|| panic!("缺少 qoder 安装记录：{installs}"));
     assert_eq!(record["revision"], json!(r1));
     assert_eq!(record["mode"], "pinned");
     sync_ok(&iso_b, "B 发布使用记录");
@@ -620,9 +620,9 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
     });
     json_stdout(&output, "library-recommend r2");
 
-    // doc-tools：general + cursor-only 专用变体。
+    // doc-tools：general + qoder-only 专用变体。
     let doc_base = add_skill_named(&iso, "doc-tools", "1.0.0", "s2a-doc-base");
-    create_dedicated_variant(&iso, &doc_base, "cursor-only", "cursor", "s2a-doc-cursor");
+    create_dedicated_variant(&iso, &doc_base, "qoder-only", "qoder", "s2a-doc-qoder");
 
     // old-tools：一个版本。MCP：sm30-mcp。
     add_skill_named(&iso, "old-tools", "1.0.0", "s2a-old-base");
@@ -666,13 +666,13 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
                 "library-delete",
                 "doc-tools",
                 "--variant",
-                "cursor-only",
+                "qoder-only",
                 "--json",
             ],
             &iso,
         )
     });
-    json_stdout(&output, "删除 doc-tools cursor-only");
+    json_stdout(&output, "删除 doc-tools qoder-only");
     let output = confirm::write(|| run(&["library-delete", "old-tools", "--json"], &iso));
     json_stdout(&output, "删除 old-tools");
     let output = confirm::write(|| run(&["remove-library-mcp", "sm30-mcp", "--json"], &iso));
@@ -691,7 +691,7 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
     assert_eq!(items.len(), 4, "回收站应恰好 4 项：{trash}");
     let expected = [
         ("version:pdf-tools/general/1.0.0", "version"),
-        ("variant:doc-tools/cursor-only", "variant"),
+        ("variant:doc-tools/qoder-only", "variant"),
         ("skill:old-tools", "skill"),
         ("mcp:sm30-mcp", "mcpServer"),
     ];
@@ -720,8 +720,8 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
     assert_eq!(versions, vec!["1.1.0"], "pdf-tools 应只剩 1.1.0：{shown}");
     let shown_doc = show_json(&iso, "doc-tools", "library-show doc-tools");
     assert!(
-        variant(&shown_doc, "cursor-only").is_none(),
-        "cursor-only 应不可见：{shown_doc}"
+        variant(&shown_doc, "qoder-only").is_none(),
+        "qoder-only 应不可见：{shown_doc}"
     );
     let output = run(&["library-list", "--json"], &iso);
     let list = json_stdout(&output, "library-list");
@@ -778,7 +778,7 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
     let future = (chrono::Utc::now() + chrono::Duration::days(29)).to_rfc3339();
     for id in [
         "version:pdf-tools/general/1.0.0",
-        "variant:doc-tools/cursor-only",
+        "variant:doc-tools/qoder-only",
         "skill:old-tools",
         "mcp:sm30-mcp",
     ] {
@@ -808,9 +808,9 @@ fn deleted_skill_variant_version_and_mcp_enter_trash_and_restore_within_thirty_d
     assert!(revisions.contains(&r1.as_str()), "r1 应回到 1.0.0：{shown}");
     let shown_doc = show_json(&iso, "doc-tools", "恢复后 library-show doc-tools");
     assert_eq!(
-        variant(&shown_doc, "cursor-only").expect("cursor-only 应恢复")["targets"],
-        json!(["cursor"]),
-        "cursor-only targets 应保留：{shown_doc}"
+        variant(&shown_doc, "qoder-only").expect("qoder-only 应恢复")["targets"],
+        json!(["qoder"]),
+        "qoder-only targets 应保留：{shown_doc}"
     );
     let output = run(&["library-list", "--json"], &iso);
     let list = json_stdout(&output, "恢复后 library-list");
@@ -863,8 +863,8 @@ fn assert_content_absent(iso: &Path, label: &str) {
     );
     let shown_doc = show_json(iso, "doc-tools", label);
     assert!(
-        variant(&shown_doc, "cursor-only").is_none(),
-        "{label} cursor-only 应不可见：{shown_doc}"
+        variant(&shown_doc, "qoder-only").is_none(),
+        "{label} qoder-only 应不可见：{shown_doc}"
     );
     let output = run(&["library-list", "--json"], iso);
     let list = json_stdout(&output, label);
@@ -898,10 +898,10 @@ fn assert_content_present(iso: &Path, label: &str, r1: &str, mcp_before: &Value)
     assert!(revisions.contains(&r1), "{label} r1 应在 1.0.0：{shown}");
     let shown_doc = show_json(iso, "doc-tools", label);
     assert_eq!(
-        variant(&shown_doc, "cursor-only")
-            .unwrap_or_else(|| panic!("{label} cursor-only 应存在：{shown_doc}"))["targets"],
-        json!(["cursor"]),
-        "{label} cursor-only targets"
+        variant(&shown_doc, "qoder-only")
+            .unwrap_or_else(|| panic!("{label} qoder-only 应存在：{shown_doc}"))["targets"],
+        json!(["qoder"]),
+        "{label} qoder-only targets"
     );
     let output = run(&["library-list", "--json"], iso);
     let list = json_stdout(&output, label);
@@ -958,7 +958,7 @@ fn prepare_four_resources(iso: &Path) -> (String, Value) {
     });
     json_stdout(&output, "library-recommend r2");
     let doc_base = add_skill_named(iso, "doc-tools", "1.0.0", "s2b-doc-base");
-    create_dedicated_variant(iso, &doc_base, "cursor-only", "cursor", "s2b-doc-cursor");
+    create_dedicated_variant(iso, &doc_base, "qoder-only", "qoder", "s2b-doc-qoder");
     add_skill_named(iso, "old-tools", "1.0.0", "s2b-old-base");
     add_library_mcp(
         iso,
@@ -1000,13 +1000,13 @@ fn delete_four_resources(iso: &Path) {
                 "library-delete",
                 "doc-tools",
                 "--variant",
-                "cursor-only",
+                "qoder-only",
                 "--json",
             ],
             iso,
         )
     });
-    json_stdout(&output, "删除 doc-tools cursor-only");
+    json_stdout(&output, "删除 doc-tools qoder-only");
     let output = confirm::write(|| run(&["library-delete", "old-tools", "--json"], iso));
     json_stdout(&output, "删除 old-tools");
     let output = confirm::write(|| run(&["remove-library-mcp", "sm30-mcp", "--json"], iso));
@@ -1058,7 +1058,7 @@ fn trash_deletions_and_restores_sync_between_instances_without_stale_reflow() {
     }
     for expected in [
         "version:pdf-tools/general/1.0.0",
-        "variant:doc-tools/cursor-only",
+        "variant:doc-tools/qoder-only",
         "skill:old-tools",
         "mcp:sm30-mcp",
     ] {
@@ -1087,7 +1087,7 @@ fn trash_deletions_and_restores_sync_between_instances_without_stale_reflow() {
     );
     restore_ids(
         &iso_a,
-        &["variant:doc-tools/cursor-only", "skill:old-tools"],
+        &["variant:doc-tools/qoder-only", "skill:old-tools"],
         "A 恢复",
     );
     sync_ok(&iso_b, "B 恢复后同步");
@@ -1618,7 +1618,7 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
     json_stdout(&output, "recommend r2");
     let r3 = add_skill_named(&iso_a, "old-tools", "1.0.0", "s4-old");
     let doc_base = add_skill_named(&iso_a, "doc-tools", "1.0.0", "s4-doc-base");
-    let r4 = create_dedicated_variant(&iso_a, &doc_base, "cursor-only", "cursor", "s4-doc-cursor");
+    let r4 = create_dedicated_variant(&iso_a, &doc_base, "qoder-only", "qoder", "s4-doc-qoder");
     add_library_mcp(
         &iso_a,
         &json!({"mcpServers": {"sm30-mcp": {"command": "npx", "args": ["-y", "sm30-server"]}}}),
@@ -1664,13 +1664,13 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
                 "library-delete",
                 "doc-tools",
                 "--variant",
-                "cursor-only",
+                "qoder-only",
                 "--json",
             ],
             &iso_a,
         )
     });
-    json_stdout(&output, "删除 cursor-only");
+    json_stdout(&output, "删除 qoder-only");
     let output = confirm::write(|| run(&["remove-library-mcp", "sm30-mcp", "--json"], &iso_a));
     json_stdout(&output, "删除 sm30-mcp");
     sync_ok(&iso_a, "A 删除后同步");
@@ -1679,7 +1679,7 @@ fn purge_removes_expired_trash_items_and_history_but_keeps_recent_ones() {
 
     let expected_ids = [
         "version:pdf-tools/general/1.0.0",
-        "variant:doc-tools/cursor-only",
+        "variant:doc-tools/qoder-only",
         "skill:old-tools",
         "mcp:sm30-mcp",
     ];
@@ -1852,13 +1852,13 @@ fn write_harness_state_with_extras(iso: &Path, targets: &[&str], extras: Value) 
         .iter()
         .map(|target| {
             let leaf = match *target {
-                "cursor" => ".cursor/skills",
+                "qoder" => ".qoder/skills",
                 other => panic!("未知测试 Harness：{other}"),
             };
             let skills = iso.join("home").join(leaf);
             json!({
                 "id": format!("{}:{}", target, skills.display()),
-                "name": "Cursor",
+                "name": "Qoder",
                 "type": target,
                 "skillsPath": skills.to_string_lossy(),
             })
@@ -1911,24 +1911,24 @@ fn usage_records_identify_devices_only_by_anonymous_id() {
         configure_sync(iso, &s3.endpoint);
     }
     write_harness_state_with_extras(&iso_a, &[], extras.clone());
-    write_harness_state_with_extras(&iso_b, &["cursor"], extras.clone());
+    write_harness_state_with_extras(&iso_b, &["qoder"], extras.clone());
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s5-v1 正文", false);
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
-    verify_revision(&iso_b, &r1, "cursor");
+    verify_revision(&iso_b, &r1, "qoder");
     let installed = confirmed(
         vec![
             "library-install".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--json".to_string(),
         ],
         &iso_b,
         "library-install",
     );
-    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&installed, "pdf-tools@qoder")["result"], "succeeded");
     sync_ok(&iso_b, "B 发布使用记录");
     sync_ok(&iso_a, "A 再同步");
 
@@ -2006,7 +2006,7 @@ fn usage_records_identify_devices_only_by_anonymous_id() {
         let text = String::from_utf8_lossy(&bytes);
         if path.starts_with(s3.bucket_dir(BUCKET).join("skills-manager-v2/usage")) {
             assert!(
-                !text.contains("Cursor"),
+                !text.contains("Qoder"),
                 "使用记录 {} 不应含 Harness 显示名",
                 path.display()
             );
@@ -2076,7 +2076,7 @@ fn local_link_install_protects_its_revision_from_purge() {
     let temp = tempfile::tempdir().unwrap();
     let iso = isolated_instance(temp.path(), "iso");
     initialize_library(&iso);
-    write_harness_state(&iso, &["cursor"]);
+    write_harness_state(&iso, &["qoder"]);
 
     let r1 = add_pdf_at(&iso, "1.0.0", "s6-v1 正文", false);
     let r2 = add_pdf_at(&iso, "1.1.0", "s6-v2 正文", true);
@@ -2093,26 +2093,26 @@ fn local_link_install_protects_its_revision_from_purge() {
         )
     });
     json_stdout(&output, "recommend r2");
-    verify_revision(&iso, &r1, "cursor");
-    verify_revision(&iso, &r2, "cursor");
+    verify_revision(&iso, &r1, "qoder");
+    verify_revision(&iso, &r2, "qoder");
     let installed = confirmed(
         vec![
             "library-install".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--json".to_string(),
         ],
         &iso,
         "library-install",
     );
-    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&installed, "pdf-tools@qoder")["result"], "succeeded");
     let pinned = confirmed(
         vec![
             "library-pin".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--version".to_string(),
             "1.0.0".to_string(),
             "--json".to_string(),
@@ -2120,7 +2120,7 @@ fn local_link_install_protects_its_revision_from_purge() {
         &iso,
         "library-pin",
     );
-    assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&pinned, "pdf-tools@qoder")["result"], "succeeded");
 
     let installs: Value =
         serde_json::from_str(&fs::read_to_string(iso.join("data/library-installs.json")).unwrap())
@@ -2129,8 +2129,8 @@ fn local_link_install_protects_its_revision_from_purge() {
         .as_array()
         .expect("installs")
         .iter()
-        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor")
-        .expect("cursor 安装记录");
+        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "qoder")
+        .expect("qoder 安装记录");
     assert_eq!(record["revision"], json!(r1));
     let method = record["method"].as_str().expect("method").to_string();
     let expected_reason = match method.as_str() {
@@ -2205,7 +2205,7 @@ fn local_link_install_protects_its_revision_from_purge() {
         "受保护不应清理：{confirmed}"
     );
     assert!(revision_dir_exists(&iso, &r1), "r1 目录应在");
-    let skill_link = iso.join("home/.cursor/skills/pdf-tools/SKILL.md");
+    let skill_link = iso.join("home/.qoder/skills/pdf-tools/SKILL.md");
     assert!(
         fs::read_to_string(&skill_link)
             .unwrap()
@@ -2220,7 +2220,7 @@ fn local_link_install_protects_its_revision_from_purge() {
             "library-distribute",
             "pdf-tools",
             "--remove",
-            "cursor",
+            "qoder",
             "--json",
         ],
         "卸载预览",
@@ -2235,18 +2235,18 @@ fn local_link_install_protects_its_revision_from_purge() {
                 "library-distribute".to_string(),
                 "pdf-tools".to_string(),
                 "--remove".to_string(),
-                "cursor".to_string(),
+                "qoder".to_string(),
                 "--preview-id".to_string(),
                 preview_id.clone(),
                 "--select".to_string(),
-                "pdf-tools@cursor".to_string(),
+                "pdf-tools@qoder".to_string(),
                 "--json".to_string(),
             ],
             &iso,
         )
     });
     let removed = json_stdout(&output, "卸载确认");
-    assert_eq!(item(&removed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&removed, "pdf-tools@qoder")["result"], "succeeded");
 
     let output = run_with_env(
         &["library-purge", "--json"],
@@ -2297,7 +2297,7 @@ fn retired_device_no_longer_protects_old_revisions() {
         initialize_library(iso);
         configure_sync(iso, &s3.endpoint);
     }
-    write_harness_state(&iso_b, &["cursor"]);
+    write_harness_state(&iso_b, &["qoder"]);
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s7-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s7-v2 正文", true);
@@ -2316,26 +2316,26 @@ fn retired_device_no_longer_protects_old_revisions() {
     json_stdout(&output, "recommend r2");
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
-    verify_revision(&iso_b, &r1, "cursor");
-    verify_revision(&iso_b, &r2, "cursor");
+    verify_revision(&iso_b, &r1, "qoder");
+    verify_revision(&iso_b, &r2, "qoder");
     let installed = confirmed(
         vec![
             "library-install".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--json".to_string(),
         ],
         &iso_b,
         "library-install",
     );
-    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&installed, "pdf-tools@qoder")["result"], "succeeded");
     let pinned = confirmed(
         vec![
             "library-pin".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--version".to_string(),
             "1.0.0".to_string(),
             "--json".to_string(),
@@ -2343,7 +2343,7 @@ fn retired_device_no_longer_protects_old_revisions() {
         &iso_b,
         "library-pin",
     );
-    assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&pinned, "pdf-tools@qoder")["result"], "succeeded");
     sync_ok(&iso_b, "B 发布使用记录");
 
     let output = confirm::write(|| {
@@ -2510,7 +2510,7 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
         initialize_library(iso);
         configure_sync(iso, &s3.endpoint);
     }
-    write_harness_state(&iso_a, &["cursor"]);
+    write_harness_state(&iso_a, &["qoder"]);
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s8-v1 正文", false);
     let _r2 = add_pdf_at(&iso_a, "1.1.0", "s8-v2 正文", true);
@@ -2528,21 +2528,21 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
     });
     json_stdout(&output, "recommend r2");
     // 让 A 的安装记录文件存在：验收并安装跟随修订。
-    write_harness_state(&iso_b, &["cursor"]);
-    verify_revision(&iso_a, &r1, "cursor");
-    verify_revision(&iso_a, &_r2, "cursor");
+    write_harness_state(&iso_b, &["qoder"]);
+    verify_revision(&iso_a, &r1, "qoder");
+    verify_revision(&iso_a, &_r2, "qoder");
     let installed = confirmed(
         vec![
             "library-install".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--json".to_string(),
         ],
         &iso_a,
         "library-install",
     );
-    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&installed, "pdf-tools@qoder")["result"], "succeeded");
     // 卸载，使 r1 在删除后无人保护。
     let preview = distribute_preview(
         &iso_a,
@@ -2550,7 +2550,7 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
             "library-distribute",
             "pdf-tools",
             "--remove",
-            "cursor",
+            "qoder",
             "--json",
         ],
         "卸载预览",
@@ -2565,18 +2565,18 @@ fn unreadable_usage_records_block_purge_with_zero_writes() {
                 "library-distribute".to_string(),
                 "pdf-tools".to_string(),
                 "--remove".to_string(),
-                "cursor".to_string(),
+                "qoder".to_string(),
                 "--preview-id".to_string(),
                 preview_id,
                 "--select".to_string(),
-                "pdf-tools@cursor".to_string(),
+                "pdf-tools@qoder".to_string(),
                 "--json".to_string(),
             ],
             &iso_a,
         )
     });
     let removed = json_stdout(&output, "卸载确认");
-    assert_eq!(item(&removed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&removed, "pdf-tools@qoder")["result"], "succeeded");
 
     let output = confirm::write(|| {
         run(
@@ -2745,7 +2745,7 @@ fn restores_change_harness_only_after_distribution_preview() {
         initialize_library(iso);
         configure_sync(iso, &s3.endpoint);
     }
-    write_harness_state(&iso_b, &["cursor"]);
+    write_harness_state(&iso_b, &["qoder"]);
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s9-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s9-v2 正文", true);
@@ -2764,20 +2764,20 @@ fn restores_change_harness_only_after_distribution_preview() {
     json_stdout(&output, "recommend r2");
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
-    verify_revision(&iso_b, &r1, "cursor");
-    verify_revision(&iso_b, &r2, "cursor");
+    verify_revision(&iso_b, &r1, "qoder");
+    verify_revision(&iso_b, &r2, "qoder");
     let installed = confirmed(
         vec![
             "library-install".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--json".to_string(),
         ],
         &iso_b,
         "library-install",
     );
-    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&installed, "pdf-tools@qoder")["result"], "succeeded");
     sync_ok(&iso_b, "B 安装后同步");
     let home_baseline = full_snapshot(&iso_b.join("home"), &[]);
 
@@ -2815,8 +2815,8 @@ fn restores_change_harness_only_after_distribution_preview() {
         .expect("updateSuggestions");
     let suggestion = suggestions
         .iter()
-        .find(|entry| entry["skill"] == "pdf-tools" && entry["target"] == "cursor")
-        .unwrap_or_else(|| panic!("应有 pdf-tools@cursor 更新建议：{listing}"));
+        .find(|entry| entry["skill"] == "pdf-tools" && entry["target"] == "qoder")
+        .unwrap_or_else(|| panic!("应有 pdf-tools@qoder 更新建议：{listing}"));
     assert_eq!(
         suggestion["revision"],
         json!(r1),
@@ -2844,8 +2844,8 @@ fn restores_change_harness_only_after_distribution_preview() {
         .as_array()
         .expect("installs")
         .iter()
-        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor")
-        .expect("cursor 安装记录");
+        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "qoder")
+        .expect("qoder 安装记录");
     assert_eq!(record["revision"], json!(r1), "确认后应到 r1：{record}");
 
     // —— 历史恢复（本机）：B 恢复推荐 r2 的状态。
@@ -2865,8 +2865,8 @@ fn restores_change_harness_only_after_distribution_preview() {
     let impacts = restored["harnessImpact"].as_array().expect("harnessImpact");
     let impact = impacts
         .iter()
-        .find(|entry| entry["skill"] == "pdf-tools" && entry["target"] == "cursor")
-        .unwrap_or_else(|| panic!("harnessImpact 应含 pdf-tools@cursor：{restored}"));
+        .find(|entry| entry["skill"] == "pdf-tools" && entry["target"] == "qoder")
+        .unwrap_or_else(|| panic!("harnessImpact 应含 pdf-tools@qoder：{restored}"));
     assert_eq!(impact["fromRevision"], json!(r1), "{impact}");
     assert_eq!(impact["toRevision"], json!(r2), "{impact}");
     assert!(
@@ -2882,8 +2882,8 @@ fn restores_change_harness_only_after_distribution_preview() {
         .as_array()
         .expect("installs")
         .iter()
-        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor")
-        .expect("cursor 安装记录");
+        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "qoder")
+        .expect("qoder 安装记录");
     assert_eq!(
         record["revision"],
         json!(r1),
@@ -2905,8 +2905,8 @@ fn restores_change_harness_only_after_distribution_preview() {
         .as_array()
         .expect("installs")
         .iter()
-        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "cursor")
-        .expect("cursor 安装记录");
+        .find(|record| record["skill"] == "pdf-tools" && record["target"] == "qoder")
+        .expect("qoder 安装记录");
     assert_eq!(record["revision"], json!(r2), "确认后应回 r2：{record}");
     sync_ok(&iso_b, "B 发布本机 r2 恢复");
     sync_ok(&iso_a, "A 拉取 B 的推荐");
@@ -2919,7 +2919,7 @@ fn restores_change_harness_only_after_distribution_preview() {
     let home_after_delete = full_snapshot(&iso_b.join("home"), &[]);
     let output = run(&["library-distribute", "pdf-tools", "--json"], &iso_b);
     let distribute = json_stdout(&output, "B 删除后 distribute 预览");
-    let uninstall = item(&distribute, "pdf-tools@cursor");
+    let uninstall = item(&distribute, "pdf-tools@qoder");
     assert_eq!(
         uninstall["action"], "remove",
         "删除后应有卸载建议项：{distribute}"
@@ -2949,7 +2949,7 @@ fn restores_change_harness_only_after_distribution_preview() {
             "library-distribute",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &iso_b,
@@ -2981,7 +2981,7 @@ fn trash_history_and_usage_state_stay_inside_backup_excluded_paths() {
         initialize_library(iso);
         configure_sync(iso, &s3.endpoint);
     }
-    write_harness_state(&iso_b, &["cursor"]);
+    write_harness_state(&iso_b, &["qoder"]);
 
     let _r1 = add_pdf_at(&iso_a, "1.0.0", "s5b-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s5b-v2 正文", true);
@@ -3201,7 +3201,7 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
         initialize_library(iso);
         configure_sync(iso, &s3.endpoint);
     }
-    write_harness_state(&iso_b, &["cursor"]);
+    write_harness_state(&iso_b, &["qoder"]);
 
     let r1 = add_pdf_at(&iso_a, "1.0.0", "s11-v1 正文", false);
     let r2 = add_pdf_at(&iso_a, "1.1.0", "s11-v2 正文", true);
@@ -3224,26 +3224,26 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
     );
     sync_ok(&iso_a, "A 初始同步");
     sync_ok(&iso_b, "B 初始同步");
-    verify_revision(&iso_b, &r1, "cursor");
-    verify_revision(&iso_b, &r2, "cursor");
+    verify_revision(&iso_b, &r1, "qoder");
+    verify_revision(&iso_b, &r2, "qoder");
     let installed = confirmed(
         vec![
             "library-install".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--json".to_string(),
         ],
         &iso_b,
         "library-install",
     );
-    assert_eq!(item(&installed, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&installed, "pdf-tools@qoder")["result"], "succeeded");
     let pinned = confirmed(
         vec![
             "library-pin".to_string(),
             "pdf-tools".to_string(),
             "--target".to_string(),
-            "cursor".to_string(),
+            "qoder".to_string(),
             "--version".to_string(),
             "1.0.0".to_string(),
             "--json".to_string(),
@@ -3251,7 +3251,7 @@ fn mcp_exposes_read_only_trash_history_and_devices_matching_cli() {
         &iso_b,
         "library-pin",
     );
-    assert_eq!(item(&pinned, "pdf-tools@cursor")["result"], "succeeded");
+    assert_eq!(item(&pinned, "pdf-tools@qoder")["result"], "succeeded");
     sync_ok(&iso_b, "B 发布使用记录");
     let output = confirm::write(|| {
         run(
@@ -3459,7 +3459,7 @@ fn history_syncs_between_instances_and_restores_remote_states() {
         configure_sync(iso, &s3.endpoint);
         write_harness_state_with_extras(
             iso,
-            &["cursor"],
+            &["qoder"],
             json!({"deviceName": "sm30-laptop-of-alice"}),
         );
     }

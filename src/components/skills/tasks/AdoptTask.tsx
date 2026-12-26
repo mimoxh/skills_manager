@@ -65,7 +65,9 @@ export function AdoptTask() {
     try {
       const outcome = await api.takeOverHarnessSkills(picked, picked.flatMap((id) => decisionOf(id, choices[id])));
       await refreshAll();
-      if (outcome.imported.length) toast(`已接管 ${names(outcome.imported.map((item) => item.skill))}；原件不动。接下来登记，才由资源库管理更新和卸载`);
+      // 外部链接登记不了，接管只收进内容，不能说还差一步。
+      const waiting = outcome.imported.some((item) => !item.copies.length || item.copies.some((copy) => copy.status !== "externalLink"));
+      if (outcome.imported.length) toast(`已接管 ${names(outcome.imported.map((item) => item.skill))}；原件不动。${waiting ? "接下来登记，才由资源库管理更新和卸载" : "工具里的是外部链接，继续只读显示"}`);
       setPicked(outcome.pending.map((item) => item.id));
       await read();
     } catch (cause) {
@@ -78,6 +80,9 @@ export function AdoptTask() {
     const skill = scan?.skills.find((item) => item.id === id);
     return skill && sameName(skill) && !choices[id]?.choice && !diffs[id]?.identical;
   });
+  // 只剩外部链接的不用接管：原件在别处，这里只读显示。
+  const skills = scan?.skills.filter((skill) => skill.copies.some((copy) => copy.status !== "externalLink")) ?? [];
+  const links = (scan?.skills.length ?? 0) - skills.length;
   const problems = scan?.harnesses.filter((harness) => harness.message) ?? [];
 
   if (!scan && busy) return <Loading text="正在扫描各工具的目录…" />;
@@ -87,9 +92,9 @@ export function AdoptTask() {
       {problems.map((harness) => <Note icon={TriangleAlert} key={harness.id} tone="amber">{harness.name}：{harness.message}</Note>)}
       {scan?.warnings.map((warning) => <Note icon={TriangleAlert} key={warning} tone="amber">{warning}</Note>)}
       <RegisterPanel brief />
-      {scan && !scan.skills.length && <Empty icon={CircleCheck} title="没有要接管的">工具目录里的 Skill 都已经在资源库里。</Empty>}
+      {scan && !skills.length && <Empty icon={CircleCheck} title="没有要接管的">{links ? `另有 ${links} 个是外部链接，只读显示，原件和链接都不动。` : "工具目录里的 Skill 都已经在资源库里。"}</Empty>}
       <div className="sm-opts">
-        {scan?.skills.map((skill) => {
+        {skills.map((skill) => {
           const checked = picked.includes(skill.id);
           return (
             <div className="sm-opts" key={skill.id}>
@@ -99,7 +104,7 @@ export function AdoptTask() {
                 detail={
                   <>
                     {skill.description ?? "没有简介"} · 在 {names(skill.harnesses.map((harness) => harness.name))}
-                    {skill.copies.map((copy) => <span className="sm-block sm-mono sm-brk" key={`${copy.harness}/${copy.path}`}>{copy.path}{copy.link ? ` → ${copy.link}` : ""}</span>)}
+                    {skill.copies.map((copy) => <span className="sm-block sm-mono sm-brk" key={`${copy.harness}/${copy.path}`}>{copy.path}{copy.link ? ` → ${copy.link}` : ""}{copy.status === "externalLink" && <Tag>外部链接，只读</Tag>}</span>)}
                     {(skill.inLibrary || skill.copies.some((copy) => copy.status === "pendingConfirmation")) && (
                       <span className="sm-row">
                         {skill.inLibrary && <Tag tone="ok">资源库已有相同内容</Tag>}
@@ -128,7 +133,7 @@ export function AdoptTask() {
         })}
       </div>
       <div className="sm-row sm-gap-top">
-        {!!scan?.skills.length && (
+        {skills.length > 0 && (
           <Button disabled={busy || !picked.length || undecided.length > 0} kind="main" onClick={() => void adopt()}>{busy ? "处理中…" : `接管所选 ${picked.length} 个`}</Button>
         )}
         <Button disabled={busy} icon={RefreshCw} onClick={() => void read()}>重新扫描</Button>

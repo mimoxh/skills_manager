@@ -436,6 +436,19 @@ mod tests {
         assert_eq!(service.check_skill_updates().unwrap()[0].state, SkillUpdateState::UpToDate);
     }
 
+    /// 目标目录已不在的记录只是旧痕迹：来源更新不得照着它重新分发，也不得顺手删掉它。
+    #[test]
+    fn update_does_not_redistribute_to_a_target_that_is_gone() {
+        let (service, _temp, hub, agent, repo) = setup();
+        crate::hash::remove_dir_or_symlink(&agent.join("my-skill")).unwrap();
+        write_skill(&repo.join("my-skill"), "# v2");
+        let results = service.update_skills_from_source(&["my-skill".into()]).unwrap();
+        assert!(results[0].updated, "{:?}", results[0]);
+        assert!(fs::read_to_string(hub.join("my-skill/SKILL.md")).unwrap().contains("# v2"));
+        assert!(fs::symlink_metadata(agent.join("my-skill")).is_err(), "不得重新分发");
+        assert_eq!(service.store.list_managed_targets().unwrap().len(), 1, "记录留给用户清理");
+    }
+
     #[test]
     fn local_edit_without_upstream_change_is_not_an_update() {
         let (service, _temp, hub, _agent, repo) = setup();

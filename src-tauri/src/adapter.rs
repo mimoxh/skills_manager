@@ -73,6 +73,9 @@ impl AgentAdapter for DirectoryAdapter {
                 "Agent skillsPath is required".to_string(),
             ));
         }
+        if let Some(reason) = crate::harness::read_only_reason(&profile.agent_type) {
+            return Err(AppError::Message(format!("{}：{reason}", profile.name)));
+        }
         // 预览不建目录。
         if !crate::change_gate::in_shadow() {
             fs::create_dir_all(&profile.skills_path)?;
@@ -85,6 +88,9 @@ impl AgentAdapter for DirectoryAdapter {
         skill_id: &str,
         profile: &AgentProfile,
     ) -> AppResult<Option<PathBuf>> {
+        if let Some(reason) = crate::harness::read_only_reason(&profile.agent_type) {
+            return Err(AppError::Message(format!("{}：{reason}", profile.name)));
+        }
         let target = Path::new(&profile.skills_path).join(skill_id);
         if !target.exists() && fs::symlink_metadata(&target).is_err() {
             return Ok(None);
@@ -104,24 +110,18 @@ pub fn default_skills_path(agent_type: &AgentType) -> Option<PathBuf> {
     if agent_type == &AgentType::Universal {
         return program_skills_path().ok();
     }
-    if agent_type == &AgentType::Custom {
+    if matches!(agent_type, AgentType::Custom | AgentType::Shared) {
         return None;
     }
-    crate::harness::location_for(agent_type).and_then(|location| location.skills_path)
+    crate::harness::location_for(agent_type)
+        .and_then(|location| crate::harness::own_skills_path(&location))
 }
 
 pub fn built_in_adapters() -> Vec<DirectoryAdapter> {
-    vec![
-        DirectoryAdapter::new(AgentType::Universal),
-        DirectoryAdapter::new(AgentType::Codex),
-        DirectoryAdapter::new(AgentType::Claude),
-        DirectoryAdapter::new(AgentType::ClaudeCode),
-        DirectoryAdapter::new(AgentType::ClaudeCowork),
-        DirectoryAdapter::new(AgentType::Cursor),
-        DirectoryAdapter::new(AgentType::Trae),
-        DirectoryAdapter::new(AgentType::CherryStudio),
-        DirectoryAdapter::new(AgentType::OpenCode),
-    ]
+    std::iter::once(AgentType::Universal)
+        .chain(crate::harness::PRESET_TYPES)
+        .map(DirectoryAdapter::new)
+        .collect()
 }
 
 /// Check if a profile represents a Cherry Studio agent.

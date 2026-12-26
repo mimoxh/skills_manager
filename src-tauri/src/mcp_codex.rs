@@ -20,7 +20,9 @@ impl CodexMcpAdapter {
 
     /// 获取默认配置文件路径
     fn default_config_path() -> Option<PathBuf> {
-        crate::isolation::home_dir().map(|home| home.join(".codex").join("config.toml"))
+        crate::isolation::tool_home("CODEX_HOME")
+            .or_else(|| crate::isolation::home_dir().map(|home| home.join(".codex")))
+            .map(|home| home.join("config.toml"))
     }
 
     fn parse_mcp_server(

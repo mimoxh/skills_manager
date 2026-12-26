@@ -294,7 +294,7 @@ fn a_detected_tool_stays_hidden_across_rescans_and_comes_back_on_unhide() {
             .find(|item| item["type"] == kind)
             .unwrap()
     };
-    assert_eq!(list(&presets).len(), 8);
+    assert_eq!(list(&presets).len(), 19);
     assert_eq!(preset("codex")["hidden"], true);
     assert_eq!(
         preset("codex")["inMainList"],
@@ -447,18 +447,20 @@ fn hiding_changes_only_the_hidden_list_and_unhide_restores_everything() {
 fn every_parallel_path_skips_hidden_tools() {
     let sb = sandbox();
     let root = &sb.root;
+    // Qoder 只用自己的目录；共享目录里的副本另有别的工具在用，不随隐藏消失。
+    fs::create_dir_all(root.join("home/.qoder/skills")).unwrap();
     let (id, dir) = add_custom(root, "acme");
     let custom = format!("custom:{id}");
-    install(root, "alpha", &[&custom, "cursor"]);
+    install(root, "alpha", &[&custom, "qoder"]);
     write(
         root,
         &["library-category-set", "alpha", "--category", "开发"],
     );
-    for target in [custom.as_str(), "cursor", "opencode"] {
+    for target in [custom.as_str(), "qoder", "opencode"] {
         write(root, &["harness-category-link", target, "开发"]);
     }
     write_skill(&dir.join("stray-custom"), "stray-custom");
-    write_skill(&root.join("home/.cursor/skills/stray"), "stray-cursor");
+    write_skill(&root.join("home/.qoder/skills/stray"), "stray-qoder");
     fs::write(
         root.join("home/.config/opencode/opencode.json"),
         r#"{"mcp":{"seen":{"type":"local","command":["echo"]}}}"#,
@@ -473,7 +475,7 @@ fn every_parallel_path_skips_hidden_tools() {
         ],
     );
     let opencode = agent_id(root, "type", "opencode");
-    let cursor = agent_id(root, "type", "cursor");
+    let qoder = agent_id(root, "type", "qoder");
     let seen = |args: &[&str]| json_of(root, args).to_string();
     let listing: &[&[&str]] = &[
         &["library-installs"],
@@ -485,21 +487,21 @@ fn every_parallel_path_skips_hidden_tools() {
         &["scan-mcp"],
     ];
     assert!(seen(&["library-installs"]).contains("acme"));
-    assert!(seen(&["harness-scan"]).contains("stray-cursor"));
+    assert!(seen(&["harness-scan"]).contains("stray-qoder"));
     assert!(seen(&["scan-mcp"]).contains("seen"));
-    assert!(seen(&["library-update"]).contains("alpha@cursor"));
+    assert!(seen(&["library-update"]).contains("alpha@qoder"));
 
-    for agent in [&id, &cursor, &opencode] {
+    for agent in [&id, &qoder, &opencode] {
         write(root, &["hide-agent", agent]);
     }
     for args in listing {
         let text = seen(args);
         for gone in [
             id.as_str(),
-            "\"cursor\"",
+            "\"qoder\"",
             "\"opencode\"",
             "stray",
-            "@cursor",
+            "@qoder",
         ] {
             assert!(!text.contains(gone), "{args:?} 不应再出现 {gone}：{text}");
         }
@@ -513,9 +515,9 @@ fn every_parallel_path_skips_hidden_tools() {
         "{reason}"
     );
     for args in [
-        vec!["library-distribute", "alpha", "--target", "cursor"],
-        vec!["library-distribute", "alpha", "--remove", "cursor"],
-        vec!["library-pin", "alpha", "--target", "cursor"],
+        vec!["library-distribute", "alpha", "--target", "qoder"],
+        vec!["library-distribute", "alpha", "--remove", "qoder"],
+        vec!["library-pin", "alpha", "--target", "qoder"],
         vec!["library-mcp-distribute", "--target", "demo=opencode"],
     ] {
         let preview = json_of(root, &args);
@@ -528,18 +530,18 @@ fn every_parallel_path_skips_hidden_tools() {
     }
 
     // 删除资源库里的 Skill 后，不建议卸载隐藏工具里的副本；旧命令 uninstall 也不去碰。
-    let blocked = refused(root, &["uninstall", "alpha", "--target", &cursor]);
+    let blocked = refused(root, &["uninstall", "alpha", "--target", &qoder]);
     assert!(blocked.contains("已隐藏"), "{blocked}");
     write(root, &["library-delete", "alpha"]);
     let text = seen(&["library-link-distribute"]);
     assert!(!text.contains("alpha@"), "{text}");
-    assert!(fs::symlink_metadata(root.join("home/.cursor/skills/alpha")).is_ok());
+    assert!(fs::symlink_metadata(root.join("home/.qoder/skills/alpha")).is_ok());
 
-    for agent in [&id, &cursor, &opencode] {
+    for agent in [&id, &qoder, &opencode] {
         write(root, &["unhide-agent", agent]);
     }
-    assert!(seen(&["library-link-distribute"]).contains("alpha@cursor"));
-    assert!(seen(&["harness-scan"]).contains("stray-cursor"));
+    assert!(seen(&["library-link-distribute"]).contains("alpha@qoder"));
+    assert!(seen(&["harness-scan"]).contains("stray-qoder"));
 }
 
 #[test]

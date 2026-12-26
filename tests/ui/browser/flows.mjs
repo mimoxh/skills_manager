@@ -141,26 +141,172 @@ export const flows = [
     },
   },
   {
-    name: "链接副本：显示已安装（链接），不给安装按钮，变更中心写明为什么不能登记",
+    name: "链接副本：显示外部链接、只读，不给安装按钮，也不算待登记",
     async run(open) {
       const session = await start(open);
       const { page, shot } = session;
       await nav(page, "skills");
       await page.locator("[data-skill=chart-studio]").click();
       const tool = page.locator(".sm-detail [data-tool=codex]");
-      await tool.getByText("已安装（链接）").waitFor();
-      await tool.getByText(/不能登记，原件和链接保持不变/).waitFor();
+      await tool.getByText("外部链接，只读", { exact: true }).waitFor();
+      await tool.getByText(/不登记，原件和链接保持不变/).waitFor();
       for (const name of ["安装", "登记", "去接管"]) assert.equal(await button(tool, name).count(), 0, name);
       await noLayoutIssue(session, "链接副本");
       await shot("12-linked-copy-light-1280x820");
       await page.locator(".sm-bar .sm-btn").click();
       await drawer(page).getByRole("tab", { name: /^变更/ }).click();
-      const parked = drawer(page).locator("[data-parked=chart-studio]");
-      await parked.getByText(/是链接，指向别处的内容/).waitFor();
-      assert.equal(await drawer(page).getByRole("button", { name: /^全部登记/ }).count(), 0);
-      assert.equal(await parked.getByRole("checkbox").count(), 0, "被拦的不能勾选");
-      await noLayoutIssue(session, "登记被拦的原因");
-      await shot("13-register-blocked-light-1280x820");
+      await drawer(page).locator("[data-change]").first().waitFor();
+      assert.equal(await drawer(page).locator("[data-register]").count(), 0, "外部链接不会变成待登记");
+    },
+  },
+  {
+    name: "未接管：资源库没有的单独成组并给出接管入口，工具卡和工作台都不说一致",
+    async run(open) {
+      const session = await start(open, { synthetic: { machine: true } });
+      const { page, shot, calls } = session;
+      await page.getByRole("button", { name: /^Codex，\d+ 个 Skill，其中 1 个未接管/ }).waitFor();
+      assert.equal(await page.getByText(/和资源库一致/).count(), 0);
+      assert.equal(await page.locator(".sm-flow").getByText(/MiMo|Orca Bot/).count(), 0, "只读的不进安装图");
+
+      await nav(page, "agents");
+      const codex = page.locator('[data-harness="codex:1"]');
+      await codex.getByText(/^\d+ 个 Skill · /).waitFor();
+      const [shown] = (await codex.getByText(/^\d+ 个 Skill · /).textContent()).match(/^\d+/);
+      await button(codex, "Codex 的操作").click();
+      await page.getByRole("menuitem", { name: "查看装了什么" }).click();
+      assert.equal(await dialog(page).locator("[data-at]").count(), Number(shown), "卡片上的数字就是清单里的条数");
+      await dialog(page).locator('[data-at="plain-words"]').getByText("未接管").waitFor();
+      await dialog(page).locator('[data-at="web-clipper"]').getByText("共享目录").waitFor();
+      await noLayoutIssue(session, "工具里装了什么");
+      await shot("30-tool-detail-machine-light-1280x820");
+      await button(dialog(page), "知道了").click();
+      await nav(page, "workbench");
+      await page.getByRole("button", { name: new RegExp(`^Codex，${shown} 个 Skill`) }).waitFor();
+
+      await nav(page, "skills");
+      const group = page.locator("[data-group=unmanaged]");
+      await group.getByText("未接管").first().waitFor();
+      const row = group.locator('[data-unmanaged="plain-words"]');
+      await row.getByText("共享目录、Claude Code").waitFor();
+      await group.scrollIntoViewIfNeeded();
+      await noLayoutIssue(session, "未接管的一组");
+      await shot("31-unmanaged-light-1280x820");
+      assert.equal((await calls("take_over_harness_skills")).length, 0, "不自动接管");
+      await button(group, "去接管").click();
+      await page.locator("[data-adopt=h2]").waitFor();
+      await page.locator("[data-adopt=h2]").getByText("外部链接，只读").waitFor();
+      assert.equal(await page.locator("[data-adopt=h3]").count(), 0, "只有外部链接的不列为待接管");
+      await page.locator("[data-adopt=h5]").click();
+      await button(page, "接管所选 1 个").click();
+      await toast(page, "工具里的是外部链接，继续只读显示");
+    },
+  },
+  {
+    name: "系统自带、应用内置和 Bot 私有：默认折叠，不计入主计数，展开后只读",
+    async run(open) {
+      const session = await start(open, { synthetic: { machine: true } });
+      const { page, shot } = session;
+      await nav(page, "skills");
+      const group = page.locator("[data-group=readonly]");
+      await group.getByText("系统与应用内置").waitFor();
+      assert.equal(await group.getByText("mimo-engine-1", { exact: true }).isVisible(), false, "默认折叠");
+      await group.locator("summary").first().click();
+      await group.getByText("mimo-engine-1", { exact: true }).waitFor();
+      await group.getByText("imagegen", { exact: true }).waitFor();
+      assert.equal(await group.getByRole("button").count(), 0, "只读，没有任何操作");
+      await noLayoutIssue(session, "系统与应用内置");
+
+      await nav(page, "agents");
+      await page.getByRole("heading", { name: "8 个工具" }).waitFor();
+      assert.equal(await page.locator('.sm-cards [data-harness="xiaomiMimo:1"], .sm-cards [data-harness^="orcaBots"]').count(), 0);
+      const readonly = page.locator("[data-readonly]");
+      await readonly.getByText("小米 MiMo 桌面版").waitFor();
+      await readonly.getByText("Orca Bot: release-notes").waitFor();
+      assert.equal(await readonly.getByText("mimo-engine-1", { exact: true }).isVisible(), false);
+      await page.getByText("已检测到桌面端，未发现本地 Skills 目录").first().waitFor();
+      await page.locator('[data-harness="devin:1"]').getByText(/不在 Devin 实际扫描路径/).waitFor();
+      const codexCard = page.locator('[data-harness="codex:1"]');
+      const shared = page.locator("[data-shared-root]");
+      await shared.getByText(/供 Codex、Cursor 读取/).waitFor();
+      await codexCard.getByText(/，1 个 Skill 未接管/).waitFor();
+      await noLayoutIssue(session, "只读目录与共享目录");
+      await shared.scrollIntoViewIfNeeded();
+      await shot("32-readonly-light-1280x820");
+      await button(page, "添加工具").click();
+      assert.equal(await dialog(page).getByText(/MiMo 桌面版|Orca Bot/).count(), 0);
+    },
+  },
+  {
+    name: "共享目录：安装和移除前列出全部受影响的工具，确认后只执行一次",
+    async run(open) {
+      const session = await start(open, { synthetic: { machine: true } });
+      const { page, calls, shot } = session;
+      await nav(page, "skills");
+      await page.locator("[data-skill=data-clean]").click();
+      const tool = (target) => page.locator(`.sm-detail [data-tool=${target}]`);
+      await button(tool("codex"), "安装").click();
+      await tool("codex").getByText("待确认安装").waitFor();
+      await tool("cursor").getByText("待确认安装").waitFor();
+      await button(tool("codex"), "去确认").click();
+      const row = drawer(page).locator('[data-change="skill:data-clean|data-clean@codex"]');
+      await row.getByText("会影响：Codex、Cursor、OpenCode（已隐藏）").waitFor();
+      // 只留这一项：先记下其余已勾的，再逐个取消。
+      const keys = await drawer(page).locator("[data-change]:has([role=checkbox][aria-checked=true])").evaluateAll((rows) => rows.map((row) => row.dataset.change));
+      for (const key of keys.filter((item) => !item.startsWith("skill:data-clean"))) await drawer(page).locator(`[data-change="${key}"] [role=checkbox]`).click();
+      await drawer(page).getByRole("button", { name: /^执行所选 1 项/ }).click();
+      const box = dialog(page);
+      await box.getByText(/改的是多个工具共用的目录/).waitFor();
+      for (const name of ["Codex", "Cursor", "OpenCode（已隐藏）"]) await box.locator("[data-affected]").getByText(name, { exact: true }).waitFor();
+      assert.equal((await calls("confirm_distribution")).length, 0, "确认前不写入");
+      await noLayoutIssue(session, "共享目录影响清单");
+      await shot("33-shared-install-light-1280x820");
+      await button(box, "确认执行 1 项").click();
+      await toast(page, "已执行 1 项变更");
+      assert.equal((await calls("confirm_distribution")).length, 1);
+      await page.keyboard.press("Escape");
+      for (const target of ["codex", "cursor"]) await tool(target).getByText(/^已管理（共享目录） · v0\.9\.2/).waitFor();
+
+      await button(tool("cursor"), "Cursor 的操作").click();
+      await page.getByRole("menuitem", { name: "从共享目录移除…" }).click();
+      await button(tool("cursor"), "去确认").click();
+      await drawer(page).getByRole("checkbox", { name: "移除 data-clean" }).click();
+      await drawer(page).getByRole("button", { name: /^执行所选/ }).click();
+      for (const name of ["Codex", "Cursor", "OpenCode（已隐藏）"]) await box.locator("[data-affected]").getByText(name, { exact: true }).waitFor();
+      await shot("34-shared-remove-light-1280x820");
+      await button(box, "移除并执行 1 项").click();
+      await toast(page, "已执行 1 项变更");
+      assert.equal((await calls("confirm_distribution")).length, 2);
+      await page.keyboard.press("Escape");
+      for (const target of ["codex", "cursor"]) await button(tool(target), "安装").waitFor();
+    },
+  },
+  {
+    name: "失效记录：列出 18 条，确认后先备份再清理，不自动删除",
+    async run(open) {
+      const session = await start(open, { synthetic: { machine: true } });
+      const { page, calls, shot } = session;
+      await nav(page, "agents");
+      const panel = page.locator("[data-stale]");
+      await panel.getByText("18 条旧安装记录已失效").waitFor();
+      assert.equal((await calls("clean_stale_records")).length, 0, "绝不自动删除");
+      await button(panel, "查看并清理…").click();
+      const box = dialog(page);
+      assert.equal(await box.locator("[data-stale-record]").count(), 18);
+      await box.getByText("记录已失效").first().waitFor();
+      await box.getByText(/先备份 state\.json/).waitFor();
+      await noLayoutIssue(session, "失效记录");
+      await shot("35-stale-records-light-1280x820");
+      await button(box, "取消").click();
+      assert.equal((await calls("clean_stale_records")).length, 0);
+      await button(panel, "查看并清理…").click();
+      await button(box, "备份并清理 18 条").click();
+      await toast(page, "已清理 18 条失效记录");
+      await toast(page, "state.json");
+      const sent = await calls("clean_stale_records");
+      assert.equal(sent.length, 1);
+      assert.match(sent[0].previewId, /^st-/);
+      assert.equal(sent[0].select.length, 18);
+      await panel.waitFor({ state: "detached" });
     },
   },
   {

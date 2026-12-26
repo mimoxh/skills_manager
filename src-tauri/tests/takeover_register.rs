@@ -15,7 +15,8 @@ use std::{collections::BTreeMap, fs};
 
 const REGISTER: &str = "library-takeover-register";
 
-/// alpha、beta 可登记；linked 是链接，renamed 目录名不同，changed 接管后改过。
+/// alpha、beta 与共享目录里的 linked 可登记；renamed 目录名不同，changed 接管后改过。
+/// Claude Code 里指向 linked 的链接只读显示，不在待登记之列。
 fn mixed() -> Iso {
     let iso = Iso::new();
     iso.write_skill(&iso.claude("alpha"), "alpha", "甲");
@@ -69,11 +70,12 @@ fn the_preview_lists_every_pending_copy_and_why_some_cannot_be_registered() {
     assert!(preview["previewId"].as_str().unwrap().starts_with("tr-"));
     let items = by_skill(&preview);
     assert_eq!(items.len(), 5);
-    for skill in ["alpha", "beta"] {
+    for skill in ["alpha", "beta", "linked"] {
         assert_eq!(items[skill]["action"], "register");
         assert_eq!(items[skill]["selectable"], true, "{}", items[skill]);
     }
-    for (skill, reason) in [("linked", "是链接"), ("renamed", "目录名"), ("changed", "已变化")] {
+    assert_eq!(items["linked"]["target"], "shared", "列的是原件，不是链接");
+    for (skill, reason) in [("renamed", "目录名"), ("changed", "已变化")] {
         assert_eq!(items[skill]["selectable"], false, "{}", items[skill]);
         assert!(
             items[skill]["reason"].as_str().unwrap().contains(reason),
@@ -92,16 +94,16 @@ fn registering_all_records_the_ready_ones_and_touches_no_skill_folder() {
     let iso = mixed();
     let before = snapshot(&iso.path("home"));
     let done = register(&iso, &["--all"], &[]);
-    assert_eq!(done["summary"]["succeeded"], 2, "{done}");
-    assert_eq!(done["summary"]["skipped"], 3);
+    assert_eq!(done["summary"]["succeeded"], 3, "{done}");
+    assert_eq!(done["summary"]["skipped"], 2);
     assert_eq!(done["summary"]["failed"], 0);
 
-    assert_eq!(installed(&iso), ["alpha", "beta"]);
+    assert_eq!(installed(&iso), ["alpha", "beta", "linked"]);
     assert_eq!(snapshot(&iso.path("home")), before, "登记不得改动 Harness 目录、链接或原件");
     let states = iso.takeover_states();
     assert_eq!(states["alpha"], "registered");
     assert_eq!(states["beta"], "registered");
-    for dir in ["linked", "other-dir", "changed"] {
+    for dir in ["other-dir", "changed"] {
         assert_eq!(states[dir], "pending");
     }
 
@@ -115,7 +117,7 @@ fn registering_all_records_the_ready_ones_and_touches_no_skill_folder() {
     let expected = [("changed", "modified"), ("linked", "linked"), ("renamed", "renamed")]
         .map(|(skill, state)| (skill.to_string(), state.to_string()));
     assert_eq!(left, expected);
-    assert_eq!(by_skill(&preview(&iso)).len(), 3);
+    assert_eq!(by_skill(&preview(&iso)).len(), 2);
 }
 
 #[test]
@@ -125,7 +127,7 @@ fn only_the_selected_copies_are_registered_and_blocked_ones_are_refused() {
     let id = |skill: &str| items[skill]["id"].as_str().unwrap().to_string();
     let before = snapshot(iso.root());
     let token = preview(&iso)["previewId"].as_str().unwrap().to_string();
-    let error = iso.refused(&[REGISTER, "--preview-id", &token, "--select", &id("linked"), "--json"]);
+    let error = iso.refused(&[REGISTER, "--preview-id", &token, "--select", &id("renamed"), "--json"]);
     assert!(error.contains("不可执行"), "{error}");
     assert_eq!(snapshot(iso.root()), before);
 
@@ -143,14 +145,17 @@ fn a_failed_record_write_leaves_everything_pending_and_can_be_retried() {
         &["--all"],
         &[("SKILLS_MANAGER_TEST_FAIL_POINT", "library-installs:write")],
     );
-    assert_eq!(failed["summary"]["failed"], 2, "{failed}");
+    assert_eq!(failed["summary"]["failed"], 3, "{failed}");
     assert_eq!(failed["summary"]["succeeded"], 0);
     assert!(installed(&iso).is_empty());
-    assert!(iso.takeover_states().values().all(|state| state == "pending"));
+    let states = iso.takeover_states();
+    for dir in ["alpha", "beta", "other-dir", "changed"] {
+        assert_eq!(states[dir], "pending");
+    }
 
     let done = register(&iso, &["--all"], &[]);
-    assert_eq!(done["summary"]["succeeded"], 2, "{done}");
-    assert_eq!(installed(&iso), ["alpha", "beta"]);
+    assert_eq!(done["summary"]["succeeded"], 3, "{done}");
+    assert_eq!(installed(&iso), ["alpha", "beta", "linked"]);
 }
 
 #[test]
@@ -165,7 +170,7 @@ fn one_failure_does_not_stop_the_others() {
     assert_eq!(items["alpha"]["result"], "failed", "{done}");
     assert!(items["alpha"]["reason"].as_str().unwrap().contains("登记失败"));
     assert_eq!(items["beta"]["result"], "succeeded");
-    assert_eq!(installed(&iso), ["beta"]);
+    assert_eq!(installed(&iso), ["beta", "linked"]);
     let states = iso.takeover_states();
     assert_eq!((states["alpha"].as_str(), states["beta"].as_str()), ("pending", "registered"));
 }
@@ -187,7 +192,7 @@ fn hidden_harnesses_are_left_out() {
     let iso = mixed();
     iso.hide("claudeCode");
     let items = by_skill(&preview(&iso));
-    assert_eq!(items.keys().collect::<Vec<_>>(), ["beta", "changed"]);
+    assert_eq!(items.keys().collect::<Vec<_>>(), ["beta", "changed", "linked"]);
 }
 
 #[test]

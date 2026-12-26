@@ -1426,6 +1426,7 @@ fn verification_does_not_touch_real_harness_dirs_or_home() {
             None
         },
         xdg_config_home: None,
+        ..PlatformRoots::default()
     };
     let mut checked_skill_dirs: Vec<PathBuf> = preset_locations(os, &roots)
         .into_iter()

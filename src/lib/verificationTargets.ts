@@ -14,6 +14,15 @@ export const BASE_VERIFICATION_TARGET_OPTIONS: VerificationTargetOption[] = [
   { value: "trae", label: "Trae" },
   { value: "opencode", label: "OpenCode" },
   { value: "cherryStudio", label: "Cherry Studio" },
+  { value: "antigravity", label: "Antigravity" },
+  { value: "devin", label: "Devin CLI" },
+  { value: "mimocode", label: "MiMo Code" },
+  { value: "alma", label: "Alma" },
+  { value: "qoder", label: "Qoder" },
+  { value: "qoderCn", label: "Qoder CN" },
+  { value: "dsh", label: "DSH" },
+  { value: "hermes", label: "Hermes" },
+  { value: "kiro", label: "Kiro" },
 ];
 
 export function verificationTargetOptions(customAgents: AgentProfile[]): VerificationTargetOption[] {

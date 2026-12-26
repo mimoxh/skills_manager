@@ -2,6 +2,7 @@ import { ACTIONS, readable } from "../../lib/text";
 import { cx, methodText } from "../../lib/utils";
 import { dropVersion, isSelected, wantMaintenance, wantMcp, wantSkill, type WorkbenchChange } from "../../lib/changes";
 import { useShell } from "../../shell";
+import type { AffectedHarness } from "../../types";
 import { api } from "../../api";
 import { Button, CheckBox, Note, Select, Tag } from "../ui/kit";
 import { DiffFiles, LaunchBlock, diffCounts } from "./details";
@@ -9,6 +10,9 @@ import { useVersionOf } from "./versions";
 
 const TONES: Record<string, string> = { remove: "sm-t-red", update: "sm-t-amber", rollback: "sm-t-amber", replace: "sm-t-amber" };
 const SOURCES: Record<string, string> = { mcp: "MCP", maintenance: "维护 Skill" };
+
+/** 隐藏的工具同样会读共享目录，要写明。 */
+export const affectedName = (tool: AffectedHarness) => (tool.hidden ? `${tool.targetName}（已隐藏）` : tool.targetName);
 
 /** 撤回本人在别的页拨出来的意图。 */
 export function useWithdraw() {
@@ -64,6 +68,7 @@ export function ChangeRow({ change, readOnly, showTarget }: { change: WorkbenchC
         <span className="sm-t3 sm-num sm-cut">{versionsText(change, versionOf)}</span>
       </span>
       <span className="sm-t3 sm-brk sm-block">{readable(change.cause)}</span>
+      {change.affected.length > 1 && <span className="sm-t3 sm-brk sm-block">会影响：{change.affected.map(affectedName).join("、")}</span>}
       {change.reason && <span className={cx("sm-t3 sm-brk sm-block", blocked && "sm-t-amber")}>{readable(change.reason)}</span>}
     </span>
   );

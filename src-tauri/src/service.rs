@@ -92,6 +92,30 @@ pub(crate) fn ensure_sync_transport_ready(config: &SyncConfig) -> AppResult<()> 
     Ok(())
 }
 
+/// 不能单独登记成 Harness 的几种情况；都在写入任何内容之前拒绝。
+fn refuse_unusable_type(profile: &AgentProfile) -> AppResult<()> {
+    if let Some(reason) = crate::harness::read_only_reason(&profile.agent_type) {
+        return Err(AppError::Message(reason.to_string()));
+    }
+    let name = profile.agent_type.default_name().unwrap_or(&profile.name);
+    if profile.agent_type == AgentType::Shared
+        || (!matches!(profile.agent_type, AgentType::Universal | AgentType::Custom)
+            && crate::harness::is_shared_skills_path(&profile.skills_path))
+    {
+        return Err(AppError::Message(format!(
+            "~/.agents/skills 已作为原生共享目录管理，不能登记成 {name} 自己的目录；会读取它的 Harness 已自动识别"
+        )));
+    }
+    if matches!(profile.agent_type, AgentType::Hermes | AgentType::Kiro)
+        && !Path::new(&profile.skills_path).is_dir()
+    {
+        return Err(AppError::Message(format!(
+            "没有发现 {name} 的本地 Skills 目录；请指定一个已存在的目录，本程序不会猜测或新建"
+        )));
+    }
+    Ok(())
+}
+
 /// 中枢不是 Harness，名单里出现它的 ID 也不当作隐藏，否则所有旧中枢操作都会失灵。
 fn is_hidden(agent: &AgentProfile, hidden: &HashSet<String>) -> bool {
     agent.agent_type != AgentType::Universal && hidden.contains(&agent.id)
@@ -377,16 +401,13 @@ impl AppService {
                 .iter()
                 .find(|location| location.agent_type == agent_type);
             let detection = if scan_enabled {
-                location.map(crate::harness::detect).unwrap_or(PresetDetection {
-                    profiles: Vec::new(),
-                    error: None,
-                })
+                location
+                    .map(crate::harness::detect)
+                    .unwrap_or_else(|| PresetDetection::profiles(Vec::new()))
             } else {
-                PresetDetection {
-                    profiles: Vec::new(),
-                    error: None,
-                }
+                PresetDetection::profiles(Vec::new())
             };
+            let own_path = location.and_then(crate::harness::own_skills_path);
             let (hidden_agents, visible): (Vec<&AgentProfile>, Vec<&AgentProfile>) = agents
                 .iter()
                 .filter(|agent| agent.agent_type == agent_type)
@@ -395,7 +416,7 @@ impl AppService {
             let unreadable_hidden_id = detection
                 .error
                 .as_ref()
-                .and_then(|_| location?.skills_path.as_ref())
+                .and(own_path.as_ref())
                 .and_then(|path| {
                     crate::harness::preset_agent_id(&agent_type, &path.to_string_lossy(), None)
                 })
@@ -424,8 +445,8 @@ impl AppService {
             let skills_path = first_agent
                 .map(|agent| agent.skills_path.clone())
                 .or_else(|| {
-                    location
-                        .and_then(|location| location.skills_path.as_ref())
+                    own_path
+                        .as_ref()
                         .map(|path| path.to_string_lossy().to_string())
                 });
             let mcp_config_path = first_agent
@@ -448,7 +469,7 @@ impl AppService {
                 skills_path,
                 mcp_config_path,
                 mcp_writable: crate::harness::type_supports_mcp(&agent_type),
-                message: detection.error,
+                message: detection.error.or(detection.notice),
                 agent_type,
                 status,
             });
@@ -631,6 +652,7 @@ impl AppService {
         if profile.agent_type == AgentType::Universal {
             profile.skills_path = program_skills_path()?.to_string_lossy().to_string();
         }
+        refuse_unusable_type(&profile)?;
         let known = self.list_agents_with(true)?;
         let hidden = self.store.hidden_agent_ids()?;
         // 同一目录的 Harness 只是被隐藏了：让用户恢复显示，不要再建一份。
@@ -1075,6 +1097,9 @@ impl AppService {
         link_generic: bool,
         from_hub: bool,
     ) -> AppResult<InstallResult> {
+        if let Some(reason) = crate::harness::read_only_reason(&agent.agent_type) {
+            return Err(AppError::Message(reason.to_string()));
+        }
         let skills_path = Path::new(&agent.skills_path);
         fs::create_dir_all(skills_path)?;
         let Some((target, action, backup_path)) = self.resolve_install_conflict(
@@ -1565,7 +1590,9 @@ impl AppService {
     }
 
     fn scan_agent_skills_with(&self, include_hidden: bool) -> AppResult<Vec<GroupedSkill>> {
-        let agents = self.list_agents_with(include_hidden)?;
+        let mut agents = self.list_agents_with(include_hidden)?;
+        // 内置引擎与隔离目录只在 Harness 页单独查看，不进全局列表。
+        agents.retain(|agent| !crate::harness::is_read_only(&agent.agent_type));
         let lock_map = load_skill_lock_map();
         let mut copies = Vec::new();
         for agent in &agents {
@@ -2356,6 +2383,8 @@ impl AppService {
             let key = normalize_title(&label);
             let target_ids: Vec<String> = managed.iter()
                 .filter(|item| item.skill_key == key && agents.iter().any(|agent| agent.id == item.agent_id))
+                // 目标已不在：可能是用户自己删的，不据旧记录悄悄装回去。
+                .filter(|item| fs::symlink_metadata(&item.target_path).is_ok())
                 .map(|item| item.agent_id.clone()).collect();
             if target_ids.is_empty() { continue; }
             match self.fanout_from_hub(
@@ -2453,6 +2482,8 @@ impl AppService {
         for (key, dir_name) in deleted {
             let expected = hub_root.join(dir_name);
             for record in records.iter().filter(|record| &record.skill_key == key) {
+                // 失效记录只由用户清理，这里不顺手删掉。
+                if crate::stale_records::target_is_gone(&record.target_path) { continue; }
                 let target = Path::new(&record.target_path);
                 let safe = if matches!(record.method.as_str(), "link" | "symlink" | "junction") {
                     Self::link_points_to(target, &expected)
@@ -4087,7 +4118,8 @@ mod tests {
         let fake_home_style = hub_root.path().join(".agents").join("skills");
         fs::create_dir_all(&fake_home_style).unwrap();
         let path2 = fake_home_style.to_string_lossy().to_string();
-        let profile = service
+        // 共享目录由本程序统一管理，不能再登记成单独的 Harness。
+        let refused = service
             .add_agent(AgentProfile {
                 id: format!("custom2:{path2}"),
                 name: "Agents Path".into(),
@@ -4097,15 +4129,12 @@ mod tests {
                 user_tags: Vec::new(),
                 supports_universal: false,
             })
-            .unwrap();
-        assert!(!profile.supports_universal);
-        let listed = service
-            .list_agents()
-            .unwrap()
-            .into_iter()
-            .find(|a| a.id.starts_with("custom2:"))
-            .unwrap();
-        assert!(!listed.supports_universal);
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("已作为原生共享目录管理"), "{refused}");
+        let listed = service.list_agents().unwrap();
+        assert!(!listed.iter().any(|agent| agent.id.starts_with("custom2:")));
+        assert!(listed.iter().all(|agent| !agent.supports_universal));
     }
 
     #[test]

@@ -16,7 +16,7 @@ Skills Manager is a local Windows desktop tool for managing Agent Skills and MCP
 - **Change center:** opens from the title bar. Switches on every page only record the state you want; they are listed here together with the detected installs, updates and removals, each with its reason, file differences and launch command, and run only when ticked. Removals are never ticked by default, and when several sources target one directory you pick one.
 - **Search:** `Ctrl/⌘ + K` finds skills, tools and MCP servers, or runs low-risk commands.
 - **Skills library:** categories open in the navigation, with the list and details side by side. Folders, ZIP files and Git URLs share one Import entry, and skills already present in a harness can be taken over. Every skill keeps its variants, versions, origin and verification records, and you can change the recommended version, pin, roll back, or restore from the trash.
-- **Harness management:** auto-detects 8 presets: Codex, Claude, Claude Code, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio. Each harness has a card, and only detected or manually added ones are shown. Other presets are under Add tool, and custom harnesses are supported. Tick categories on the card and their skills keep showing up as changes.
+- **Harness management:** auto-detects 19 presets: Codex, Claude, Claude Code, Claude Desktop Cowork, Cursor, Trae, OpenCode, Cherry Studio, Antigravity, Devin CLI, MiMo Code, Xiaomi MiMo desktop, Alma, Qoder, Qoder CN, DSH, Orca Bot, Hermes, and Kiro (see [Skills directories](#skills-directories)). Each harness has a card, and only detected or manually added ones are shown. Other presets are under Add tool, and custom harnesses are supported. Tick categories on the card and their skills keep showing up as changes.
 - **MCP library:** import servers from harnesses on this computer or paste JSON, choose the harnesses for each server, and confirm after previewing the launch command. Supports `stdio`, `http` and `sse`. Secrets stay in the system keychain.
 - **Multi-device sync:** syncs the library through your own S3 bucket, with optional client-side encryption. A conflict pauses only the item involved. Harness settings and install records stay on each device.
 - **External agents (MCP server and CLI):** a built-in stdio MCP server (`SkillsManager.exe mcp`) and command line, plus five maintenance Skills that teach agents to use them safely. Changes that involve executable files, MCP launch commands or permissions can only be approved by you in the desktop app. MCP launch arguments of unknown purpose are masked in external output.
@@ -72,7 +72,7 @@ npm run test:rust
 
 Skills Manager detects preset Harnesses by read-only installation traces and never creates or modifies Harness directories during detection. The main list only contains Harnesses that were detected or added manually; undetected presets stay in the **添加** (Add) menu on the Harness page. If one preset directory is unreadable, only that preset is marked **abnormal** and the others still work.
 
-The CLI exposes the same result through `harness-presets [--json]` (alias `presets`; add `--include-hidden` to list hidden ones too) and can add one of the 8 presets with `add-agent <type> [--path <skills directory>]` (alias `add-harness`). The MCP tool `list_harness_presets` returns the same JSON. Empty names and skills paths are filled with defaults by the backend.
+The CLI exposes the same result through `harness-presets [--json]` (alias `presets`; add `--include-hidden` to list hidden ones too) and can add one of the presets with `add-agent <type> [--path <skills directory>]` (alias `add-harness`). The MCP tool `list_harness_presets` returns the same JSON. Empty names and skills paths are filled with defaults by the backend.
 
 Any Harness you don't want to see can be hidden, preset or custom: choose **隐藏** (Hide) in the card menu, or run `hide-agent <id>` (alias `hide-harness`). A hidden Harness no longer appears in lists or distribution targets, takes no part in installs or sync, and does not come back on re-detection. Its directories, configuration, install records, tags, and verification records stay as they are. Turn on **显示已隐藏** (Show hidden) on the Harness page or run `unhide-agent <id>` (alias `unhide-harness`) to restore it. The hidden list stays on this computer.
 
@@ -89,9 +89,35 @@ Harness settings are local-only and never enter sync content: skills directories
 | OpenCode | `%XDG_CONFIG_HOME%\opencode\skills`, or `%USERPROFILE%\.config\opencode\skills` when unset | `opencode.json` in the same directory | `$XDG_CONFIG_HOME/opencode/skills`, or `~/.config/opencode/skills` when unset | `opencode.json` in the same directory |
 | Cherry Studio | `%APPDATA%\CherryStudio\Data\Skills` | Managed internally by Cherry Studio | `~/Library/Application Support/CherryStudio/Data/Skills` | Managed internally by Cherry Studio |
 
+#### Skills directories
+
+Each Harness reads one or more directories in order; for the same name the earlier one wins. The counts on the cards, the workbench, and the Skills page all come from this table.
+
+| Harness | Own directories (by priority) | Also reads | New installs go to |
+|---|---|---|---|
+| Codex | `$CODEX_HOME/skills`, default `~/.codex/skills` | `~/.agents/skills`; `.system` (built in, read-only) | Shared |
+| Cursor | `~/.cursor/skills` | `~/.agents/skills` | Shared |
+| OpenCode | `~/.config/opencode/skills` | `~/.claude/skills`, `~/.agents/skills` | Shared |
+| Antigravity | `~/.gemini/config/skills`, `~/.gemini/antigravity-cli/skills`, `~/.gemini/skills` | `~/.agents/skills` | Shared |
+| Devin CLI | Windows: `%APPDATA%\devin\skills`, `%APPDATA%\cognition\skills`; macOS: `~/.config/devin/skills`, `~/.config/cognition/skills` | `~/.agents/skills` | Shared |
+| MiMo Code | `~/.config/mimocode/skills` | `~/.agents/skills` | Shared |
+| DSH | `$DSH_HOME/skills`, default `~/.dsh/skills` | `~/.agents/skills` (movable with `DSH_AGENTS_HOME`) | Shared; its own directory when `DSH_AGENTS_HOME` points elsewhere |
+| Claude Code | `$CLAUDE_CONFIG_DIR/skills`, default `~/.claude/skills` | — | Own |
+| Alma | `~/.config/alma/skills` | `~/.claude/skills` | Own |
+| Claude, Trae, Qoder, Qoder CN | See the table above; Qoder uses `~/.qoder/skills` and Qoder CN uses `~/.qoder-cn/skills` | — | Own |
+| Hermes, Kiro | `%LOCALAPPDATA%\hermes\skills` or `~/.hermes/skills`; `~/.kiro/skills` | — | Own, only when the directory already exists |
+| Xiaomi MiMo desktop | `%APPDATA%\Xiaomi MiMo\engine-config\skills` (app built-in) | — | Read-only: never written or taken over |
+| Orca Bot: <name> | `~/.orca/bots/<name>/skills`, detected one by one | — | Read-only, isolated, never distributed |
+
+- **Shared directory:** several Harnesses read `~/.agents/skills` directly. Installing to any of them writes the shared directory once. Install, update, and removal previews list every affected Harness (including hidden ones) through `sharedRoot` and `affected`, and the desktop app names them all before you confirm. If a Harness already has a separate copy with the same name in its own directory, that copy is used instead. If you change a Harness's skills directory, new installs go to the directory you chose.
+- **Read-only content:** skills in `.system`, app built-ins, and Orca Bot skills are collapsed by default and left out of the main counts.
+- **Devin on Windows:** Devin does not scan `~/.config/devin/skills`. If it has content, the app only shows a hint and never moves or deletes it.
+- **Hermes and Kiro:** when only the desktop app is present and there is no local skills directory, the app only says so. It does not guess a path or create a directory.
+- The Skills page lists local skills missing from the library as **未接管** (not taken over) with a takeover entry; nothing is imported automatically.
+
 ### Custom Harnesses
 
-In addition to the 8 presets, any local Harness can be registered. A name and skills directory are enough to make it a skills distribution target; in that form it is not offered as an MCP write target. To write MCP configuration, `mcpConfigPath` and `mcpFormat` must be provided together. Supported formats are `generic`, `claude`, `codex`, `opencode`, and `trae`. Before writing, Skills Manager checks the existing file against the selected format: a missing or empty file can be created, but invalid syntax or service-section keys belonging to another MCP format make the write fail without changing the file. `generic` / `claude` / `trae` use the JSON `mcpServers` key, `opencode` uses the JSON/JSONC `mcp` key, and `codex` uses the TOML `mcp_servers` table.
+In addition to the built-in presets, any local Harness can be registered; `~/.agents/skills` is managed as the shared directory and cannot be registered as a custom Harness. A name and skills directory are enough to make it a skills distribution target; in that form it is not offered as an MCP write target. To write MCP configuration, `mcpConfigPath` and `mcpFormat` must be provided together. Supported formats are `generic`, `claude`, `codex`, `opencode`, and `trae`. Before writing, Skills Manager checks the existing file against the selected format: a missing or empty file can be created, but invalid syntax or service-section keys belonging to another MCP format make the write fail without changing the file. `generic` / `claude` / `trae` use the JSON `mcpServers` key, `opencode` uses the JSON/JSONC `mcp` key, and `codex` uses the TOML `mcp_servers` table.
 
 A custom Harness directory must not duplicate any saved or detected Harness directory, including the hub. Hide it when you no longer use it: its settings, manual verification records, and files in the skills directory are all kept. Because the app cannot automatically launch or refresh an unknown Harness, verification is manual: the details view or CLI lists the steps, and a pass/fail result with an optional note can be recorded for all skills or for one installed skill. History remains local to the device.
 
@@ -166,7 +192,7 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 
 - `library-verify` verifies one immutable revision for a target: it first checks `SKILL.md` and the frontmatter `name` / `description`, then compares content with the previously imported revision of the same variant and flags added or changed sensitive files, executable files, and outside symbolic links (links that resolve outside the skill directory; their targets are not followed or read).
 - For Codex and Claude Code, the revision is copied into a one-shot isolated HOME and the real Harness runs an offline load probe. Verification only reads the skill list or initialization event; it does not execute inline commands in `SKILL.md` or scripts bundled in the revision. On macOS, `sandbox-exec` denies networking and only allows writes inside the run directory, which is deleted afterwards. A missing executable, unavailable isolation environment, load timeout, or unrecognized output is recorded as "unverified"; an unverified result never overwrites an existing passed/failed result.
-- The other six presets — Claude, Claude Desktop Cowork, Cursor, Trae, OpenCode, and Cherry Studio — show manual acceptance steps and record manual pass/fail results like custom Harnesses; after copying the skill yourself and confirming it, record the result with `--manual passed|failed [--note <note>]`. MCP only returns the pending outcome and steps for these targets, without writing a record. A manual pass cannot be recorded when the structure check failed. Codex and Claude Code remain automatic-only and do not offer manual acceptance.
+- The other installable presets show manual acceptance steps and record manual pass/fail results like custom Harnesses; after copying the skill yourself and confirming it, record the result with `--manual passed|failed [--note <note>]`. MCP only returns the pending outcome and steps for these targets, without writing a record. A manual pass cannot be recorded when the structure check failed. Codex and Claude Code remain automatic-only and do not offer manual acceptance.
 - Results are stored per revision × target in `<data directory>\library\verifications.json` and shown in CLI, MCP, and desktop details. If a custom Harness is hidden, its history remains and is marked "not configured on this machine".
 
 ### Drafts and variants
@@ -270,10 +296,16 @@ Debug builds (the program started by `npm run desktop:dev`, `cargo run`, or `car
 
 ### Discover and take over existing skills
 
-- The desktop library view's "Discover existing skills" area and the CLI `harness-scan` / `harness-takeover` commands scan harnesses for skills that are not managed yet: the scan covers the skill directories of detected presets and saved/custom harnesses; the Skills hub next to the program (`skills/`) and the legacy hub location `~/.agents/skills` are never scanned.
+- The desktop library view's "Discover existing skills" area and the CLI `harness-scan` / `harness-takeover` commands scan harnesses for skills that are not managed yet: the scan covers the skill directories of detected presets and saved/custom harnesses; the shared directory `~/.agents/skills` is included, while the Skills hub next to the program (`skills/`), `.system`, app built-ins, and Orca Bot directories are never scanned. Links pointing elsewhere are marked `externalLink` and shown read-only.
 - A copy counts as managed and is no longer listed when it links into the hub or the library, when a legacy distribution record still matches its content unchanged, or when it was registered after distribution-preview confirmation. Identical content is merged into one row by revision fingerprint, showing every harness it appears in and each copy location (including link markers).
 - Takeover goes through the unified import pipeline, and same-name skills still require `library-compare` plus a `--decide` confirmation — nothing is merged automatically. Harness originals are never deleted, moved, or rewritten; symlinks pointing outside the library are only read, never written through. Taken-over copies stay "pending confirmation" until the distribution preview confirms them; only then are they registered as managed by this program (select the matching registration item in the distribution preview and confirm).
 - MCP exposes only the read-only `scan_harness_skills` tool (same JSON as CLI `harness-scan --json`); no takeover tool is exposed.
+
+### Clean up stale legacy install records
+
+- Install records in the legacy `state.json` whose target no longer exists are labelled **记录已失效** (stale) and are never used to redistribute. A record is not stale when its drive is disconnected or unreadable.
+- The Harness page shows how many there are and cleans them after you review the list. On the command line, `stale-records-clean [--json]` lists them and `--preview-id <id> --all` cleans them all; use `--select` to pick individual ones.
+- Nothing is removed automatically. `state.json` is first backed up to `<data directory>\backups\stale-records\`; if the backup fails, nothing is cleaned. Only records are removed, never skill directories.
 
 ### Categories and locking
 

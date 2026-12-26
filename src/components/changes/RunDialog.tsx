@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { ListChecks, TriangleAlert } from "lucide-react";
-import { isSelected, unresolvedConflicts, type ExecutionOutcome, type WorkbenchChange } from "../../lib/changes";
+import { affectsMany, isSelected, unresolvedConflicts, type ExecutionOutcome, type WorkbenchChange } from "../../lib/changes";
 import { toolIcon } from "../ui/toolIcon";
-import { Button, Icon } from "../ui/kit";
+import { names } from "../../lib/text";
+import { Button, Icon, Tag } from "../ui/kit";
 import { Dialog } from "../ui/Layer";
 import { useShell } from "../../shell";
-import { ChangeRow } from "./ChangeRow";
+import { ChangeRow, affectedName } from "./ChangeRow";
 import { useVersionOf } from "./versions";
 
 export function useRun() {
@@ -33,27 +34,47 @@ export function useSelectedChanges() {
   return { selected, conflicts, skipped: wb.changes.filter((change) => change.selectable && change.action === "remove" && !isSelected(change, wb.selection)).length };
 }
 
-/** 执行所选：含移除时先再确认一次，其余直接执行（内容已在清单里列明）。 */
+/** 执行所选：含移除、或改到共享目录时先再确认一次，其余直接执行（内容已在清单里列明）。 */
 export function RunButton({ kind = "main", small }: { kind?: "main" | "tint"; small?: boolean }) {
   const { wb } = useShell();
   const run = useRun();
   const { selected, conflicts } = useSelectedChanges();
   const [confirming, setConfirming] = useState(false);
   const removing = selected.some((change) => change.action === "remove");
+  const sharing = selected.some(affectsMany);
   const waiting = wb.planning || wb.loading;
   return (
     <>
       <Button
         disabled={wb.running || waiting || selected.length === 0 || conflicts.length > 0}
         kind={kind}
-        onClick={() => (removing ? setConfirming(true) : void run(selected))}
+        onClick={() => (removing || sharing ? setConfirming(true) : void run(selected))}
         small={small}
         title={conflicts.length ? "同一个目录有多个来源，先选定一个" : undefined}
       >
         {wb.running ? "正在执行…" : waiting ? "正在比对…" : selected.length ? `执行所选 ${selected.length} 项` : "执行所选"}
       </Button>
       {confirming && removing && <RemoveDialog changes={selected} onClose={() => setConfirming(false)} />}
+      {confirming && !removing && sharing && <RunDialog changes={selected} onClose={() => setConfirming(false)} title={`执行 ${selected.length} 项变更`} />}
     </>
+  );
+}
+
+/** 改共享目录前，逐个列出会受影响的工具；每个目录只写入一次。 */
+function SharedImpact({ changes }: { changes: WorkbenchChange[] }) {
+  const shared = changes.filter(affectsMany);
+  if (!shared.length) return null;
+  const tools = new Map(shared.flatMap((change) => change.affected.map((tool) => [tool.agentId, tool] as const)));
+  return (
+    <div className="sm-note sm-note-amber" data-affected="">
+      <Icon icon={TriangleAlert} size={15} />
+      <div className="sm-grow sm-brk">
+        {names([...new Set(shared.map((change) => change.name))])} 改的是多个工具共用的目录 <span className="sm-mono">~/.agents/skills</span>，只写入一次，这 {tools.size} 个工具会同时变化：
+        <ul className="sm-chips sm-gap">
+          {[...tools.values()].map((tool) => <li key={tool.agentId}><Tag>{affectedName(tool)}</Tag></li>)}
+        </ul>
+      </div>
+    </div>
   );
 }
 
@@ -87,6 +108,7 @@ function RemoveDialog({ changes, onClose }: { changes: WorkbenchChange[]; onClos
       title={`要移除 ${removes.length} 项`}
       tone="red"
     >
+      <SharedImpact changes={changes} />
       <ul className="sm-targets">
         {removes.map((change) => {
           const version = change.fromVersion ?? versionOf(change.fromRevision);
@@ -95,7 +117,7 @@ function RemoveDialog({ changes, onClose }: { changes: WorkbenchChange[]; onClos
               <Icon icon={toolIcon(change.target)} size={17} />
               <span className="sm-grow">
                 <strong>{change.name}</strong>
-                <span className="sm-t3 sm-block sm-brk">从 {change.targetName} 移除{change.source === "mcp" ? " MCP 条目" : version ? ` v${version}` : ""}{change.path ? ` · ${change.path}` : ""}</span>
+                <span className="sm-t3 sm-block sm-brk">从{affectsMany(change) ? "共享目录" : ` ${change.targetName} `}移除{change.source === "mcp" ? " MCP 条目" : version ? ` v${version}` : ""}{change.path ? ` · ${change.path}` : ""}</span>
               </span>
             </li>
           );
@@ -126,6 +148,7 @@ export function RunDialog({ title, changes, onClose }: { title: string; changes:
       title={title}
       wide
     >
+      <SharedImpact changes={ready} />
       <div className="sm-req">{changes.map((change) => <ChangeRow change={change} key={change.key} readOnly showTarget />)}</div>
     </Dialog>
   );

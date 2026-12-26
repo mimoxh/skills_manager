@@ -72,6 +72,7 @@ import type {
   RevisionImportOutcome,
   RevisionRestorePreview,
   SaveLocalEditOutcome,
+  StaleRecordsPreview,
   UpstreamPreview,
 } from "./types";
 
@@ -179,7 +180,18 @@ export const api = {
       installs: [],
       updateSuggestions: [],
       localCopies: [],
+      readonlyCopies: [],
+      roots: [],
+      notices: [],
     }));
+  },
+  previewStaleRecords() {
+    return command<StaleRecordsPreview>("preview_stale_records", {}, () => ({ executed: false, previewId: "", items: [] }));
+  },
+  cleanStaleRecords(previewId: string, select: string[]) {
+    return command<StaleRecordsPreview>("clean_stale_records", { previewId, select }, () => {
+      throw new Error("Cleaning stale records is available in the desktop app");
+    });
   },
   previewTakeoverRegistration() {
     return command<RegistrationPreview>("preview_takeover_registration", {}, () => ({ executed: false, previewId: "", items: [] }));

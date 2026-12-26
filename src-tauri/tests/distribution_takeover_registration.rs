@@ -169,7 +169,7 @@ fn write_harness_state(iso: &Path, targets: &[&str]) {
         .iter()
         .map(|target| {
             let directory = match *target {
-                "cursor" => ".cursor",
+                "qoder" => ".qoder",
                 "trae" => ".trae",
                 other => panic!("未知测试 Harness：{other}"),
             };
@@ -177,7 +177,7 @@ fn write_harness_state(iso: &Path, targets: &[&str]) {
             json!({
                 "id": format!("{}:{}", target, skills.display()),
                 "name": match *target {
-                    "cursor" => "Cursor",
+                    "qoder" => "Qoder",
                     "trae" => "Trae",
                     other => other,
                 },
@@ -306,13 +306,13 @@ fn confirm_args(mut args: Vec<String>, preview_id: &str, extra: &[&str]) -> Vec<
 /// 放好手写副本并接管为 history；返回（副本目录, 接管结果, 登记前快照）。
 fn seed_pending_takeover(fix: &Fixture) -> (PathBuf, Value, BTreeMap<String, SnapEntry>) {
     write_pdf_hub(&fix.iso, "pdf-tools", "通用正文。");
-    write_harness_state(&fix.iso, &["cursor", "trae"]);
+    write_harness_state(&fix.iso, &["qoder", "trae"]);
     migrate(&fix.iso);
     let initial = show(&fix.iso, "pdf-tools");
     let general = recommended_revision(&initial, "general");
-    verify_library_manual(&fix.iso, &general, "cursor");
+    verify_library_manual(&fix.iso, &general, "qoder");
 
-    let pending_dir = native(fix.iso.join("home/.cursor/skills/pdf-tools"));
+    let pending_dir = native(fix.iso.join("home/.qoder/skills/pdf-tools"));
     write_skill(
         &pending_dir,
         "pdf-tools",
@@ -414,15 +414,15 @@ fn args_of(values: &[&str]) -> Vec<String> {
 
 fn register_copy(fix: &Fixture) -> PathBuf {
     let (pending_dir, _takeover, _before) = seed_pending_takeover(fix);
-    verify_recommended_after_takeover(fix, &["cursor", "trae"]);
+    verify_recommended_after_takeover(fix, &["qoder", "trae"]);
     let done = apply(
         &fix.iso,
         distribute_args(&["trae"]),
-        &["pdf-tools@cursor#pdf-tools"],
+        &["pdf-tools@qoder#pdf-tools"],
         &[],
     );
     assert_eq!(
-        item(&done, "pdf-tools@cursor#pdf-tools")["result"],
+        item(&done, "pdf-tools@qoder#pdf-tools")["result"],
         "succeeded"
     );
     pending_dir
@@ -438,7 +438,7 @@ fn registered_copy_gets_the_update_suggestion_and_can_be_updated() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry["skill"] == "pdf-tools" && entry["target"] == "cursor"),
+            .any(|entry| entry["skill"] == "pdf-tools" && entry["target"] == "qoder"),
         "登记的副本与推荐不同，应有更新建议：{listing}"
     );
     let done = apply(
@@ -448,7 +448,7 @@ fn registered_copy_gets_the_update_suggestion_and_can_be_updated() {
             "--skill",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ]),
         &[],
@@ -460,7 +460,7 @@ fn registered_copy_gets_the_update_suggestion_and_can_be_updated() {
         .contains("通用正文。"));
     let recommended = recommended_revision(&show(&fix.iso, "pdf-tools"), "general");
     assert_eq!(
-        install_record(&fix.iso, "cursor").unwrap()["revision"],
+        install_record(&fix.iso, "qoder").unwrap()["revision"],
         json!(recommended)
     );
 }
@@ -477,15 +477,15 @@ fn registered_copy_can_be_removed_and_a_later_hand_copy_is_unmanaged_again() {
             "library-distribute",
             "pdf-tools",
             "--remove",
-            "cursor",
+            "qoder",
             "--json",
         ]),
-        &["pdf-tools@cursor"],
+        &["pdf-tools@qoder"],
         &[],
     );
     assert_eq!(done["summary"]["succeeded"], 1, "应卸载成功：{done}");
     assert!(!copy.exists(), "卸载后副本应已移除");
-    assert!(install_record(&fix.iso, "cursor").is_none());
+    assert!(install_record(&fix.iso, "qoder").is_none());
 
     fs::create_dir_all(copy.join("scripts")).unwrap();
     fs::write(copy.join("SKILL.md"), text).unwrap();
@@ -507,13 +507,13 @@ fn copy_changed_after_the_preview_is_neither_registered_nor_recorded() {
     let args = confirm_args(
         args,
         preview["previewId"].as_str().unwrap(),
-        &["--select", "pdf-tools@cursor#pdf-tools"],
+        &["--select", "pdf-tools@qoder#pdf-tools"],
     );
     fs::write(copy.join("scripts/run.txt"), "预览后改动\n").unwrap();
     let changed = full_snapshot(&copy, &[]);
     let output = run_owned(&args, &fix.iso);
     assert!(!output.status.success(), "内容已变化，应拒绝执行");
-    assert!(install_record(&fix.iso, "cursor").is_none());
+    assert!(install_record(&fix.iso, "qoder").is_none());
     assert_eq!(takeover_status(&fix.iso), "pending");
     assert_eq!(full_snapshot(&copy, &[]), changed, "不得改动本机内容");
 }
@@ -523,7 +523,7 @@ fn a_failed_install_record_leaves_the_copy_waiting_for_confirmation() {
     let fix = fixture();
     let (copy, _takeover, before) = seed_pending_takeover(&fix);
     verify_recommended_after_takeover(&fix, &["trae"]);
-    let id = "pdf-tools@cursor#pdf-tools";
+    let id = "pdf-tools@qoder#pdf-tools";
     let done = apply(
         &fix.iso,
         distribute_args(&["trae"]),
@@ -536,12 +536,12 @@ fn a_failed_install_record_leaves_the_copy_waiting_for_confirmation() {
         "记录写不进去就不能算登记：{entry}"
     );
     assert_eq!(takeover_status(&fix.iso), "pending", "不得半登记");
-    assert!(install_record(&fix.iso, "cursor").is_none());
+    assert!(install_record(&fix.iso, "qoder").is_none());
     assert_eq!(full_snapshot(&copy, &[]), before);
 
     let done = apply(&fix.iso, distribute_args(&["trae"]), &[id], &[]);
     assert_eq!(item(&done, id)["result"], "succeeded", "可以重试：{done}");
-    assert!(install_record(&fix.iso, "cursor").is_some());
+    assert!(install_record(&fix.iso, "qoder").is_some());
 }
 
 /// 接管 Harness 目录里的这一项，返回分发预览。
@@ -566,9 +566,9 @@ fn preview_after_taking_over(fix: &Fixture, copy: &Path) -> Value {
 fn linked_or_differently_named_copies_say_they_are_not_taken_over() {
     for linked in [true, false] {
         let fix = fixture();
-        write_harness_state(&fix.iso, &["cursor", "trae"]);
+        write_harness_state(&fix.iso, &["qoder", "trae"]);
         migrate(&fix.iso);
-        let skills = native(fix.iso.join("home/.cursor/skills"));
+        let skills = native(fix.iso.join("home/.qoder/skills"));
         fs::create_dir_all(&skills).unwrap();
         let (copy, original) = if linked {
             let original = native(fix.iso.join("elsewhere/pdf-tools"));
@@ -584,20 +584,35 @@ fn linked_or_differently_named_copies_say_they_are_not_taken_over() {
         let before = full_snapshot(&original, &[]);
         let preview = preview_after_taking_over(&fix, &copy);
         let id = format!(
-            "pdf-tools@cursor#{}",
+            "pdf-tools@qoder#{}",
             copy.file_name().unwrap().to_string_lossy()
         );
-        let entry = item(&preview, &id);
-        assert_eq!(entry["status"], "blocked", "linked={linked}：{entry}");
-        assert_eq!(entry["selectable"], false);
-        let reason = entry["reason"].as_str().unwrap();
-        assert!(
-            reason.contains("未接管")
-                && reason.contains(if linked { "链接" } else { "目录名" }),
-            "应写明没有接管及原因：{reason}"
-        );
-        assert!(install_record(&fix.iso, "cursor").is_none());
-        assert_eq!(takeover_status(&fix.iso), "pending");
+        if linked {
+            // 链接只读显示，不再列成等人登记的一项。
+            assert!(find_item(&preview, &id).is_none(), "{preview}");
+            let listing = json_stdout(&run(&["library-installs", "--json"], &fix.iso), "列表");
+            let shown = listing["localCopies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["path"] == copy.to_string_lossy().as_ref())
+                .unwrap_or_else(|| panic!("链接仍应如实列出：{listing}"));
+            assert_eq!(shown["state"], "linked");
+            let reason = shown["reason"].as_str().unwrap();
+            assert!(reason.contains("外部链接，只读显示"), "{reason}");
+        } else {
+            let entry = item(&preview, &id);
+            assert_eq!(entry["status"], "blocked", "{entry}");
+            assert_eq!(entry["selectable"], false);
+            let reason = entry["reason"].as_str().unwrap();
+            assert!(
+                reason.contains("未接管") && reason.contains("目录名"),
+                "应写明没有接管及原因：{reason}"
+            );
+        }
+        assert!(install_record(&fix.iso, "qoder").is_none());
+        let status = if linked { "linked" } else { "pending" };
+        assert_eq!(takeover_status(&fix.iso), status);
         assert_eq!(full_snapshot(&original, &[]), before, "原件不变");
         assert!(fs::symlink_metadata(&copy).is_ok(), "链接或目录仍在");
     }
@@ -630,11 +645,11 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
     let (pending_dir, takeover, directory_before) = seed_pending_takeover(&fix);
     verify_recommended_after_takeover(&fix, &["trae"]);
     let imported = &takeover["imported"][0];
-    let register_id = "pdf-tools@cursor#pdf-tools";
+    let register_id = "pdf-tools@qoder#pdf-tools";
     let registry_path = native(fix.iso.join("data/harness-takeovers.json"));
-    let cursor_agent_id = format!(
-        "cursor:{}",
-        native(fix.iso.join("home/.cursor/skills")).display()
+    let qoder_agent_id = format!(
+        "qoder:{}",
+        native(fix.iso.join("home/.qoder/skills")).display()
     );
 
     let before_preview = full_snapshot(&fix.iso, &CACHE_EXCLUDES);
@@ -656,25 +671,25 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
     );
     assert_eq!(
         entry["agentId"].as_str().expect("登记项 agentId"),
-        cursor_agent_id,
-        "登记项 agentId 应为 cursor Harness id"
+        qoder_agent_id,
+        "登记项 agentId 应为 qoder Harness id"
     );
     assert_eq!(entry["variant"], imported["variant"], "variant 应一致");
     assert_eq!(entry["version"], imported["version"], "version 应一致");
     assert_eq!(entry["revision"], imported["revision"], "revision 应一致");
-    let cursor_group = preview["groups"]
+    let qoder_group = preview["groups"]
         .as_array()
         .expect("groups 应为数组")
         .iter()
-        .find(|group| group["target"] == "cursor")
-        .unwrap_or_else(|| panic!("预览应有 cursor 分组：{preview}"));
+        .find(|group| group["target"] == "qoder")
+        .unwrap_or_else(|| panic!("预览应有 qoder 分组：{preview}"));
     assert!(
-        cursor_group["items"]
+        qoder_group["items"]
             .as_array()
             .expect("分组 items 应为数组")
             .iter()
             .any(|id| id == register_id),
-        "cursor 分组应含登记项：{cursor_group}"
+        "qoder 分组应含登记项：{qoder_group}"
     );
     assert_eq!(
         full_snapshot(&fix.iso, &CACHE_EXCLUDES),
@@ -740,7 +755,7 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
     );
 
     let installed =
-        install_record(&fix.iso, "cursor").expect("登记后应有安装记录，才算由本程序管理");
+        install_record(&fix.iso, "qoder").expect("登记后应有安装记录，才算由本程序管理");
     assert_eq!(
         installed["path"], entry["path"],
         "记录指向原副本：{installed}"
@@ -757,11 +772,11 @@ fn pending_takeover_copy_is_listed_unselected_and_stays_pending_unless_selected(
         "登记后副本不应再列为未管理副本：{scan}"
     );
     assert!(
-        harness_entry(&scan, "cursor")["managed"]
+        harness_entry(&scan, "qoder")["managed"]
             .as_u64()
             .expect("managed 应为数字")
             >= 1,
-        "登记后 cursor managed 计数应包含该副本：{scan}"
+        "登记后 qoder managed 计数应包含该副本：{scan}"
     );
     assert_eq!(
         full_snapshot(&pending_dir, &[]),
@@ -775,7 +790,7 @@ fn changed_takeover_copy_is_blocked_and_cannot_be_selected() {
     let fix = fixture();
     let (pending_dir, _takeover, _directory_before) = seed_pending_takeover(&fix);
     verify_recommended_after_takeover(&fix, &["trae"]);
-    let register_id = "pdf-tools@cursor#pdf-tools";
+    let register_id = "pdf-tools@qoder#pdf-tools";
     let registry_path = native(fix.iso.join("data/harness-takeovers.json"));
 
     let script = native(pending_dir.join("scripts/run.txt"));
@@ -832,21 +847,21 @@ fn changed_takeover_copy_is_blocked_and_cannot_be_selected() {
 fn install_preview_on_pending_copy_path_shows_skip_and_register_items() {
     let fix = fixture();
     let (_pending_dir, _takeover, _directory_before) = seed_pending_takeover(&fix);
-    verify_recommended_after_takeover(&fix, &["cursor"]);
-    let register_id = "pdf-tools@cursor#pdf-tools";
+    verify_recommended_after_takeover(&fix, &["qoder"]);
+    let register_id = "pdf-tools@qoder#pdf-tools";
 
     let output = run(
         &[
             "library-install",
             "pdf-tools",
             "--target",
-            "cursor",
+            "qoder",
             "--json",
         ],
         &fix.iso,
     );
     let preview = json_stdout(&output, "library-install 预览");
-    let install = item(&preview, "pdf-tools@cursor");
+    let install = item(&preview, "pdf-tools@qoder");
     assert_eq!(
         install["status"], "skipped",
         "占用路径安装项应跳过：{install}"

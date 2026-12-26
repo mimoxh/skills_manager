@@ -596,10 +596,25 @@ fn custom_agents(loc: &LegacyLocations) -> Vec<serde_json::Value> {
 }
 
 fn resolve_target(loc: &LegacyLocations, target: &str) -> AppResult<TargetInfo> {
+    if target == AgentType::Shared.as_str() {
+        return Ok(TargetInfo {
+            key: target.to_string(),
+            name: AgentType::Shared.default_name().unwrap_or(target).to_string(),
+            preset: Some(AgentType::Shared),
+            custom_id: None,
+            skills_path: crate::harness::shared_skills_path()
+                .map(|path| path.to_string_lossy().to_string()),
+        });
+    }
     for preset in crate::harness::PRESET_TYPES {
         if preset.as_str() == target {
             let skills_path = crate::harness::location_for(&preset)
-                .and_then(|location| location.skills_path)
+                .and_then(|location| match location.strategy {
+                    crate::harness::InstallStrategy::Shared => crate::harness::shared_skills_path(),
+                    crate::harness::InstallStrategy::Own => {
+                        crate::harness::own_skills_path(&location)
+                    }
+                })
                 .map(|path| path.to_string_lossy().to_string());
             return Ok(TargetInfo {
                 key: target.to_string(),
@@ -1414,16 +1429,10 @@ fn manual_steps(
 }
 
 fn manual_verification_target(target: &TargetInfo) -> bool {
-    target.preset.is_none()
-        || matches!(
-            target.preset,
-            Some(AgentType::Claude)
-                | Some(AgentType::ClaudeCowork)
-                | Some(AgentType::Cursor)
-                | Some(AgentType::Trae)
-                | Some(AgentType::OpenCode)
-                | Some(AgentType::CherryStudio)
-        )
+    !matches!(
+        target.preset,
+        Some(AgentType::Codex) | Some(AgentType::ClaudeCode)
+    )
 }
 
 fn base_load(status: &str, harness: Option<&str>, reason: Option<String>) -> LoadResult {
@@ -1453,6 +1462,11 @@ pub(crate) fn evaluate_content(
     manual: Option<&ManualVerdict>,
 ) -> AppResult<VerificationOutcome> {
     let target = resolve_target(loc, target)?;
+    if target.preset == Some(AgentType::Shared) {
+        return Err(AppError::Message(
+            "共享目录由多个 Harness 读取，不能作为验证目标；请选择具体的 Harness".to_string(),
+        ));
+    }
     if manual.is_some()
         && matches!(
             target.preset,
