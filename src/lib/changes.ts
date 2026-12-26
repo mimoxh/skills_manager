@@ -14,6 +14,7 @@ import type {
   McpDistributionItem,
   McpDistributionOutput,
   McpInstallView,
+  RegistrationPreview,
   RevisionDiff,
   VersionOperation,
   VersionPreview,
@@ -22,7 +23,7 @@ import type {
 /** 「一键接入」写入 Harness 的本程序条目名。 */
 export const SELF_MCP_NAME = "skills-manager";
 
-export type ChangeSource = "skill" | "version" | "link" | "mcp" | "maintenance";
+export type ChangeSource = "skill" | "version" | "register" | "link" | "mcp" | "maintenance";
 
 // ── 意图 ──────────────────────────────────────────────────────────────
 
@@ -115,6 +116,7 @@ interface Pairs {
 export type PlanRequest =
   | ({ key: string; kind: "skill"; skill: string } & SkillIntent)
   | ({ key: string; kind: "version" } & VersionRequest)
+  | { key: "register"; kind: "register" }
   | { key: "link"; kind: "link" }
   | ({ key: string; kind: "mcp" } & Pairs)
   | ({ key: string; kind: "maintenance" } & Pairs);
@@ -150,6 +152,8 @@ export function planRequests(
   return [
     ...Object.entries(intents.versions).map(([id, intent]): PlanRequest => ({ key: `version:${id}`, kind: "version", ...intent })),
     ...Object.entries(intents.skills).map(([skill, intent]): PlanRequest => ({ key: `skill:${skill}`, kind: "skill", skill, ...intent })),
+    // 接管过、还没登记的副本：不用本人先做什么就要列出来。
+    { key: "register", kind: "register" },
     { key: "link", kind: "link" },
     { key: "update", kind: "version", operation: "update" },
     ...(some(mcp) ? [{ key: "mcp:wanted", kind: "mcp", ...mcp } as const] : []),
@@ -251,6 +255,17 @@ export function distributionBatch(skill: string, intent: SkillIntent, preview: D
     previewId: preview.previewId,
     items: preview.items.map((item) => skillItem(item, skillOf(item))),
     conflicts: preview.conflicts,
+  };
+}
+
+export function registerBatch(preview: Pick<RegistrationPreview, "previewId" | "items">): Batch {
+  return {
+    key: "register",
+    source: "register",
+    request: { key: "register", kind: "register" },
+    previewId: preview.previewId,
+    items: preview.items.map((item) => skillItem(item, item.skill)),
+    conflicts: [],
   };
 }
 
@@ -364,8 +379,13 @@ function worthShowing(item: BatchItem) {
   return item.action !== "keep" && !SETTLED.has(item.status);
 }
 
+/** 接管过但不能登记的副本：只说明原因，不算待执行的变更。 */
+export const isParked = (change: Pick<WorkbenchChange, "action" | "selectable">) => change.action === "register" && !change.selectable;
+
 export function changesOf(batches: Batch[]): WorkbenchChange[] {
   const seen = new Set<string>();
+  // 单个 Skill 的预览会附带它的登记项；登记不是本人拨出来的，统一归到登记那一份。
+  const registers = new Set(batches.filter((batch) => batch.source === "register").flatMap((batch) => batch.items.map((item) => item.id)));
   return batches.flatMap((batch) => {
     const conflictPath = new Map(batch.conflicts.flatMap((conflict) => conflict.items.map((id) => [id, conflict.path] as const)));
     // MCP、维护 Skill 与资源库 Skill 可能同名，不能互相盖住。
@@ -373,6 +393,7 @@ export function changesOf(batches: Batch[]): WorkbenchChange[] {
     return batch.items.filter((item) => {
       const place = `${scope}|${item.id}`;
       if (!worthShowing(item) || seen.has(place)) return false;
+      if (item.action === "register" && batch.source !== "register" && registers.has(item.id)) return false;
       seen.add(place);
       return true;
     }).map((item): WorkbenchChange => ({

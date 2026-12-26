@@ -9,8 +9,10 @@ import {
   linkBatch,
   maintenanceBatch,
   mcpBatch,
+  isParked,
   planRequests,
   pruneSelection,
+  registerBatch,
   selectedIds,
   settleIntents,
   unresolvedConflicts,
@@ -83,7 +85,7 @@ test("每个来源各自预览，请求里带着完整的目标意图", () => {
   const requests = planRequests(intents, installed);
   const byKey = Object.fromEntries(requests.map((request) => [request.key, request]));
   assert.deepEqual(Object.keys(byKey), [
-    "version:git@codex", "skill:pdf", "skill:sql", "link", "update", "mcp:wanted", "mcp", "maintenance:wanted", "maintenance",
+    "version:git@codex", "skill:pdf", "skill:sql", "register", "link", "update", "mcp:wanted", "mcp", "maintenance:wanted", "maintenance",
   ]);
   assert.deepEqual(byKey["skill:sql"].removes, ["trae"]);
   assert.equal(byKey["version:git@codex"].version, "1.0.0");
@@ -197,4 +199,37 @@ test("执行成功的意图清掉，没成功的留着", () => {
   intents = wantVersion(intents, { operation: "pin", skill: "git", target: "codex" });
   const left = settleIntents(intents, [["skill:pdf", "pdf", "codex"], ["mcp:wanted", "fs", "codex"], ["version:git@codex", "git", "codex"], ["link", "x", "codex"]]);
   assert.deepEqual(left, { ...EMPTY_INTENTS, skills: { pdf: { targets: ["trae"], removes: [], choices: {} } } });
+});
+
+test("单个 Skill 的预览附带的登记项归到登记那一份，不算本人拨的", () => {
+  const row = item("pdf@codex#pdf", "register", { target: "codex", defaultSelected: false });
+  const wanted = distributionBatch("pdf", { targets: ["cursor"], removes: [], choices: {} }, preview("dp-1", [item("pdf@cursor", "install", { target: "cursor" }), row]));
+  const register = registerBatch(preview("tr-1", [{ ...row, skill: "pdf" }]));
+  assert.deepEqual(changesOf([wanted, register]).map((change) => [change.batch, change.intent]), [["skill:pdf", true], ["register", false]]);
+});
+
+test("没有任何手动操作时也会请求登记预览", () => {
+  assert.deepEqual(planRequests(EMPTY_INTENTS, []).filter((request) => request.kind === "register"), [{ key: "register", kind: "register" }]);
+});
+
+test("登记项默认不勾，被拦的只说明原因、不算待执行", async () => {
+  const register = registerBatch(preview("tr-1", [
+    { ...item("pdf@codex#pdf", "register", { target: "codex", defaultSelected: false }), skill: "pdf" },
+    { ...item("web@codex#web", "register", { target: "codex", status: "blocked", selectable: false, defaultSelected: false, reason: "是链接" }), skill: "web" },
+  ]));
+  const changes = changesOf([register]);
+  assert.deepEqual(changes.map((change) => [change.name, change.source, change.intent, change.reason]), [["pdf", "register", false, undefined], ["web", "register", false, "是链接"]]);
+  assert.deepEqual(changes.map(isParked), [false, true]);
+  assert.deepEqual([...selectedIds(register, changes, none)], []);
+
+  const sent = [];
+  const outcome = await executeBatches([{ batch: register, wanted: new Set(["pdf@codex#pdf"]) }], {
+    refresh: async (batch) => batch,
+    confirm: async (batch, select, deselect) => {
+      sent.push([batch.previewId, select, deselect]);
+      return [{ id: "pdf@codex#pdf", result: "succeeded" }, { id: "web@codex#web", result: "skipped" }];
+    },
+  });
+  assert.deepEqual(sent, [["tr-1", ["pdf@codex#pdf"], []]]);
+  assert.deepEqual([outcome.succeeded, outcome.failures], [1, []]);
 });

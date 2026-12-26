@@ -543,6 +543,30 @@ pub async fn list_library_installs(
     run_blocking(move || crate::library_install::list_installs(&locations, skill.as_deref())).await
 }
 
+/// 正常模式下只读列出全部接管待确认的副本。
+#[tauri::command]
+pub async fn preview_takeover_registration(
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::distribution::RegistrationPreview> {
+    let locations = draft_locations(mode.inner())?;
+    run_blocking(move || crate::distribution::preview_registrations(&locations)).await
+}
+
+/// 正常模式下按预览编号登记勾选的副本；只写登记表与安装记录。
+#[tauri::command]
+pub async fn confirm_takeover_registration(
+    preview_id: String,
+    select: Vec<String>,
+    deselect: Vec<String>,
+    mode: State<'_, MigrationStartupMode>,
+) -> AppResult<crate::distribution::RegistrationPreview> {
+    let locations = draft_locations(mode.inner())?;
+    run_change(locations.clone(), move || {
+        crate::distribution::confirm_registrations(&locations, &preview_id, &select, &deselect)
+    })
+    .await
+}
+
 /// 正常模式下只读生成统一分发预览。
 #[tauri::command]
 pub async fn preview_distribution(

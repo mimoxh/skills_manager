@@ -15,6 +15,7 @@ import type { Theme } from "./hooks/useTheme";
 import { useToasts } from "./hooks/useToasts";
 import { useUpdates } from "./hooks/useUpdates";
 import { useWorkbench } from "./hooks/useWorkbench";
+import { isParked } from "./lib/changes";
 import { errorText } from "./lib/text";
 import { pendingRequests } from "./lib/todos";
 import { cx } from "./lib/utils";
@@ -136,7 +137,7 @@ export default function App({ theme, notice }: { theme: Theme; notice?: string }
 function BarActions() {
   const { wb, theme, openDrawer } = useShell();
   const pending = pendingRequests(wb.data).length;
-  const total = pending + wb.data.conflicts.length + wb.changes.length;
+  const total = pending + wb.data.conflicts.length + wb.changes.filter((change) => !isParked(change)).length;
   const dark = theme.resolved === "dark";
   return (
     <>

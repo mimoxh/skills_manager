@@ -41,6 +41,7 @@ pub mod library_sync_scan;
 pub mod library_install;
 pub mod install_versions;
 pub mod library_recommend;
+pub mod local_copies;
 pub mod local_edits;
 pub mod library_upstream;
 mod maintenance;
@@ -212,6 +213,8 @@ pub fn run() {
             verify_draft,
             promote_draft,
             list_library_installs,
+            preview_takeover_registration,
+            confirm_takeover_registration,
             preview_distribution,
             confirm_distribution,
             list_mcp_installs,

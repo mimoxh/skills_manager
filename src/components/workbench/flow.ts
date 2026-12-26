@@ -5,7 +5,11 @@ export interface FlowRow {
   name: string;
   count: number;
   waiting: number;
+  /** 其中没有登记、不由资源库管理的。 */
+  loose: number;
   broken: boolean;
+  /** 还没读到安装记录，数量未知。 */
+  loading: boolean;
 }
 
 const LIMIT = 9;

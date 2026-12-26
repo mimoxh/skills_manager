@@ -1140,6 +1140,24 @@ export interface InstallHarness {
   agentId: string;
   skillsPath: string;
   supported: boolean;
+  /** 技能目录读不出来的原因。 */
+  readError?: string;
+}
+
+/** 已在 Harness 目录里、但没有安装记录的副本。 */
+export interface LocalCopyView {
+  skill: string;
+  target: string;
+  targetName: string;
+  agentId: string;
+  path: string;
+  link?: string;
+  state: "registrable" | "linked" | "renamed" | "modified" | "unreadable";
+  reason: string;
+  /** 没有读到内容时不给出。 */
+  sameContent?: boolean;
+  /** 现在的内容接管过；没接管过的要先接管。 */
+  takenOver: boolean;
 }
 
 export interface UpdateSuggestion {
@@ -1160,6 +1178,7 @@ export interface InstallListing {
   harnesses: InstallHarness[];
   installs: InstallRecordView[];
   updateSuggestions: UpdateSuggestion[];
+  localCopies: LocalCopyView[];
 }
 
 export interface RevisionDiff {
@@ -1222,6 +1241,14 @@ export interface DistributionPreview {
   groups: DistributionGroup[];
   items: DistributionItem[];
   conflicts: DistributionConflict[];
+  summary?: DistributionSummary;
+}
+
+/** 全部接管待确认的副本；确认后登记为本程序管理。 */
+export interface RegistrationPreview {
+  executed: boolean;
+  previewId: string;
+  items: (DistributionItem & { skill: string })[];
   summary?: DistributionSummary;
 }
 

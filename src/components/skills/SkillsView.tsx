@@ -3,6 +3,7 @@ import {
   FileText, FolderInput, GitBranch, Layers, ListChecks, PackageOpen, PencilLine, Plus, Search, Trash2, TriangleAlert, WandSparkles, X,
 } from "lucide-react";
 import { api } from "../../api";
+import { installsStatus, placeText, placesOf, whereText, type InstallsStatus, type Place } from "../../lib/places";
 import { names } from "../../lib/text";
 import { editedCount } from "../../lib/todos";
 import { cx } from "../../lib/utils";
@@ -12,7 +13,7 @@ import { RunDialog } from "../changes/RunDialog";
 import { Button, CheckBox, Empty, Icon, IconButton, Monogram, Note } from "../ui/kit";
 import { Menu } from "../ui/Menu";
 import { toolIcon } from "../ui/toolIcon";
-import { brokenTargets, filterLabel, filterSkills, integrityFlag, placesOf, recommendedVersion, type Place } from "./model";
+import { brokenTargets, filterLabel, filterSkills, integrityFlag, recommendedVersion } from "./model";
 import { SkillDetail } from "./SkillDetail";
 import { TaskPane } from "./tasks/TaskPane";
 
@@ -28,6 +29,7 @@ export function SkillsView() {
   const shown = useMemo(() => filterSkills(all, place.filter, query), [all, place.filter, query]);
   const broken = useMemo(() => brokenTargets(state.presets, state.agents), [state.presets, state.agents]);
   const edits = editedCount(wb.data);
+  const status = installsStatus(wb);
   // 选中的不在当前筛选里时，看列表第一个。
   const picked = shown.some((skill) => skill.name === place.skill) ? place.skill : shown[0]?.name ?? null;
 
@@ -114,6 +116,7 @@ export function SkillsView() {
               places={placesOf(skill.name, wb, broken)}
               pressed={!many && !place.task && picked === skill.name}
               skill={skill}
+              status={status}
             />
           ))}
           {!library && !wb.loading && <div className="sm-pad"><Note icon={TriangleAlert} tone="red">资源库读取失败：{wb.readErrors.find((error) => error.startsWith("资源库"))}</Note></div>}
@@ -151,11 +154,14 @@ export function SkillsView() {
   );
 }
 
-function Row({ skill, places, pressed, checked, onOpen }: { skill: LibrarySkillEntry; places: Place[]; pressed: boolean; checked?: boolean; onOpen: () => void }) {
+function Row({ skill, places, status, pressed, checked, onOpen }: { skill: LibrarySkillEntry; places: Place[]; status: InstallsStatus; pressed: boolean; checked?: boolean; onOpen: () => void }) {
   const selecting = checked !== undefined;
   const updates = places.filter((place) => place.change?.action === "update" && place.change.selectable).length;
   const flag = integrityFlag(skill);
-  const installed = places.filter((place) => place.record);
+  const installed = places.filter((place) => place.record || place.copy);
+  const where = whereText(places, status);
+  const missed = status.state === "failed" ? [status.reason ?? "安装记录读取失败"] : places.filter((place) => place.broken).map((place) => `${place.harness.targetName}：${place.broken}`);
+  const title = [...installed.filter((place) => !place.broken).map((place) => `${place.harness.targetName}：${placeText(place)}`), ...missed].join("\n") || where;
   return (
     <button
       aria-checked={selecting ? checked : undefined}
@@ -181,17 +187,16 @@ function Row({ skill, places, pressed, checked, onOpen }: { skill: LibrarySkillE
             {names(skill.categories.map((category) => category.name)) || "待分类"}{skill.variants.length > 1 ? ` · ${skill.variants.length} 个变体` : ""}
           </span>
           <span className="sm-grow" />
-          <span className="sm-where" title={names(installed.map((place) => place.harness.targetName)) || "未安装"}>
-            {installed.length
-              ? installed.map((place) => (
-                <Icon
-                  className={cx(place.broken ? "sm-t-red" : place.change?.action === "update" && "sm-t-amber")}
-                  icon={toolIcon(place.harness.target)}
-                  key={place.harness.agentId}
-                  size={13}
-                />
-              ))
-              : <span className="sm-t3">未安装</span>}
+          <span className="sm-where" title={title}>
+            {where && <span className={cx("sm-t3", missed.length > 0 && !installed.length && "sm-t-red")}>{where}</span>}
+            {installed.map((place) => (
+              <Icon
+                className={cx(place.broken ? "sm-t-red" : place.change?.action === "update" && "sm-t-amber")}
+                icon={toolIcon(place.harness.target)}
+                key={place.harness.agentId}
+                size={13}
+              />
+            ))}
           </span>
         </span>
       </span>

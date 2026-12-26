@@ -103,6 +103,83 @@ export const flows = [
   ...pages,
   ...migration,
   {
+    name: "接管 → 登记 → 已管理：接管后如实显示未登记，全部登记后才算资源库管理",
+    async run(open) {
+      const session = await start(open);
+      const { page, calls, shot } = session;
+      await nav(page, "skills");
+      await button(page.locator(".sm-listbar"), "更多").click();
+      await page.getByRole("menuitem", { name: /^接管已有 Skill/ }).click();
+      await page.locator("[data-adopt=h1]").click();
+      await button(page, "接管所选 1 个").click();
+      await toast(page, "已接管 quick-notes");
+      const panel = page.locator("[data-task] [data-register]");
+      await panel.getByText("Claude Code 里的 quick-notes").waitFor();
+      assert.equal((await calls("confirm_takeover_registration")).length, 0, "接管不会顺带登记");
+      await noLayoutIssue(session, "接管后的登记入口");
+      await shot("11-register-after-adopt-light-1280x820");
+
+      const row = page.locator("[data-skill=quick-notes]");
+      await row.getByText("已安装，未登记").waitFor();
+      await row.click();
+      const tool = page.locator(".sm-detail [data-tool=claudeCode]");
+      await tool.getByText("已安装，未登记").waitFor();
+      assert.equal(await button(tool, "安装").count(), 0, "已在磁盘上，不再显示安装");
+      await button(tool, "登记").waitFor();
+
+      await button(page.locator(".sm-listbar"), "更多").click();
+      await page.getByRole("menuitem", { name: /^接管已有 Skill/ }).click();
+      await button(panel, "全部登记 1 项").click();
+      await button(dialog(page), "确认执行 1 项").click();
+      await toast(page, "已执行 1 项变更");
+      const [sent] = await calls("confirm_takeover_registration");
+      assert.match(sent.previewId, /^tr-/);
+      assert.deepEqual([sent.select, sent.deselect], [["quick-notes@claudeCode#quick-notes"], []]);
+      await row.click();
+      await tool.getByText(/^已管理 · v1\.0\.0/).waitFor();
+      assert.equal(await row.getByText("未登记").count(), 0);
+    },
+  },
+  {
+    name: "链接副本：显示已安装（链接），不给安装按钮，变更中心写明为什么不能登记",
+    async run(open) {
+      const session = await start(open);
+      const { page, shot } = session;
+      await nav(page, "skills");
+      await page.locator("[data-skill=chart-studio]").click();
+      const tool = page.locator(".sm-detail [data-tool=codex]");
+      await tool.getByText("已安装（链接）").waitFor();
+      await tool.getByText(/不能登记，原件和链接保持不变/).waitFor();
+      for (const name of ["安装", "登记", "去接管"]) assert.equal(await button(tool, name).count(), 0, name);
+      await noLayoutIssue(session, "链接副本");
+      await shot("12-linked-copy-light-1280x820");
+      await page.locator(".sm-bar .sm-btn").click();
+      await drawer(page).getByRole("tab", { name: /^变更/ }).click();
+      const parked = drawer(page).locator("[data-parked=chart-studio]");
+      await parked.getByText(/是链接，指向别处的内容/).waitFor();
+      assert.equal(await drawer(page).getByRole("button", { name: /^全部登记/ }).count(), 0);
+      assert.equal(await parked.getByRole("checkbox").count(), 0, "被拦的不能勾选");
+      await noLayoutIssue(session, "登记被拦的原因");
+      await shot("13-register-blocked-light-1280x820");
+    },
+  },
+  {
+    name: "安装记录读取失败：说读取失败，不说未安装，也不给安装按钮",
+    async run(open) {
+      const { page } = await start(open, { synthetic: { installsError: "library-installs.json 损坏" } });
+      await page.locator(".sm-flow .sm-f-err").first().waitFor();
+      await nav(page, "skills");
+      const row = page.locator("[data-skill=pdf-tools]");
+      await row.getByText("读取失败").waitFor();
+      assert.equal(await page.locator(".sm-rows").getByText("未安装").count(), 0);
+      await row.click();
+      await page.locator(".sm-detail").getByText(/library-installs\.json 损坏/).waitFor();
+      assert.equal(await button(page.locator(".sm-detail"), "安装").count(), 0);
+      await nav(page, "agents");
+      await page.locator('[data-harness="codex:1"]').getByText("安装记录读取失败").or(page.locator('[data-harness="codex:1"]').getByText(/项变更待执行/)).first().waitFor();
+    },
+  },
+  {
     name: "迁移备份失败只显示原因，不进入主界面",
     async run(open) {
       const { page, calls } = await open({ synthetic: { migration: "error" } });

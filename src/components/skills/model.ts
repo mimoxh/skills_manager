@@ -1,9 +1,7 @@
 /** Skills 页用到的派生数据。 */
 import { targetOf } from "../../lib/text";
-import type { Workbench } from "../../hooks/useWorkbench";
-import type { WorkbenchChange } from "../../lib/changes";
 import type { CategoryFilter } from "../../shell";
-import type { AgentProfile, InstallHarness, InstallRecordView, LibraryRevisionEntry, LibrarySkillEntry, LibraryVariantEntry } from "../../types";
+import type { AgentProfile, LibraryRevisionEntry, LibrarySkillEntry, LibraryVariantEntry } from "../../types";
 
 export const revisionsOf = (skill: LibrarySkillEntry): LibraryRevisionEntry[] =>
   skill.variants.flatMap((variant) => variant.versions.flatMap((version) => version.revisions));
@@ -34,25 +32,6 @@ export function filterSkills(skills: LibrarySkillEntry[], filter: CategoryFilter
 }
 
 export const filterLabel = (filter: CategoryFilter) => (filter.kind === "all" ? "全部" : filter.kind === "uncategorized" ? "待分类" : filter.name);
-
-export interface Place {
-  harness: InstallHarness;
-  record?: InstallRecordView;
-  change?: WorkbenchChange;
-  /** 预设报告读取失败的原因。 */
-  broken?: string;
-}
-
-/** 这个 Skill 在每个工具里的状态：装了哪个版本、有没有待执行的变更。 */
-export function placesOf(skill: string, wb: Workbench, broken: Map<string, string>): Place[] {
-  const { installs } = wb.data;
-  return (installs?.harnesses ?? []).map((harness) => ({
-    harness,
-    record: installs!.installs.find((install) => install.skill === skill && install.target === harness.target && install.agentId === harness.agentId),
-    change: wb.changes.find((change) => change.name === skill && change.target === harness.target && change.source !== "mcp" && change.source !== "maintenance"),
-    broken: broken.get(harness.target),
-  }));
-}
 
 /** 读取失败的工具：键为目标。 */
 export function brokenTargets(presets: { status: string; agentIds: string[]; type: string; message: string | null }[], agents: AgentProfile[]): Map<string, string> {

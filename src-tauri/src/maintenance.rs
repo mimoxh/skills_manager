@@ -734,6 +734,54 @@ impl ChangeOp for LinkDistribute {
     }
 }
 
+/// 把接管待确认的副本登记为本程序管理；只写登记表与安装记录，不动 Skill 目录。
+#[derive(Serialize, Deserialize)]
+pub(crate) struct TakeoverRegister {
+    pub(crate) choice: Choice,
+}
+
+impl TakeoverRegister {
+    /// 只读预览。
+    pub(crate) fn preview(
+        &self,
+        ctx: &Ctx,
+    ) -> AppResult<crate::distribution::RegistrationPreview> {
+        crate::distribution::preview_registrations(ctx.loc)
+    }
+}
+
+impl ChangeOp for TakeoverRegister {
+    const NAME: &'static str = "library-takeover-register";
+    type Out = crate::distribution::RegistrationPreview;
+
+    fn title(&self) -> String {
+        "登记已接管的 Skill 副本".to_string()
+    }
+
+    fn apply(&self, ctx: &Ctx, token: &str) -> AppResult<Self::Out> {
+        crate::distribution::confirm_registrations(
+            ctx.loc,
+            token,
+            &self.choice.select,
+            &self.choice.deselect,
+        )
+    }
+
+    fn plan(&self, ctx: &Ctx) -> AppResult<Plan<Self::Out>> {
+        let preview = self.preview(ctx)?;
+        let selected = crate::distribution::check_registrations(
+            &preview,
+            Some(&self.choice.id_or(&preview.preview_id)),
+            &self.choice.select,
+            &self.choice.deselect,
+        );
+        self.choice
+            .plan(&preview, &preview.preview_id, selected, |items, ids| {
+                distribution_risks(ctx.loc, items, ids)
+            })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct McpDistribute {
     pub(crate) targets: Vec<String>,
@@ -1200,6 +1248,7 @@ registry!(
     Distribute,
     Versions,
     LinkDistribute,
+    TakeoverRegister,
     McpDistribute,
     MaintenanceSkills,
     Upstream,

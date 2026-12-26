@@ -170,6 +170,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 资源库按 Skill（分类）→ 变体 → 版本 → 不可变修订存储。修订按内容指纹去重；同版本不同内容分开保存，详情显示来源和入库时间。
 - 修订在磁盘上被篡改时标为「指纹不符」且不可分发。
 - Skills 页左边是紧凑列表，右边是详情，分类在导航里展开；详情分「概览与分发」「变体与版本」「验证与文件」「历史」四页。接管、上游更新、草稿、AI 待审、本机修改和回收站在列表上方的「更多」菜单里。
+- 列表和「概览与分发」按磁盘上的真实情况显示每个工具里的状态：「已管理」（有安装记录）、「已安装，未登记」、「已安装（链接）」、「已安装（异名）」（目录名与 Skill 名称不同）、「已安装（内容不同）」和「未安装」。已经在磁盘上的不再显示「安装」按钮，并写明原因和下一步；安装记录或工具目录读不出来时显示「读取失败」，不会说成未安装。
 
 ### 变体隔离加载验证
 
@@ -194,6 +195,11 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 匹配规则：优先使用该 Harness 的专用变体；否则使用通用变体（`general` 或没有目标的变体，例如导入 `--decide …=variant`、迁移选「新变体」）；新版同步从其他设备拉下的变体带着同步来的目标，专用变体在对端仍按其目标匹配。同一 Harness 有多个专用变体，或有多个通用变体时，必须用 `--variant <目标>=<变体>` 明确选择；没有匹配的专用或通用变体时该目标跳过并说明原因。试用其他变体也可用 `--variant` 指定，但必须先对该目标验证通过。安装后若出现更合适的专用变体，只在本机记录和再次预览中提示，现有安装不改动。
 - 新安装默认跟随推荐版本（`follow`）；只有推荐修订指纹完整且已通过该目标验证，才允许安装或更新。
 - 安装写入 `<Harness 技能目录>/<Skill 名称>`，分发方式与确认流程见下节「分发预览与确认」。修订里指向技能目录内部的符号链接保持原目标，不跟随、不复制目标内容；含越界符号链接的修订不安装也不更新，判定规则见下节。目标目录已存在（包括接管待确认的副本）且不是本程序从资源库安装时绝不覆盖，会保留并跳过。
+- `library-installs` 的 `localCopies` 列出已在 Harness 目录里、但没有安装记录的资源库 Skill，字段有 `skill`、`target`、`agentId`、`path`、`link`、`state`、`reason`、`sameContent`、`takenOver`。每次现场读取，不写任何文件，升级后不需要重新接管或迁移。归属依次按接管登记、内容指纹、名称判断；只有名称相同的一律标成 `modified`，不会当成相同内容。`state` 取值：
+  - `registrable`：真实目录，名称与内容都对得上；接管过的可以登记，没接管过的先接管（看 `takenOver`）。
+  - `linked`：是链接（符号链接或目录联接，包括指向旧中枢的）。不能登记，因为之后的更新和卸载会改到链接指向的原件。
+  - `renamed`：目录名与 Skill 名称不同；`modified`：内容不同；`unreadable`：在目录里但读不出来。
+  - 某个 Harness 的技能目录整个读不出来时，只在它自己的 `harnesses[].readError` 写明原因，其他 Harness 照常列出。隔离运行时不读取隔离根目录之外的链接目标，此时不给出 `sameContent`。
 - 安装记录保存在 `<数据目录>\library-installs.json`，包含目标、变体、版本、修订、安装时校验指纹、方式、可选 `linkTarget`、路径与时间；该文件只属于本机，不同步，也不计入旧版备份与指纹。已登记的安装在 `harness-scan` 中算作已管理；复制安装的目录被改动后不再算作已管理；链接/联接安装指向资源库，`harness-scan` 始终算作已管理（在 Harness 里修改会改到资源库修订，见下节）。
 
 ### 分发预览与确认
@@ -204,6 +210,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 多个 Harness 的可执行来源指向同一目标目录时会进入 `conflicts` 并全部默认不选；确认时每个目录必须恰好选择一个来源，否则以退出码 1 拒绝且零写入。
 - 越界符号链接只有一套判定，安装、更新和内容检查（`library-verify`、`draft-verify` 的「越界符号链接」标记）结果一致：绝对目标一律算越界（修订会被复制和同步到别的机器，绝对路径只在本机有意义）；相对目标按所在目录逐段解析（经过修订内其他链接时继续解析）后越过修订根，也算越界。含越界链接的安装或更新项为 blocked、不可勾选，原因中列出这些链接，JSON 中以 `outsideLinks`（path、target）列出，确认时零写入，同一次分发的其他项照常；只指向修订内部的链接（包括经过 `..` 仍在内部的）照常分发。
 - 接管后待确认的副本（见「发现并接管已有技能」）会在同一 Skill 的分发预览里列为接管登记项（action 为 `register`，id 为 `<Skill>@<目标>#<目录名>`），默认不勾选；用 `--select` 勾选并确认后才登记为本程序管理：原件内容不变，同时写入安装记录，之后和其他安装一样更新、固定或卸载（默认跟随推荐）；记录写不进去时退回待确认。不勾选就保持待确认。副本内容在接管后有变化，或副本是链接、目录名与 Skill 名称不一致时，该项为 blocked、不可勾选，说明里写明未接管的原因。
+- 批量登记：`library-takeover-register` 一次列出所有 Skill 的待登记副本，可登记的和被拦的（附原因）都在内，一项都不默认勾选；`--preview-id <编号> --all` 登记全部可登记的，也可以用 `--select`/`--deselect` 逐个勾选。规则与上一条相同，链接、异名和内容已改的不会因为「全部登记」而放行。登记只写登记表与安装记录，不改动 Skill 目录、链接或原件；某一项失败不影响其他项。桌面上在「接管已有 Skill」和变更中心的「接管登记」里点「全部登记」，不需要先对单个 Skill 做别的操作。
 - 确认必须带预览中的 `--preview-id`；该编号绑定请求、资源库修订与目标目录观测状态。预览生成后目标或资源库变化会使编号失效，程序重新计算预览、拒绝执行并报告新的预览编号；伪造编号同样拒绝且零写入。
 - 分发优先创建符号链接，仅在 Windows 上尝试 Junction，最后回退复制；链接/联接和复制都先放入临时 staging 并校验修订指纹。记录中的 `method` 是实际使用的 `link`/`junction`/`copy`，`fingerprint` 是安装时校验过的内容指纹，`linkTarget` 保存创建链接/联接时的原始目标字符串。链接/联接安装指向资源库修订本身，而修订是只读的：在 Harness 里修改这些文件会失败，要改请新建草稿或导入新修订（见「本机修改与目录冲突保护」）。
 - MCP 只读：`list_library_installs` 查询本机安装记录，`preview_distribution` 返回与 CLI `library-distribute --json` 完全相同的预览，`match_library_variants` 保留为只读安装/更新预览入口。CLI 预览另外附带 `status` 与确认码等确认信息。执行用 `distribute_library_skill`，规则见「CLI 与 MCP 的变更确认」。
@@ -281,7 +288,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - 桌面资源库列表的「发现已有技能」和 CLI `harness-scan` / `harness-takeover` 扫描各 Harness 中尚未管理的技能：范围是预设识别到的以及已保存/自建的 Harness 技能目录，程序旁的 Skills 中枢（`skills/`）和旧版中枢位置 `~/.agents/skills` 不参与扫描。
 - 以下副本算作已管理、不再列出：链接进 hub 或资源库的副本；旧版分发记录中内容未变化的副本；接管后经分发预览确认登记的副本。同一内容按修订指纹合并为一行，显示它出现的全部 Harness 与各副本位置（含链接标记）。
-- 接管走统一导入流程，同名技能同样经过 `library-compare` 查看差异并用 `--decide` 确认归并方式，不会自动合并。Harness 原件绝不删除、移动或改写；指向资源库外的符号链接只读取，不跟随写入。接管的副本在分发预览确认前保持「待确认」，确认后才登记为本程序管理（在分发预览中勾选对应的接管登记项并确认）。
+- 接管走统一导入流程，同名技能同样经过 `library-compare` 查看差异并用 `--decide` 确认归并方式，不会自动合并。Harness 原件绝不删除、移动或改写；指向资源库外的符号链接只读取，不跟随写入。接管的副本在分发预览确认前保持「待确认」，确认后才登记为本程序管理（桌面点「全部登记」，命令行用 `library-takeover-register`，或在分发预览中勾选对应的接管登记项并确认）。
 - MCP 只提供只读工具 `scan_harness_skills`（结果与 CLI `harness-scan --json` 相同），不提供接管工具。
 
 ### 分类与锁定
@@ -431,7 +438,7 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 - `get_library_skill`: 按参数 `name` 查询一个资源库 Skill 的详情与文件清单；结果与 CLI `library-show <名称> --json` 一致。
 - `verify_library_revision`: 按必填参数 `revision` 与 `target` 验证资源库修订；结果与 CLI `library-verify <修订> --target <目标> --json` 一致。
 - `list_drafts`: 只读列出当前草稿；`drafts` 条目与 CLI `draft-list --json` 一致，不清理过期草稿也不写入提醒标记。
-- `list_library_installs`: 只读列出本机 Harness 与资源库安装记录；结果与 CLI `library-installs --json` 一致。
+- `list_library_installs`: 只读列出本机 Harness、资源库安装记录与未登记的本地副本（`localCopies`）；结果与 CLI `library-installs --json` 一致。
 - `match_library_variants`: 只读计算变体匹配的安装/更新分发预览；结果与 CLI `library-install ... --json` 一致，绝不执行安装。
 - `preview_distribution`: 只读生成统一分发预览（安装、更新与 `--remove` 移除）；结果与 CLI `library-distribute --json` 一致，绝不写入。
 - `preview_mcp_distribution`: 只读生成 MCP 写入 Harness 预览；结果与 CLI `library-mcp-distribute --json` 预览一致，绝不写入。
@@ -591,6 +598,10 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 .\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --json
 .\SkillsManager.exe library-distribute pdf-tools --target codex --target claudeCode --remove cursor --preview-id <预览编号> --deselect pdf-tools@claudeCode --select pdf-tools@cursor --json
 .\SkillsManager.exe library-installs --json
+
+# 列出并批量登记已接管的副本
+.\SkillsManager.exe library-takeover-register --json
+.\SkillsManager.exe library-takeover-register --preview-id <预览编号> --all --json
 
 # 配置并运行 AI 自动分类；密钥只从环境变量写入本机机密存储
 .\SkillsManager.exe library-ai-config --endpoint https://api.example.com/v1 --model <model> --api-key-env OPENAI_API_KEY

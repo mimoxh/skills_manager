@@ -111,6 +111,9 @@ pub struct InstallHarness {
     pub agent_id: String,
     pub skills_path: String,
     pub supported: bool,
+    /// 技能目录读不出来的原因；这时不能断定里面有没有装过。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -119,6 +122,8 @@ pub struct InstallListing {
     pub harnesses: Vec<InstallHarness>,
     pub installs: Vec<InstallRecordView>,
     pub update_suggestions: Vec<UpdateSuggestion>,
+    /// 已在 Harness 目录里、但没有安装记录的副本。
+    pub local_copies: Vec<crate::local_copies::LocalCopy>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -757,17 +762,18 @@ pub(crate) fn plan_item(
     item
 }
 
-fn harness_view(harness: &LocalHarness) -> InstallHarness {
+fn harness_view(harness: &LocalHarness, read_error: Option<String>) -> InstallHarness {
     InstallHarness {
         target: harness.target.clone(),
         target_name: harness.target_name.clone(),
         agent_id: harness.agent_id.clone(),
         skills_path: harness.skills_path.clone(),
         supported: !unsupported_harness(&harness.agent_type),
+        read_error,
     }
 }
 
-/// 只读列出本机 Harness 与安装记录；hints 每次现场计算。
+/// 只读列出本机 Harness、安装记录与还没登记的本地副本；hints 每次现场计算。
 pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<InstallListing> {
     if !library_initialized(loc) {
         return Err(uninitialized_error());
@@ -781,7 +787,11 @@ pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<In
         )));
     }
     let harnesses = local_harnesses(loc);
-    let mut harness_views: Vec<_> = harnesses.iter().map(harness_view).collect();
+    let mut local = crate::local_copies::list(loc, &index, &harnesses, &store.installs, skill);
+    let mut harness_views: Vec<_> = harnesses
+        .iter()
+        .map(|harness| harness_view(harness, local.unreadable.remove(&harness.agent_id)))
+        .collect();
     harness_views.sort_by(|a, b| (&a.target, &a.agent_id).cmp(&(&b.target, &b.agent_id)));
 
     let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
@@ -853,5 +863,6 @@ pub fn list_installs(loc: &LegacyLocations, skill: Option<&str>) -> AppResult<In
         harnesses: harness_views,
         installs,
         update_suggestions,
+        local_copies: local.copies,
     })
 }

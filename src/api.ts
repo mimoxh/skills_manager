@@ -49,6 +49,7 @@ import type {
   LibrarySyncReport,
   LibrarySyncStatusView,
   InstallListing,
+  RegistrationPreview,
   HarnessCategoryLinkListing,
   LinkDistributionPreview,
   MaintenanceSkillList,
@@ -177,7 +178,16 @@ export const api = {
       harnesses: [],
       installs: [],
       updateSuggestions: [],
+      localCopies: [],
     }));
+  },
+  previewTakeoverRegistration() {
+    return command<RegistrationPreview>("preview_takeover_registration", {}, () => ({ executed: false, previewId: "", items: [] }));
+  },
+  confirmTakeoverRegistration(previewId: string, select: string[], deselect: string[]) {
+    return command<RegistrationPreview>("confirm_takeover_registration", { previewId, select, deselect }, () => {
+      throw new Error("Takeover registration is available in the desktop app");
+    });
   },
   previewDistribution(
     skill: string,

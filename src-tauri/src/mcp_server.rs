@@ -508,7 +508,7 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "list_library_installs",
-            "description": "只读列出本机 Harness 与资源库独立安装记录；不安装、不修改任何文件",
+            "description": "只读列出本机 Harness、资源库独立安装记录，以及已在 Harness 目录里但没有登记的副本（localCopies）；不安装、不修改任何文件",
             "inputSchema": {
                 "type": "object",
                 "properties": {

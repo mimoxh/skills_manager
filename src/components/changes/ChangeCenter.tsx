@@ -1,5 +1,7 @@
 import { CircleCheck, TriangleAlert, X } from "lucide-react";
 import { clashesOf, groupByTarget } from "./groups";
+import { isParked } from "../../lib/changes";
+import { installsStatus } from "../../lib/places";
 import { REQUEST_STATUS, requestLead } from "../../lib/text";
 import { pendingRequests } from "../../lib/todos";
 import { methodText } from "../../lib/utils";
@@ -9,6 +11,7 @@ import { Layer } from "../ui/Layer";
 import { toolIcon } from "../ui/toolIcon";
 import { ChangeRow } from "./ChangeRow";
 import { ConflictCard } from "./ConflictCard";
+import { RegisterPanel } from "./RegisterPanel";
 import { RequestCard, requestSource } from "./requests";
 import { RunButton, useSelectedChanges } from "./RunDialog";
 
@@ -17,6 +20,7 @@ export function ChangeCenter({ tab, onTab, onClose }: { tab: DrawerTab; onTab: (
   const { wb } = useShell();
   const { skipped } = useSelectedChanges();
   const pending = pendingRequests(wb.data);
+  const count = wb.changes.filter((change) => !isParked(change)).length;
   return (
     <Layer onClose={onClose} soft>
       <section aria-label="变更中心" aria-modal="true" className="sm-drawer" role="dialog">
@@ -26,7 +30,7 @@ export function ChangeCenter({ tab, onTab, onClose }: { tab: DrawerTab; onTab: (
           onChange={onTab}
           tabs={[
             { value: "approve", label: "待批准", count: pending.length, amber: true },
-            { value: "change", label: "变更", count: wb.changes.length },
+            { value: "change", label: "变更", count },
             { value: "conflict", label: "冲突", count: wb.data.conflicts.length },
             { value: "log", label: "记录" },
           ]}
@@ -42,7 +46,7 @@ export function ChangeCenter({ tab, onTab, onClose }: { tab: DrawerTab; onTab: (
             : <Empty icon={CircleCheck} title="没有同步冲突">两台设备改了同一处时，会在这里让你选。</Empty>)}
           {tab === "log" && <Log />}
         </div>
-        {tab === "change" && wb.changes.length > 0 && (
+        {tab === "change" && count > 0 && (
           <footer>
             <span className="sm-grow sm-t3">{skipped ? `${skipped} 项移除默认不勾选` : "执行前会再核对一遍内容有没有变"}</span>
             <RunButton />
@@ -56,7 +60,8 @@ export function ChangeCenter({ tab, onTab, onClose }: { tab: DrawerTab; onTab: (
 function Changes() {
   const { wb, state } = useShell();
   const { conflicts } = useSelectedChanges();
-  const groups = groupByTarget(wb.changes.filter((change) => !change.conflictPath));
+  const groups = groupByTarget(wb.changes.filter((change) => !change.conflictPath && change.action !== "register"));
+  const loose = wb.data.installs?.localCopies.length ?? 0;
   const broken = state.presets.filter((preset) => preset.status === "unreadable");
   return (
     <>
@@ -72,6 +77,7 @@ function Changes() {
           <div>{clash.changes.map((change) => <ChangeRow change={change} key={change.key} showTarget />)}</div>
         </section>
       ))}
+      <RegisterPanel />
       {groups.map((group) => {
         const methods = [...new Set(group.changes.map((change) => change.method).filter((method): method is string => Boolean(method)))];
         return (
@@ -86,7 +92,9 @@ function Changes() {
         );
       })}
       {!wb.changes.length && !wb.planErrors.length && (
-        <Empty icon={CircleCheck} title={wb.planning ? "正在比对资源库与本机安装…" : "没有要执行的变更"}>{!wb.planning && "每个工具装的内容都和资源库一致。"}</Empty>
+        <Empty icon={CircleCheck} title={wb.planning ? "正在比对资源库与本机安装…" : "没有要执行的变更"}>{!wb.planning && (installsStatus(wb).state === "failed"
+          ? "安装记录读取失败，没法和资源库比对。"
+          : loose ? `另有 ${loose} 个本地副本没有登记，不由资源库管理；在 Skills 页可以看到原因。` : "每个工具装的内容都和资源库一致。")}</Empty>
       )}
     </>
   );

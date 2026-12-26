@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Eye, EyeOff, Folder, Layers, PencilLine, RefreshCw } from "lucide-react";
 import { api } from "../../api";
 import { adapterText } from "./adapter";
+import { isParked } from "../../lib/changes";
+import { copiesOf, installsStatus } from "../../lib/places";
 import { mcpAccess, targetOf } from "../../lib/text";
 import { cx } from "../../lib/utils";
 import { useShell } from "../../shell";
@@ -13,7 +15,7 @@ import { useFlash } from "../ui/useFlash";
 import { ToolDetail } from "./ToolDetail";
 
 export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; preset?: HarnessPreset; onEdit: () => void }) {
-  const { wb, state, attempt, refreshAll, openDrawer } = useShell();
+  const { wb, state, attempt, refreshAll, openDrawer, openTask } = useShell();
   const [detail, setDetail] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const { ref, className } = useFlash(agent.id);
@@ -25,7 +27,10 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
   const linked = wb.data.links.find((entry) => entry.target === target)?.categories ?? [];
   const names = [...(wb.data.categories?.categories.map((category) => category.name) ?? []), ...linked.filter((category) => !category.exists).map((category) => category.name)];
   const supported = wb.data.installs?.harnesses.find((harness) => harness.agentId === agent.id)?.supported ?? true;
-  const waiting = wb.changes.filter((change) => change.target === target).length;
+  const here = wb.changes.filter((change) => change.target === target);
+  const waiting = here.filter((change) => !isParked(change)).length;
+  const loose = copiesOf(wb.data.installs, agent.id).length;
+  const status = installsStatus(wb);
   const broken = preset?.status === "unreadable" ? preset.message ?? "目录不可读" : null;
   const linkedNow = (name: string) => linked.some((category) => category.name === name);
 
@@ -92,7 +97,13 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
               ? <span className="sm-grow sm-t2">暂不支持从资源库安装</span>
               : waiting
                 ? <><span className="sm-grow sm-t-amber">{waiting} 项变更待执行</span><Button onClick={() => openDrawer("change")} small>查看</Button></>
-                : <span className="sm-grow sm-t2">{wb.planning ? "正在比对…" : "和资源库一致"}</span>}
+                : status.state === "failed"
+                  ? <><span className="sm-grow sm-t-red">安装记录读取失败</span><Button disabled={wb.loading} onClick={() => void refreshAll()} small>重新读取</Button></>
+                  : wb.planning || status.state === "loading"
+                    ? <span className="sm-grow sm-t2">正在比对…</span>
+                    : loose
+                      ? <><span className="sm-grow sm-t2">{loose} 个 Skill 没有登记，不由资源库管理</span><Button onClick={() => (here.some(isParked) ? openDrawer("change") : openTask("adopt"))} small>{here.some(isParked) ? "查看原因" : "去接管"}</Button></>
+                      : <span className="sm-grow sm-t2">和资源库一致</span>}
       </div>
       {detail && <ToolDetail access={access} agent={agent} installed={installed} mcp={mcp.map((install) => install.server)} mcpPath={adapterText(agent, "mcpConfigPath") || preset?.mcpConfigPath || ""} onClose={() => setDetail(false)} onEdit={onEdit} />}
     </article>

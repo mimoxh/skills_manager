@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
-import { Bookmark, CircleSlash2, Inbox, LoaderCircle, Pin, Plus, Trash2, Undo2 } from "lucide-react";
+import { Bookmark, CircleSlash2, Inbox, LoaderCircle, Pin, Plus, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { api } from "../../api";
+import { installsStatus, placeText, placesOf, type Place } from "../../lib/places";
 import { ACTIONS, readable, shortRevision } from "../../lib/text";
 import { methodText } from "../../lib/utils";
 import { wantSkill, wantVersion } from "../../lib/changes";
@@ -8,34 +9,40 @@ import { useShell } from "../../shell";
 import type { InstallRecordView, LibrarySkillEntry } from "../../types";
 import { useWithdraw } from "../changes/ChangeRow";
 import { RunDialog } from "../changes/RunDialog";
-import { Button, Icon, Select, Tag } from "../ui/kit";
+import { Button, Icon, Note, Select, Tag } from "../ui/kit";
 import { Dialog } from "../ui/Layer";
 import { Menu, type MenuItem } from "../ui/Menu";
 import { toolIcon } from "../ui/toolIcon";
-import { brokenTargets, integrityFlag, placesOf, type Place } from "./model";
+import { brokenTargets, integrityFlag } from "./model";
 
 /** 简介，以及它在每个工具里的安装状态。开关只进变更中心，执行前要再确认。 */
 export function OverviewTab({ skill }: { skill: LibrarySkillEntry }) {
   const { wb, state } = useShell();
   const broken = useMemo(() => brokenTargets(state.presets, state.agents), [state.presets, state.agents]);
   const places = placesOf(skill.name, wb, broken);
+  const status = installsStatus(wb);
   return (
     <>
       <p className="sm-t2 sm-intro sm-brk">{skill.description ?? "SKILL.md 里没有写简介。"}</p>
       <ul className="sm-targets">
         {places.map((place) => <ToolRow key={place.harness.agentId} place={place} skill={skill} />)}
       </ul>
-      {!places.length && <p className="sm-t3 sm-gap-top">{wb.loading ? "正在读取本机工具…" : "本机没有可安装的工具。到 Harness 页添加。"}</p>}
+      {status.state === "failed" && (
+        <div className="sm-gap-top">
+          <Note icon={TriangleAlert} tone="red">{readable(status.reason ?? "安装记录读取失败")}。没读到之前，不能判断装在了哪里。</Note>
+        </div>
+      )}
+      {status.state !== "failed" && !places.length && <p className="sm-t3 sm-gap-top">{status.state === "loading" ? "正在读取本机工具…" : "本机没有可安装的工具。到 Harness 页添加。"}</p>}
     </>
   );
 }
 
 function ToolRow({ skill, place }: { skill: LibrarySkillEntry; place: Place }) {
-  const { wb, toast, attempt, refreshAll, openDrawer } = useShell();
+  const { wb, toast, attempt, refreshAll, openDrawer, openTask } = useShell();
   const withdraw = useWithdraw();
   const [picking, setPicking] = useState(false);
-  const [running, setRunning] = useState(false);
-  const { harness, record, change, broken } = place;
+  const [running, setRunning] = useState<"update" | "register" | null>(null);
+  const { harness, record, copy, change, register, broken } = place;
   const { target, targetName } = harness;
   const flag = integrityFlag(skill);
   const pinned = record?.mode === "pinned";
@@ -55,11 +62,13 @@ function ToolRow({ skill, place }: { skill: LibrarySkillEntry; place: Place }) {
       ? {
         tone: change?.action === "update" ? "sm-t-amber" : "",
         text: [
-          `v${record.version}`, record.variant !== "general" && record.variant, pinned && "已固定",
+          placeText(place), `v${record.version}`, record.variant !== "general" && record.variant, pinned && "已固定",
           change?.action === "update" && "可更新", kept && "已保留", change?.source === "link" && change.action === "remove" && "不在关联分类里",
         ].filter(Boolean).join(" · "),
       }
-      : { tone: "", text: "未安装" };
+      : { tone: copy?.state === "unreadable" ? "sm-t-red" : "", text: placeText(place) };
+  // 内容没接管过的才需要去接管；链接和异名的接管了也不能登记。
+  const adoptable = copy && !copy.takenOver && (copy.state === "registrable" || copy.state === "modified");
 
   const items: (MenuItem | false)[] = record && !broken ? [
     pinned
@@ -86,8 +95,9 @@ function ToolRow({ skill, place }: { skill: LibrarySkillEntry; place: Place }) {
     <li data-tool={target}>
       <Icon icon={toolIcon(target)} size={17} />
       <span className="sm-grow">
-        <span className="sm-cut sm-block" title={record?.path ?? harness.skillsPath}>{targetName}</span>
-        {change && !change.selectable && change.reason && <span className="sm-t3 sm-t-amber sm-block sm-brk">{readable(change.reason)}</span>}
+        <span className="sm-cut sm-block" title={record?.path ?? copy?.path ?? harness.skillsPath}>{targetName}</span>
+        {copy && !broken && <span className="sm-t3 sm-block sm-brk">{readable(copy.reason)}</span>}
+        {!copy && change && !change.selectable && change.reason && <span className="sm-t3 sm-t-amber sm-block sm-brk">{readable(change.reason)}</span>}
         {record?.hints?.map((hint) => <span className="sm-t3 sm-block sm-brk" key={hint.message}>{hint.message}</span>)}
       </span>
       <span className={`sm-t3 ${status.tone}`} title={broken ?? (record ? `${methodText(record.method)}安装 · ${shortRevision(record.revision)}` : undefined)}>{status.text}</span>
@@ -102,7 +112,11 @@ function ToolRow({ skill, place }: { skill: LibrarySkillEntry; place: Place }) {
       ) : broken ? null : !harness.supported ? (
         <Tag icon={CircleSlash2}>暂不支持</Tag>
       ) : record ? (
-        change?.action === "update" && change.selectable && <Button kind="tint" onClick={() => setRunning(true)} small>更新</Button>
+        change?.action === "update" && change.selectable && <Button kind="tint" onClick={() => setRunning("update")} small>更新</Button>
+      ) : copy ? (
+        register?.selectable
+          ? <Button disabled={wb.planning} kind="tint" onClick={() => setRunning("register")} small>登记</Button>
+          : adoptable && <Button onClick={() => openTask("adopt")} small>去接管</Button>
       ) : (
         <Button
           disabled={flag?.blocking}
@@ -129,7 +143,8 @@ function ToolRow({ skill, place }: { skill: LibrarySkillEntry; place: Place }) {
           skill={skill}
         />
       )}
-      {running && change && <RunDialog changes={[change]} onClose={() => setRunning(false)} title={`更新 ${targetName} 里的 ${skill.name}`} />}
+      {running === "update" && change && <RunDialog changes={[change]} onClose={() => setRunning(null)} title={`更新 ${targetName} 里的 ${skill.name}`} />}
+      {running === "register" && register && <RunDialog changes={[register]} onClose={() => setRunning(null)} title={`登记 ${targetName} 里的 ${skill.name}`} />}
     </li>
   );
 }

@@ -122,6 +122,7 @@ const GATED_COMMANDS: &[&str] = &[
     "library-sync-config",
     "library-sync-decide",
     "library-sync-resolve",
+    "library-takeover-register",
     "library-trash-restore",
     "library-unpin",
     "library-update",
@@ -1257,7 +1258,7 @@ pub fn print_help() {
     println!("    --preview-id <编号>            确认执行预览中的勾选项");
     println!("    --select/--deselect <项>       调整勾选项（可重复）");
     println!("    --json                        以 JSON 输出预览或结果");
-    println!("  skills-manager library-installs [--skill <名>] 列出本机 Harness 与安装记录");
+    println!("  skills-manager library-installs [--skill <名>] 列出本机 Harness、安装记录与未登记的本地副本");
     println!("    --json                        以 JSON 输出列表");
     println!("  skills-manager library-distribute <Skill> [--target <目标>]... [--remove <目标>]... [--replace <目标>]... 统一预览安装、更新、移除与替换");
     println!("    参数与 library-install 相同；确认也使用 --preview-id");
@@ -1267,6 +1268,8 @@ pub fn print_help() {
     println!("  skills-manager library-link-distribute [--target <目标>]... 预览关联分类建议的 Skill 分发");
     println!("    --preview-id <编号>            确认执行预览中的勾选项");
     println!("    --select/--deselect <项>       调整勾选项（可重复）");
+    println!("  skills-manager library-takeover-register 列出全部已接管、待登记的副本并批量登记（支持 --json）");
+    println!("    --preview-id <编号> --all      登记全部可登记的；也可用 --select/--deselect <项> 逐个勾选");
     println!("  skills-manager library-install-keep <Skill> --target <目标> 手动保留安装，不受关联变化影响（支持 --json）");
     println!("  skills-manager library-install-unkeep <Skill> --target <目标> 取消手动保留（支持 --json）");
     println!("  skills-manager library-update [--skill <名>]... [--target <目标>]... 批量更新跟随推荐的本机安装");
@@ -4656,7 +4659,102 @@ pub fn library_upstream_check(args: &[String]) -> AppResult<()> {
     Ok(())
 }
 
-/// 只读列出本机 Harness 与资源库独立安装记录。
+fn print_registrations(preview: &crate::distribution::RegistrationPreview) {
+    if preview.items.is_empty() {
+        println!("没有待登记的副本");
+        return;
+    }
+    println!(
+        "已接管、待登记的副本（共 {} 个）{}：",
+        preview.items.len(),
+        if preview.executed { "登记结果" } else { "，未写入" }
+    );
+    for row in &preview.items {
+        let install = &row.item.install;
+        println!(
+            "  {} — {}",
+            row.item.id,
+            match row.item.result.as_deref() {
+                Some("succeeded") => "已登记",
+                Some("failed") => "登记失败",
+                Some(_) => "未登记",
+                None if row.item.selectable => "可登记",
+                None => "不能登记",
+            }
+        );
+        println!("    目录 {}", install.path.as_deref().unwrap_or(""));
+        if let Some(reason) = &install.reason {
+            println!("    说明：{reason}");
+        }
+    }
+    match &preview.summary {
+        Some(summary) => println!(
+            "汇总：成功 {}，跳过 {}，失败 {}",
+            summary.succeeded, summary.skipped, summary.failed
+        ),
+        None => println!(
+            "全部登记请使用 --preview-id {} --all",
+            preview.preview_id
+        ),
+    }
+}
+
+/// 批量登记接管待确认的副本：不带 --preview-id 只读预览。
+pub fn library_takeover_register(args: &[String]) -> AppResult<()> {
+    attach_console_if_needed(Some("library-takeover-register"));
+    let (mut json, mut all) = (false, false);
+    let (mut preview_id, mut select, mut deselect) = (None, Vec::new(), Vec::new());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = || {
+            rest.next()
+                .cloned()
+                .ok_or_else(|| AppError::Message(format!("缺少 {arg} 的值")))
+        };
+        match arg.as_str() {
+            "--json" => json = true,
+            "--all" => all = true,
+            "--preview-id" => preview_id = Some(value()?),
+            "--select" => select.push(value()?),
+            "--deselect" => deselect.push(value()?),
+            other => return Err(AppError::Message(format!("未知参数：{other}"))),
+        }
+    }
+    if preview_id.is_none() && (all || !select.is_empty() || !deselect.is_empty()) {
+        return Err(AppError::Message(
+            "--all、--select 与 --deselect 只能与 --preview-id 一起使用".to_string(),
+        ));
+    }
+    let locations = crate::legacy_migration::LegacyLocations::from_env()?;
+    let ctx = crate::change_gate::Ctx::new(&locations, None);
+    if all {
+        select.extend(
+            crate::distribution::preview_registrations(&locations)?
+                .items
+                .into_iter()
+                .filter(|row| row.item.selectable)
+                .map(|row| row.item.id),
+        );
+    }
+    let op = crate::maintenance::TakeoverRegister {
+        choice: cli_choice(preview_id, select, deselect),
+    };
+    let show = || {
+        print_registrations(&op.preview(&ctx)?);
+        Ok(())
+    };
+    let Some(preview) = submit_with(&ctx, &op, json, show)? else {
+        return Ok(());
+    };
+    if json {
+        print_json(&preview)?;
+    } else {
+        print_registrations(&preview);
+    }
+    Ok(())
+}
+
+/// 只读列出本机 Harness、资源库独立安装记录与未登记的本地副本。
 pub fn library_installs(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-installs"));
     let json = args.iter().any(|arg| arg == "--json");
@@ -4698,6 +4796,9 @@ pub fn library_installs(args: &[String]) -> AppResult<()> {
             "  {}（{}，{}）{}",
             harness.target_name, harness.target, supported, harness.skills_path
         );
+        if let Some(reason) = &harness.read_error {
+            println!("    读取失败：{reason}");
+        }
     }
     println!("安装记录（共 {} 条）：", listing.installs.len());
     for view in &listing.installs {
@@ -4723,6 +4824,27 @@ pub fn library_installs(args: &[String]) -> AppResult<()> {
         for hint in &view.hints {
             println!("    提示：{}", hint.message);
         }
+    }
+    println!(
+        "未登记的本地副本（共 {} 个）：",
+        listing.local_copies.len()
+    );
+    for copy in &listing.local_copies {
+        println!(
+            "  {} → {}（{}）：{}",
+            copy.skill,
+            copy.target_name,
+            copy.target,
+            match copy.state.as_str() {
+                "registrable" => "可登记",
+                "linked" => "链接",
+                "renamed" => "目录名不同",
+                "modified" => "内容不同",
+                _ => "读取失败",
+            }
+        );
+        println!("    目录 {}", copy.path);
+        println!("    {}", copy.reason);
     }
     println!("更新建议（共 {} 条）：", listing.update_suggestions.len());
     for suggestion in &listing.update_suggestions {

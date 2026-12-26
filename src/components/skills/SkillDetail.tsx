@@ -68,7 +68,7 @@ export function SkillDetail({ name, onUpdate }: { name: string; onUpdate: () => 
   const updates = wb.changes.filter((change) => change.name === name && change.action === "update" && change.selectable && change.source !== "mcp" && change.source !== "maintenance").length;
   const recommended = generalVariant(detail)?.recommended;
   const flag = integrityFlag(detail);
-  const installedIn = (wb.data.installs?.installs ?? []).filter((install) => install.skill === name).map((install) => install.targetName);
+  const installedIn = [...new Set([...(wb.data.installs?.installs ?? []), ...(wb.data.installs?.localCopies ?? [])].filter((install) => install.skill === name).map((install) => install.targetName))];
   const setTab = (next: Tab) => {
     lastTab = next;
     setTabState(next);
@@ -134,7 +134,7 @@ export function SkillDetail({ name, onUpdate }: { name: string; onUpdate: () => 
       {removing && (
         <DangerDialog busy={busy} confirmLabel="移入回收站" icon={Trash2} onClose={() => setRemoving(false)} onConfirm={() => void remove()} title={`删除 ${name}？`}>
           <p>会移入资源库回收站，30 天内可以恢复。</p>
-          {installedIn.length > 0 && <p className="sm-t2">{names(installedIn)} 里已安装的内容不变，要卸载需在变更中心另外确认。</p>}
+          {installedIn.length > 0 && <p className="sm-t2">{names(installedIn)} 里已有的内容不变，要卸载需另外处理。</p>}
         </DangerDialog>
       )}
     </>

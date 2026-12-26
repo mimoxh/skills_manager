@@ -343,18 +343,22 @@ pub(crate) fn wrap_item(
 }
 
 /// 接管待确认副本作为登记项进入分发预览；内容变化或副本缺失的阻断，勾选确认后才登记。
+/// 给出 `only` 时只看这一个 Skill；返回值带上所属 Skill。
 fn takeover_registration_items(
     loc: &LegacyLocations,
-    skill_name: &str,
+    only: Option<&str>,
+    library: &crate::library::LibraryIndex,
     harnesses: &[crate::library_install::LocalHarness],
-) -> AppResult<Vec<DistributionItem>> {
+) -> AppResult<Vec<(String, DistributionItem)>> {
     let hidden = crate::store::read_hidden_agent_ids(&loc.data_dir);
-    let mut items = Vec::new();
+    let mut items: Vec<(String, DistributionItem)> = Vec::new();
     for record in crate::harness_takeover::list_takeovers(loc)?
         .into_iter()
-        .filter(|record| record.status == "pending" && record.skill == skill_name)
+        .filter(|record| record.status == "pending")
+        .filter(|record| only.is_none_or(|skill| skill == record.skill))
         .filter(|record| !hidden.contains(&record.harness))
     {
+        let skill_name = record.skill.as_str();
         let harness = harnesses
             .iter()
             .find(|harness| harness.agent_id == record.harness);
@@ -395,6 +399,11 @@ fn takeover_registration_items(
                 "本机未找到 Harness {}（{}），不能登记",
                 record.harness_name, record.harness
             ));
+        } else if !library.skills.iter().any(|skill| skill.name == skill_name) {
+            item.status = "blocked".to_string();
+            item.reason = Some(format!(
+                "资源库中已没有 Skill「{skill_name}」，不能登记；副本保持不变"
+            ));
         } else if fs::symlink_metadata(Path::new(&record.path)).is_err() {
             item.status = "blocked".to_string();
             item.reason = Some(format!("副本 {} 已不存在，不能登记", record.path));
@@ -430,10 +439,94 @@ fn takeover_registration_items(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| record.path.clone());
-        wrapped.id = format!("{skill_name}@{target}#{dir_name}");
-        items.push(wrapped);
+        let id = format!("{skill_name}@{target}#{dir_name}");
+        let same = |id: &str| items.iter().any(|(_, item)| item.id == id);
+        // 同一类 Harness 有多个目录时编号会撞，后面的加序号。
+        wrapped.id = if same(&id) {
+            (2..)
+                .map(|number| format!("{id}#{number}"))
+                .find(|id| !same(id))
+                .unwrap_or(id)
+        } else {
+            id
+        };
+        items.push((record.skill.clone(), wrapped));
     }
     Ok(items)
+}
+
+/// 批量登记的一项：分发项加上所属 Skill。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistrationItem {
+    pub skill: String,
+    #[serde(flatten)]
+    pub item: DistributionItem,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistrationPreview {
+    pub executed: bool,
+    pub preview_id: String,
+    pub items: Vec<RegistrationItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<DistributionSummary>,
+}
+
+/// 只读列出全部接管待确认的副本；一项都不默认勾选，不能登记的写明原因。
+pub fn preview_registrations(loc: &LegacyLocations) -> AppResult<RegistrationPreview> {
+    if !library_initialized(loc) {
+        return Err(uninitialized_error());
+    }
+    // 先读一遍安装记录：读不出来时不给出可以确认的预览。
+    crate::library_install::install_records(loc)?;
+    let items: Vec<RegistrationItem> =
+        takeover_registration_items(loc, None, &read_index(loc)?, &local_harnesses(loc))?
+            .into_iter()
+            .map(|(skill, item)| RegistrationItem { skill, item })
+            .collect();
+    let fingerprint = crate::hash::stable_fingerprint(&(1u32, &items))?;
+    Ok(RegistrationPreview {
+        executed: false,
+        preview_id: format!("tr-{}", &fingerprint[..32]),
+        items,
+        summary: None,
+    })
+}
+
+/// 登记执行前的校验：预览编号与勾选项；返回要登记的项。
+pub(crate) fn check_registrations(
+    preview: &RegistrationPreview,
+    preview_id: Option<&String>,
+    select: &[String],
+    deselect: &[String],
+) -> AppResult<BTreeSet<String>> {
+    check_preview_id(preview_id, &preview.preview_id)?;
+    let items: Vec<DistributionItem> = preview.items.iter().map(|row| row.item.clone()).collect();
+    resolve_selection(&items, select, deselect)
+}
+
+/// 重新生成预览，编号一致后只登记勾选项；不动任何 Skill 目录。
+pub fn confirm_registrations(
+    loc: &LegacyLocations,
+    preview_id: &str,
+    select: &[String],
+    deselect: &[String],
+) -> AppResult<RegistrationPreview> {
+    let mut preview = preview_registrations(loc)?;
+    let selected = check_registrations(&preview, Some(&preview_id.to_string()), select, deselect)?;
+    let mut entries: Vec<(String, DistributionItem)> = std::mem::take(&mut preview.items)
+        .into_iter()
+        .map(|row| (row.skill, row.item))
+        .collect();
+    preview.summary = Some(execute_selected(loc, &mut entries, &selected)?);
+    preview.executed = true;
+    preview.items = entries
+        .into_iter()
+        .map(|(skill, item)| RegistrationItem { skill, item })
+        .collect();
+    Ok(preview)
 }
 
 fn convert_local_diff(diff: crate::local_edits::LocalContentDiff) -> RevisionDiff {
@@ -1039,7 +1132,11 @@ pub fn preview_distribution(
         item.default_selected = false;
         item.local_edit = Some(view);
     }
-    items.extend(takeover_registration_items(loc, &req.skill, &harnesses)?);
+    items.extend(
+        takeover_registration_items(loc, Some(&req.skill), &index, &harnesses)?
+            .into_iter()
+            .map(|(_, item)| item),
+    );
     finish_preview(&req.skill, &normalized, items)
 }
 
@@ -1499,10 +1596,14 @@ fn execute_item(
         "register" => {
             let agent_id = item.install.agent_id.clone().unwrap_or_default();
             let path = item.install.path.clone().unwrap_or_default();
-            crate::harness_takeover::confirm_registration(loc, &agent_id, &path).map(|_record| {
-                applied = Some(AppliedChange::Registered { agent_id, path });
-                "registered"
-            })
+            crate::library::fail_point(&format!("takeover-register:{skill}"))
+                .and_then(|()| {
+                    crate::harness_takeover::confirm_registration(loc, &agent_id, &path)
+                })
+                .map(|_record| {
+                    applied = Some(AppliedChange::Registered { agent_id, path });
+                    "registered"
+                })
         }
         action => Err(AppError::Message(format!("未知分发动作：{action}"))),
     };

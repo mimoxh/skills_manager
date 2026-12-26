@@ -126,6 +126,26 @@
   drop("cursor", "ui-review"); drop("cursor", "figma-handoff"); drop("codex", "k8s-runbook");
   installs.push(record("sql-helper", "cursor", "1.3.0"), record("prompt-kit", "codex", "0.3.0"));
 
+  // 磁盘上有、但没有安装记录的副本：和 installs 分开，接管只改这里的状态，登记后才进 installs。
+  const onDisk = (skill, target, extra = {}) => ({ skill, target, dir: skill, takenOver: false, link: undefined, ...extra });
+  const disk = [
+    onDisk("quick-notes", "claudeCode"),
+    onDisk("chart-studio", "codex", { takenOver: true, link: `${U}.agents\\skills\\chart-studio` }),
+  ];
+  const diskPath = (item) => `${byTarget(item.target).skillsPath}\\${item.dir}`;
+  const localCopy = (item) => ({
+    skill: item.skill, target: item.target, targetName: byTarget(item.target).name, agentId: byTarget(item.target).id, path: diskPath(item), link: item.link,
+    state: item.link ? "linked" : "registrable", sameContent: true, takenOver: item.takenOver,
+    reason: item.link ? `是链接，指向 ${item.link}；登记后更新和卸载会改到原件，所以不能登记，原件和链接保持不变`
+      : item.takenOver ? "已接管，登记后由本程序管理更新和卸载" : "内容和资源库里的相同，但还没有接管；先接管，再登记",
+  });
+  const registerPreview = () => issue("tr", disk.filter((item) => item.takenOver && isShown(item.target)).map((item) => ({
+    id: `${item.skill}@${item.target}#${item.dir}`, skill: item.skill, target: item.target, targetName: byTarget(item.target).name, agentId: byTarget(item.target).id, path: diskPath(item),
+    action: "register", status: item.link ? "blocked" : "ready", cause: `接管登记：${byTarget(item.target).name} 中的 ${diskPath(item)} 已接管，待确认；勾选后登记为本程序管理`,
+    reason: item.link ? `未接管：${diskPath(item)} 是链接，指向别处的内容；原件和链接保持不变` : undefined,
+    variant: "general", version: "1.0.0", revision: rev(`${item.skill}@1.0.0`), observed: item.link ? `link:${item.link}` : "dir", selectable: !item.link, defaultSelected: false,
+  })));
+
   // —— MCP ——
   const server = (name, transport, extra) => ({
     formatVersion: 1, name, transport, command: null, args: [], env: {}, url: null, headers: {}, secrets: [], localPaths: [], origin: "manual", addedAt: ago(9000),
@@ -387,9 +407,9 @@
     get_initial_data: () => ({
       agents: listAgents(),
       hiddenAgents: listAgents(true).filter((item) => hiddenIds.includes(item.id)),
-      skills: [...skills.map((skill) => skill.name), "quick-notes"].map((title) => {
+      skills: [...new Set([...skills, ...disk.map((item) => ({ name: item.skill }))].map((item) => item.name))].map((title) => {
         const copies = installs.filter((item) => item.skill === title).map((item) => ({ agentId: item.agentId, agentName: item.targetName, skillPath: item.path, title, version: item.version, isRegistered: !(title === "email-draft" && item.target === "claudeCowork" && !state.registered) }));
-        if (title === "quick-notes") copies.push({ agentId: "claudeCode:1", agentName: "Claude Code", skillPath: `${U}.claude\\skills\\quick-notes`, title });
+        copies.push(...disk.filter((item) => item.skill === title).map((item) => ({ agentId: byTarget(item.target).id, agentName: byTarget(item.target).name, skillPath: diskPath(item), title })));
         return { title, bestCopy: copies[0], copies, installedAgentIds: copies.map((copy) => copy.agentId), missingAgentIds: [], userTags: [] };
       }).filter((group) => group.copies.length),
     }),
@@ -420,7 +440,16 @@
     import_draft: () => drafts[0],
     verify_draft: (args) => verification(args, drafts.find((item) => item.id === args.id)),
     promote_draft: ({ id: wanted }) => { const draft = take(drafts, (item) => item.id === wanted); return { status: "added", skill: draft.name, variant: "general", targets: [], version: "2.1.0", versionInferred: false, revision: rev("p"), newSkill: false, newVariant: false }; },
-    list_library_installs: ({ skill }) => ({ harnesses: listAgents().map((item) => ({ target: targetOf(item), targetName: item.name, agentId: item.id, skillsPath: item.skillsPath, supported: item.type !== "cherryStudio" })), installs: installs.filter((item) => isShown(item.target) && (!skill || item.skill === skill)), updateSuggestions: [] }),
+    list_library_installs: ({ skill }) => options.installsError ? fail(options.installsError) : ({ harnesses: listAgents().map((item) => ({ target: targetOf(item), targetName: item.name, agentId: item.id, skillsPath: item.skillsPath, supported: item.type !== "cherryStudio" })), installs: installs.filter((item) => isShown(item.target) && (!skill || item.skill === skill)), updateSuggestions: [],
+      localCopies: disk.filter((item) => isShown(item.target) && skillBy(item.skill) && (!skill || item.skill === skill)).map(localCopy) }),
+    preview_takeover_registration: registerPreview,
+    confirm_takeover_registration: (args) => {
+      const preview = registerPreview();
+      return execute(preview, check(preview, args), (item) => {
+        installs.push(record(item.skill, item.target, item.version, { method: "copy", mode: "follow" }));
+        disk.splice(disk.findIndex((copy) => diskPath(copy) === item.path), 1);
+      });
+    },
     preview_distribution: distributionPreview,
     confirm_distribution: (args) => { const preview = distributionPreview(args); return execute(preview, check(preview, args), (item) => { if (item.action === "replace") localEdits.installs = []; else applySkill(item); }); },
     preview_install_versions: versionPreview,
@@ -458,7 +487,7 @@
       return { source: { kind: "folder", input: source, location: source }, imported, pending: [] };
     },
     scan_harness_skills: () => ({ harnesses: [], warnings: [], skills: state.adopted ? [] : [{ id: "h1", revision: rev("q"), name: "quick-notes", description: "随手记", version: null, harnesses: [{ id: "claudeCode:1", name: "Claude Code", type: "claudeCode" }], copies: [{ harness: "claudeCode:1", harnessName: "Claude Code", path: `${U}.claude\\skills\\quick-notes`, status: "unmanaged" }], existingSkill: null, inLibrary: null, selected: false }] }),
-    take_over_harness_skills: () => { state.adopted = true; skills.push({ name: "quick-notes", description: "随手记", categories: [], categoriesLocked: false, variants: [variant("general", "quick-notes", ["1.0.0"], folder, [], 1, "ok")] }); return { imported: [{ id: "h1", name: "quick-notes", status: "added", skill: "quick-notes", variant: "general", version: "1.0.0", versionInferred: true, revision: rev("q"), newSkill: true, decision: null, copies: [] }], pending: [] }; },
+    take_over_harness_skills: () => { state.adopted = true; disk.find((item) => item.skill === "quick-notes").takenOver = true; skills.push({ name: "quick-notes", description: "随手记", categories: [], categoriesLocked: false, variants: [variant("general", "quick-notes", ["1.0.0"], folder, [], 1, "ok")] }); return { imported: [{ id: "h1", name: "quick-notes", status: "added", skill: "quick-notes", variant: "general", version: "1.0.0", versionInferred: true, revision: rev("q"), newSkill: true, decision: null, copies: [] }], pending: [] }; },
     preview_library_upstream: upstreamPreview,
     confirm_library_upstream: (args) => { const preview = upstreamPreview(); const chosen = check(preview, args); return { ...preview, executed: true, items: preview.items.map((item) => ({ ...item, result: chosen.has(item.id) ? { status: "imported", reason: "已入库，待验证" } : { status: "skipped" } })), summary: { advanced: 0, imported: chosen.size, skipped: preview.items.length - chosen.size, failed: 0 } }; },
     get_library_sync_status: () => ({ ...sync, metadataConflicts: [] }),
@@ -531,7 +560,7 @@
   };
 
   if (options.empty) {
-    for (const list of [skills, installs, mcp, mcpInstalls, requests, conflicts, reviews, drafts, trash, sync.pendingReview, localEdits.installs, localEdits.revisions]) list.length = 0;
+    for (const list of [skills, installs, disk, mcp, mcpInstalls, requests, conflicts, reviews, drafts, trash, sync.pendingReview, localEdits.installs, localEdits.revisions]) list.length = 0;
     for (const on of Object.values(state.maintenance)) for (const target of Object.keys(on)) delete on[target];
   }
 
@@ -545,5 +574,5 @@
       return clone(handlers[command](args));
     },
   };
-  window.__BACKEND__ = { hiddenIds, calls, state, installs, mcpInstalls, links, requests, sync };
+  window.__BACKEND__ = { hiddenIds, calls, state, installs, disk, mcpInstalls, links, requests, sync };
 })();

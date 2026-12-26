@@ -394,6 +394,14 @@ fn main() {
         return;
     }
 
+    if command == Some("library-takeover-register") {
+        if let Err(e) = cli::library_takeover_register(&args[1..]) {
+            cli::print_error(&e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if command == Some("library-install-keep") {
         if let Err(e) = skill_sync_manager_lib::cli_harness_links::library_install_keep(&args[1..]) {
             cli::print_error(&e);

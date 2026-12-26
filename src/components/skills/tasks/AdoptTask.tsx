@@ -4,12 +4,13 @@ import { api } from "../../../api";
 import { errorText, names } from "../../../lib/text";
 import { useShell } from "../../../shell";
 import type { CompareItem, HarnessScan, HarnessSkill } from "../../../types";
+import { RegisterPanel } from "../../changes/RegisterPanel";
 import { Loading } from "../../ui/Loading";
 import { Button, Choice, Empty, Note, Tag } from "../../ui/kit";
 import { EMPTY_CHOICE, SameName, decisionOf, defaultHistory, type SameNameState } from "./SameName";
 
 export function AdoptTask() {
-  const { refreshAll, setSkills, toast } = useShell();
+  const { refreshAll, toast } = useShell();
   const [scan, setScan] = useState<HarnessScan | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [choices, setChoices] = useState<Record<string, SameNameState>>({});
@@ -64,12 +65,8 @@ export function AdoptTask() {
     try {
       const outcome = await api.takeOverHarnessSkills(picked, picked.flatMap((id) => decisionOf(id, choices[id])));
       await refreshAll();
-      if (outcome.imported.length) toast(`已接管 ${names(outcome.imported.map((item) => item.skill))}；原件不动，登记安装要在变更中心确认`);
+      if (outcome.imported.length) toast(`已接管 ${names(outcome.imported.map((item) => item.skill))}；原件不动。接下来登记，才由资源库管理更新和卸载`);
       setPicked(outcome.pending.map((item) => item.id));
-      if (!outcome.pending.length && outcome.imported.length) {
-        setSkills({ task: null, filter: { kind: "all" }, skill: outcome.imported[0].skill });
-        return;
-      }
       await read();
     } catch (cause) {
       setError(errorText(cause));
@@ -89,6 +86,7 @@ export function AdoptTask() {
       {error && <Note tone="red">{error}</Note>}
       {problems.map((harness) => <Note icon={TriangleAlert} key={harness.id} tone="amber">{harness.name}：{harness.message}</Note>)}
       {scan?.warnings.map((warning) => <Note icon={TriangleAlert} key={warning} tone="amber">{warning}</Note>)}
+      <RegisterPanel brief />
       {scan && !scan.skills.length && <Empty icon={CircleCheck} title="没有要接管的">工具目录里的 Skill 都已经在资源库里。</Empty>}
       <div className="sm-opts">
         {scan?.skills.map((skill) => {
@@ -105,7 +103,7 @@ export function AdoptTask() {
                     {(skill.inLibrary || skill.copies.some((copy) => copy.status === "pendingConfirmation")) && (
                       <span className="sm-row">
                         {skill.inLibrary && <Tag tone="ok">资源库已有相同内容</Tag>}
-                        {skill.copies.some((copy) => copy.status === "pendingConfirmation") && <Tag tone="amber">已接管，待在变更中心登记</Tag>}
+                        {skill.copies.some((copy) => copy.status === "pendingConfirmation") && <Tag tone="amber">已接管，待登记</Tag>}
                       </span>
                     )}
                   </>

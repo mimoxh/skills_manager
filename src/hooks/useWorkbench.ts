@@ -11,6 +11,7 @@ import {
   mcpBatch,
   planRequests,
   pruneSelection,
+  registerBatch,
   selectedIds,
   settleIntents,
   versionBatch,
@@ -72,7 +73,7 @@ const EMPTY: WorkbenchData = {
   drafts: null,
 };
 
-const PLAN_NAMES: Record<string, string> = { link: "分类关联变更", update: "版本更新", mcp: "MCP 变更", maintenance: "维护 Skill" };
+const PLAN_NAMES: Record<string, string> = { register: "接管登记", link: "分类关联变更", update: "版本更新", mcp: "MCP 变更", maintenance: "维护 Skill" };
 
 async function previewPlan(request: PlanRequest): Promise<Batch> {
   switch (request.kind) {
@@ -85,6 +86,8 @@ async function previewPlan(request: PlanRequest): Promise<Batch> {
       const preview = await api.previewInstallVersions(operation, skill ? [skill] : [], target ? [target] : [], version, revision);
       return versionBatch(request.key, { operation, skill, target, version, revision }, preview);
     }
+    case "register":
+      return registerBatch(await api.previewTakeoverRegistration());
     case "link":
       return linkBatch(await api.previewLinkDistribution([]));
     case "mcp":
@@ -107,6 +110,8 @@ async function confirmPlan(batch: Batch, select: string[], deselect: string[]): 
         request.operation, request.skill ? [request.skill] : [], request.target ? [request.target] : [],
         request.version, request.revision, previewId, select, deselect,
       )).items.map(libraryResult);
+    case "register":
+      return (await api.confirmTakeoverRegistration(previewId, select, deselect)).items.map(libraryResult);
     case "link":
       return (await api.confirmLinkDistribution([], previewId, select, deselect)).items.map(libraryResult);
     case "mcp":
