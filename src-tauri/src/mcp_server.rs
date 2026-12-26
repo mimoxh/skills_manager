@@ -581,7 +581,7 @@ fn get_tool_definitions() -> Vec<Value> {
                     "targets": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "安装/更新目标数组，每项为 <服务>=<目标>（可选）"
+                        "description": "安装/更新目标数组，每项为 <服务>=<目标>（可选）；目标名见 list_harness_presets 的 mcp.entries，例如 codex、qoder.cli，自定义 Harness 是 custom:<id>"
                     },
                     "removes": {
                         "type": "array",

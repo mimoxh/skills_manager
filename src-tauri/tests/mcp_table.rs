@@ -372,3 +372,85 @@ fn target_names_are_human_readable() {
     assert_eq!(mcp_spec::target_name("codex"), "Codex");
     assert_eq!(mcp_spec::target_name("claudeCode"), "Claude Code");
 }
+
+/// 两份 README 的「MCP 配置一览」和单表一致：每一份配置的位置、写入目标名和能不能写。
+#[test]
+fn the_readmes_list_every_mcp_config() {
+    let windows = PlatformRoots {
+        home: "%USERPROFILE%".into(),
+        roaming_app_data: Some("%APPDATA%".into()),
+        local_app_data: Some("%LOCALAPPDATA%".into()),
+        ..PlatformRoots::default()
+    };
+    let macos = PlatformRoots {
+        home: "~".into(),
+        app_support: Some("~/Library/Application Support".into()),
+        ..PlatformRoots::default()
+    };
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    // 文件、表的标题、可写、只读、待核实、不支持
+    for (file, title, states) in [
+        (
+            "README.md",
+            "#### MCP 配置一览",
+            ["可写", "只能导入", "待核实", "不支持"],
+        ),
+        (
+            "README_EN.md",
+            "#### MCP configuration files",
+            ["Writable", "Import only", "Unverified", "Not supported"],
+        ),
+    ] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        let table = text
+            .split_once(title)
+            .unwrap_or_else(|| panic!("{file} 缺少「{title}」"))
+            .1;
+        let table = table.split("\n#").next().unwrap();
+        let row = |name: &str| {
+            let name = match name {
+                "小米 MiMo 桌面版" if file == "README_EN.md" => "Xiaomi MiMo desktop",
+                name => name,
+            };
+            let start = format!("| {name} |");
+            let mut rows = table.lines().filter(|line| line.starts_with(&start));
+            let row = rows.next().unwrap_or_else(|| panic!("{file} 缺少 {name}"));
+            assert!(rows.next().is_none(), "{file} 里 {name} 有两行");
+            row.to_string()
+        };
+        for agent_type in PRESET_TYPES.iter() {
+            let state = match mcp_spec::declared(agent_type) {
+                Some(McpDecl::Files(_)) => "",
+                Some(McpDecl::Unverified { .. }) => states[2],
+                _ => states[3],
+            };
+            if !state.is_empty() {
+                let row = row(agent_type.default_name().unwrap());
+                assert!(row.contains(state), "{file}：{row}");
+            }
+            for surface in surfaces(agent_type) {
+                let row = row(&mcp_spec::target_name(surface.id));
+                let writable = surface.readonly.is_none();
+                let state = if writable { states[0] } else { states[1] };
+                assert!(row.contains(state), "{file}：{row}");
+                assert_eq!(
+                    row.contains(&format!("| `{}` |", surface.id)),
+                    writable,
+                    "{row}"
+                );
+                for (os, roots, from, to) in [
+                    ("windows", &windows, '/', "\\"),
+                    ("macos", &macos, '\\', "/"),
+                ] {
+                    for path in (surface.files)(&mcp_spec::Place { os, roots }) {
+                        let path = path.to_string_lossy().replace(from, to);
+                        let name = path.rsplit(to).next().unwrap();
+                        let shown = row.contains(&format!("`{path}`"))
+                            || row.contains(&format!("`{name}`"));
+                        assert!(shown, "{file} 的 {} 没写 {path}：{row}", surface.id);
+                    }
+                }
+            }
+        }
+    }
+}

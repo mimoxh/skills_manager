@@ -87,16 +87,16 @@ CLI 可使用 `harness-presets [--json]`（别名 `presets`）查看同一结果
 
 Harness 设置只保存在本机、不进入同步内容：技能目录、MCP 配置位置、adapterConfig、添加与识别状态以及其他每台电脑各自的 Harness 配置都不会同步。
 
-| 预设 | Windows 默认技能目录 | Windows MCP 配置 | macOS 默认技能目录（未实测，待验） | macOS MCP 配置（未实测，待验） |
-|---|---|---|---|---|
-| Codex | `%USERPROFILE%\.codex\skills` | `%USERPROFILE%\.codex\config.toml` | `~/.codex/skills` | `~/.codex/config.toml` |
-| Claude | `%APPDATA%\Claude\skills` | `%APPDATA%\Claude\claude_desktop_config.json` | `~/Library/Application Support/Claude/skills` | `~/Library/Application Support/Claude/claude_desktop_config.json` |
-| Claude Code | `%USERPROFILE%\.claude\skills` | `%USERPROFILE%\.claude.json` | `~/.claude/skills` | `~/.claude.json` |
-| Claude Desktop Cowork | `%LOCALAPPDATA%\Claude-3p\local-agent-mode-sessions\skills-plugin\<工作区>\<插件>\skills`（插件目录） | 无 | `~/Library/Application Support/Claude-3p/local-agent-mode-sessions/skills-plugin/<工作区>/<插件>/skills`（插件目录） | 无 |
-| Cursor | `%USERPROFILE%\.cursor\skills` | `%USERPROFILE%\.cursor\mcp.json` | `~/.cursor/skills` | `~/.cursor/mcp.json` |
-| Trae | `%USERPROFILE%\.trae\skills` | `%APPDATA%\Trae\User\mcp.json` | `~/.trae/skills` | `~/Library/Application Support/Trae/User/mcp.json` |
-| OpenCode | `%XDG_CONFIG_HOME%\opencode\skills`，未设置时为 `%USERPROFILE%\.config\opencode\skills` | 同目录 `opencode.json` | `$XDG_CONFIG_HOME/opencode/skills`，未设置时为 `~/.config/opencode/skills` | 同目录 `opencode.json` |
-| Cherry Studio | `%APPDATA%\CherryStudio\Data\Skills` | 由 Cherry Studio 应用内部管理 | `~/Library/Application Support/CherryStudio/Data/Skills` | 由 Cherry Studio 应用内部管理 |
+| 预设 | Windows 默认技能目录 | macOS 默认技能目录（未实测，待验） |
+|---|---|---|
+| Codex | `%USERPROFILE%\.codex\skills` | `~/.codex/skills` |
+| Claude | `%APPDATA%\Claude\skills` | `~/Library/Application Support/Claude/skills` |
+| Claude Code | `%USERPROFILE%\.claude\skills` | `~/.claude/skills` |
+| Claude Desktop Cowork | `%LOCALAPPDATA%\Claude-3p\local-agent-mode-sessions\skills-plugin\<工作区>\<插件>\skills`（插件目录） | `~/Library/Application Support/Claude-3p/local-agent-mode-sessions/skills-plugin/<工作区>/<插件>/skills`（插件目录） |
+| Cursor | `%USERPROFILE%\.cursor\skills` | `~/.cursor/skills` |
+| Trae | `%USERPROFILE%\.trae\skills` | `~/.trae/skills` |
+| OpenCode | `%XDG_CONFIG_HOME%\opencode\skills`，未设置时为 `%USERPROFILE%\.config\opencode\skills` | `$XDG_CONFIG_HOME/opencode/skills`，未设置时为 `~/.config/opencode/skills` |
+| Cherry Studio | `%APPDATA%\CherryStudio\Data\Skills` | `~/Library/Application Support/CherryStudio/Data/Skills` |
 
 #### 技能目录一览
 
@@ -123,6 +123,38 @@ Harness 设置只保存在本机、不进入同步内容：技能目录、MCP �
 - **Devin（Windows）**：`~/.config/devin/skills` 不在 Devin 的实际扫描路径里；里面有内容时只给出提示，不移动也不删除。
 - **Hermes、Kiro**：只装了桌面端、没有本地技能目录时，只提示「已检测到桌面端，未发现本地 Skills 目录」，不猜路径，也不创建目录。
 - Skills 页把资源库里没有的本机 Skill 列为「未接管」，并给出接管入口，不会自动导入。
+
+#### MCP 配置一览
+
+下表是各 Harness 用户级 MCP 配置的默认位置。「写入目标」是命令里 `<服务>=<目标>` 等号后面的名字；Qoder 和 Qoder CN 的 IDE 与命令行版各读各的文件，所以是两个目标。
+
+| Harness | 写入目标 | Windows | macOS | 格式 | 状态 |
+|---|---|---|---|---|---|
+| Codex | `codex` | `%USERPROFILE%\.codex\config.toml` | `~/.codex/config.toml` | TOML | 可写 |
+| Claude Code | `claudeCode` | `%USERPROFILE%\.claude.json` | `~/.claude.json` | 标准 JSON | 可写 |
+| Cursor | `cursor` | `%USERPROFILE%\.cursor\mcp.json` | `~/.cursor/mcp.json` | JSON | 可写 |
+| Trae | `trae` | `%APPDATA%\Trae\User\mcp.json` | `~/Library/Application Support/Trae/User/mcp.json` | JSON | 可写 |
+| OpenCode | `opencode` | `%USERPROFILE%\.config\opencode\opencode.json` 或同目录 `opencode.jsonc` | `~/.config/opencode/opencode.json` 或同目录 `opencode.jsonc` | JSONC | 可写 |
+| Antigravity | `antigravity` | `%USERPROFILE%\.gemini\config\mcp_config.json` | `~/.gemini/config/mcp_config.json` | JSON | 可写 |
+| Devin CLI | `devin` | `%APPDATA%\devin\mcp_config.json` | `~/.config/devin/mcp_config.json` | JSONC | 可写 |
+| MiMo Code | `mimocode` | `%USERPROFILE%\.config\mimocode\mimocode.jsonc`，也读同目录 `mimocode.json`、`config.json` | `~/.config/mimocode/mimocode.jsonc`，也读同目录 `mimocode.json`、`config.json` | JSONC | 可写 |
+| Alma | `alma` | `%USERPROFILE%\.config\alma\mcp.json` | `~/.config/alma/mcp.json` | 标准 JSON | 可写 |
+| Qoder IDE | `qoder.ide` | `%USERPROFILE%\.qoder\mcp.json` | `~/.qoder/mcp.json` | JSON | 可写 |
+| Qoder CLI | `qoder.cli` | `%USERPROFILE%\.qoder\settings.json` | `~/.qoder/settings.json` | JSONC | 可写 |
+| Qoder CN IDE | `qoderCn.ide` | `%USERPROFILE%\.qoder-cn\mcp.json` | `~/.qoder-cn/mcp.json` | JSON | 可写 |
+| Qoder CN CLI | `qoderCn.cli` | `%USERPROFILE%\.qoder-cn\settings.json` | `~/.qoder-cn/settings.json` | JSONC | 可写 |
+| Kiro | `kiro` | `%USERPROFILE%\.kiro\settings\mcp.json` | `~/.kiro/settings/mcp.json` | JSON | 可写 |
+| DSH | — | `%USERPROFILE%\.dsh\cordis.patch.yml` | `~/.dsh/cordis.patch.yml` | YAML | 只能导入 |
+| Hermes | — | `%LOCALAPPDATA%\hermes\config.yaml` 或 `%USERPROFILE%\.hermes\config.yaml` | `~/.hermes/config.yaml` | YAML | 只能导入 |
+| Claude | — | `%APPDATA%\Claude\claude_desktop_config.json` | `~/Library/Application Support/Claude/claude_desktop_config.json` | JSON | 待核实：部分 Windows 安装读的是另一个文件，先不读不写 |
+| 小米 MiMo 桌面版 | — | — | — | — | 待核实：可能和 MiMo Code 共用，先不读不写 |
+| Cherry Studio | — | — | — | 应用自己的数据库 | 不支持 |
+| Claude Desktop Cowork | — | — | — | — | 不支持：没有自己的配置，在 Claude 桌面版里设置 |
+| Orca Bot | — | — | — | — | 不支持：请用 `orca bot tools` 管理 |
+
+`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`XDG_CONFIG_HOME`（OpenCode、MiMo Code）、`MIMOCODE_HOME`、`QODER_CONFIG_DIR`、`QODERCN_CONFIG_DIR`（命令行版）、`KIRO_HOME`、`DSH_HOME`、`HERMES_HOME` 改过位置时跟着改。
+
+位置依据各工具的官方文档、源码或本机实测。其中 Trae 的路径来自官方社区；国际版 Qoder IDE 的路径只在 Windows 上实测过，macOS 待验。
 
 ### 自定义 Harness
 
@@ -188,7 +220,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 确认迁移是一次性初始化：桌面点击「确认迁移」，或运行 `migration-confirm --preview-id <id> [--decide <旧目录名>=<history|variant|separate>] [--json]`。成功后新版资源库位于 `<数据目录>\library\`，本机 Harness 标签位于 `<数据目录>\harness-tags.json`；迁移只执行一次，重复确认不会重复迁移。可用 `migration-status [--json]` 查看是否已初始化、是否需要预览及来源备份。
 - 旧版数据未变化时复用已有的完整备份，不会每次重复备份；备份失败时不生成预览并给出原因。「取消并退出」后旧版数据、旧中枢与全部 Harness 目录和配置与启动前逐字节一致；预览和确认阶段都不上传任何内容。
 - 迁移前（有旧版数据且新版资源库尚未初始化）CLI 除 `migration-preview`、`migration-confirm`、`migration-status`、`migration-rollback`、`isolation-clean` 与帮助（`--help`/`-h`/`help`）之外的命令一律以非零退出码拒绝并提示先完成迁移，不做任何改动；stdio MCP 只响应 initialize 与 tools/list，每次工具调用都返回错误，完成迁移并重启 MCP 服务后恢复正常。
-- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/`、本机安装记录 `library-installs.json`、变体验证运行目录 `verification/`、本机修改状态及备份 `local-edits/`、维护 Skill 安装记录 `maintenance-skills.json` 与 MCP 分发写入记录 `library-mcp-installs.json`。
+- 全新安装（无旧版数据）会在首次运行普通命令或启动桌面时自动初始化空资源库，不需要迁移，也不提供回退。备份与指纹排除新版自己产生的本机文件：`catalog-index.sqlite`（含 `-wal`/`-shm`）、`harness-verifications.json`、`library-mcp-local.json`、接管待确认登记 `harness-takeovers.json`、新版同步的配置 `library-sync.json`、锁 `library-sync.lock` 与待补传队列 `library-sync-queue.json`、草稿目录 `drafts/`、本机安装记录 `library-installs.json`、变体验证运行目录 `verification/`、本机修改状态及备份 `local-edits/`、维护 Skill 安装记录 `maintenance-skills.json`、MCP 分发写入记录 `library-mcp-installs.json` 与工具配置的加密备份 `mcp-config-backups/`。
 - 回退：桌面「设置 → 高级 → 旧版数据」可请求回退并重启；CLI 使用 `migration-rollback [--yes] [--json]`。不带 `--yes` 只显示计划、绝不写入；带 `--yes` 才用备份恢复旧版数据与旧中枢。回退不改动 Harness：计划（CLI 与桌面确认框）会先列出新版装到各 Harness 的技能和 MCP 写入，CLI 还给出对应的卸载命令，请先卸载再回退；这只是提醒，仍可直接回退，但安装记录会随资源库移走，留下的副本、失效链接与 MCP 条目要自行清理。JSON 字段为 `harnessInstalls`、`mcpWrites`，安装记录读不出来时列入 `unreadableRecords`。新版资源库和本机 Harness 标签会移到 `<数据目录>\migration\rollbacks\` 下的回退存档并标记为未初始化。任一步失败会按日志逆序自动恢复；备份与回退存档都不会自动清理，请确认不再需要后自行删除。
 
 ### 资源库多修订
@@ -347,7 +379,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 新版同步可以复用同一个桶，但只读写独立的 `skills-manager-v2/` 前缀；旧版同步的 `blobs/`、`devices/`、`_format.json` 等对象保持原样，不会被读取或改动。
 - 首次建立同步目录（写入 `skills-manager-v2/format.json`，无论是否加密）要求存储支持「仅当对象不存在时写入」（S3 的 `If-None-Match: *`）：程序先在 `skills-manager-v2/.probe/` 下用一次性空对象验证，存储忽略或拒绝该条件时不新建、不上传任何内容，也不会改为未加密，并在错误与 `library-sync-status` 的 `lastError` 中说明原因；否则两台设备同时首次启用时，后到的写入可能盖掉先写的加密盐，使已上传的内容无法解开。已经建好的同步目录不需要该能力，可照常读写。
 - 同步的内容包括技能修订本体，以及每个修订所属的 Skill / 变体 / 版本位置；来源信息会脱敏后保留，不包含本机路径。#27 起还同步专用变体的目标、推荐版本与改选记录（`mode`、`setAt`）、分类清单（含预设改名/删除）与锁定状态、预设 Harness 的验证结果（`passed` / `failed`，按修订 × 目标），以及可分享的 MCP 服务。MCP 服务中的密钥与本机路径只以 `<secret:…>` / `<local:…>` 占位符同步；对端用 `library-mcp-fill` 填齐本机值后，服务才标记为可写入。元数据保存在 `skills-manager-v2/meta/<设备>.json|.bin`；启用客户端加密时元数据同样加密。推荐所指修订本机尚未就绪时会推迟应用，不会让推荐指向不存在的修订；含疑似密钥的 MCP 服务会在上传前拦下并列入 `mcpBlocked`（`status=needsReview`）；每个元数据项都带版本向量；两端修改同一元数据项时双方值都保留，且只有这一项在每一端（包括先同步的一端）暂停同步，其他内容照常同步。冲突项在 `library-sync-conflicts` / `library-sync-conflict <id>` / MCP 只读工具 `list_library_sync_conflicts` 与 `get_library_sync_conflict` / 桌面工作台中列出，用 `library-sync-resolve <id> --local | --remote [<设备>]` 解决后各端收敛；三个及以上设备并发修改时所有并发值都会列出。
-- 环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；自定义 Harness 的验证结果、验证备注里的本机路径、草稿、分发关系、本机安装记录与固定状态（`library-installs.json`）、Harness 设置、`harness-tags.json`、`library-mcp-local.json`、本机修改状态与备份（`local-edits/`）、MCP 分发写入记录（`library-mcp-installs.json`）也不同步；验证运行目录、接管登记（含待确认与已确认），以及同步自己的配置、锁与待补传队列都只留在本机。
+- 环境变量文件、私钥、疑似密钥值、本机用户路径不会进入同步内容；自定义 Harness 的验证结果、验证备注里的本机路径、草稿、分发关系、本机安装记录与固定状态（`library-installs.json`）、Harness 设置、`harness-tags.json`、`library-mcp-local.json`、本机修改状态与备份（`local-edits/`）、MCP 分发写入记录（`library-mcp-installs.json`）、工具配置的加密备份（`mcp-config-backups/`）也不同步；验证运行目录、接管登记（含待确认与已确认），以及同步自己的配置、锁与待补传队列都只留在本机。
 - 下载时不自动归并同名 Skill：本机已有同名 Skill、且与远端某设备的同名项没有任何共同修订时，跳过该设备的这些修订，并在同步结果的 `skipped` 中注明「同名」，本机内容不变；同一 Skill 在其他设备上的后续修订（与本机有共同修订）照常并入。被跳过的项在 `library-sync-status` 与 MCP `get_library_sync_status` 中列为「同名冲突待处理」（`sameNameConflicts`：远端 Skill 名、本机 Skill 名、来源设备、涉及的修订、发现时间），每次成功同步后按当时情况刷新，同步失败时保留上一次的列表；同名冲突用 `library-sync-resolve <id> --decide history[:变体]|variant[:名称]|separate[:名称]` 处理（用词与 `library-import --decide` 相同），决定随同步传达到每一端，由持有方改名或合并后两端收敛——本机的 Skill 或变体可能被别处的决定改名。
 - 删除：`library-delete <Skill>` 只从资源库删除该 Skill——修订内容保留在本机磁盘，不改动任何 Harness 安装；删除进入回收站（见「回收站、历史与版本保护」）；`remove-library-mcp <服务>` 只删除服务文件，Harness 配置与已填写的本机值保留。删除以删除记录（墓碑）同步，其他设备上的旧数据不会回灌。一端删除而另一端修改时双方保留，用 `--keep | --delete` 解决。删除记录列在 `library-sync-status` 的 `libraryDeletions` 中；`library-distribute <Skill>`（不带目标时覆盖全部已安装目标）与 `library-link-distribute` 对已删除的 Skill 给出默认不勾选的卸载建议。
 - `envFile` 与 `privateKey` 属于硬排除；疑似密钥、令牌或本机路径的修订会先拦截为「待确认」，用户可查看脱敏摘录后选择「排除」或「确认非敏感」。含硬排除内容的修订不能确认为非敏感。含疑似密钥的 MCP 服务可用 `library-sync-decide --mcp <服务> --not-sensitive` 确认非敏感；确认绑定当前配置内容，配置变更后需重新确认；私钥块属于硬规则，不能确认。
@@ -374,7 +406,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - MCP 资源库集中保存可分享的 MCP 服务定义（一个服务一个文件，位于 `<数据目录>\library\mcp\servers\`），需先通过迁移预览与 `migration-confirm` 初始化新版资源库；未初始化时 `scan-mcp`、`import-mcp`、`add-library-mcp`、`list-library-mcp`、`library-mcp-fill` 与 MCP 工具 `list_library_mcp_servers` 一律拒绝且不写任何文件。
 - 手填 JSON 添加：支持 `stdio`、`http`、`sse` 三种传输；JSON 可以是带 `mcpServers` 对象的形式，也可以是带 `name` 字段的单个服务对象。格式或语义错误会指出具体位置（行号列号或 `mcpServers.<名>.<字段>` 路径），任一服务非法则整条命令零写入。
-- 扫描导入：`scan-mcp` 只读列出各 Harness 已配置的 MCP 服务候选；同名且配置完全相同（含密钥真实值，真实值不出现在任何输出）的合并为一个候选并记录全部来源，同名不同配置则以 `<名称>@<harnessId>` 区分。`import-mcp --select <候选>[=<新名称>]` 只导入勾选项，目标名与资源库已有服务冲突（同名不同配置）时整条拒绝、零写入；已相同的记为 unchanged 不重复写入。
+- 扫描导入：`scan-mcp` 只读列出各 Harness 已配置的 MCP 服务候选；同名且配置完全相同（含密钥真实值，真实值不出现在任何输出）的合并为一个候选并记录全部来源，同名不同配置则以 `<名称>@<harnessId>` 区分。能扫描的 Harness 见「MCP 配置一览」，另外包括 Claude Code 各项目自己的服务。来源里的 `disabled` 表示它在那个工具里是停用的，导入后按启用处理；`dropped` 列出导入后不会保留的字段（例如 `cwd`、`timeout`）；WebSocket 等不支持的服务只给提示，不会当成别的类型导入。`import-mcp --select <候选>[=<新名称>]` 只导入勾选项，目标名与资源库已有服务冲突（同名不同配置）时整条拒绝、零写入；已相同的记为 unchanged 不重复写入。
 - 密钥与路径脱敏：资源库文件中密钥值只记占位符 `<secret:…>`（如 `<secret:env.GITHUB_TOKEN>`），真实值只保存在本机机密存储；本机路径只记占位符 `<local:…>`，真实值单独保存在 `<数据目录>\library-mcp-local.json`（资源库目录之外，不作为可分享内容）。无法判断是否为密钥的环境变量一律按密钥处理。
 - 命令行与 MCP 都可能由外部 Agent 调用，两者输出 MCP 定义时默认遮盖：只显示明确安全的启动参数（选项名、固定位置的包名、端口等），其余换成 `<hidden:字段名>`，报错也不带出配置内容。文本、JSON、预览和申请查询都一样，没有取消遮盖的开关；完整的新旧启动命令只在桌面「待批准」里显示。遮盖只影响显示，写入 Harness 的参数一字不差；占位不能写回资源库或 Harness。
 - `list-library-mcp --json` 的每项额外报告 `missingSecrets`、`missingLocalPaths` 与 `writable`；两类缺失都为空时 `writable=true`。
@@ -383,9 +415,14 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 #### 写入 Harness（MCP 分发）
 
-- `library-mcp-distribute --target <服务>=<目标> ... [--remove <服务>=<目标> ...] [--preview-id <编号> [--select <条目>]... [--deselect <条目>]...] [--json]`：先只读预览（不写任何 Harness 配置），再用相同参数加 `--preview-id` 确认执行。目标为预设 Harness 类型（`codex`、`claudeCode`、`opencode`、`trae`）或自定义 Harness 的 `custom:<id>`；每个服务各自选择写入或移除目标，移除项默认不勾选，需显式 `--select`。
-- 真实格式与路径：Codex 写入 `~\.codex\config.toml` 的 `[mcp_servers.<名>]`（stdio 为 command/args/[env]；streamable HTTP 为 url + http_headers，库中 `Authorization: Bearer ${X}` 头写成 `bearer_token_env_var = "X"`；SSE 不受 Codex 支持，直接阻止）；Claude Code 写入 `~\.claude.json` 顶层 `mcpServers`（type stdio/http/sse）；OpenCode 写入 `opencode.json(c)` 的 `mcp`（local/remote，带 `enabled`）；Trae 写入 `<应用配置目录>\Trae\User\mcp.json` 的 `mcpServers`（command/args/env 或 url/headers）；MCP 格式为 generic/claude/codex/opencode/trae 的自定义 Harness 按对应格式写入其配置的 MCP 路径。
-- 保护模型：本程序只改动自己写入过的条目——写入记录保存在 `<数据目录>\library-mcp-installs.json`（仅本机、不同步、不含密钥真实值）；未改动区域的字节、注释、顺序、缩进与换行全部原样保留。非本程序写入的同名条目、写入后被外部修改的条目一律阻止；缺失本机密钥或路径的条目为「待补填」，先用 `library-mcp-fill` 填写后重新预览。单个条目暂停或失败不影响其他条目；写入失败会把配置文件恢复原样；预览后外部改动会使预览编号失效，需重新预览；真实密钥只在写入时从机密存储读取；不保留备份副本。
+- `library-mcp-distribute --target <服务>=<目标> ... [--remove <服务>=<目标> ...] [--preview-id <编号> [--select <条目>]... [--deselect <条目>]...] [--json]`：先只读预览（不写任何 Harness 配置），再用相同参数加 `--preview-id` 确认执行。目标是「MCP 配置一览」里的写入目标（例如 `codex`、`qoder.cli`），或自定义 Harness 的 `custom:<id>`；每个服务各自选择写入或移除目标，移除项默认不勾选，需显式 `--select`。
+- 写法：每个工具按它自己的格式写。Codex 是 `[mcp_servers.<名>]`；OpenCode 和 MiMo Code 是 `mcp`（OpenCode 的文件里已经有 `mcp.servers` 时按 2.x 的结构写）；其他都是 `mcpServers`，地址键、传输方式的写法各不相同。工具连不上的服务直接拦住：Codex、Antigravity、Kiro 和 OpenCode 2.x 不支持 SSE，Qoder IDE 没有说明请求头怎么写。自定义 Harness 按所选格式写入它的 MCP 路径。
+- 环境变量引用：资源库里的 `${NAME}` 会换成目标工具认的写法。Claude Code、Qoder CLI、Kiro 用 `${NAME}`，Cursor 用 `${env:NAME}`，OpenCode 和 MiMo Code 用 `{env:NAME}`，Codex 用 `bearer_token_env_var`、`env_http_headers` 和 `env_vars`。Trae、Antigravity、Alma、Qoder IDE 不会展开引用，Devin 只在请求头里展开：这时预览会写明「将明文写入密钥到配置文件」，默认不勾选，你明确勾选后才把真实值写进去；本机没有设置这个变量就拦住。密钥值不会出现在预览、报错、日志和写入记录里。
+- 只动自己的内容：写入记录保存在 `<数据目录>\library-mcp-installs.json`（仅本机、不同步、不含密钥真实值），只有本程序写过、之后没被改过的条目才会更新或移除。更新只改启动命令、参数、地址、环境变量和请求头；你在工具里设置的停用、超时和其他字段、注释、顺序、缩进与换行都原样保留。Claude Code 各项目自己的服务只读不写。
+- 备份与恢复：改写前先把原文件加密备份在本机，每个文件留最近 10 份，密钥在系统钥匙串里。`library-mcp-backups [--json]` 列出备份，`library-mcp-restore <备份编号> [--json]` 恢复整个文件（之后的其他改动也会撤销，须本人在桌面批准）；恢复前的内容也会留一份备份。备份失败就不写。
+- 写文件：先写临时文件再替换，失败时恢复原样；软链接保持为链接；写 Claude Code 的配置时用它自己的锁排队。没有检测到安装的工具不会新建配置文件。旧版写在 `~/.opencode.json`（OpenCode 并不读它）的条目，更新时会搬到 OpenCode 实际读取的文件。
+- 预览编号：只和这份配置里的 MCP 服务绑定。工具自己改了文件别处不影响确认；MCP 服务有变化时编号失效，需要重新预览。缺少本机密钥或路径的条目为「待补填」，先用 `library-mcp-fill` 填写。单个条目暂停或失败不影响其他条目。
+- 会影响别的工具时在预览里写明：Devin 和 MiMo Code 也会读 Claude Code 的配置，Devin 还会读 Cursor 和 OpenCode 的配置。
 - 已写入的服务在本机重新 `library-mcp-fill` 后，预览显示需要重写（`action` 为 `update`，`cause` 以「重写：」开头），而不是「已是最新」：每次填写在 `library-mcp-local.json` 中记录该服务的填写时间 `filledAt`（不记录密钥的值或任何哈希），填写时间晚于上次写入时就需要重写，确认后配置使用新值。
 - MCP 工具 `preview_mcp_distribution` 提供同样的只读预览；`distribute_library_mcp` 只能提交申请，须本人在桌面批准。桌面端「MCP」页提供相同的逐服务选目标、预览与确认能力，取消勾选即移出，移出项要再勾选一次才执行。
 
@@ -707,6 +744,11 @@ SkillsManager 内置了标准 stdio JSON-RPC 2.0 MCP 服务与 Windows 控制台
 # 预览把资源库 MCP 服务写入 Harness（不写任何配置），再用预览编号确认执行；移除默认不勾选，需显式 --select
 .\SkillsManager.exe library-mcp-distribute --target github=codex --target github=claudeCode --remove notes=trae --json
 .\SkillsManager.exe library-mcp-distribute --target github=codex --target github=claudeCode --remove notes=trae --preview-id <预览编号> --select notes@trae --json
+.\SkillsManager.exe library-mcp-distribute --target github=qoder.ide --target github=qoder.cli --json
+
+# 列出改写工具 MCP 配置前的加密备份，并恢复其中一份（须本人在桌面批准）
+.\SkillsManager.exe library-mcp-backups
+.\SkillsManager.exe library-mcp-restore <备份编号>
 
 # 安装内置维护 Skill；不带目标时预览全部可升级的安装
 .\SkillsManager.exe maintenance-skills

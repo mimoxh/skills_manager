@@ -23,8 +23,8 @@ mod plan;
 mod restore;
 use execute::execute;
 use plan::{Planner, Step, Work};
-pub(crate) use restore::{confirm_restore, preview_restore};
 pub use restore::{cli_library_mcp_backups, cli_library_mcp_restore, Restored};
+pub(crate) use restore::{confirm_restore, preview_restore};
 
 const RECORDS_FILE: &str = "library-mcp-installs.json";
 
@@ -243,7 +243,9 @@ pub fn list_mcp_installs(service: &AppService) -> AppResult<Vec<McpInstallView>>
     let name = |record: &McpInstallRecord| {
         let agent = agents.iter().find(|agent| agent.id == record.agent_id)?;
         let endpoints = crate::mcp_spec::endpoints(agent).ok()?;
-        let endpoint = endpoints.into_iter().find(|endpoint| endpoint.target == record.target);
+        let endpoint = endpoints
+            .into_iter()
+            .find(|endpoint| endpoint.target == record.target);
         Some(endpoint.map_or_else(|| agent.name.clone(), |endpoint| endpoint.name))
     };
     Ok(installs
@@ -673,7 +675,10 @@ fn print_human(output: &McpDistributionOutput) {
 }
 
 fn pairs(values: &[String], flag: &str) -> AppResult<Vec<PairRequest>> {
-    values.iter().map(|value| parse_pair(Some(value), flag)).collect()
+    values
+        .iter()
+        .map(|value| parse_pair(Some(value), flag))
+        .collect()
 }
 
 pub fn preview_mcp_distribution(
