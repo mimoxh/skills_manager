@@ -4,7 +4,8 @@ use crate::{
     error::{AppError, AppResult},
     legacy_migration::{revision_fingerprint, LegacyLocations},
     library_install::{record_matches_disk, InstallRecord},
-    library_revisions::{revision_integrity, RevisionIntegrity},
+    library_revisions::RevisionIntegrity,
+    local_copies::Check,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -135,8 +136,8 @@ pub(crate) fn kept_entry<'a>(
         .find(|entry| entry.skill == skill && entry.agent_id == agent_id)
 }
 
-fn current_fingerprint(path: &str) -> Option<String> {
-    revision_fingerprint(Path::new(path)).ok()
+fn current_fingerprint(path: &str, check: &Check) -> Option<String> {
+    check.fingerprint(Path::new(path)).ok()
 }
 
 fn view(
@@ -188,6 +189,7 @@ pub(crate) fn restore_sources(
     loc: &LegacyLocations,
     records: &[InstallRecord],
     revision: &str,
+    check: &Check,
 ) -> Vec<RestoreSource> {
     let mut sources = Vec::new();
     for record in records
@@ -195,7 +197,7 @@ pub(crate) fn restore_sources(
         .filter(|record| {
             record.revision == revision && record.method == "copy" && record.fingerprint == revision
         })
-        .filter(|record| record_matches_disk(record))
+        .filter(|record| record_matches_disk(record, check))
     {
         sources.push(RestoreSource {
             kind: "install".to_string(),
@@ -217,9 +219,10 @@ pub(crate) fn library_modified_view(
     loc: &LegacyLocations,
     revision: &str,
     fingerprint: Option<String>,
+    check: &Check,
 ) -> LocalEditView {
     let records = crate::library_install::install_records(loc).unwrap_or_default();
-    let restorable = !restore_sources(loc, &records, revision).is_empty();
+    let restorable = !restore_sources(loc, &records, revision, check).is_empty();
     let options = if restorable {
         vec!["import".to_string(), "restore".to_string()]
     } else {
@@ -239,13 +242,14 @@ pub(crate) fn classify_record(
     loc: &LegacyLocations,
     state: &LocalEditsState,
     record: &InstallRecord,
+    check: &Check,
 ) -> Option<LocalEditView> {
     if kept_entry(state, &record.skill, &record.agent_id).is_some() {
         return Some(view(
             "kept",
             "本机自管",
             Some(record.revision.clone()),
-            current_fingerprint(&record.path),
+            current_fingerprint(&record.path, check),
             &["save", "replace"],
         ));
     }
@@ -259,19 +263,24 @@ pub(crate) fn classify_record(
             &[],
         ));
     }
-    if record_matches_disk(record) {
+    if record_matches_disk(record, check) {
         return None;
     }
-    let fingerprint = current_fingerprint(&record.path);
+    let fingerprint = current_fingerprint(&record.path, check);
     if matches!(record.method.as_str(), "link" | "junction") && path.is_symlink() {
         if let Some(link_target) = &record.link_target {
             let read_target = fs::read_link(path)
                 .map(|target| target.to_string_lossy().to_string())
                 .unwrap_or_default();
             if read_target == *link_target
-                && revision_integrity(loc, &record.revision) == RevisionIntegrity::Mismatch
+                && check.integrity(loc, &record.revision) == RevisionIntegrity::Mismatch
             {
-                return Some(library_modified_view(loc, &record.revision, fingerprint));
+                return Some(library_modified_view(
+                    loc,
+                    &record.revision,
+                    fingerprint,
+                    check,
+                ));
             }
         }
     }
@@ -327,7 +336,7 @@ pub(crate) fn annotate_guarded_impact(
     let Ok(state) = read_state(loc) else {
         return;
     };
-    let Some(local_edit) = classify_record(loc, &state, record) else {
+    let Some(local_edit) = classify_record(loc, &state, record, &Check::Fresh) else {
         return;
     };
     impact["reason"] = serde_json::json!(guarded_reason(
@@ -395,7 +404,7 @@ pub(crate) fn keep_local_edit(
     let record = crate::library_install::record_for_target(loc, &records, skill, &target)
         .ok_or_else(|| AppError::Message(format!("没有 {skill} 在 {target} 的安装记录")))?;
     let mut state = read_state(loc)?;
-    let Some(view) = classify_record(loc, &state, &record) else {
+    let Some(view) = classify_record(loc, &state, &record, &Check::Fresh) else {
         return Err(AppError::Message(format!(
             "{skill} 在 {target} 没有本机修改，不能保留为本机自管"
         )));
@@ -454,7 +463,7 @@ pub(crate) fn save_local_edit(
     let record = crate::library_install::record_for_target(loc, &records, skill, &target)
         .ok_or_else(|| AppError::Message(format!("没有 {skill} 在 {target} 的安装记录")))?;
     let mut state = read_state(loc)?;
-    let Some(view) = classify_record(loc, &state, &record) else {
+    let Some(view) = classify_record(loc, &state, &record, &Check::Fresh) else {
         return Err(AppError::Message(format!(
             "{skill} 在 {target} 没有本机修改，不能存回"
         )));
@@ -907,9 +916,10 @@ fn revision_entry(
     records: &[InstallRecord],
     owner: RevisionOwner,
     revision: &str,
+    check: &Check,
 ) -> LocalEditRevisionEntry {
     let content = crate::library_install::revision_content_dir(loc, revision);
-    let fingerprint = revision_fingerprint(&content).ok();
+    let fingerprint = check.fingerprint(&content).ok();
     let mut affected: Vec<String> = records
         .iter()
         .filter(|record| {
@@ -918,7 +928,7 @@ fn revision_entry(
         .map(|record| format!("{}@{}", record.skill, record.target))
         .collect();
     affected.sort();
-    let sources = restore_sources(loc, records, revision);
+    let sources = restore_sources(loc, records, revision, check);
     let restorable = !sources.is_empty();
     let imported_drafts = state
         .imports
@@ -1061,7 +1071,7 @@ pub(crate) fn preview_revision_restore(
     let records = crate::library_install::install_records(loc)?;
     let content = crate::library_install::revision_content_dir(loc, &revision);
     let current_fingerprint = revision_fingerprint(&content).ok();
-    let sources = restore_sources(loc, &records, &revision);
+    let sources = restore_sources(loc, &records, &revision, &Check::Fresh);
     let restorable = !sources.is_empty();
     let mut affected: Vec<RestoreAffectedInstall> = records
         .iter()
@@ -1250,6 +1260,7 @@ pub(crate) fn list_local_edits(
     let state = read_state(loc)?;
     let records = crate::library_install::install_records(loc)?;
     let index = crate::library_revisions::read_index(loc)?;
+    let check = Check::shown();
     let library_skills: std::collections::BTreeSet<String> = index
         .skills
         .iter()
@@ -1264,7 +1275,7 @@ pub(crate) fn list_local_edits(
         if skill_filter.is_some_and(|skill| skill != record.skill) {
             continue;
         }
-        let Some(view) = classify_record(loc, &state, &record) else {
+        let Some(view) = classify_record(loc, &state, &record, &check) else {
             continue;
         };
         let kept_at =
@@ -1324,7 +1335,7 @@ pub(crate) fn list_local_edits(
         {
             continue;
         }
-        let fingerprint = current_fingerprint(&kept.path);
+        let fingerprint = current_fingerprint(&kept.path, &check);
         let view = unmanaged_view("kept", kept.base_revision.clone(), fingerprint);
         let saved_drafts = state
             .saved
@@ -1372,7 +1383,7 @@ pub(crate) fn list_local_edits(
         for variant in &skill.variants {
             for version in &variant.versions {
                 for library_revision in &version.revisions {
-                    if crate::library_revisions::revision_integrity(loc, &library_revision.revision)
+                    if check.integrity(loc, &library_revision.revision)
                         != crate::library_revisions::RevisionIntegrity::Mismatch
                     {
                         continue;
@@ -1387,6 +1398,7 @@ pub(crate) fn list_local_edits(
                             version: version.version.clone(),
                         },
                         &library_revision.revision,
+                        &check,
                     ));
                 }
             }

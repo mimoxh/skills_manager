@@ -15,16 +15,22 @@ use crate::{
         contained_in_isolation, sanitize_component, unsupported_harness, InstallRecord,
         LocalHarness,
     },
-    library_revisions::has_skill_manifest,
+    library_revisions::{
+        existing_content, has_skill_manifest, revision_distributable_to, revision_integrity,
+        RevisionIntegrity,
+    },
+    library_sync_scan::{scan_revision_content, RevisionScan},
     util::normalize_title,
+    variant_verification::has_passed,
 };
 use serde::Serialize;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex},
     time::SystemTime,
 };
 
@@ -259,6 +265,7 @@ pub(crate) fn list(
     harnesses: &[LocalHarness],
     installs: &[InstallRecord],
     skill: Option<&str>,
+    check: &Check,
 ) -> Listing {
     let library = Library::new(index);
     // 登记表读不出来时仍可按内容与名称认领；登记入口会另外报出这个错误。
@@ -305,7 +312,7 @@ pub(crate) fn list(
                     record.harness == root.owner.agent_id
                         && same_place(Path::new(&record.path), &path)
                 });
-                describe(&library, root, record, &path)
+                describe(&library, root, record, &path, check)
             };
             let Some(copy) = copy else {
                 continue;
@@ -500,10 +507,11 @@ fn describe(
     root: &Root,
     taken: Option<&TakeoverRecord>,
     path: &Path,
+    check: &Check,
 ) -> Option<LocalCopy> {
     let dir_name = path.file_name()?.to_string_lossy().into_owned();
     let link = link_target(path);
-    let (content, names) = match read_content(path) {
+    let (content, names) = match read_content(path, check) {
         Ok(None) => return None,
         Ok(Some(fingerprint)) => (Content::Read(fingerprint), vec![title(path), dir_name.clone()]),
         Err(unread) => (unread, vec![dir_name.clone()]),
@@ -613,7 +621,7 @@ fn own_folder(
 }
 
 /// 内容指纹；不是 Skill 时为 `None`。隔离根目录之外的内容不读。
-fn read_content(path: &Path) -> Result<Option<String>, Content> {
+fn read_content(path: &Path, check: &Check) -> Result<Option<String>, Content> {
     let failed = |error: String| Content::Failed(error);
     let real = fs::canonicalize(path).map_err(|error| failed(error.to_string()))?;
     if !contained_in_isolation(&real) {
@@ -623,7 +631,8 @@ fn read_content(path: &Path) -> Result<Option<String>, Content> {
     if !has_skill_manifest(&real) {
         return Ok(None);
     }
-    cached_fingerprint(&real)
+    check
+        .fingerprint(&real)
         .map(Some)
         .map_err(|error| failed(error.to_string()))
 }
@@ -640,45 +649,160 @@ fn title(path: &Path) -> String {
     crate::skill_scan::read_agent_skill_info(path, false).0
 }
 
-// ── 指纹缓存 ──────────────────────────────────────────────────────────
+// ── 核对内容与显示缓存 ────────────────────────────────────────────────
+
+/// 怎样核对一个目录的内容。
+pub(crate) enum Check {
+    /// 现场重读全部文件。上传、分发、登记这类写入之前必须用它。
+    Fresh,
+    /// 只供显示：文件没动过就沿用上次的结果，同一次读取里每个目录只遍历一次。
+    Shown(Looked),
+}
+
+/// 一次读取里遍历过的目录，按真实路径记：几个链接指向同一处时只看一次。
+#[derive(Default)]
+pub(crate) struct Looked(RefCell<HashMap<PathBuf, Option<Arc<Stamp>>>>);
+
+impl Looked {
+    fn stamp(&self, real: &Path) -> Option<Arc<Stamp>> {
+        if let Some(found) = self.0.borrow().get(real) {
+            return found.clone();
+        }
+        let found = stamp(real).map(Arc::new);
+        self.0
+            .borrow_mut()
+            .insert(real.to_path_buf(), found.clone());
+        found
+    }
+}
+
+impl Check {
+    pub(crate) fn shown() -> Self {
+        Self::Shown(Looked::default())
+    }
+
+    /// 目录的内容指纹。
+    pub(crate) fn fingerprint(&self, dir: &Path) -> AppResult<String> {
+        match self {
+            Self::Fresh => revision_fingerprint(dir),
+            Self::Shown(looked) => cached_fingerprint(looked, dir),
+        }
+    }
+
+    /// 修订是否完好。
+    pub(crate) fn integrity(&self, loc: &LegacyLocations, revision: &str) -> RevisionIntegrity {
+        match self {
+            Self::Fresh => revision_integrity(loc, revision),
+            Self::Shown(_) => {
+                let Some(content) = existing_content(loc, revision) else {
+                    return RevisionIntegrity::Missing;
+                };
+                match self.fingerprint(&content) {
+                    Ok(actual) if actual == revision => RevisionIntegrity::Ok,
+                    _ => RevisionIntegrity::Mismatch,
+                }
+            }
+        }
+    }
+
+    /// 修订能否分发到这个目标：完好，且在这个目标上验证通过。
+    pub(crate) fn distributable_to(
+        &self,
+        loc: &LegacyLocations,
+        revision: &str,
+        target: &str,
+    ) -> bool {
+        match self {
+            Self::Fresh => revision_distributable_to(loc, revision, target),
+            Self::Shown(_) => {
+                self.integrity(loc, revision) == RevisionIntegrity::Ok
+                    && has_passed(loc, revision, target)
+            }
+        }
+    }
+
+    /// 修订里的敏感内容。
+    pub(crate) fn scan(&self, content: &Path) -> AppResult<Arc<RevisionScan>> {
+        match self {
+            Self::Fresh => scan_revision_content(content).map(Arc::new),
+            Self::Shown(looked) => cached_scan(looked, content),
+        }
+    }
+}
 
 /// 相对路径、大小、修改时间；内容没动过就不必重读全部文件。
 type Stamp = Vec<(PathBuf, u64, Option<SystemTime>)>;
 
 const CACHE_LIMIT: usize = 2000;
 
-/// 只放在内存里、只供显示；登记时总是重新计算。
-fn cached_fingerprint(dir: &Path) -> AppResult<String> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Stamp, String)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let Some(stamp) = stamp(dir) else {
-        return revision_fingerprint(dir);
-    };
-    if let Ok(cache) = cache.lock() {
-        if let Some((known, fingerprint)) = cache.get(dir) {
+/// 每个目录上次的样子和当时算出的结果。同一个目录同时只算一次，其他读取等它算完再用。
+#[derive(Default)]
+struct Cache<T>(Mutex<HashMap<PathBuf, Slot<T>>>);
+type Slot<T> = Arc<Mutex<Option<(Arc<Stamp>, T)>>>;
+
+impl<T: Clone> Cache<T> {
+    fn read(
+        &self,
+        looked: &Looked,
+        dir: &Path,
+        compute: impl Fn(&Path) -> AppResult<T>,
+    ) -> AppResult<T> {
+        let Ok(real) = fs::canonicalize(dir) else {
+            return compute(dir);
+        };
+        let Some(stamp) = looked.stamp(&real) else {
+            return compute(dir);
+        };
+        let slot = {
+            let mut cache = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(slot) = cache.get(&real) {
+                slot.clone()
+            } else {
+                if cache.len() >= CACHE_LIMIT {
+                    cache.clear();
+                }
+                let slot = Slot::<T>::default();
+                cache.insert(real.clone(), slot.clone());
+                slot
+            }
+        };
+        let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((known, value)) = &*slot {
             if *known == stamp {
-                return Ok(fingerprint.clone());
+                return Ok(value.clone());
             }
         }
+        let value = compute(&real)?;
+        *slot = Some((stamp, value.clone()));
+        Ok(value)
     }
-    let fingerprint = revision_fingerprint(dir)?;
-    if let Ok(mut cache) = cache.lock() {
-        if cache.len() >= CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(dir.to_path_buf(), (stamp, fingerprint.clone()));
-    }
-    Ok(fingerprint)
+}
+
+/// 只放在内存里、只供显示；登记时总是重新计算。
+fn cached_fingerprint(looked: &Looked, dir: &Path) -> AppResult<String> {
+    static CACHE: LazyLock<Cache<String>> = LazyLock::new(Cache::default);
+    CACHE.read(looked, dir, revision_fingerprint)
+}
+
+/// 按目录的样子判断有没有变过，不能只认修订号：指纹不含 .git，扫描却要看到后来放进去的内容。
+fn cached_scan(looked: &Looked, dir: &Path) -> AppResult<Arc<RevisionScan>> {
+    static CACHE: LazyLock<Cache<Arc<RevisionScan>>> = LazyLock::new(Cache::default);
+    CACHE.read(looked, dir, |dir| scan_revision_content(dir).map(Arc::new))
 }
 
 fn stamp(dir: &Path) -> Option<Stamp> {
+    #[cfg(test)]
+    crate::work_log::note(crate::work_log::Work::Walk, dir);
     let mut files = Vec::new();
     for entry in walkdir::WalkDir::new(dir)
         .follow_links(false)
         .sort_by_file_name()
     {
         let entry = entry.ok()?;
-        let meta = fs::symlink_metadata(entry.path()).ok()?;
+        let meta = entry.metadata().ok()?;
         files.push((
             entry.path().strip_prefix(dir).ok()?.to_path_buf(),
             meta.len(),
@@ -700,8 +824,9 @@ mod tests {
         fs::write(dir.join("SKILL.md"), "一").unwrap();
         let check = |label: &str| {
             let expected = revision_fingerprint(&dir).unwrap();
-            assert_eq!(cached_fingerprint(&dir).unwrap(), expected, "{label}");
-            assert_eq!(cached_fingerprint(&dir).unwrap(), expected, "{label}（再读一次）");
+            let read = || Check::shown().fingerprint(&dir).unwrap();
+            assert_eq!(read(), expected, "{label}");
+            assert_eq!(read(), expected, "{label}（再读一次）");
             expected
         };
         let mut seen = BTreeSet::from([check("最初")]);
@@ -713,5 +838,27 @@ mod tests {
         assert!(seen.insert(check("改名")));
         fs::remove_file(dir.join("docs/b.md")).unwrap();
         assert!(!seen.insert(check("删文件")), "删掉后回到之前的内容");
+    }
+
+    #[test]
+    fn readers_of_one_folder_share_one_computation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("SKILL.md"), "一").unwrap();
+        let cache = Cache::<usize>::default();
+        let runs = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    cache
+                        .read(&Looked::default(), temp.path(), |_| {
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            Ok(runs.fetch_add(1, Ordering::SeqCst))
+                        })
+                        .unwrap()
+                });
+            }
+        });
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 }

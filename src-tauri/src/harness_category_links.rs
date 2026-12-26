@@ -5,6 +5,7 @@ use crate::{
     legacy_migration::{check_isolation_containment, library_initialized, LegacyLocations},
     library_install::{hidden_targets, install_records, local_harnesses, target_display_name},
     library_revisions::read_index,
+    local_copies::Check,
     variant_verification::canonical_target,
 };
 use serde::Serialize;
@@ -529,6 +530,15 @@ pub fn preview_link_distribution(
     loc: &LegacyLocations,
     req: &LinkDistributionRequest,
 ) -> AppResult<serde_json::Value> {
+    link_preview(loc, req, &Check::shown())
+}
+
+/// 供显示时可用缓存；关联分发执行前必须传 Check::Fresh。
+fn link_preview(
+    loc: &LegacyLocations,
+    req: &LinkDistributionRequest,
+    check: &Check,
+) -> AppResult<serde_json::Value> {
     if !library_initialized(loc) {
         return Err(uninitialized_error());
     }
@@ -595,7 +605,7 @@ pub fn preview_link_distribution(
         if targets.is_empty() && removes.is_empty() {
             continue;
         }
-        let preview = crate::distribution::preview_distribution(
+        let preview = crate::distribution::distribution_preview(
             loc,
             &crate::distribution::DistributionRequest {
                 skill: skill.name.clone(),
@@ -607,6 +617,7 @@ pub fn preview_link_distribution(
                 select: Vec::new(),
                 deselect: Vec::new(),
             },
+            check,
         )?;
         per_skill_preview_ids.insert(skill.name.clone(), preview.preview_id.clone());
         for item in preview
@@ -657,7 +668,7 @@ pub fn preview_link_distribution(
         if removes.is_empty() {
             continue;
         }
-        let preview = crate::distribution::preview_distribution(
+        let preview = crate::distribution::distribution_preview(
             loc,
             &crate::distribution::DistributionRequest {
                 skill: display.clone(),
@@ -669,6 +680,7 @@ pub fn preview_link_distribution(
                 select: Vec::new(),
                 deselect: Vec::new(),
             },
+            check,
         )?;
         per_skill_preview_ids.insert(display.clone(), preview.preview_id.clone());
         for item in preview
@@ -860,7 +872,7 @@ pub fn confirm_link_distribution(
         select: Vec::new(),
         deselect: Vec::new(),
     };
-    let mut overall = preview_link_distribution(loc, &preview_request)?;
+    let mut overall = link_preview(loc, &preview_request, &Check::Fresh)?;
     let selected = validate_confirmation(&overall, req)?;
     let original_items = overall["items"].as_array().cloned().unwrap_or_default();
     let mut skills = Vec::new();

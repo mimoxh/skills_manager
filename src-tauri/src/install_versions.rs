@@ -14,6 +14,7 @@ use crate::{
     },
     library_recommend::{compare_versions, effective_recommendation},
     library_revisions::read_index,
+    local_copies::Check,
     variant_verification::canonical_target,
 };
 use serde::{Deserialize, Serialize};
@@ -248,11 +249,13 @@ fn content_switch_blocked(
         VersionOperation::Rollback => ("暂不回退", "不回退"),
         _ => unreachable!("只有固定/回退会切换内容"),
     };
-    if !record_matches_disk(record) {
+    if !record_matches_disk(record, &Check::Fresh) {
         item.status = "blocked".to_string();
         let local_reason = crate::local_edits::read_state(loc)
             .ok()
-            .and_then(|state| crate::local_edits::classify_record(loc, &state, record))
+            .and_then(|state| {
+                crate::local_edits::classify_record(loc, &state, record, &Check::Fresh)
+            })
             .map(|view| {
                 crate::local_edits::guarded_reason(
                     &view.state,
@@ -322,7 +325,14 @@ fn versioned_install_item(
         VersionOperation::Rollback => "不能回退",
         _ => unreachable!(),
     };
-    if !distributable_for(loc, harnesses, Some(&record), &target_revision, target) {
+    if !distributable_for(
+        loc,
+        harnesses,
+        Some(&record),
+        &target_revision,
+        target,
+        &Check::Fresh,
+    ) {
         item.status = "blocked".to_string();
         item.reason = Some(format!(
             "修订 {target_revision} 未通过 {} 的验证（或修订不完整），{gate_verb}",
@@ -399,7 +409,7 @@ fn wrap_versioned_item(
             observed: install
                 .path
                 .as_deref()
-                .map(|path| observed_state(Path::new(path)))
+                .map(|path| observed_state(Path::new(path), &Check::Fresh))
                 .unwrap_or_else(|| "absent".to_string()),
             selectable,
             default_selected: selectable,
@@ -442,6 +452,7 @@ fn wrap_versioned_item(
         action,
         cause,
         planned.from_revision,
+        &Check::Fresh,
     )?;
     if wrapped.selectable {
         wrapped.method = Some("link".to_string());
@@ -495,7 +506,7 @@ fn unpin_item(
         observed: install
             .path
             .as_deref()
-            .map(|path| observed_state(Path::new(path)))
+            .map(|path| observed_state(Path::new(path), &Check::Fresh))
             .unwrap_or_else(|| "absent".to_string()),
         selectable,
         default_selected: selectable,
@@ -648,6 +659,7 @@ pub fn preview_versions(loc: &LegacyLocations, req: &VersionRequest) -> AppResul
                     &store,
                     &record.target,
                     &choices,
+                    &Check::Fresh,
                 )?);
                 item_skills.push(skill_name);
             }

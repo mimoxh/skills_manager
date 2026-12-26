@@ -9,6 +9,7 @@ use crate::{
         copy_revision, fail_point, LibraryIndex, LibraryOrigin, LibraryRevision, LibrarySkill,
         LibraryVariant, LibraryVersion, RevisionFile, RevisionIndex,
     },
+    local_copies::Check,
     variant_verification::{
         passed_verification_targets, pending_targets, record_verification, revision_verifications,
         revision_verified_for, PendingTarget, RevisionVerificationEntry, VerificationRecord,
@@ -186,13 +187,14 @@ fn revision_entry(
     variant_targets: &[String],
     general: bool,
     include_files: bool,
+    check: &Check,
 ) -> LibraryRevisionEntry {
-    let integrity = revision_integrity(loc, &revision.revision);
+    let integrity = check.integrity(loc, &revision.revision);
     let verifications = include_files.then(|| revision_verifications(loc, &revision.revision));
     let distributable_to = include_files.then(|| {
         passed_verification_targets(loc)
             .into_iter()
-            .filter(|target| revision_distributable_to(loc, &revision.revision, target))
+            .filter(|target| check.distributable_to(loc, &revision.revision, target))
             .collect()
     });
     let pending_targets =
@@ -255,6 +257,7 @@ fn skill_entry(
     loc: &LegacyLocations,
     skill: &LibrarySkill,
     include_files: bool,
+    check: &Check,
 ) -> LibrarySkillEntry {
     LibrarySkillEntry {
         name: skill.name.clone(),
@@ -291,6 +294,7 @@ fn skill_entry(
                                     &variant.targets,
                                     variant.is_generic(),
                                     include_files,
+                                    check,
                                 )
                             })
                             .collect(),
@@ -301,17 +305,18 @@ fn skill_entry(
     }
 }
 
-/// 只读列出资源库；每次现场校验修订完整性。
+/// 只读列出资源库；内容没动过的修订沿用上次的核对结果。
 pub fn list_library(loc: &LegacyLocations) -> AppResult<LibraryListing> {
     let path = library_path(loc);
     if !library_initialized(loc) {
         return Err(uninitialized_error());
     }
     let index = read_index(loc)?;
+    let check = Check::shown();
     let skills = index
         .skills
         .iter()
-        .map(|skill| skill_entry(loc, skill, false))
+        .map(|skill| skill_entry(loc, skill, false, &check))
         .collect();
     Ok(LibraryListing {
         initialized: true,
@@ -332,7 +337,7 @@ pub fn show_library_skill(loc: &LegacyLocations, name: &str) -> AppResult<Librar
         .iter()
         .find(|skill| crate::util::normalize_title(&skill.name) == normalized)
         .ok_or_else(|| AppError::Message(format!("资源库中没有名为「{name}」的 Skill")))?;
-    Ok(skill_entry(loc, skill, true))
+    Ok(skill_entry(loc, skill, true, &Check::shown()))
 }
 
 /// 读取修订中列出的一个文本文件；最多返回 256 KiB，路径不得越出修订内容。
@@ -410,6 +415,14 @@ pub fn read_revision_file(
         text: String::from_utf8_lossy(&bytes).to_string(),
         truncated,
     })
+}
+
+/// 修订的内容目录；revision.json 或 content 缺失时没有。
+pub(crate) fn existing_content(loc: &LegacyLocations, revision: &str) -> Option<PathBuf> {
+    let hex = revision_hex(revision)?;
+    let dir = library_path(loc).join("revisions").join(hex);
+    let content = dir.join("content");
+    (content.is_dir() && dir.join("revision.json").is_file()).then_some(content)
 }
 
 /// 现场校验一个修订：revision.json 或 content 缺失为 missing，指纹不符为 mismatch。

@@ -1626,6 +1626,20 @@ pub(crate) fn passed_verification_targets(loc: &LegacyLocations) -> Vec<String> 
         .unwrap_or_default()
 }
 
+/// 当前是否存在该目标的 passed 记录。
+pub(crate) fn has_passed(loc: &LegacyLocations, revision: &str, target: &str) -> bool {
+    let Ok(revision) = normalize_revision(revision) else {
+        return false;
+    };
+    read_store(loc)
+        .map(|store| {
+            store.records.iter().any(|record| {
+                record.revision == revision && record.target == target && record.status == "passed"
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// 修订完好且当前存在该目标的 passed 记录时才可视为已验证。
 pub fn revision_verified_for(loc: &LegacyLocations, revision: &str, target: &str) -> bool {
     let Ok(revision) = normalize_revision(revision) else {
@@ -1634,13 +1648,7 @@ pub fn revision_verified_for(loc: &LegacyLocations, revision: &str, target: &str
     if revision_integrity(loc, &revision) != RevisionIntegrity::Ok {
         return false;
     }
-    read_store(loc)
-        .map(|store| {
-            store.records.iter().any(|record| {
-                record.revision == revision && record.target == target && record.status == "passed"
-            })
-        })
-        .unwrap_or(false)
+    has_passed(loc, &revision, target)
 }
 
 fn configured_targets(loc: &LegacyLocations) -> (BTreeSet<String>, BTreeMap<String, String>) {

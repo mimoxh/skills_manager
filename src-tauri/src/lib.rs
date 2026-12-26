@@ -71,6 +71,10 @@ pub mod store;
 pub mod sync;
 pub mod util;
 pub mod variant_verification;
+#[cfg(test)]
+mod repeat_reads;
+#[cfg(test)]
+mod work_log;
 mod storable_names;
 #[cfg(test)]
 #[path = "../tests/support/disk_names.rs"]

@@ -274,6 +274,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 只读保护的范围：Windows 用只读属性加一条「拒绝所有人写入与删除」的权限项，macOS/Linux 去掉写权限位。它防的是误改，挡不住管理员、root 或有意修改权限的程序；exFAT/FAT 等不支持权限的磁盘上只能部分生效；另有硬链接的文件不会加保护，以免影响修订之外的同一份文件。没有完全受保护时，`library-show` 的 `writeProtected` 为 `false`（桌面显示「未完全受只读保护」），内容校验照常进行。Harness 若要往自己的 Skill 目录写文件，请改用复制安装。
 - 要手工删除整个数据目录，先解除只读：Windows 依次运行 `icacls "<数据目录>\library" /remove:d *S-1-1-0 /T /L /Q` 与 `attrib -R "<数据目录>\library\*" /S /D`；macOS/Linux 运行 `chmod -R u+w "<数据目录>/library"`。
 - 修订仍被改动时（旧版本遗留或绕过了保护），会被检测为 `资源库内容被直接修改`。新版同步会跳过该修订，既不覆盖远端也不覆盖本机；可用 `library-revision-import <修订>` 把当前内容导入为待验证草稿。存在完好的 copy 安装或新版同步远端对象时，可用 `library-revision-restore <修订>` 预览并确认恢复原状；恢复前同样先备份被修改内容。没有可靠来源时只能导入为新修订。
+- 资源库列表、本机修改、同步状态、接管登记预览和分类关联预览按文件大小和修改时间判断内容有没有变过，没变就沿用上次的核对结果（只在内存里）。上传、分发和登记执行前总会重新核对全部内容，所以大小和时间都没变的改动，界面可能暂时显示完好，但不会被上传、分发或登记。
 - 暂停同样作用于版本更新与删除后的卸载建议：本机已修改、本机自管、资源库直改或目录缺失的跟随安装，在 `library-installs` 的 `updateSuggestions` 与 `library-update` 预览中为 `blocked`，`reason` 与分发预览相同；上游更新入库或推荐推进都不会改动这些安装，其他安装照常更新。`library-pin` 与 `library-rollback` 遇到本机已修改的安装同样为 `blocked`，`reason` 写明可保留、存回或替换。已删除 Skill 的卸载建议也不会移除本机已修改或本机自管的内容；其中本机已修改项只提示保留（`library-local-keep`）、存回为草稿（`library-local-save`）或在 Harness 中自行删除该目录，不再建议替换；本机自管项只提示存回为草稿（有安装记录时）或自行删除。`library-local-edits` 列出已删除 Skill 的这些项时，理由和选项与此相同。
 - MCP 只读：`list_local_edits` 返回与 CLI `library-local-edits --json` 相同的结果，不提供保留、存回、替换、导入或恢复工具；这些变更只能由 CLI 或桌面确认执行。
 

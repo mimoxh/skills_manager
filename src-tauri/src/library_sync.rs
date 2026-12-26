@@ -11,6 +11,7 @@ use crate::{
     },
     library_revisions::{revision_integrity, RevisionIntegrity},
     library_sync_meta::{MetaItem, MetadataConflict, MetadataReportItem},
+    local_copies::Check,
     sync::{create_shared_object, transport::s3::PROBE_DIR, Crypto, S3Transport, SyncTransport},
 };
 use serde::{Deserialize, Serialize};
@@ -2097,23 +2098,21 @@ fn offline_review_items(
     loc: &LegacyLocations,
     state: &LibrarySyncState,
     index: &LibraryIndex,
+    check: &Check,
 ) -> AppResult<(Vec<SyncBlockedItem>, Vec<SyncExcludedItem>)> {
     let remote = state.remote_revisions.iter().collect::<BTreeSet<_>>();
     let mut scans = BTreeMap::new();
     let mut pending = BTreeMap::<String, SyncBlockedItem>::new();
     let mut excluded = BTreeMap::<String, SyncExcludedItem>::new();
     for placement in local_placements(index) {
-        if revision_integrity(loc, &placement.revision) != RevisionIntegrity::Ok {
+        if check.integrity(loc, &placement.revision) != RevisionIntegrity::Ok {
             continue;
         }
         let Some(content) = revision_content_path(loc, &placement.revision) else {
             continue;
         };
         if !scans.contains_key(&placement.revision) {
-            scans.insert(
-                placement.revision.clone(),
-                crate::library_sync_scan::scan_revision_content(&content)?,
-            );
+            scans.insert(placement.revision.clone(), check.scan(&content)?);
         }
         let scan = scans.get(&placement.revision).expect("扫描结果刚写入");
         let decision = state
@@ -2189,7 +2188,8 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
         && has_secret_access_key
         && (!state.encrypt || has_password);
     let index = crate::library_revisions::read_index(loc)?;
-    let (pending_review, excluded_revisions) = offline_review_items(loc, &state, &index)?;
+    let check = Check::shown();
+    let (pending_review, excluded_revisions) = offline_review_items(loc, &state, &index, &check)?;
     // 只读合并持久队列与当前待上传集合：不写文件；未持久化的新项 enqueuedAt 为 null、attempts 0。
     // 未配置 endpoint/bucket 时不报告待补传（这些机器从未开启同步）。
     let endpoints_configured = state
@@ -2201,7 +2201,7 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
             .as_deref()
             .is_some_and(|value| !value.is_empty());
     let pending_uploads = if endpoints_configured {
-        let pending = pending_upload_placements(loc, &state, &index)?;
+        let pending = pending_upload_placements(loc, &state, &index, &check)?;
         let persisted = load_queue(loc)?
             .map(|queue| queue.items)
             .unwrap_or_default();
@@ -2402,11 +2402,12 @@ pub(crate) struct PendingPlacement {
 
 /// 「待上传」判定与 push_local_entries 的上传条件一致：本机修订、完整性 Ok、指纹合法、
 /// 不在 state.remote_revisions、无符号链接、无硬规则命中、用户未排除、（无软规则命中或已确认非敏感）。
-/// 同一修订多处放置时取第一处。
+/// 同一修订多处放置时取第一处。这里可沿显示缓存；push_local_entries 上传前仍会现场重验。
 pub(crate) fn pending_upload_placements(
     loc: &LegacyLocations,
     state: &LibrarySyncState,
     index: &LibraryIndex,
+    check: &Check,
 ) -> AppResult<Vec<PendingPlacement>> {
     let remote = state.remote_revisions.iter().collect::<BTreeSet<_>>();
     let mut scans = BTreeMap::new();
@@ -2416,7 +2417,7 @@ pub(crate) fn pending_upload_placements(
         if seen.contains(&placement.revision) || remote.contains(&placement.revision) {
             continue;
         }
-        if revision_integrity(loc, &placement.revision) != RevisionIntegrity::Ok {
+        if check.integrity(loc, &placement.revision) != RevisionIntegrity::Ok {
             continue;
         }
         let Some(content) = revision_content_path(loc, &placement.revision) else {
@@ -2426,10 +2427,7 @@ pub(crate) fn pending_upload_placements(
             continue;
         }
         if !scans.contains_key(&placement.revision) {
-            scans.insert(
-                placement.revision.clone(),
-                crate::library_sync_scan::scan_revision_content(&content)?,
-            );
+            scans.insert(placement.revision.clone(), check.scan(&content)?);
         }
         let scan = scans.get(&placement.revision).expect("扫描结果刚写入");
         if !scan.hard.is_empty() {
@@ -2505,7 +2503,7 @@ fn refresh_queue_items(
 /// 读取当前资源库与 state，刷新并保存持久队列。
 fn refresh_and_save_queue(loc: &LegacyLocations, state: &LibrarySyncState) -> AppResult<()> {
     let index = crate::library_revisions::read_index(loc)?;
-    let pending = pending_upload_placements(loc, state, &index)?;
+    let pending = pending_upload_placements(loc, state, &index, &Check::shown())?;
     let existing = load_queue(loc)?
         .map(|queue| queue.items)
         .unwrap_or_default();
@@ -2643,7 +2641,8 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
             let _ = save_state(loc, &state);
             // 失败：刷新后所有项 attempts+1、lastAttemptAt=now、lastError=已脱敏错误；不删除任何项。
             if let Ok(index) = crate::library_revisions::read_index(loc) {
-                if let Ok(pending) = pending_upload_placements(loc, &state, &index) {
+                if let Ok(pending) = pending_upload_placements(loc, &state, &index, &Check::shown())
+                {
                     let existing = load_queue(loc)
                         .ok()
                         .flatten()
