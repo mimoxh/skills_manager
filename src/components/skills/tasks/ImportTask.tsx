@@ -6,6 +6,7 @@ import { pickPath } from "../../../lib/utils";
 import { useShell } from "../../../shell";
 import type { CompareItem, ImportScan } from "../../../types";
 import { Button, Choice, Field, Note, Seg } from "../../ui/kit";
+import { DependencyNote } from "./DependencyNote";
 import { EMPTY_CHOICE, SameName, decisionOf, defaultHistory, type SameNameState } from "./SameName";
 
 type Kind = "folder" | "zip" | "git";
@@ -50,8 +51,8 @@ export function ImportTask() {
       setDiffs({});
       setChoices({});
       setWaiting([]);
-      // 全新的默认勾上；同名的要本人决定，不替你勾。
-      setPicked(next.skills.filter((skill) => !skill.existingSkill).map((skill) => skill.path));
+      // 全新的默认勾上；同名的要本人决定，不替你勾；带大依赖目录的也由本人决定。
+      setPicked(next.skills.filter((skill) => !skill.existingSkill && !skill.dependencies?.length).map((skill) => skill.path));
     } catch (cause) {
       setScan(null);
       setError(errorText(cause));
@@ -153,7 +154,7 @@ export function ImportTask() {
                   <Choice
                     checked={checked}
                     data-import={skill.path}
-                    detail={<>{skill.description ?? "没有简介"}<span className="sm-block sm-mono sm-brk">{skill.location}</span></>}
+                    detail={<>{skill.description ?? "没有简介"}<span className="sm-block sm-mono sm-brk">{skill.location}</span><DependencyNote again="重新读取" list={skill.dependencies} /></>}
                     disabled={busy !== null}
                     kind="checkbox"
                     onSelect={() => setPicked((now) => (checked ? now.filter((path) => path !== skill.path) : [...now, skill.path]))}

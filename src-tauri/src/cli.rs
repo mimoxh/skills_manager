@@ -2016,6 +2016,22 @@ pub fn library_recommend(args: &[String]) -> AppResult<()> {
     Ok(())
 }
 
+/// 打印一个技能的大依赖目录提示。
+fn print_dependency_hint(dependencies: &[crate::library_import::DependencyDir]) {
+    if dependencies.is_empty() {
+        return;
+    }
+    let total: usize = dependencies.iter().map(|dir| dir.files).sum();
+    let paths = dependencies
+        .iter()
+        .map(|dir| dir.path.as_str())
+        .collect::<Vec<_>>()
+        .join("、");
+    println!(
+        "  含 {total} 个依赖文件（{paths}），会随它一起收进资源库；不想带入请先在来源里去掉，本程序不会替你删"
+    );
+}
+
 /// 只读扫描统一导入来源，列出名称、简介、位置与同名冲突；不写资源库。
 pub fn library_scan(args: &[String]) -> AppResult<()> {
     attach_console_if_needed(Some("library-scan"));
@@ -2058,6 +2074,7 @@ pub fn library_scan(args: &[String]) -> AppResult<()> {
             skill.path, skill.name, description, existing
         );
         println!("  来源 {}", skill.location);
+        print_dependency_hint(&skill.dependencies);
     }
     println!("提示：library-import <来源> --select <路径>");
     Ok(())
@@ -2209,6 +2226,7 @@ pub fn harness_scan(args: &[String]) -> AppResult<()> {
             };
             println!("  位置 {}{}{}", copy.path, link, pending);
         }
+        print_dependency_hint(&skill.dependencies);
         if let Some(in_library) = &skill.in_library {
             println!(
                 "  资源库已有相同内容：{} / {} / {}",

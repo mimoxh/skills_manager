@@ -3,12 +3,20 @@ import type {
   AgentProfile,
   ChangeRequest,
   ChangeRequestMcpDefinition,
+  DependencyDir,
   HarnessPreset,
   LibraryMcpServer,
   LibraryOrigin,
 } from "../types";
 
 export const names = (list: string[]) => list.join("、");
+
+/** 大依赖目录的文件总数和位置；没有就不提示。 */
+export function dependencyText(list?: DependencyDir[]): string | null {
+  if (!list?.length) return null;
+  const files = list.reduce((total, item) => total + item.files, 0);
+  return `含 ${files.toLocaleString("zh-CN")} 个依赖文件（${names(list.map((item) => item.path))}）`;
+}
 
 export function shortRevision(revision?: string | null): string {
   return revision ? revision.replace(/^sha256:/, "").slice(0, 12) : "—";

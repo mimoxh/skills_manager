@@ -298,6 +298,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 
 - 桌面资源库列表的「导入技能」和 CLI `library-scan` / `library-import` 是同一入口，支持文件夹、ZIP 文件与 Git URL（`file://`、`https://`、`http://`、`ssh://`、`git://` 以及 `user@host:path` 的 scp 写法）；Git 子目录链接支持 `/tree/<ref>/<subdir>`、`/blob/<ref>/<subdir>/SKILL.md`、GitLab 的 `/-/tree/…` 与 Gitea/Forgejo 的 `/src/branch/…`。
 - 导入必须先扫描再勾选，扫描结果默认全部不勾选；识别规则是目录含 `SKILL.md`、`skill.json`、`skill.yaml` 或 `skill.yml` 之一，最多向下 4 层，跳过点开头的目录、`node_modules`、`target`、`dist`，不跟随符号链接，命中技能的目录不再向下。
+- 扫描结果的 `dependencies` 列出文件数达到 200 的依赖目录（`node_modules`、`bower_components`、`.venv`、`venv`）。只是提示：勾选后仍整份带入，本程序不会删减；不想带入，先在来源里去掉再扫描。桌面对这类 Skill 不默认勾选。
 - 原始文件夹、ZIP 与仓库逐字节不变。每个勾选项成为一个新 Skill（一个通用变体、一个版本、一个修订，首个版本自动推荐）并记录来源：文件夹路径、ZIP 与条目路径，或 Git URL、仓库内路径、ref 与 commit。
 - 与资源库已有 Skill 同名时不自动合并：未确认的项目保持等待且不入库；先用 `library-compare` 查看差异，再用 `--decide` 确认归并方式。勾选路径未知或勾选的非同名项之间规范化同名仍整体拒绝、零写入。
 - ZIP 在写出任何文件前先检查全部条目；含路径穿越或绝对路径条目时整个 ZIP 拒绝且不写出文件。Git 拉取失败、仓库子目录不存在或扫描不到技能时资源库不变并说明原因。
@@ -317,6 +318,7 @@ debug 构建（`npm run desktop:dev`、`cargo run`、`cargo test` 启动的程�
 - 桌面资源库列表的「发现已有技能」和 CLI `harness-scan` / `harness-takeover` 扫描各 Harness 中尚未管理的技能：范围是预设识别到的以及已保存/自建的 Harness 技能目录，也包括共享目录 `~/.agents/skills`；程序旁的 Skills 中枢（`skills/`）、系统自带、应用内置和 Orca Bot 的目录不参与扫描。指向别处的链接标为 `externalLink`，只读显示。
 - 以下副本算作已管理、不再列出：链接进 hub 或资源库的副本；旧版分发记录中内容未变化的副本；接管后经分发预览确认登记的副本。同一内容按修订指纹合并为一行，显示它出现的全部 Harness 与各副本位置（含链接标记）。
 - 接管走统一导入流程，同名技能同样经过 `library-compare` 查看差异并用 `--decide` 确认归并方式，不会自动合并。Harness 原件绝不删除、移动或改写；指向资源库外的符号链接只读取，不跟随写入。接管的副本在分发预览确认前保持「待确认」，确认后才登记为本程序管理（桌面点「全部登记」，命令行用 `library-takeover-register`，或在分发预览中勾选对应的接管登记项并确认）。
+- 接管扫描同样用 `dependencies` 提示大依赖目录；接管会收进整份内容，原件不动。
 - MCP 只提供只读工具 `scan_harness_skills`（结果与 CLI `harness-scan --json` 相同），不提供接管工具。
 
 ### 清理失效的旧安装记录

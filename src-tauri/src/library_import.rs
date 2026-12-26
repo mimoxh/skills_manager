@@ -35,6 +35,55 @@ pub struct ImportScan {
     pub skills: Vec<ImportCandidate>,
 }
 
+/// 一个依赖目录的提示；只是提示，内容仍整份处理。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyDir {
+    pub path: String,
+    pub files: usize,
+}
+
+/// 常见的依赖目录名；只在扫描时提示，不改变导入内容。
+const DEPENDENCY_DIR_NAMES: [&str; 4] = ["node_modules", "bower_components", ".venv", "venv"];
+/// 文件少于这个数不值得打扰。
+const DEPENDENCY_FILE_HINT_LIMIT: usize = 200;
+
+/// 找出技能里值得提示的依赖目录；根目录本身可以是链接，里面的链接不跟随。
+pub(crate) fn dependency_dirs(skill: &Path) -> Vec<DependencyDir> {
+    let mut found = Vec::new();
+    let mut walk = walkdir::WalkDir::new(skill)
+        .min_depth(1)
+        .sort_by_file_name()
+        .into_iter();
+    while let Some(entry) = walk.next() {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy();
+        if !entry.file_type().is_dir() || !DEPENDENCY_DIR_NAMES.contains(&name.as_ref()) {
+            continue;
+        }
+        walk.skip_current_dir();
+        let files = walkdir::WalkDir::new(entry.path())
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.file_type().is_file())
+            .count();
+        if files >= DEPENDENCY_FILE_HINT_LIMIT {
+            found.push(DependencyDir {
+                path: entry
+                    .path()
+                    .strip_prefix(skill)
+                    .unwrap_or(entry.path())
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                files,
+            });
+        }
+    }
+    found
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportCandidate {
@@ -44,6 +93,8 @@ pub struct ImportCandidate {
     pub version: Option<String>,
     pub location: String,
     pub selected: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<DependencyDir>,
     pub existing_skill: Option<String>,
     #[serde(skip)]
     pub(crate) real_dir: PathBuf,
@@ -704,6 +755,7 @@ fn scan_prepared(loc: &LegacyLocations, input: &str) -> AppResult<(ImportScan, P
             version,
             location,
             selected: false,
+            dependencies: dependency_dirs(&directory),
             existing_skill,
             real_dir: directory,
             container_path,

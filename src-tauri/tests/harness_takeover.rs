@@ -1464,3 +1464,56 @@ fn pending_error_lists_every_waiting_same_name_item() {
         assert!(stderr.contains(text), "stderr 缺少 {text}：{stderr}");
     }
 }
+
+/// 接管前说明有多少依赖文件；第一份副本是链接时，数的是链接指向的内容。
+#[test]
+fn scan_reports_large_dependency_folders_and_takeover_keeps_them() {
+    let (_temp, iso) = fixture();
+    let shared = native(iso.join("home/.agents/skills/kit"));
+    write_skill(&shared, "kit", "工具包", "正文。");
+    let modules = shared.join("node_modules");
+    fs::create_dir_all(&modules).unwrap();
+    for index in 0..200 {
+        fs::write(
+            modules.join(format!("{index}.js")),
+            format!("module.exports = {index};\n"),
+        )
+        .unwrap();
+    }
+    let link = native(iso.join("home/.claude/skills/kit"));
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    symlink_dir(&shared, &link);
+    write_codex_skill(&iso, "plain", "plain", "没有依赖", "正文。");
+    let before = full_snapshot(&iso.join("home/.agents"), &[]);
+
+    let scan = scan_json(&iso);
+    let kit = scanned_skill(&scan, "kit");
+    assert_eq!(kit["copies"].as_array().unwrap().len(), 2, "{kit}");
+    assert_eq!(
+        kit["dependencies"],
+        serde_json::json!([{"path": "node_modules", "files": 200}])
+    );
+    assert!(
+        scanned_skill(&scan, "plain").get("dependencies").is_none(),
+        "{scan}"
+    );
+    let text = String::from_utf8_lossy(&run(&["harness-scan"], &iso).stdout).to_string();
+    assert!(text.contains("含 200 个依赖文件（node_modules）"), "{text}");
+
+    let id = kit["id"].as_str().unwrap().to_string();
+    let output = confirm::write(|| run(&["harness-takeover", "--select", &id, "--json"], &iso));
+    json_stdout(&output, "harness-takeover");
+    let show = json_stdout(
+        &run(&["library-show", "kit", "--json"], &iso),
+        "library-show",
+    );
+    let files = show["variants"][0]["versions"][0]["revisions"][0]["files"]
+        .as_array()
+        .unwrap();
+    assert_eq!(files.len(), 1 + 200, "接管收进整份内容");
+    assert_eq!(
+        full_snapshot(&iso.join("home/.agents"), &[]),
+        before,
+        "原件不动"
+    );
+}

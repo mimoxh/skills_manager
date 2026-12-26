@@ -1191,6 +1191,29 @@ export const flows = [
     },
   },
   {
+    name: "带大依赖目录的 Skill：说明有多少依赖文件，不替本人勾选，勾了就整份带入",
+    async run(open) {
+      const { page, calls, shot } = await start(open, { synthetic: { machine: true, interval: 0 } });
+      await nav(page, "skills");
+      await button(page, "导入").click();
+      await button(page, "浏览…").click();
+      const kit = page.locator("[data-import=motion-kit]");
+      await kit.getByText("含 5,313 个依赖文件（scripts/node_modules）").waitFor();
+      assert.equal(await kit.getAttribute("aria-checked"), "false", "要不要带入由本人决定");
+      assert.equal(await page.locator("[data-import=csv-diff]").getAttribute("aria-checked"), "true");
+      assert.equal(await page.locator("[data-import=csv-diff]").getByText("依赖文件").count(), 0);
+      await shot("13-import-dependencies-light-1280x820");
+      await kit.click();
+      await button(page, "导入所选 2 项").click();
+      await toast(page, "已导入 csv-diff、motion-kit");
+      assert.deepEqual((await calls("import_library_skills"))[0], { source: "C:\\Users\\demo\\Documents\\skills", paths: ["csv-diff", "motion-kit"], decisions: [] });
+      await button(page.locator(".sm-listbar"), "更多").click();
+      await page.getByRole("menuitem", { name: /^接管已有 Skill/ }).click();
+      await page.locator("[data-adopt=h5]").getByText("含 1,204 个依赖文件（node_modules）").waitFor();
+      assert.equal(await page.locator("[data-adopt=h1]").getByText("依赖文件").count(), 0);
+    },
+  },
+  {
     name: "窗口：标题栏拖动、双击最大化与三个按钮",
     async run(open) {
       const { page } = await start(open);

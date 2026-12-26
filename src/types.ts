@@ -592,6 +592,12 @@ export interface ImportSource {
   commit?: string | null;
 }
 
+/** 文件很多的依赖目录，例如 node_modules；只作提示。 */
+export interface DependencyDir {
+  path: string;
+  files: number;
+}
+
 export interface ImportCandidate {
   path: string;
   name: string;
@@ -600,6 +606,7 @@ export interface ImportCandidate {
   location: string;
   selected: boolean;
   existingSkill?: string | null;
+  dependencies?: DependencyDir[];
 }
 
 export interface ImportScan {
@@ -766,6 +773,7 @@ export interface HarnessSkill {
   existingSkill?: string | null;
   inLibrary?: LibraryRevisionLocation | null;
   selected: boolean;
+  dependencies?: DependencyDir[];
 }
 
 export interface LibraryRevisionLocation {
