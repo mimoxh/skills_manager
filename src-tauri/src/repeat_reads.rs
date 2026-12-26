@@ -15,7 +15,9 @@ use crate::{
     },
     legacy_migration::LegacyLocations,
     library_install::{install_records, list_installs, revision_content_dir},
-    library_revisions::{list_library, read_index},
+    library_revisions::{
+        library_skill_detail, list_library, read_index, revision_file_list, show_library_skill,
+    },
     library_sync::{library_sync_status, run_library_sync, save_library_sync_config},
     local_edits::list_local_edits,
     work_log::{watch, Work},
@@ -486,6 +488,36 @@ fn changing_one_file_rereads_only_its_folder() {
             "改动要如实显示"
         );
         assert_eq!(machine.library_integrity("alpha"), "ok");
+    });
+}
+
+// ── 详情 ──────────────────────────────────────────────────────────────
+
+#[test]
+fn desktop_detail_leaves_the_file_list_for_later() {
+    isolated("desktop_detail_leaves_the_file_list_for_later", |machine| {
+        let revision_of =
+            |skill: Value| skill["variants"][0]["versions"][0]["revisions"][0].clone();
+        let detail = revision_of(json_of(library_skill_detail(&machine.loc, "alpha")));
+        assert_eq!(detail["integrity"], "ok");
+        assert_eq!(detail["verifications"], json!([]));
+        assert!(detail.get("files").is_none(), "{detail:#}");
+        assert!(detail.get("writeProtected").is_none(), "{detail:#}");
+
+        let list = json_of(revision_file_list(&machine.loc, &machine.revision("alpha")));
+        let mut paths: Vec<&str> = list["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect();
+        paths.sort();
+        assert_eq!(paths, ["SKILL.md", "docs/a.md"]);
+        assert_eq!(list["writeProtected"], true);
+
+        let full = revision_of(json_of(show_library_skill(&machine.loc, "alpha")));
+        assert_eq!(full["files"], list["files"], "命令行与 MCP 的详情照旧");
+        assert_eq!(full["writeProtected"], true);
     });
 }
 

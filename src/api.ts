@@ -34,6 +34,7 @@ import type {
   LibraryRecommendOutcome,
   LibrarySkillEntry,
   LibraryVerificationOutcome,
+  LibraryRevisionFiles,
   RevisionFileText,
   DraftDetail,
   DraftListOutcome,
@@ -342,6 +343,11 @@ export const api = {
         throw new Error("Library upstream confirmation is available in the desktop app");
       },
     );
+  },
+  getLibraryRevisionFiles(revision: string) {
+    return command<LibraryRevisionFiles>("get_library_revision_files", { revision }, () => {
+      throw new Error("Library revision files are available in the desktop app");
+    });
   },
   readLibraryRevisionFile(revision: string, path: string) {
     return command<RevisionFileText>("read_library_revision_file", { revision, path }, () => {

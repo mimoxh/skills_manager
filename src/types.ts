@@ -381,13 +381,17 @@ export interface LibraryRevisionEntry {
   importedAt: string;
   origins: LibraryOrigin[];
   integrity: "ok" | "mismatch" | "missing";
-  /** 只读保护是否覆盖整个修订；只在详情中返回。 */
-  writeProtected?: boolean;
   distributable: boolean;
-  files?: LibraryRevisionFile[];
   verifications?: LibraryRevisionVerification[];
   pendingTargets?: PendingTarget[];
   distributableTo?: string[];
+}
+
+/** 文件清单和只读核对只在打开「验证与文件」时读取。 */
+export interface LibraryRevisionFiles {
+  revision: string;
+  files: LibraryRevisionFile[];
+  writeProtected: boolean;
 }
 
 export interface LibraryVersionEntry {

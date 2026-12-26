@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { FileCode, FileText } from "lucide-react";
+import { FileCode, FileText, ShieldAlert } from "lucide-react";
 import { api } from "../../api";
 import { errorText, shortRevision } from "../../lib/text";
 import { fileSize } from "../../lib/text";
-import type { LibraryRevisionEntry, LibrarySkillEntry, RevisionFileText } from "../../types";
-import { Icon, Note, Select } from "../ui/kit";
+import type { LibraryRevisionEntry, LibraryRevisionFiles, LibrarySkillEntry, RevisionFileText } from "../../types";
+import { Icon, Note, Select, Tag } from "../ui/kit";
 import { Markdown, splitFrontmatter } from "../ui/Markdown";
 import { generalVariant } from "./model";
 import { Verification } from "./Verification";
@@ -44,10 +44,22 @@ export function VerifyTab({ skill, onChanged }: { skill: LibrarySkillEntry; onCh
 const isCode = (path: string) => !/\.(md|markdown|txt)$/i.test(path);
 
 function Files({ revision }: { revision: LibraryRevisionEntry }) {
-  const files = [...(revision.files ?? [])].sort((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md") || a.path.localeCompare(b.path));
-  const [path, setPath] = useState(files[0]?.path ?? null);
+  const [listing, setListing] = useState<LibraryRevisionFiles | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
   const [content, setContent] = useState<RevisionFileText | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const files = [...(listing?.files ?? [])].sort((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md") || a.path.localeCompare(b.path));
+  const path = picked ?? files[0]?.path ?? null;
+
+  useEffect(() => {
+    let current = true;
+    api.getLibraryRevisionFiles(revision.revision)
+      .then((next) => current && setListing(next))
+      .catch((cause) => current && setError(errorText(cause)));
+    return () => {
+      current = false;
+    };
+  }, [revision.revision]);
 
   useEffect(() => {
     if (!path) return;
@@ -64,11 +76,17 @@ function Files({ revision }: { revision: LibraryRevisionEntry }) {
 
   return (
     <>
-      <div className="sm-sect sm-sect-tight"><h2>文件</h2><span className="sm-t3">{files.length} 个 · 只读</span></div>
+      <div className="sm-sect sm-sect-tight">
+        <h2>文件</h2>
+        {listing && <span className="sm-t3">{files.length} 个{listing.writeProtected ? " · 只读" : ""}</span>}
+        {listing && !listing.writeProtected && revision.integrity !== "missing" && (
+          <Tag icon={ShieldAlert} title="有文件或目录没能设为只读（例如所在磁盘不支持权限，或文件另有硬链接）。请不要直接修改，要改请新建草稿。" tone="amber">未完全只读</Tag>
+        )}
+      </div>
       <div className="sm-files">
         <nav aria-label="文件">
           {files.map((file) => (
-            <button aria-pressed={file.path === path} key={file.path} onClick={() => setPath(file.path)} title={`${file.path} · ${fileSize(file.size)}`} type="button">
+            <button aria-pressed={file.path === path} key={file.path} onClick={() => setPicked(file.path)} title={`${file.path} · ${fileSize(file.size)}`} type="button">
               <Icon icon={isCode(file.path) ? FileCode : FileText} size={15} />
               <span className="sm-cut">{file.path}</span>
             </button>
@@ -76,7 +94,7 @@ function Files({ revision }: { revision: LibraryRevisionEntry }) {
         </nav>
         <div className="sm-doc">
           {error && <Note tone="red">{error}</Note>}
-          {!content && !error && <p className="sm-t3">{path ? "读取中…" : "没有文件"}</p>}
+          {!content && !error && <p className="sm-t3">{path || !listing ? "读取中…" : "没有文件"}</p>}
           {content?.truncated && <p className="sm-t3">文件较大，只显示前 256 KiB。</p>}
           {content && <FileBody path={content.path} text={content.text} />}
         </div>

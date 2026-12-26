@@ -1166,6 +1166,31 @@ export const flows = [
     },
   },
   {
+    name: "文件清单和只读核对：打开「验证与文件」才读，之后刷新不重读",
+    async run(open) {
+      const { page, calls } = await start(open, { synthetic: { interval: 0 } });
+      const lists = async () => (await calls("get_library_revision_files")).length;
+      await nav(page, "skills");
+      await page.locator("[data-skill=pdf-tools]").click();
+      for (const tab of ["变体与版本", "历史", "概览与分发"]) await page.getByRole("tab", { name: tab }).click();
+      await idle(page);
+      assert.equal(await lists(), 0, "没打开就不读");
+      await page.getByRole("tab", { name: "验证与文件" }).click();
+      await page.getByText("3 个 · 只读").waitFor();
+      await page.getByRole("heading", { name: "什么时候用" }).waitFor();
+      assert.equal(await lists(), 1);
+      await button(page.locator(".sm-skill-head"), "更多操作").click();
+      await page.getByRole("menuitem", { name: "解除分类锁定" }).click();
+      await idle(page);
+      assert.equal(await lists(), 1, "刷新详情时不再列一遍文件");
+      await page.getByLabel("查看哪个版本").selectOption({ label: "general · v2.1.0" });
+      await page.getByText("未完全只读").waitFor();
+      assert.equal(await lists(), 2);
+      const [first, second] = await calls("get_library_revision_files");
+      assert.notEqual(first.revision, second.revision);
+    },
+  },
+  {
     name: "窗口：标题栏拖动、双击最大化与三个按钮",
     async run(open) {
       const { page } = await start(open);

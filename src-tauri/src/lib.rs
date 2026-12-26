@@ -235,6 +235,7 @@ pub fn run() {
             preview_library_upstream,
             confirm_library_upstream,
             read_library_revision_file,
+            get_library_revision_files,
             get_library_skill_history,
             set_library_recommended,
             scan_library_import,

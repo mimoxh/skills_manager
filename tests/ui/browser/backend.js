@@ -81,7 +81,7 @@
   const FILES = ["SKILL.md", "references/checklist.md", "scripts/run.py"];
   const revision = (name, version, minutes, origin, integrity = "ok") => ({
     revision: rev(`${name}@${version}`), importedAt: ago(minutes), origins: [origin], integrity, distributable: integrity === "ok",
-    writeProtected: true, distributableTo: ["claudeCode", "codex", "trae", "cursor", "claude"], pendingTargets: [],
+    writeProtected: name !== "pdf-tools" || version !== "2.1.0", distributableTo: ["claudeCode", "codex", "trae", "cursor", "claude"], pendingTargets: [],
     files: FILES.map((path) => ({ path, sha256: hash(name + version + path), size: 800 + path.length * 37 })),
     verifications: [
       { revision: rev(`${name}@${version}`), target: "claudeCode", targetName: "Claude Code", status: "passed", method: "automatic", structure: { ok: true, reasons: [] }, content: { flags: [{ path: "scripts/run.py", kinds: ["executable"], change: "added" }] }, load: { status: "recognized", skills: [name] }, recordedAt: ago(minutes - 5), targetConfigured: true },
@@ -128,6 +128,8 @@
   const links = { claudeCode: ["开发", "文档", "数据", "运维"], codex: ["开发", "运维"], trae: ["开发"], "custom:team-1": ["开发", "运维"], cursor: ["开发", "设计"], claude: ["文档", "写作"], claudeCowork: ["文档", "写作"], opencode: [] };
 
   const skillBy = (name) => skills.find((skill) => skill.name === name);
+  /** 列表和详情都不带文件清单与只读核对，和真实后端一致。 */
+  const withoutFields = (skill, fields) => ({ ...skill, variants: skill.variants.map((entry) => ({ ...entry, versions: entry.versions.map((version) => ({ ...version, revisions: version.revisions.map((item) => Object.fromEntries(Object.entries(item).filter(([field]) => !fields.includes(field)))) })) })) });
   const general = (skill) => skill.variants[0];
   const installs = [];
   const record = (skill, target, version, extra = {}) => ({
@@ -498,8 +500,12 @@
     get_harness_verification: ({ agentId, skill }) => ({ harnessId: agentId, harnessName: "团队终端", skillsPath: "", mcpConfigPath: null, skill, steps: ["打开团队终端并重新载入技能", "确认列表里有要验收的 Skill", "按说明触发一次"], records: state.verified }),
     record_harness_verification: ({ agentId, skill, result, note }) => { state.verified.unshift({ harnessId: agentId, skill, result, note, method: "manual", recordedAt: ago(0) }); return handlers.get_harness_verification({ agentId, skill }); },
     repair_claude_cowork_manifest: () => { state.registered = true; return { imported: 1, skipped: 0, message: "已把 email-draft 补登记到插件清单" }; },
-    list_library_skills: () => ({ initialized: true, path: `${U}AppData\\Local\\skill-sync-manager\\library`, skills: skills.map((skill) => ({ ...skill, variants: skill.variants.map((entry) => ({ ...entry, versions: entry.versions.map((version) => ({ ...version, revisions: version.revisions.map(({ files, verifications, ...rest }) => rest) })) })) })) }),
-    get_library_skill: ({ name }) => skillBy(name) ?? fail(`资源库中没有名为「${name}」的 Skill`),
+    list_library_skills: () => ({ initialized: true, path: `${U}AppData\\Local\\skill-sync-manager\\library`, skills: skills.map((skill) => withoutFields(skill, ["files", "writeProtected", "verifications"])) }),
+    get_library_skill: ({ name }) => withoutFields(skillBy(name) ?? fail(`资源库中没有名为「${name}」的 Skill`), ["files", "writeProtected"]),
+    get_library_revision_files: ({ revision: wanted }) => {
+      const found = skills.flatMap((skill) => skill.variants.flatMap((entry) => entry.versions.flatMap((version) => version.revisions))).find((item) => item.revision === wanted);
+      return found ? { revision: wanted, files: found.files, writeProtected: found.writeProtected } : fail(`修订不存在：${wanted}`);
+    },
     get_library_skill_history: ({ name }) => ({ skill: name, variants: skillBy(name).variants.map((entry) => ({ name: entry.name, targets: entry.targets, recommended: entry.recommended, history: entry.versions.flatMap((version) => version.revisions.map((item) => ({ version: version.version, versionInferred: false, revision: item.revision, importedAt: item.importedAt, origins: item.origins, integrity: item.integrity, distributable: item.distributable, recommended: entry.recommended.revision === item.revision, verification: { status: "passed", targets: item.verifications.map((record) => ({ target: record.target, targetName: record.targetName, status: record.status, method: record.method, recordedAt: record.recordedAt, targetConfigured: true })) } }))) })) }),
     set_library_recommended: ({ name, variant: variantName, version, revision: wanted }) => { const entry = skillBy(name).variants.find((item) => item.name === variantName); entry.recommended = { version, versionInferred: false, revision: wanted, mode: "manual", setAt: ago(0) }; return { status: "changed" }; },
     read_library_revision_file: ({ revision: wanted, path }) => ({ revision: wanted, path, size: 900, text: skillFile(path), truncated: false }),
