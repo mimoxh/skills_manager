@@ -83,14 +83,14 @@ export function useAppState(showToast: ShowToast) {
     }, false);
 
   /** `reload` 重新读取资源库与变更队列：隐藏的工具也要从那里退出或回来。 */
-  const unhideAgent = (agentId: string, reload: () => Promise<void>) =>
+  const unhideAgent = (agentId: string, reload: () => Promise<unknown>) =>
     run(async () => {
       await api.unhideAgent(agentId);
       await load();
       await reload();
     }, undefined);
 
-  const hideAgent = (agentId: string, reload: () => Promise<void>) =>
+  const hideAgent = (agentId: string, reload: () => Promise<unknown>) =>
     run(async () => {
       await api.hideAgent(agentId);
       await load();

@@ -1,21 +1,24 @@
 import { useState } from "react";
 import { Eye, EyeOff, Folder, Layers, PencilLine, RefreshCw, TriangleAlert } from "lucide-react";
 import { api } from "../../api";
+import { useAhead } from "../../hooks/useAhead";
 import { adapterText } from "./adapter";
 import { isParked, touches } from "../../lib/changes";
 import { cardText, installsStatus } from "../../lib/places";
 import { mcpAccess, targetOf } from "../../lib/text";
 import { cx } from "../../lib/utils";
 import { useShell } from "../../shell";
-import type { AgentProfile, HarnessPreset } from "../../types";
+import type { AgentProfile, HarnessCategoryLink, HarnessPreset } from "../../types";
 import { Button, Icon, Note, Pick, Tag, Tile } from "../ui/kit";
 import { Menu } from "../ui/Menu";
 import { toolIcon } from "../ui/toolIcon";
 import { useFlash } from "../ui/useFlash";
 import { ToolDetail } from "./ToolDetail";
 
+const NONE: HarnessCategoryLink["categories"] = [];
+
 export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; preset?: HarnessPreset; onEdit: () => void }) {
-  const { wb, state, attempt, refreshAll, openDrawer, openTask } = useShell();
+  const { wb, state, attempt, refreshAll, refreshCategories, openDrawer, openTask, toast } = useShell();
   const [detail, setDetail] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const { ref, className } = useFlash(agent.id);
@@ -25,7 +28,7 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
   const unlisted = new Set(agent.type === "claudeCowork" ? state.skills.filter((skill) => skill.copies.some((copy) => copy.agentId === agent.id && copy.isRegistered === false)).map((skill) => skill.title) : []);
   const mcp = wb.data.mcpInstalls.filter((install) => install.target === target);
   const access = mcpAccess(agent, preset);
-  const linked = wb.data.links.find((entry) => entry.target === target)?.categories ?? [];
+  const [linked, show] = useAhead(wb.data.links.find((entry) => entry.target === target)?.categories ?? NONE);
   const names = [...(wb.data.categories?.categories.map((category) => category.name) ?? []), ...linked.filter((category) => !category.exists).map((category) => category.name)];
   const supported = harness?.supported ?? true;
   const here = wb.changes.filter((change) => touches(change, target));
@@ -39,8 +42,11 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
   async function toggle(name: string) {
     setSaving(name);
     await attempt(async () => {
-      await (linkedNow(name) ? api.unlinkHarnessCategories(target, [name]) : api.linkHarnessCategories(target, [name]));
-      await wb.reload();
+      const on = !linkedNow(name);
+      await (on ? api.linkHarnessCategories(target, [name]) : api.unlinkHarnessCategories(target, [name]));
+      toast(on ? `${agent.name} 会安装「${name}」里的 Skill，执行变更后才会写入` : `${agent.name} 不再按「${name}」安装`);
+      show((current) => (on ? [...current, { name, exists: true }] : current.filter((category) => category.name !== name)));
+      void refreshCategories();
     });
     setSaving(null);
   }

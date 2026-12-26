@@ -20,6 +20,11 @@
   };
   const rev = (text) => `sha256:${hash(text)}`;
   const calls = [];
+  // `interval`：改掉轮询间隔（毫秒），0 表示不轮询。
+  if (options.interval !== undefined) {
+    const every = window.setInterval.bind(window);
+    window.setInterval = (run) => (options.interval ? every(run, options.interval) : 0);
+  }
   const clone = (value) => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
 
   // —— 工具 ——
@@ -639,15 +644,31 @@
     for (const on of Object.values(state.maintenance)) for (const target of Object.keys(on)) delete on[target];
   }
 
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // 测试可以让某个命令变慢或失败。慢的是送回来的过程：内容仍是开始读那一刻的。
+  const slow = {};
+  const broken = {};
+  /** 每个命令正在跑几次，最多同时跑过几次。 */
+  const running = {};
+  const peak = {};
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
     transformCallback: (callback) => callback,
     invoke: async (command, args = {}) => {
       calls.push([command, clone(args)]);
-      await new Promise((resolve) => setTimeout(resolve, 3));
-      if (!handlers[command]) { console.error(`合成后端没有实现 ${command}`); throw `没有实现 ${command}`; }
-      return clone(handlers[command](args));
+      running[command] = (running[command] ?? 0) + 1;
+      peak[command] = Math.max(peak[command] ?? 0, running[command]);
+      try {
+        await wait(3);
+        if (!handlers[command]) { console.error(`合成后端没有实现 ${command}`); throw `没有实现 ${command}`; }
+        if (broken[command]) throw broken[command];
+        const result = clone(handlers[command](args));
+        if (slow[command]) await wait(slow[command]);
+        return result;
+      } finally {
+        running[command] -= 1;
+      }
     },
   };
-  window.__BACKEND__ = { hiddenIds, calls, state, installs, disk, mcpInstalls, links, requests, sync };
+  window.__BACKEND__ = { hiddenIds, calls, state, installs, disk, mcpInstalls, links, requests, sync, slow, broken, running, peak };
 })();

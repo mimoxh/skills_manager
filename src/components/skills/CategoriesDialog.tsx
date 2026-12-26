@@ -1,29 +1,30 @@
 import { useState } from "react";
 import { PencilLine, Tags, Trash2 } from "lucide-react";
 import { api } from "../../api";
+import { useAhead } from "../../hooks/useAhead";
 import { errorText, names } from "../../lib/text";
 import { useShell } from "../../shell";
-import type { CategoryDeleteImpact } from "../../types";
+import type { CategoryCount, CategoryDeleteImpact } from "../../types";
 import { Button, Field, IconButton } from "../ui/kit";
 import { Dialog } from "../ui/Layer";
 
+const NONE: CategoryCount[] = [];
+
 /** 新增、改名和删除分类。删除前先问后端会影响什么，再由本人确认。 */
 export function CategoriesDialog({ onClose }: { onClose: () => void }) {
-  const { wb, refreshAll, skills, setSkills } = useShell();
+  const { wb, refreshCategories, setSkills, toast } = useShell();
   const [fresh, setFresh] = useState("");
   const [editing, setEditing] = useState<{ name: string; draft: string } | null>(null);
   const [deleting, setDeleting] = useState<{ name: string; impact: CategoryDeleteImpact } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const categories = wb.data.categories?.categories ?? [];
+  const [categories, show] = useAhead(wb.data.categories?.categories ?? NONE);
 
-  async function run(task: () => Promise<void>, after?: () => void) {
+  async function run(task: () => Promise<void>) {
     setBusy(true);
     setError(null);
     try {
       await task();
-      await refreshAll();
-      after?.();
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -31,15 +32,30 @@ export function CategoriesDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
+  /** 已经写好：先按改好的显示，再到后台重新读。 */
+  const saved = (text: string, update: (shown: CategoryCount[]) => CategoryCount[]) => {
+    show(update);
+    toast(text);
+    return refreshCategories();
+  };
+
   const add = () => run(async () => {
-    await api.addLibraryCategory(fresh.trim());
+    const name = fresh.trim();
+    await api.addLibraryCategory(name);
     setFresh("");
+    void saved(`已新建「${name}」`, (current) => [...current, { name, skillCount: 0, lockedSkillCount: 0 }]);
   });
   const rename = (from: string, to: string) => run(async () => {
+    if (from === to) {
+      setEditing(null);
+      return;
+    }
     await api.renameLibraryCategory(from, to);
     setEditing(null);
-  }, () => {
-    if (skills.filter.kind === "category" && skills.filter.name === from) setSkills({ filter: { kind: "category", name: to } });
+    void saved(`「${from}」已改名为「${to}」`, (current) => current.map((category) => (category.name === from ? { ...category, name: to } : category))).then((read) => {
+      // 新名字读到之后筛选才跟过去；这期间改看了别的分类就不动它。
+      if (read) setSkills((current) => (current.filter.kind === "category" && current.filter.name === from ? { filter: { kind: "category", name: to } } : {}));
+    });
   });
   const remove = (name: string, confirmed: boolean) => run(async () => {
     const outcome = await api.deleteLibraryCategory(name, confirmed);
@@ -48,7 +64,8 @@ export function CategoriesDialog({ onClose }: { onClose: () => void }) {
       return;
     }
     setDeleting(null);
-    if (skills.filter.kind === "category" && skills.filter.name === name) setSkills({ filter: { kind: "all" } });
+    setSkills((current) => (current.filter.kind === "category" && current.filter.name === name ? { filter: { kind: "all" } } : {}));
+    void saved(`已删除「${name}」`, (current) => current.filter((category) => category.name !== name));
   });
 
   return (

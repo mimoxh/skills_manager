@@ -73,7 +73,12 @@ const EMPTY: WorkbenchData = {
   drafts: null,
 };
 
+/** 多久看一次别的进程改动的内容；这么久以内刚整页读完过，切回窗口就不再读。 */
+const POLL_MS = 5_000;
+
 const PLAN_NAMES: Record<string, string> = { register: "接管登记", link: "分类关联变更", update: "版本更新", mcp: "MCP 变更", maintenance: "维护 Skill" };
+
+const valueOr = <T>(result: PromiseSettledResult<T>, current: T): T => (result.status === "fulfilled" ? result.value : current);
 
 async function previewPlan(request: PlanRequest): Promise<Batch> {
   switch (request.kind) {
@@ -145,16 +150,22 @@ export function useWorkbench() {
   const installsRef = useRef<McpInstallView[]>([]);
   const readRound = useRef(0);
   const planRound = useRef(0);
+  /** 还没比对完就被新一轮取代的，由新一轮接着比对。 */
+  const unplanned = useRef(new Set<string>());
+  /** 还在进行的整页刷新有几次；上一次完整读完是什么时候。 */
+  const reloading = useRef(0);
+  const freshAt = useRef(-Infinity);
+  const polling = useRef(false);
 
-  const plan = useCallback(async (intentsOnly: boolean) => {
+  const plan = useCallback(async (wanted: (key: string) => boolean) => {
     const round = ++planRound.current;
     setPlanning(true);
-    // 意图改变也会改变「已写入的 MCP 条目」那一份的范围。
-    const affected = (key: string) => !intentsOnly || isIntentPlan(key) || key === "mcp";
     const requests = planRequests(intentsRef.current, installsRef.current);
+    for (const { key } of requests) if (wanted(key)) unplanned.current.add(key);
+    const affected = new Set(unplanned.current);
     const results = await Promise.all(
       requests.map(async (request) => {
-        if (!affected(request.key)) return { key: request.key };
+        if (!affected.has(request.key)) return { key: request.key };
         try {
           return { key: request.key, batch: await previewPlan(request) };
         } catch (error) {
@@ -163,12 +174,13 @@ export function useWorkbench() {
       }),
     );
     if (round !== planRound.current) return;
+    unplanned.current.clear();
     const before = plansRef.current;
     const errors: Record<string, string> = {};
     const batches = results.flatMap(({ key, batch, error }) => {
-      const failed = error ?? (affected(key) ? undefined : before.errors[key]);
+      const failed = error ?? (affected.has(key) ? undefined : before.errors[key]);
       if (failed) errors[key] = failed;
-      const next = batch ?? (affected(key) ? undefined : before.batches.find((kept) => kept.key === key));
+      const next = batch ?? (affected.has(key) ? undefined : before.batches.find((kept) => kept.key === key));
       return next ? [next] : [];
     });
     plansRef.current = { batches, errors };
@@ -178,6 +190,7 @@ export function useWorkbench() {
   }, []);
 
   const reload = useCallback(async () => {
+    reloading.current += 1;
     const round = ++readRound.current;
     setLoading(true);
     const errors: string[] = [];
@@ -213,11 +226,45 @@ export function useWorkbench() {
         return outcome;
       })),
     ]);
-    if (round !== readRound.current) return;
-    setReadErrors(errors);
-    setLoading(false);
-    await plan(false);
+    if (round === readRound.current) {
+      setReadErrors(errors);
+      setLoading(false);
+      await plan(() => true);
+      if (!errors.length) freshAt.current = performance.now();
+    }
+    reloading.current -= 1;
+    return errors;
   }, [plan]);
+
+  /**
+   * 改分类只影响这 4 项和按分类安装的那份预览，不必整页重读。读到的一起换上，读不到的保留旧内容并报错。
+   * 整页刷新还没完时，它可能带回改动之前的分类，这时改为再整页读一次。
+   */
+  const reloadCategories = useCallback(async () => {
+    if (reloading.current) {
+      const errors = await reload();
+      if (errors.length) throw new Error(errors.join("；"));
+      return;
+    }
+    const round = ++readRound.current;
+    const results = await Promise.allSettled([
+      api.listLibrarySkills(),
+      api.listLibraryCategories(),
+      api.listHarnessCategoryLinks().then((listing) => listing.links),
+      api.listAiClassifyReviews().then((listing) => listing.items),
+    ]);
+    if (round !== readRound.current) return;
+    const [library, categories, links, reviews] = results;
+    setData((current) => ({
+      ...current,
+      library: valueOr(library, current.library),
+      categories: valueOr(categories, current.categories),
+      links: valueOr(links, current.links),
+      reviews: valueOr(reviews, current.reviews),
+    }));
+    void plan((key) => key === "link");
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+  }, [plan, reload]);
 
   /** 只刷新会被别的进程随时改动、读取又便宜的部分。 */
   const reloadPending = useCallback(async () => {
@@ -236,8 +283,17 @@ export function useWorkbench() {
 
   useEffect(() => {
     void reload();
-    const timer = window.setInterval(() => void reloadPending(), 5_000);
-    const onFocus = () => void reload();
+    const timer = window.setInterval(() => {
+      // 上一轮还没回来就跳过，免得慢的时候越积越多。
+      if (polling.current) return;
+      polling.current = true;
+      void reloadPending().finally(() => {
+        polling.current = false;
+      });
+    }, POLL_MS);
+    const onFocus = () => {
+      if (!reloading.current && performance.now() - freshAt.current > POLL_MS) void reload();
+    };
     window.addEventListener("focus", onFocus);
     return () => {
       window.clearInterval(timer);
@@ -249,7 +305,8 @@ export function useWorkbench() {
   const want = useCallback((update: (current: Intents) => Intents) => {
     intentsRef.current = update(intentsRef.current);
     setIntentsState(intentsRef.current);
-    void plan(true);
+    // 意图改变也会改变「已写入的 MCP 条目」那一份的范围。
+    void plan((key) => isIntentPlan(key) || key === "mcp");
   }, [plan]);
 
   const changes = useMemo(() => changesOf(plans.batches), [plans.batches]);
@@ -278,7 +335,7 @@ export function useWorkbench() {
   const planErrors = Object.entries(plans.errors).map(([key, error]) => ({ key, name: PLAN_NAMES[key] ?? key.slice(key.indexOf(":") + 1), error }));
 
   return {
-    data, readErrors, loading, planning, running, reload, reloadPending,
+    data, readErrors, loading, planning, running, reload, reloadCategories, reloadPending,
     intents, want, changes, batches: plans.batches, planErrors, selection, setSelection, execute,
     cleanedDrafts,
   };

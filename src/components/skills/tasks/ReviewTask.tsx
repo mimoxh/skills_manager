@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CircleCheck } from "lucide-react";
 import { api } from "../../../api";
+import { useAhead } from "../../../hooks/useAhead";
 import { names } from "../../../lib/text";
 import { useShell } from "../../../shell";
 import type { AiClassifyReviewEntry } from "../../../types";
@@ -10,16 +11,18 @@ import { TaggingDialog } from "../TaggingDialog";
 const KINDS: Record<string, string> = { newCategory: "建议新建分类", lowConfidence: "把握不足", failed: "分类失败" };
 
 export function ReviewTask() {
-  const { wb, attempt, refreshAll } = useShell();
+  const { wb, attempt, refreshCategories } = useShell();
   const [busy, setBusy] = useState<string | null>(null);
   const [tagging, setTagging] = useState<AiClassifyReviewEntry | null>(null);
-  const { reviews, library } = wb.data;
+  const [reviews, show] = useAhead(wb.data.reviews);
+  const { library } = wb.data;
 
   async function run(skill: string, task: () => Promise<unknown>, done: string) {
     setBusy(skill);
     await attempt(async () => {
       await task();
-      await refreshAll();
+      show((current) => current.filter((item) => item.skill !== skill));
+      void refreshCategories();
     }, done);
     setBusy(null);
   }
