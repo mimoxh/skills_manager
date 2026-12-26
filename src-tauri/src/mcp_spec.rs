@@ -34,6 +34,8 @@ pub struct Surface {
     pub fresh_last: bool,
     /// 本程序以前写过、但工具并不读取的位置：只用来搬走旧条目。
     pub retired: fn(&Place) -> Vec<PathBuf>,
+    /// 工具的旧版把服务写在同一目录的这个文件里，新版启动时自己搬过来。
+    pub migrates_from: Option<&'static str>,
     /// 工具只认标准 JSON。
     pub strict: bool,
     /// 工具写配置前会占用 `<文件>.lock` 目录。
@@ -118,6 +120,7 @@ const BASE: Surface = Surface {
     files: |_| Vec::new(),
     fresh_last: false,
     retired: |_| Vec::new(),
+    migrates_from: None,
     strict: false,
     lock: false,
     reserved: &[],
@@ -125,8 +128,6 @@ const BASE: Surface = Surface {
     readers: &[],
     evidence: (Level::ThirdParty, ""),
 };
-
-const NOT_YET: Option<&str> = Some("写入还没开放");
 
 const CODEX: &[Surface] = &[Surface {
     id: "codex",
@@ -172,7 +173,6 @@ const CURSOR: &[Surface] = &[Surface {
     id: "cursor",
     dialect: &mcp_dialect::CURSOR,
     files: |at| vec![at.home(".cursor/mcp.json")],
-    readonly: NOT_YET,
     readers: &[Reader {
         agent_type: AgentType::Devin,
         file: None,
@@ -221,7 +221,6 @@ const ANTIGRAVITY: &[Surface] = &[Surface {
     id: "antigravity",
     dialect: &mcp_dialect::ANTIGRAVITY,
     files: |at| vec![at.home(".gemini/config/mcp_config.json")],
-    readonly: NOT_YET,
     evidence: (Level::Official, "antigravity.google/docs/mcp"),
     ..BASE
 }];
@@ -233,7 +232,7 @@ const DEVIN: &[Surface] = &[Surface {
         "windows" => Vec::from_iter(at.app("devin/mcp_config.json")),
         _ => vec![at.home(".config/devin/mcp_config.json")],
     },
-    readonly: NOT_YET,
+    migrates_from: Some("config.json"),
     evidence: (
         Level::Official,
         "Devin CLI 自带文档 extensibility/mcp/configuration",
@@ -254,7 +253,6 @@ const MIMOCODE: &[Surface] = &[Surface {
             .to_vec()
     },
     fresh_last: true,
-    readonly: NOT_YET,
     evidence: (Level::Official, "mimo.xiaomi.com/mimocode/config-files"),
     ..BASE
 }];
@@ -264,7 +262,6 @@ const ALMA: &[Surface] = &[Surface {
     dialect: &mcp_dialect::ALMA,
     files: |at| vec![at.home(".config/alma/mcp.json")],
     strict: true,
-    readonly: NOT_YET,
     evidence: (Level::Source, "yetone/alma electron/mcp-client.ts"),
     ..BASE
 }];
@@ -275,7 +272,6 @@ const QODER: &[Surface] = &[
         label: "IDE",
         dialect: &mcp_dialect::QODER_IDE,
         files: |at| vec![at.home(".qoder/mcp.json")],
-        readonly: NOT_YET,
         evidence: (
             Level::Measured,
             "负责人本机；写法见 docs.qoder.com/user-guide/chat/model-context-protocol",
@@ -287,7 +283,6 @@ const QODER: &[Surface] = &[
         label: "CLI",
         dialect: &mcp_dialect::QODER_CLI,
         files: |at| vec![at.own(&at.roots.qoder_config_dir, ".qoder", "settings.json")],
-        readonly: NOT_YET,
         evidence: (Level::Official, "docs.qoder.com/cli/mcp-reference"),
         ..BASE
     },
@@ -299,7 +294,6 @@ const QODER_CN: &[Surface] = &[
         label: "IDE",
         dialect: &mcp_dialect::QODER_IDE,
         files: |at| vec![at.home(".qoder-cn/mcp.json")],
-        readonly: NOT_YET,
         evidence: (
             Level::Official,
             "docs.qoder.cn/user-guide/guide-for-using-mcp",
@@ -311,7 +305,6 @@ const QODER_CN: &[Surface] = &[
         label: "CLI",
         dialect: &mcp_dialect::QODER_CLI,
         files: |at| vec![at.own(&at.roots.qodercn_config_dir, ".qoder-cn", "settings.json")],
-        readonly: NOT_YET,
         evidence: (Level::Measured, "qoderclicn 1.2.6"),
         ..BASE
     },
@@ -345,7 +338,6 @@ const KIRO: &[Surface] = &[Surface {
     id: "kiro",
     dialect: &mcp_dialect::KIRO,
     files: |at| vec![at.own(&at.roots.kiro_home, ".kiro", "settings/mcp.json")],
-    readonly: NOT_YET,
     evidence: (Level::Official, "kiro.dev/docs/mcp/configuration"),
     ..BASE
 }];

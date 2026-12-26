@@ -404,7 +404,7 @@ fn synthesize(home: &Path, kind: &str) -> (PathBuf, Option<PathBuf>) {
             fs::create_dir_all(&data).unwrap();
             (data.join("Skills"), None)
         }
-        // 以下几个的技能目录就在 <根>/skills；MCP 配置只读，位置取自声明式单表的第一份文件。
+        // 以下几个的技能目录就在 <根>/skills；MCP 配置是新条目会写进的那个文件。
         "antigravity" | "alma" | "qoder" | "qoderCn" | "dsh" | "mimocode" | "devin" => {
             let dir = match kind {
                 "antigravity" => home.join(".gemini").join("config"),
@@ -570,10 +570,24 @@ fn all_presets_are_detected_with_real_skills_dir_and_mcp_config_location() {
             path_json(mcp),
             "{kind} MCP 配置位置"
         );
-        // 有配置文件不等于能写：Cursor 与 Claude 只能识别，不能当作写入目标。
+        // 有配置文件不等于能写：Claude 桌面版读哪个文件还没核实，DSH 和 Hermes 的 YAML 只能导入。
+        let writable = [
+            "codex",
+            "claudeCode",
+            "cursor",
+            "trae",
+            "opencode",
+            "antigravity",
+            "devin",
+            "mimocode",
+            "alma",
+            "qoder",
+            "qoderCn",
+            "kiro",
+        ];
         assert_eq!(
             found["mcpWritable"],
-            json!(["codex", "claudeCode", "trae", "opencode"].contains(kind)),
+            json!(writable.contains(kind)),
             "{kind} 是否可写 MCP"
         );
         assert!(

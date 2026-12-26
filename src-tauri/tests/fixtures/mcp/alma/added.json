@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "mine": {
+      "command": "node",
+      "args": ["/work/mine.js"]
+    },
+    "files": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "files-mcp@1"
+      ],
+      "env": {
+        "LOG_LEVEL": "info"
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mine": {
+      "url": "https://mine.example.invalid/mcp",
+      "headers": { "Authorization": "Bearer ${env:MINE_TOKEN}" }
+    }
+  }
+}

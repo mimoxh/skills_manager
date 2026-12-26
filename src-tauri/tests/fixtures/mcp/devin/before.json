@@ -1,0 +1,9 @@
+﻿{
+  // Devin CLI
+  "mcpServers": {
+    "mine": {
+      "transport": "http",
+      "url": "https://mine.example.invalid/mcp",
+    },
+  },
+}

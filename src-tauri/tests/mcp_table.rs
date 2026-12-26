@@ -57,21 +57,21 @@ fn every_builtin_harness_declares_its_mcp_config() {
         ("claude", "unverified", &[]),
         ("claudeCode", "writable", &["claudeCode"]),
         ("claudeCowork", "excluded", &[]),
-        ("cursor", "readonly", &["cursor"]),
+        ("cursor", "writable", &["cursor"]),
         ("trae", "writable", &["trae"]),
         ("opencode", "writable", &["opencode"]),
         ("cherryStudio", "excluded", &[]),
-        ("antigravity", "readonly", &["antigravity"]),
-        ("devin", "readonly", &["devin"]),
-        ("mimocode", "readonly", &["mimocode"]),
+        ("antigravity", "writable", &["antigravity"]),
+        ("devin", "writable", &["devin"]),
+        ("mimocode", "writable", &["mimocode"]),
         ("xiaomiMimo", "unverified", &[]),
-        ("alma", "readonly", &["alma"]),
-        ("qoder", "readonly", &["qoder.ide", "qoder.cli"]),
-        ("qoderCn", "readonly", &["qoderCn.ide", "qoderCn.cli"]),
+        ("alma", "writable", &["alma"]),
+        ("qoder", "writable", &["qoder.ide", "qoder.cli"]),
+        ("qoderCn", "writable", &["qoderCn.ide", "qoderCn.cli"]),
         ("dsh", "readonly", &["dsh"]),
         ("orcaBots", "excluded", &[]),
         ("hermes", "readonly", &["hermes"]),
-        ("kiro", "readonly", &["kiro"]),
+        ("kiro", "writable", &["kiro"]),
     ];
     assert_eq!(PRESET_TYPES.len(), expected.len(), "预设数量应与表一致");
     for ((kind, state, targets), agent_type) in expected.iter().zip(PRESET_TYPES.iter()) {
@@ -118,8 +118,22 @@ fn only_reviewed_targets_are_writable() {
         .collect();
     assert_eq!(
         writable,
-        ["codex", "claudeCode", "trae", "opencode"],
-        "本切片只放开这四个写入目标"
+        [
+            "codex",
+            "claudeCode",
+            "cursor",
+            "trae",
+            "opencode",
+            "antigravity",
+            "devin",
+            "mimocode",
+            "alma",
+            "qoder.ide",
+            "qoder.cli",
+            "qoderCn.ide",
+            "qoderCn.cli",
+            "kiro",
+        ]
     );
     for agent_type in PRESET_TYPES.iter() {
         for surface in surfaces(agent_type) {

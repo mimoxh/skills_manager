@@ -1,0 +1,10 @@
+{
+    "model": "auto",
+    "mcpServers": {
+        "mine": {
+            "type": "sse",
+            "url": "https://mine.example.invalid/sse"
+        }
+    },
+    "theme": "dark"
+}

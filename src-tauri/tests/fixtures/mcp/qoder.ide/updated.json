@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "mine": {
+      "command": "npx",
+      "args": ["-y", "mine-mcp"],
+      "env": { "TOKEN": "x" }
+    },
+    "files": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "files-mcp@2"
+      ],
+      "env": {
+        "LOG_LEVEL": "debug"
+      },
+      "timeout": 60
+    }
+  }
+}

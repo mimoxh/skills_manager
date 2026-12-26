@@ -239,6 +239,17 @@ impl<'a> Planner<'a> {
         }
         let text = current.clone().unwrap_or_default();
         let surface = endpoint.surface;
+        let old_file = surface.and_then(|surface| surface.migrates_from);
+        if let Some(old_file) = old_file.filter(|_| current.is_none()) {
+            let old = mcp_config_file::read(&path.with_file_name(old_file));
+            let old = mcp_config_edit::read_all(dialect, &old.ok().flatten().unwrap_or_default());
+            if old.is_ok_and(|entries| !entries.is_empty()) {
+                return blocked(format!(
+                    "{name} 还没把旧配置 {old_file} 里的 MCP 服务搬到 {}；先启动一次新版再写入",
+                    file_name(&path)
+                ));
+            }
+        }
         if surface.is_some_and(|surface| surface.strict) && !crate::json_edit::is_plain(&text) {
             return blocked(format!(
                 "{name} 只认标准 JSON，文件里有注释或多余的逗号，它自己也读不了；先改好再写入"

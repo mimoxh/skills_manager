@@ -1,0 +1,9 @@
+{
+  // 命令行版的设置
+  "model": "auto",
+  "permissions": { "allow": ["Read"] },
+  "mcpServers": {
+    "mine": { "type": "http", "url": "https://mine.example.invalid/mcp" } // 公司
+  },
+  "hooks": {}
+}

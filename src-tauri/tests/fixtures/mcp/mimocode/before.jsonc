@@ -1,0 +1,15 @@
+{
+	"$schema": "https://mimo.xiaomi.com/config.json",
+	"provider": {
+		// 自建网关
+		"gateway": { "options": { "baseURL": "https://gw.example.invalid/v1", "apiKey": "{env:GW_KEY}" } },
+	},
+	"mcp": {
+		"mine": {
+			"type": "local",
+			"command": ["node", "C:\\tools\\mine.js"],
+			"enabled": true,
+		},
+	},
+	"model": "gateway/mimo"
+}

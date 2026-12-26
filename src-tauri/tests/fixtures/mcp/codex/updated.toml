@@ -1,0 +1,33 @@
+# 我的 Codex 配置
+model = "gpt-5.6"
+approval_policy = "on-request"
+
+[mcp_servers.docs] # 公司文档
+url = "https://docs.example.invalid/mcp"
+bearer_token_env_var = "DOCS_TOKEN"
+tool_timeout_sec = 90
+
+# [mcp_servers.old]
+# command = "old-mcp"
+
+[mcp_servers.docs.tools.search]
+approval_mode = "approve"
+
+[mcp_servers.files]
+enabled = false # 先停用
+command = "npx"
+args = [
+  "-y", # 自动确认
+  "files-mcp@2",
+]
+startup_timeout_sec = 90
+
+[mcp_servers.files.env]
+LOG_LEVEL = "debug" # 平时够用
+
+[mcp_servers.files.tools.write]
+approval_mode = "prompt"
+
+# 项目
+[projects."/work/app"]
+trust_level = "trusted"
