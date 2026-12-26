@@ -959,7 +959,7 @@ fn assert_s4_human_output() {
         ("pdf-tools@qoder", "结果：失败"),
     ] {
         let item_pos = stdout
-            .find(id)
+            .find(format!("{id} —").as_str())
             .unwrap_or_else(|| panic!("缺少 {id}：\n{stdout}"));
         let result_pos = stdout[item_pos..]
             .find(label)
@@ -1163,6 +1163,8 @@ fn real_harness_fixture() -> Fixture {
     fs::create_dir_all(&iso).unwrap();
     fs::write(iso.join(MARKER), "").unwrap();
     isolation_scaffold(&iso);
+    // codex 0.180 起要求 CODEX_HOME 目录已存在，否则直接报错退出。
+    fs::create_dir_all(iso.join("home/.codex")).unwrap();
     write_hub_skill(
         &iso,
         "pdf-tools",
@@ -1390,7 +1392,7 @@ fn real_codex_and_claude_code_recognize_linked_distribution() {
     let installed = install_confirmed_with_fail_point(&fix.iso, &["codex", "claudeCode"], None);
     assert_eq!(installed["executed"], true);
     for (target, path) in [
-        ("codex", fix.iso.join("home/.codex/skills/pdf-tools")),
+        ("shared", fix.iso.join("home/.agents/skills/pdf-tools")),
         ("claudeCode", fix.iso.join("home/.claude/skills/pdf-tools")),
     ] {
         let record = install_record(&fix.iso, target);
@@ -1423,7 +1425,7 @@ fn real_codex_and_claude_code_recognize_linked_distribution() {
     );
     assert_codex_output_references_install(
         &codex_capture.stdout,
-        &fix.iso.join("home/.codex/skills"),
+        &fix.iso.join("home/.agents/skills"),
     );
 
     let claude_binary = find_on_path("claude").expect("claude binary");

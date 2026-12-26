@@ -1,0 +1,37 @@
+{
+  "numStartups": 42,
+  "installMethod": "native",
+  "mcpServers": {
+    "mine": {
+      "type": "http",
+      "url": "https://mine.example.invalid/mcp",
+      "timeout": 600000
+    },
+    "files": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "files-mcp@1"
+      ],
+      "env": {
+        "LOG_LEVEL": "info"
+      }
+    }
+  },
+  "projects": {
+    "/work/app": {
+      "mcpServers": {
+        "files": {
+          "type": "stdio",
+          "command": "project-only",
+          "args": [],
+          "env": {}
+        }
+      },
+      "lastCost": 0.1000000000000000055,
+      "lastSessionId": 90071992547409931
+    }
+  },
+  "tipsHistory": {}
+}

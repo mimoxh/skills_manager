@@ -1,3 +1,4 @@
+import { KeyRound } from "lucide-react";
 import { ACTIONS, readable } from "../../lib/text";
 import { cx, methodText } from "../../lib/utils";
 import { dropVersion, isSelected, wantMaintenance, wantMcp, wantSkill, type WorkbenchChange } from "../../lib/changes";
@@ -102,6 +103,7 @@ export function ChangeRow({ change, readOnly, showTarget }: { change: WorkbenchC
             </details>
           )}
           {change.launch && <LaunchBlock launch={change.launch} />}
+          {change.warning && <Note icon={KeyRound} tone="amber">{change.warning}</Note>}
           {change.configPath && <span className="sm-t3 sm-mono sm-brk">{change.configPath}</span>}
           {change.outsideLinks.map((link) => (
             <Note key={link.path} tone="amber">越界链接 <code>{link.path}</code> → <code>{link.target}</code></Note>

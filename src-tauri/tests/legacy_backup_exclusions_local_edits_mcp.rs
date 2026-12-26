@@ -155,6 +155,10 @@ fn write_local_only_files(root: &Path) {
         serde_json::to_vec_pretty(&records).unwrap(),
     )
     .unwrap();
+
+    let config_backups = root.join("data/mcp-config-backups");
+    fs::create_dir_all(&config_backups).unwrap();
+    fs::write(config_backups.join("20260101T000000000Z-00000000.bak"), "{}\n").unwrap();
 }
 
 fn manifest(preview: &Value) -> Value {
@@ -166,12 +170,14 @@ fn assert_backup_omits_local_only_files(preview: &Value) {
     let backup = PathBuf::from(preview["backup"]["path"].as_str().unwrap());
     assert!(!backup.join("data/local-edits").exists());
     assert!(!backup.join("data/library-mcp-installs.json").exists());
+    assert!(!backup.join("data/mcp-config-backups").exists());
     let manifest = manifest(preview);
     let files = manifest["files"].as_array().expect("manifest files");
     for forbidden in [
         "data/local-edits/state.json",
         "data/local-edits/backups/0123456789ab/SKILL.md",
         "data/library-mcp-installs.json",
+        "data/mcp-config-backups/20260101T000000000Z-00000000.bak",
     ] {
         assert!(
             !files.iter().any(|file| file["path"] == forbidden),
@@ -179,7 +185,11 @@ fn assert_backup_omits_local_only_files(preview: &Value) {
         );
     }
     let excluded = manifest["excluded"].as_array().expect("manifest excluded");
-    for expected in ["local-edits", "library-mcp-installs.json"] {
+    for expected in [
+        "local-edits",
+        "library-mcp-installs.json",
+        "mcp-config-backups",
+    ] {
         assert!(
             excluded.iter().any(|entry| entry == expected),
             "excluded 应列出 {expected}：{excluded:?}"

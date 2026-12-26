@@ -1,0 +1,10 @@
+{
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+        "timeout": { "startup": 30000 },
+        "servers": {
+            "mine": { "type": "local", "command": ["mine-mcp"], "cwd": "/work" } // 本地
+        }
+    },
+    "autoupdate": "notify"
+}

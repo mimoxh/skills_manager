@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ListChecks, TriangleAlert } from "lucide-react";
-import { affectsMany, isSelected, unresolvedConflicts, type ExecutionOutcome, type WorkbenchChange } from "../../lib/changes";
+import { KeyRound, ListChecks, TriangleAlert } from "lucide-react";
+import { affectsMany, exposes, isSelected, unresolvedConflicts, type ExecutionOutcome, type WorkbenchChange } from "../../lib/changes";
 import { toolIcon } from "../ui/toolIcon";
 import { names } from "../../lib/text";
 import { Button, Icon, Tag } from "../ui/kit";
@@ -42,20 +42,21 @@ export function RunButton({ kind = "main", small }: { kind?: "main" | "tint"; sm
   const [confirming, setConfirming] = useState(false);
   const removing = selected.some((change) => change.action === "remove");
   const sharing = selected.some(affectsMany);
+  const plaintext = selected.some(exposes);
   const waiting = wb.planning || wb.loading;
   return (
     <>
       <Button
         disabled={wb.running || waiting || selected.length === 0 || conflicts.length > 0}
         kind={kind}
-        onClick={() => (removing || sharing ? setConfirming(true) : void run(selected))}
+        onClick={() => (removing || sharing || plaintext ? setConfirming(true) : void run(selected))}
         small={small}
         title={conflicts.length ? "同一个目录有多个来源，先选定一个" : undefined}
       >
         {wb.running ? "正在执行…" : waiting ? "正在比对…" : selected.length ? `执行所选 ${selected.length} 项` : "执行所选"}
       </Button>
       {confirming && removing && <RemoveDialog changes={selected} onClose={() => setConfirming(false)} />}
-      {confirming && !removing && sharing && <RunDialog changes={selected} onClose={() => setConfirming(false)} title={`执行 ${selected.length} 项变更`} />}
+      {confirming && !removing && (sharing || plaintext) && <RunDialog changes={selected} onClose={() => setConfirming(false)} title={`执行 ${selected.length} 项变更`} />}
     </>
   );
 }
@@ -72,6 +73,29 @@ function SharedImpact({ changes }: { changes: WorkbenchChange[] }) {
         {names([...new Set(shared.map((change) => change.name))])} 改的是多个工具共用的目录 <span className="sm-mono">~/.agents/skills</span>，只写入一次，这 {tools.size} 个工具会同时变化：
         <ul className="sm-chips sm-gap">
           {[...tools.values()].map((tool) => <li key={tool.agentId}><Tag>{affectedName(tool)}</Tag></li>)}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+/** 按钮上写明有几项会明文写入密钥；没有时什么都不加。 */
+function plainCount(changes: WorkbenchChange[]) {
+  const count = changes.filter(exposes).length;
+  return count ? `，含 ${count} 项明文写入` : "";
+}
+
+/** 会把密钥明文写进配置文件的几项：逐个列出，值永远不出现。 */
+function PlaintextImpact({ changes }: { changes: WorkbenchChange[] }) {
+  const plaintext = changes.filter(exposes);
+  if (!plaintext.length) return null;
+  return (
+    <div className="sm-note sm-note-amber" data-plaintext="">
+      <Icon icon={KeyRound} size={15} />
+      <div className="sm-grow sm-brk">
+        这 {plaintext.length} 项会把密钥明文写进配置文件：
+        <ul className="sm-chips sm-gap">
+          {plaintext.map((change) => <li key={change.key}><Tag>{change.name} → {change.targetName}</Tag></li>)}
         </ul>
       </div>
     </div>
@@ -98,8 +122,8 @@ function RemoveDialog({ changes, onClose }: { changes: WorkbenchChange[]; onClos
       footer={
         <>
           <Button data-autofocus="" disabled={wb.running} onClick={onClose}>取消</Button>
-          {rest.length > 0 && <Button disabled={busy} onClick={skipRemoves}>{`只执行其余 ${rest.length} 项`}</Button>}
-          <Button disabled={busy} kind="red" onClick={() => start(changes)}>{wb.running ? "正在执行…" : `移除并执行 ${changes.length} 项`}</Button>
+          {rest.length > 0 && <Button disabled={busy} onClick={skipRemoves}>{`只执行其余 ${rest.length} 项${plainCount(rest)}`}</Button>}
+          <Button disabled={busy} kind="red" onClick={() => start(changes)}>{wb.running ? "正在执行…" : `移除并执行 ${changes.length} 项${plainCount(changes)}`}</Button>
         </>
       }
       icon={TriangleAlert}
@@ -109,6 +133,7 @@ function RemoveDialog({ changes, onClose }: { changes: WorkbenchChange[]; onClos
       tone="red"
     >
       <SharedImpact changes={changes} />
+      <PlaintextImpact changes={changes} />
       <ul className="sm-targets">
         {removes.map((change) => {
           const version = change.fromVersion ?? versionOf(change.fromRevision);
@@ -138,7 +163,7 @@ export function RunDialog({ title, changes, onClose }: { title: string; changes:
         <>
           <Button disabled={wb.running} onClick={onClose}>取消</Button>
           <Button data-autofocus="" disabled={wb.running || wb.planning || ready.length === 0} kind="main" onClick={() => void run(ready).then(onClose)}>
-            {wb.running ? "正在执行…" : `确认执行 ${ready.length} 项`}
+            {wb.running ? "正在执行…" : `确认执行 ${ready.length} 项${plainCount(ready)}`}
           </Button>
         </>
       }
@@ -149,6 +174,7 @@ export function RunDialog({ title, changes, onClose }: { title: string; changes:
       wide
     >
       <SharedImpact changes={ready} />
+      <PlaintextImpact changes={ready} />
       <div className="sm-req">{changes.map((change) => <ChangeRow change={change} key={change.key} readOnly showTarget />)}</div>
     </Dialog>
   );

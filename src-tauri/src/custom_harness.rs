@@ -83,11 +83,9 @@ pub(crate) fn refuse_shared_folder(skills_path: &str) -> AppResult<()> {
 }
 
 fn mcp_format_extensions(format: &str) -> &'static [&'static str] {
-    match format {
-        "codex" => &["toml"],
-        "opencode" => &["json", "jsonc"],
-        _ => &["json"],
-    }
+    crate::mcp_dialect::custom(format)
+        .map(|dialect| dialect.extensions)
+        .unwrap_or(&["json"])
 }
 
 /// 校验并规范化自定义 Harness；预设类型不经过这里，保持既有行为。
@@ -138,16 +136,14 @@ pub fn validate_and_normalize(
     match (mcp_path.is_empty(), mcp_format.is_empty()) {
         (true, true) => {}
         (false, false) => {
-            if !matches!(
-                mcp_format.as_str(),
-                "generic" | "claude" | "codex" | "opencode" | "trae"
-            ) {
+            if crate::mcp_dialect::custom(&mcp_format).is_none() {
                 return Err(AppError::Message(format!(
-                    "不支持的 MCP 格式：{}（可选 generic、claude、codex、opencode、trae）",
-                    mcp_format
+                    "不支持的 MCP 格式：{}（可选 {}）",
+                    mcp_format,
+                    crate::mcp_dialect::CUSTOM_FORMATS.join("、")
                 )));
             }
-            crate::mcp_adapter::resolve_custom_config_path(
+            crate::mcp_spec::resolve_custom_config_path(
                 &mcp_path,
                 mcp_format_extensions(&mcp_format),
             )?;
@@ -206,7 +202,7 @@ pub fn check_mcp_file_matches_format(agent: &AgentProfile) -> AppResult<()> {
     if format.is_empty() || configured_path.trim().is_empty() {
         return Ok(());
     }
-    let Some(path) = crate::mcp_adapter::resolve_custom_config_path(
+    let Some(path) = crate::mcp_spec::resolve_custom_config_path(
         configured_path,
         mcp_format_extensions(format),
     )?
@@ -264,7 +260,8 @@ pub fn check_mcp_file_matches_format(agent: &AgentProfile) -> AppResult<()> {
         return Ok(());
     }
 
-    let root = crate::mcp_adapter::read_json_file(&path)
+    let text = fs::read_to_string(&path)?;
+    let root = crate::json_edit::parse(&text)
         .map_err(|_| mismatched_mcp_file(&path, format, &format!("不是有效的 {syntax}")))?;
     let Some(object) = root.as_object() else {
         return Err(mismatched_mcp_file(&path, format, "根节点不是对象"));

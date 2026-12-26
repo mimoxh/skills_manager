@@ -1,0 +1,46 @@
+{
+	// 用户注释：主题
+	"theme": "system",
+	"mcp": {
+		/* 用户自己的服务 */
+		"mine": {
+			"type": "local",
+			"command": ["my-own-mcp"],
+			"enabled": true
+		},
+		"files": {
+			"type": "local",
+			"command": [
+				"npx",
+				"-y",
+				"files-mcp@1"
+			],
+			"environment": {
+				"LOG_LEVEL": "info"
+			},
+			"enabled": true
+		},
+		"search": {
+			"type": "remote",
+			"url": "https://search.example.invalid/mcp",
+			"headers": {
+				"Authorization": "Bearer FAKE-old-search-token"
+			},
+			"enabled": true
+		},
+		"bearer": {
+			"type": "remote",
+			"url": "https://bearer.example.invalid/mcp",
+			"headers": {
+				"Authorization": "Bearer ${SM156_OLD}"
+			},
+			"enabled": true
+		},
+		"events": {
+			"type": "remote",
+			"url": "https://events.example.invalid/sse",
+			"enabled": true
+		},
+	},
+	"autoupdate": false
+}

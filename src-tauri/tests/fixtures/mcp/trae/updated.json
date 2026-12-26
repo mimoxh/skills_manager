@@ -1,0 +1,21 @@
+{
+	"mcpServers": {
+		"mine": {
+			"command": "uvx",
+			"args": ["mine-mcp"],
+			"env": {}
+		},
+		"files": {
+			"disabled": true,
+			"note": "先停用",
+			"command": "npx",
+			"args": [
+				"-y",
+				"files-mcp@2"
+			],
+			"env": {
+				"LOG_LEVEL": "debug"
+			}
+		}
+	}
+}

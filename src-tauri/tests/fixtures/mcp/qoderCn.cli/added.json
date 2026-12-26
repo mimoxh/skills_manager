@@ -1,0 +1,21 @@
+{
+    "model": "auto",
+    "mcpServers": {
+        "mine": {
+            "type": "sse",
+            "url": "https://mine.example.invalid/sse"
+        },
+        "files": {
+            "type": "stdio",
+            "command": "npx",
+            "args": [
+                "-y",
+                "files-mcp@1"
+            ],
+            "env": {
+                "LOG_LEVEL": "info"
+            }
+        }
+    },
+    "theme": "dark"
+}

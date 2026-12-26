@@ -121,12 +121,34 @@ export function originLabel(origin: LibraryOrigin): string {
 
 export const targetOf = (agent: AgentProfile) => (agent.type === "custom" ? `custom:${agent.id}` : agent.type);
 
-/** 能不能写入 MCP：预设由后端给出，自定义工具看有没有填配置格式。有配置路径不代表能写。 */
-export function mcpAccess(agent: AgentProfile, preset?: HarnessPreset): "writable" | "readonly" | "none" {
-  const filled = (key: string) => Boolean(String(agent.adapterConfig?.[key] ?? "").trim());
-  if (agent.type === "custom") return filled("mcpFormat") && filled("mcpConfigPath") ? "writable" : "none";
-  if (preset?.mcpWritable) return "writable";
-  return preset?.mcpConfigPath || filled("mcpConfigPath") ? "readonly" : "none";
+/** 写入目标属于哪个工具：`qoder.cli` 是 Qoder 的一份配置；自定义工具（`custom:…`）整体就是。 */
+export const toolOf = (target: string) => (target.startsWith("custom:") ? target : target.split(".")[0]);
+
+export type McpAccessState = "writable" | "readonly" | "unverified" | "unsupported";
+
+/** MCP 写入状态就是后端给的四种；自定义工具看有没有填全配置格式与文件。 */
+export function mcpAccess(agent: AgentProfile, preset?: HarnessPreset): McpAccessState {
+  if (agent.type === "custom") {
+    const filled = (key: string) => Boolean(String(agent.adapterConfig?.[key] ?? "").trim());
+    return filled("mcpFormat") && filled("mcpConfigPath") ? "writable" : "unsupported";
+  }
+  return preset?.mcp.state ?? "unsupported";
+}
+
+/** 一个工具的 MCP 写入位置：内置工具按预设逐份列出（Qoder 的 IDE 与命令行版各一份），自定义工具填全了才有一份。 */
+export function mcpPlaces(agent: AgentProfile, preset?: HarnessPreset): { target: string; name: string; path: string | null; writable: boolean; reason: string | null }[] {
+  if (agent.type === "custom") {
+    if (mcpAccess(agent, preset) !== "writable") return [];
+    const path = String(agent.adapterConfig?.mcpConfigPath ?? "").trim();
+    return [{ target: targetOf(agent), name: agent.name, path, writable: true, reason: null }];
+  }
+  return (preset?.mcp.entries ?? []).map((entry) => ({
+    target: entry.target,
+    name: agent.name + (entry.label ? ` ${entry.label}` : ""),
+    path: entry.configPath,
+    writable: entry.writable,
+    reason: entry.reason,
+  }));
 }
 
 export interface McpSlot {

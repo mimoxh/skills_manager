@@ -82,7 +82,7 @@ export function HarnessView() {
           }}
         />
       )}
-      {draft && <ToolForm initial={draft} onClose={() => setDraft(null)} />}
+      {draft && <ToolForm initial={draft} onClose={() => setDraft(null)} preset={presetOf.get(draft.id)} />}
     </div>
   );
 }

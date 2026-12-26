@@ -227,6 +227,13 @@ fn describe(operation: &str, reasons: &[String], preview: &Value) -> Option<Stri
             ),
         ]);
     }
+    if operation == "library-mcp-restore" {
+        return Some(format!(
+            "把 {} 恢复到 {} 的内容",
+            word(preview, "configPath"),
+            word(preview, "createdAt")
+        ));
+    }
     if operation == "library-revision-restore" {
         return Some(format!(
             "把 {} {} 恢复成入库时的内容{}",
@@ -288,10 +295,12 @@ fn describe(operation: &str, reasons: &[String], preview: &Value) -> Option<Stri
             }
         })
         .collect();
-    let tail = if mcp {
-        String::new()
-    } else {
+    let tail = if !mcp {
         consequences(reasons)
+    } else if reasons.iter().any(|reason| reason.contains("会明文写入")) {
+        "，密钥会明文写进配置文件".to_string()
+    } else {
+        String::new()
     };
     (!parts.is_empty()).then(|| parts.join("；") + &tail)
 }
@@ -347,6 +356,15 @@ mod tests {
         assert_eq!(
             summary("library-mcp-distribute", "标题", &[], &preview),
             "更新 Codex 里 MCP 服务「fs」的启动配置；从 Codex 移除 MCP 服务「old」"
+        );
+
+        let reasons = ["Trae 的配置文件会明文写入 MCP 服务「fs」的 env.K".to_string()];
+        let shown = summary("library-mcp-distribute", "标题", &reasons, &preview);
+        assert!(shown.ends_with("移除 MCP 服务「old」，密钥会明文写进配置文件"), "{shown}");
+        let preview = json!({"configPath": "/h/.claude.json", "createdAt": "2026-12-26T10:00:00.000Z"});
+        assert_eq!(
+            summary("library-mcp-restore", "标题", &[], &preview),
+            "把 /h/.claude.json 恢复到 2026-12-26T10:00:00.000Z 的内容"
         );
 
         let reasons = ["Skill 涉及可执行文件变化：run.sh".to_string()];

@@ -1,0 +1,1 @@
+{"mcpServers": {"mine": {"command": "mine-mcp"}, "files": {"timeout": 60, "command": "npx", "args": ["-y", "files-mcp@2"], "env": {"LOG_LEVEL": "debug"}}}}

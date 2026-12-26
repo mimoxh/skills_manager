@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "mine": {
+      "command": "uvx",
+      "args": ["mine-mcp@latest"],
+      "disabled": false,
+      "autoApprove": ["read"]
+    },
+    "files": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "files-mcp@2"
+      ],
+      "env": {
+        "LOG_LEVEL": "debug"
+      },
+      "disabled": true,
+      "autoApprove": ["list"]
+    }
+  },
+  "powers": { "mcpServers": {} }
+}

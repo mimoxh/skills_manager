@@ -1,0 +1,19 @@
+{
+  // 由 /mcp 面板维护
+  "mcpServers": {
+    "mine": {
+      "serverUrl": "https://mine.example.invalid/mcp",
+      "disabledTools": ["delete_all"]
+    },
+    "files": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "files-mcp@1"
+      ],
+      "env": {
+        "LOG_LEVEL": "info"
+      }
+    }
+  }
+}

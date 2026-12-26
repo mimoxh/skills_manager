@@ -2,10 +2,9 @@ import { useState } from "react";
 import { Eye, EyeOff, Folder, Layers, PencilLine, RefreshCw, TriangleAlert } from "lucide-react";
 import { api } from "../../api";
 import { useAhead } from "../../hooks/useAhead";
-import { adapterText } from "./adapter";
 import { isParked, touches } from "../../lib/changes";
 import { cardText, installsStatus } from "../../lib/places";
-import { mcpAccess, targetOf } from "../../lib/text";
+import { mcpAccess, targetOf, toolOf } from "../../lib/text";
 import { cx } from "../../lib/utils";
 import { useShell } from "../../shell";
 import type { AgentProfile, HarnessCategoryLink, HarnessPreset } from "../../types";
@@ -26,7 +25,7 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
   const harness = wb.data.installs?.harnesses.find((entry) => entry.agentId === agent.id);
   // 插件清单里漏登的只有 Cowork 才有，来自它自己的清单文件。
   const unlisted = new Set(agent.type === "claudeCowork" ? state.skills.filter((skill) => skill.copies.some((copy) => copy.agentId === agent.id && copy.isRegistered === false)).map((skill) => skill.title) : []);
-  const mcp = wb.data.mcpInstalls.filter((install) => install.target === target);
+  const mcp = [...new Set(wb.data.mcpInstalls.filter((install) => toolOf(install.target) === target).map((install) => install.server))];
   const access = mcpAccess(agent, preset);
   const [linked, show] = useAhead(wb.data.links.find((entry) => entry.target === target)?.categories ?? NONE);
   const names = [...(wb.data.categories?.categories.map((category) => category.name) ?? []), ...linked.filter((category) => !category.exists).map((category) => category.name)];
@@ -51,7 +50,8 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
     setSaving(null);
   }
 
-  const mcpText = access === "writable" ? `${mcp.length} 个 MCP` : access === "readonly" ? "MCP 暂不可写" : "不支持 MCP";
+  const mcpText =
+    access === "writable" ? `${mcp.length} 个 MCP` : access === "readonly" ? "MCP 只能导入" : access === "unverified" ? "MCP 待核实" : "不支持 MCP";
   return (
     <article className={cx("sm-c", className)} data-harness={agent.id} ref={ref}>
       <div className="sm-row sm-card-head">
@@ -116,7 +116,7 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
                       ? <><span className="sm-grow sm-t2">{verdict.text}</span><Button onClick={() => (here.some(isParked) ? openDrawer("change") : openTask("adopt"))} small>{here.some(isParked) ? "查看原因" : "去接管"}</Button></>
                       : <span className="sm-grow sm-t2">{verdict.text}</span>}
       </div>
-      {detail && <ToolDetail access={access} agent={agent} harness={harness} unlisted={unlisted} mcp={mcp.map((install) => install.server)} mcpPath={adapterText(agent, "mcpConfigPath") || preset?.mcpConfigPath || ""} onClose={() => setDetail(false)} onEdit={onEdit} />}
+      {detail && <ToolDetail access={access} agent={agent} harness={harness} unlisted={unlisted} mcp={mcp} onClose={() => setDetail(false)} onEdit={onEdit} preset={preset} />}
     </article>
   );
 }

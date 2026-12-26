@@ -631,8 +631,16 @@ fn main() {
 
     for (name, run) in [
         (
+            "library-mcp-backups",
+            skill_sync_manager_lib::mcp_distribution::cli_library_mcp_backups as fn(&[String]) -> _,
+        ),
+        (
+            "library-mcp-restore",
+            skill_sync_manager_lib::mcp_distribution::cli_library_mcp_restore,
+        ),
+        (
             "maintenance-skills",
-            skill_sync_manager_lib::maintenance_skills::cli_list as fn(&[String]) -> _,
+            skill_sync_manager_lib::maintenance_skills::cli_list,
         ),
         (
             "maintenance-skills-distribute",

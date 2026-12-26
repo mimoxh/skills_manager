@@ -634,9 +634,9 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         pick_tool(
             "distribute_library_mcp",
-            "把资源库中的 MCP 服务写入 Harness 或从中移除",
+            "把资源库中的 MCP 服务写入 Harness 或从中移除。预览里有 warning 的项会把真实密钥明文写进配置文件，默认不勾选；只有用户明确同意才放进 select",
             json!({
-                "targets": strings("写入项，每项为 <服务>=<目标>"),
+                "targets": strings("写入项，每项为 <服务>=<目标>；目标名见 list_harness_presets 的 mcp.entries，例如 codex、qoder.cli，自定义 Harness 是 custom:<id>"),
                 "removes": strings("移除项，每项为 <服务>=<目标>"),
             }),
             &[],

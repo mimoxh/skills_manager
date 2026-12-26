@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "mine": {
+      "url": "https://mine.example.invalid/mcp",
+      "headers": { "Authorization": "Bearer ${env:MINE_TOKEN}" }
+    },
+    "files": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "files-mcp@2"],
+      "envFile": "${workspaceFolder}/.env",
+      "env": {
+        "LOG_LEVEL": "debug"
+      }
+    }
+  }
+}

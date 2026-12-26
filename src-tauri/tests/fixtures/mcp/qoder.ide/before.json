@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "mine": {
+      "command": "npx",
+      "args": ["-y", "mine-mcp"],
+      "env": { "TOKEN": "x" }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import type { AgentProfile, AgentType } from "../../types";
+import type { AgentProfile } from "../../types";
 
 export function adapterText(agent: AgentProfile, key: string): string {
   const value = agent.adapterConfig?.[key];
@@ -16,14 +16,11 @@ export const MCP_FORMATS: { value: McpFormat | ""; label: string }[] = [
   { value: "trae", label: "Trae（JSON）" },
 ];
 
-/** 内置工具里能改 MCP 配置位置的几种，以及不填时用的默认位置。 */
-export const MCP_DEFAULTS: Partial<Record<AgentType, string>> = {
-  opencode: "~/.opencode.json",
-  codex: "~/.codex/config.toml",
-  claudeCode: "~/.claude.json",
-  trae: "~/.trae/mcp.json",
-};
-
-export function mcpExtension(type: AgentType, format: string): string {
-  return type === "codex" || format === "codex" ? "toml" : "json";
+/** 配置文件的扩展名：内置工具看默认位置，自定义工具按格式（codex 是 TOML）。 */
+export function mcpExtension(format: string, defaultPath?: string): string {
+  if (defaultPath) {
+    const extension = defaultPath.split(".").pop();
+    if (extension && extension !== defaultPath) return extension;
+  }
+  return format === "codex" ? "toml" : "json";
 }

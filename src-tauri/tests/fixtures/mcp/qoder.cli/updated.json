@@ -1,0 +1,22 @@
+{
+  // 命令行版的设置
+  "model": "auto",
+  "permissions": { "allow": ["Read"] },
+  "mcpServers": {
+    "mine": { "type": "http", "url": "https://mine.example.invalid/mcp" }, // 公司
+    "files": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "files-mcp@2"
+      ],
+      "env": {
+        "LOG_LEVEL": "debug"
+      },
+      "timeout": 60000,
+      "disabled": true
+    }
+  },
+  "hooks": {}
+}

@@ -52,6 +52,9 @@
       agent("orcaBots:release-notes", "orcaBots", "Orca Bot: release-notes", `${U}.orca\\bots\\release-notes\\skills`),
     );
   }
+  if (options.qoder) agents.push(agent("qoder:1", "qoder", "Qoder", `${U}.qoder\\skills`));
+  if (options.antigravity) agents.push(agent("antigravity:1", "antigravity", "Antigravity", `${U}.gemini\\skills`));
+  if (options.dsh) agents.push(agent("dsh:1", "dsh", "DSH", `${U}.dsh\\skills`));
   /** 内置工具的安装痕迹：一直在磁盘上，每次读取列表都会重新识别，从列表里拿掉也会回来。 */
   const traces = clone(agents.filter((item) => item.type !== "custom"));
   const hiddenIds = [];
@@ -59,22 +62,59 @@
     for (const trace of traces) if (!agents.some((item) => item.id === trace.id)) agents.push(clone(trace));
     return agents.filter((item) => includeHidden || !hiddenIds.includes(item.id));
   };
-  const isShown = (target) => listAgents().some((item) => targetOf(item) === target);
+  const isShown = (target) => listAgents().some((item) => targetOf(item) === target || targetOf(item) === target.split(".")[0]);
   const targetOf = (item) => (item.type === "custom" ? `custom:${item.id}` : item.type);
-  const byTarget = (target) => (target === "shared" ? COMMONS : agents.find((item) => targetOf(item) === target));
-  const WRITABLE = ["claudeCode", "codex", "trae", "opencode"];
+  const byTarget = (target) => {
+    if (target === "shared") return COMMONS;
+    const tool = target.startsWith("custom:") ? target : target.split(".")[0];
+    return agents.find((item) => targetOf(item) === tool || targetOf(item) === target);
+  };
+  // 写入目标的显示名：一份工具的几份配置带各自的名字（Qoder IDE / Qoder CLI）。
+  const targetName = (target) => {
+    const item = byTarget(target);
+    if (!item) return target;
+    const entries = (overview[item.type] ?? {}).entries ?? [];
+    const place = entries.find((entry) => entry.target === target);
+    return item.name + (place?.label ? ` ${place.label}` : "");
+  };
   const configs = {
     claudeCode: `${U}.claude.json`, codex: `${U}.codex\\config.toml`, trae: `${U}AppData\\Roaming\\Trae\\User\\mcp.json`,
     cursor: `${U}.cursor\\mcp.json`, claude: `${U}AppData\\Roaming\\Claude\\claude_desktop_config.json`, opencode: `${U}.config\\opencode\\opencode.json`,
     "custom:team-1": "D:\\team-agent\\mcp.json",
+    "qoder.ide": `${U}.qoder\\mcp.json`, "qoder.cli": `${U}.qoder\\settings.json`, dsh: `${U}.dsh\\cordis.patch.yml`,
   };
+  // 一份配置的界面状态：可写、只读、待核实、不支持。路径对没装上的工具也给出来。
+  const entry = (target, label, writable, reason) => ({ target, label, configPath: configs[target] ?? null, defaultPath: configs[target] ?? null, writable, reason });
+  const overview = {
+    claudeCode: { state: "writable", reason: null, entries: [entry("claudeCode", "", true, null)] },
+    codex: { state: "writable", reason: null, entries: [entry("codex", "", true, null)] },
+    trae: { state: "writable", reason: null, entries: [entry("trae", "", true, null)] },
+    opencode: { state: "writable", reason: null, entries: [entry("opencode", "", true, null)] },
+    cursor: { state: "writable", reason: null, entries: [entry("cursor", "", true, null)] },
+    devin: { state: "writable", reason: null, entries: [entry("devin", "", true, null)] },
+    antigravity: { state: "writable", reason: null, entries: [entry("antigravity", "", true, null)] },
+    mimocode: { state: "writable", reason: null, entries: [entry("mimocode", "", true, null)] },
+    alma: { state: "writable", reason: null, entries: [entry("alma", "", true, null)] },
+    kiro: { state: "writable", reason: null, entries: [entry("kiro", "", true, null)] },
+    qoder: { state: "writable", reason: null, entries: [entry("qoder.ide", "IDE", true, null), entry("qoder.cli", "CLI", true, null)] },
+    qoderCn: { state: "writable", reason: null, entries: [entry("qoderCn.ide", "IDE", true, null), entry("qoderCn.cli", "CLI", true, null)] },
+    dsh: { state: "readonly", reason: "配置是 YAML 补丁，还不能保住注释和 !!js 表达式，暂时只能导入", entries: [entry("dsh", "", false, "配置是 YAML 补丁，还不能保住注释和 !!js 表达式，暂时只能导入")] },
+    hermes: { state: "readonly", reason: "配置是 YAML，还不能保住注释，暂时只能导入", entries: [entry("hermes", "", false, "配置是 YAML，还不能保住注释，暂时只能导入")] },
+    claude: { state: "unverified", reason: "Windows 的 MSIX 安装可能读另一份配置文件，待实测", entries: [] },
+    xiaomiMimo: { state: "unverified", reason: "引擎目录里的配置没有 mcp 字段，是否和 MiMo Code 共用待实测", entries: [] },
+    claudeCowork: { state: "unsupported", reason: "没有自己的用户级 MCP 配置，本机服务在 Claude 桌面版里设置", entries: [] },
+    orcaBots: { state: "unsupported", reason: "Bot 彼此隔离，请用 orca bot tools 管理", entries: [] },
+    cherryStudio: { state: "unsupported", reason: "MCP 存在应用自己的数据库里，暂不支持读写", entries: [] },
+  };
+  const NO_MCP = { state: "unsupported", reason: null, entries: [] };
   const presets = ({ includeHidden = false } = {}) => [
     ...listAgents(includeHidden).filter((item) => item.type !== "custom").map((item) => ({
       type: item.type, name: item.name, status: item.type === "opencode" && !state.healed ? "unreadable" : "detected", inMainList: !hiddenIds.includes(item.id), hidden: hiddenIds.includes(item.id), agentIds: [item.id],
-      skillsPath: item.skillsPath, mcpConfigPath: configs[item.type] ?? null, mcpWritable: WRITABLE.includes(item.type),
+      skillsPath: item.skillsPath, mcpConfigPath: configs[item.type] ?? null, mcpWritable: (overview[item.type] ?? NO_MCP).state === "writable",
+      mcp: overview[item.type] ?? NO_MCP,
       message: item.type === "opencode" && !state.healed ? "opencode.json 第 14 行缺少逗号" : null,
     })),
-    ...(agents.some((item) => item.type === "cherryStudio") ? [] : [{ type: "cherryStudio", name: "Cherry Studio", status: "notDetected", inMainList: false, hidden: false, agentIds: [], skillsPath: `${U}AppData\\Roaming\\CherryStudio\\Data\\Skills`, mcpConfigPath: null, mcpWritable: false, message: null }]),
+    ...(agents.some((item) => item.type === "cherryStudio") ? [] : [{ type: "cherryStudio", name: "Cherry Studio", status: "notDetected", inMainList: false, hidden: false, agentIds: [], skillsPath: `${U}AppData\\Roaming\\CherryStudio\\Data\\Skills`, mcpConfigPath: null, mcpWritable: false, mcp: overview.cherryStudio, message: null }]),
   ];
 
   // —— 资源库 ——
@@ -389,15 +429,20 @@
       const [name, target] = pair.split("=");
       const entry = mcp.find((item) => item.name === name);
       const on = mcpInstalls.some((item) => item.server === name && item.target === target);
-      const base = { id: `${name}@${target}`, server: name, target, targetName: byTarget(target).name, agentId: byTarget(target).id, configPath: configs[target], missingSecrets: entry.missingSecrets, missingLocalPaths: entry.missingLocalPaths, observed: on ? "present" : "absent" };
+      const base = { id: `${name}@${target}`, server: name, target, targetName: targetName(target), agentId: byTarget(target).id, configPath: configs[target], missingSecrets: entry.missingSecrets, missingLocalPaths: entry.missingLocalPaths, observed: on ? "present" : "absent" };
       if (on) return { ...base, action: "keep", status: "unchanged", cause: "内容一致", selectable: false, defaultSelected: false };
       if (entry.transport === "sse" && target === "codex") return { ...base, action: "install", status: "blocked", cause: `写入 ${base.targetName}`, reason: "Codex 不支持 SSE 传输", selectable: false, defaultSelected: false };
+      if (Object.keys(entry.headers).length && ["qoder.ide", "qoderCn.ide"].includes(target)) return { ...base, action: "install", status: "blocked", cause: `写入 ${base.targetName}`, reason: "Qoder IDE 的文档没有说明请求头写法，带请求头的服务先不写入", selectable: false, defaultSelected: false };
+      if ((options.plaintext ?? []).includes(target)) {
+        return { ...base, action: "install", status: "ready", cause: `把 ${name} 写入 ${base.targetName} 的配置`, launch: { before: null, after: launchOf(entry) },
+          warning: `将明文写入密钥到配置文件：${targetName(target)} 不会展开 headers.Authorization 里的环境变量引用，勾选后会写入 GITHUB_TOKEN 的真实值`, plaintextFields: ["headers.Authorization"], selectable: true, defaultSelected: false };
+      }
       return { ...base, action: "install", status: "ready", cause: `把 ${name} 写入 ${base.targetName} 的配置`, launch: { before: null, after: launchOf(entry) }, selectable: true, defaultSelected: true };
     }),
     ...args.removes.map((pair) => {
       const [name, target] = pair.split("=");
       const entry = mcp.find((item) => item.name === name);
-      return { id: `${name}@${target}`, server: name, target, targetName: byTarget(target).name, configPath: configs[target], missingSecrets: [], missingLocalPaths: [], observed: "present", action: "remove", status: "ready", cause: `从 ${byTarget(target).name} 的配置里移除 ${name}`, launch: entry && { before: launchOf(entry), after: null }, selectable: true, defaultSelected: false };
+      return { id: `${name}@${target}`, server: name, target, targetName: targetName(target), configPath: configs[target], missingSecrets: [], missingLocalPaths: [], observed: "present", action: "remove", status: "ready", cause: `从 ${targetName(target)} 的配置里移除 ${name}`, launch: entry && { before: launchOf(entry), after: null }, selectable: true, defaultSelected: false };
     }),
   ]);
   const applyMcp = (item) => {
@@ -406,7 +451,7 @@
     if (item.action !== "remove") placeMcp(item.server, item.target);
   };
   const selfPreview = (args) => issue("mp", [...args.targets.map((target) => [target, false]), ...args.removes.map((target) => [target, true])].map(([target, remove]) => ({
-    id: `skills-manager@${target}`, server: "skills-manager", target, targetName: byTarget(target).name, configPath: configs[target], missingSecrets: [], missingLocalPaths: [], observed: remove ? "present" : "absent", action: remove ? "remove" : "install", status: "ready",
+    id: `skills-manager@${target}`, server: "skills-manager", target, targetName: targetName(target), configPath: configs[target], missingSecrets: [], missingLocalPaths: [], observed: remove ? "present" : "absent", action: remove ? "remove" : "install", status: "ready",
     cause: remove ? "移除本程序的条目" : "写入本程序的 MCP 服务", launch: remove ? { before: { command: "D:\\Apps\\SkillsManager.exe", args: ["mcp"] }, after: null } : { before: null, after: { command: "D:\\Apps\\SkillsManager.exe", args: ["mcp"] } }, selectable: true, defaultSelected: !remove,
   })));
   const maintenancePreview = (args) => {
@@ -593,9 +638,9 @@
     remove_library_mcp_server: ({ name }) => { take(mcp, (item) => item.name === name); for (const install of mcpInstalls) if (install.server === name) install.inLibrary = false; },
     add_library_mcp_servers: ({ text }) => { let data; try { data = JSON.parse(text); } catch { fail("JSON 解析失败：第 1 行"); } const list = Object.keys(data.mcpServers ?? {}); list.forEach((name) => mcp.push(server(name, "stdio", { command: data.mcpServers[name].command, args: data.mcpServers[name].args ?? [] }))); return { imported: list, unchanged: [] }; },
     scan_mcp_import_candidates: () => ({ warnings: [], candidates: [
-      { id: "linear", name: "linear", transport: "http", command: null, args: [], env: {}, url: "https://mcp.linear.app/mcp", headers: {}, secrets: [], localPaths: [], sources: [{ harnessId: "codex:1", harnessName: "Codex", configPath: configs.codex }], library: "absent" },
-      { id: "postgres-2", name: "postgres", transport: "stdio", command: "uvx", args: ["postgres-mcp", "--access-mode=unrestricted"], env: {}, url: null, headers: {}, secrets: [], localPaths: [], sources: [{ harnessId: "trae:1", harnessName: "Trae", configPath: configs.trae }], library: "conflict" },
-      { id: "sentry", name: "sentry", transport: "http", command: null, args: [], env: {}, url: "https://mcp.sentry.dev/mcp", headers: {}, secrets: [], localPaths: [], sources: [{ harnessId: "claudeCode:1", harnessName: "Claude Code", configPath: configs.claudeCode }], library: "same" },
+      { id: "linear", name: "linear", transport: "http", command: null, args: [], env: {}, url: "https://mcp.linear.app/mcp", headers: {}, secrets: [], localPaths: [], sources: [{ harnessId: "codex:1", harnessName: "Codex", configPath: configs.codex, target: "codex", disabled: false }], dropped: [], library: "absent" },
+      { id: "postgres-2", name: "postgres", transport: "stdio", command: "uvx", args: ["postgres-mcp", "--access-mode=unrestricted"], env: {}, url: null, headers: {}, secrets: [], localPaths: [], dropped: ["cwd", "timeout"], sources: [{ harnessId: "trae:1", harnessName: "Trae", configPath: configs.trae, target: "trae", disabled: true }], library: "conflict" },
+      { id: "sentry", name: "sentry", transport: "http", command: null, args: [], env: {}, url: "https://mcp.sentry.dev/mcp", headers: {}, secrets: [], localPaths: [], sources: [{ harnessId: "claudeCode:1", harnessName: "Claude Code", configPath: configs.claudeCode, target: "claudeCode", disabled: false }], dropped: [], library: "same" },
     ] }),
     import_mcp_servers: ({ selections }) => { const names = selections.map((item) => item.rename ?? item.id); names.forEach((name) => mcp.push(server(name, "http", { url: "https://mcp.example.invalid/mcp", origin: "scan" }))); return { imported: names, unchanged: [] }; },
     preview_mcp_distribution: mcpPreview,

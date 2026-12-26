@@ -567,8 +567,9 @@ export const flows = [
     async run(open) {
       const { page, calls } = await start(open);
       await nav(page, "mcp");
-      await page.getByText("Cursor、Claude 的 MCP 暂不可写").waitFor();
-      assert.equal(await page.locator('[data-place="github=cursor"]').count(), 0, "不可写的工具不出现在写入目标里");
+      await page.getByText("Claude 的 MCP 配置位置还没核实，先不写入。").waitFor();
+      await page.locator('[data-place="github=cursor"]').waitFor();
+      assert.equal(await page.locator('[data-place="github=claude"]').count(), 0, "不可写的工具不出现在写入目标里");
       const files = page.locator("[data-mcp=filesystem]");
       await files.getByText("C:\\Users\\demo\\Notes").waitFor();
       await page.locator("[data-mcp=github]").getByText("已存进本机钥匙串").waitFor();
@@ -612,12 +613,13 @@ export const flows = [
     },
   },
   {
-    name: "Harness：分类写在卡片上，Cursor 标明暂不可写，标签与自定义工具验收",
+    name: "Harness：分类写在卡片上，Claude 标明 MCP 待核实，标签与自定义工具验收",
     async run(open) {
       const { page, calls, shot } = await start(open);
       await nav(page, "agents");
       const cursor = page.locator('[data-harness="cursor:1"]');
-      await cursor.getByText("MCP 暂不可写").waitFor();
+      await cursor.getByText(/\d+ 个 MCP/).waitFor();
+      await page.locator('[data-harness="claude:1"]').getByText("MCP 待核实").waitFor();
       const team = page.locator('[data-harness="team-1"]');
       for (const tag of ["工作", "试用"]) await team.getByLabel("本机标签").getByText(tag).waitFor();
       await cursor.locator('[data-link="cursor=数据"]').click();
@@ -1267,4 +1269,155 @@ export const flows = [
       await page.locator("[data-task=import]").waitFor();
     },
   },
+  {
+    name: "不展开环境变量的工具：默认不勾选，勾选后再确认一次才写入",
+    async run(open) {
+      const session = await start(open, { synthetic: { antigravity: true, plaintext: ["antigravity"] } });
+      const { page, calls, shot } = session;
+      const WARNING = "将明文写入密钥到配置文件：Antigravity 不会展开 headers.Authorization 里的环境变量引用，勾选后会写入 GITHUB_TOKEN 的真实值";
+      await nav(page, "mcp");
+      await page.locator('[data-place="github=antigravity"]').click();
+      await page.locator('[data-place="github=custom:team-1"]').click();
+      await page.getByText("改了 2 处写入目标").waitFor();
+      await button(page, "预览更改").click();
+      const row = drawer(page).locator('[data-change="mcp:wanted|github@antigravity"]');
+      await row.getByText(WARNING).waitFor();
+      assert.equal(await row.getByText(/也会读到/).count(), 0, "没有附带说明");
+      assert.equal(await row.locator("[role=checkbox]").getAttribute("aria-checked"), "false", "明文写入的行默认不勾选");
+      assert.ok(!(await page.content()).includes("synthetic-secret"), "页面里没有任何密钥值");
+      assert.ok(!(await page.content()).includes("GITHUB_TOKEN 的值"), "页面里没有任何密钥值");
+      await row.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(400);
+      await noLayoutIssue(session, "明文警告行");
+      await shot("20-plaintext-row-light-1280x820");
+
+      // 没勾选就执行：其余项照常执行，这一项不进 select，写入意图还在（没有写进去）。
+      await drawer(page).getByRole("button", { name: /^执行所选/ }).click();
+      await toast(page, "已执行");
+      const skipped = (await calls("confirm_mcp_distribution")).find((args) => args.targets.includes("github=antigravity"));
+      assert.ok(skipped, "其余项照常执行，调用确实发生过");
+      assert.ok(!skipped.select.includes("github@antigravity"), "没勾选的明文项不进 select");
+      await page.getByText("改了 1 处写入目标").waitFor();
+
+      // 移除与明文写入同一批：确认框两块都列，一起执行。
+      await page.keyboard.press("Escape");
+      await page.locator('[data-place="github=codex"]').click();
+      await page.getByText("改了 2 处写入目标").waitFor();
+      await button(page, "预览更改").click();
+      const rowAgain = drawer(page).locator('[data-change="mcp:wanted|github@antigravity"]');
+      await rowAgain.locator("[role=checkbox]").click();
+      await drawer(page).locator('[data-change="mcp:wanted|github@codex"] [role=checkbox]').click();
+      await drawer(page).getByRole("button", { name: /^执行所选/ }).click();
+      const box = dialog(page);
+      await box.getByText("这 1 项会把密钥明文写进配置文件：").waitFor();
+      await box.getByText("github → Antigravity").waitFor();
+      await box.getByText(/从 Codex 移除/).waitFor();
+      await shot("21-plaintext-confirm-light-1280x820");
+      await button(box, "取消").click();
+      assert.equal((await calls("confirm_mcp_distribution")).filter((args) => args.removes.includes("github=codex") && args.select.includes("github@antigravity")).length, 0, "取消不写入");
+      await drawer(page).getByRole("button", { name: /^执行所选/ }).click();
+      await button(dialog(page), /^移除并执行 \d+ 项，含 1 项明文写入/).click();
+      await toast(page, "已执行");
+      const confirmed = (await calls("confirm_mcp_distribution")).at(-1);
+      assert.ok(confirmed.removes.includes("github=codex"), "移除在同一批里执行");
+      assert.ok(confirmed.select.includes("github@antigravity"), "勾选过的明文项进 select");
+      assert.ok(confirmed.select.includes("github@codex"), "勾选过的移除项进 select");
+
+      // 暗色与窄屏下的同一个状态；暗色补一张警告行。
+      for (const [label, options] of [["dark-1280x820", { storage: { "skills-manager.theme": "dark" } }], ["light-960x680", { width: 960, height: 680, storage: { "skills-manager.theme": "light" } }]]) {
+        const again = await start(open, { synthetic: { antigravity: true, plaintext: ["antigravity"] }, ...options });
+        await nav(again.page, "mcp");
+        await again.page.locator('[data-place="github=antigravity"]').click();
+        await button(again.page, "预览更改").click();
+        const rowDark = drawer(again.page).locator('[data-change="mcp:wanted|github@antigravity"]');
+        await rowDark.getByText(WARNING).waitFor();
+        await rowDark.scrollIntoViewIfNeeded();
+        await again.page.waitForTimeout(300);
+        if (label === "dark-1280x820") await again.shot("20-plaintext-row-dark-1280x820");
+        await rowDark.locator("[role=checkbox]").click();
+        await drawer(again.page).getByRole("button", { name: /^执行所选/ }).click();
+        await dialog(again.page).getByText("这 1 项会把密钥明文写进配置文件：").waitFor();
+        assert.deepEqual(await again.layout(), [], `明文确认框 ${label}`);
+        await again.shot(`23-plaintext-confirm-${label}`);
+        await again.close();
+      }
+    },
+  },
+  {
+    name: "Qoder 的 IDE 和命令行版是两个写入目标",
+    async run(open) {
+      const session = await start(open, { synthetic: { qoder: true, dsh: true } });
+      const { page, calls, shot } = session;
+      await nav(page, "mcp");
+      await page.getByText("DSH 的 MCP 只能导入，不能写入。").waitFor();
+      assert.equal(await page.locator('[data-place="filesystem=dsh"]').count(), 0, "只读的工具不出现在写入目标里");
+      const card = page.locator("[data-mcp=filesystem]");
+      const ide = card.locator('[data-place="filesystem=qoder.ide"]');
+      const cli = card.locator('[data-place="filesystem=qoder.cli"]');
+      assert.equal(await ide.textContent(), "Qoder IDE");
+      assert.equal(await cli.textContent(), "Qoder CLI");
+      await ide.click();
+      await cli.click();
+      await page.getByText("改了 2 处写入目标").waitFor();
+      await button(page, "预览更改").click();
+      await drawer(page).locator('[data-change="mcp:wanted|filesystem@qoder.ide"]').waitFor();
+      await drawer(page).locator('[data-change="mcp:wanted|filesystem@qoder.cli"]').waitFor();
+      const previews = await calls("preview_mcp_distribution");
+      const preview = previews.find((args) => args.targets.length === 2 && args.targets.includes("filesystem=qoder.ide"));
+      assert.deepEqual(preview.targets, ["filesystem=qoder.ide", "filesystem=qoder.cli"]);
+      // 同一份工具的两份配置互不影响：取消勾选 IDE，CLI 还在。
+      await drawer(page).locator('[data-change="mcp:wanted|filesystem@qoder.ide"] [role=checkbox]').click();
+      await drawer(page).getByRole("button", { name: /^执行所选/ }).click();
+      await toast(page, "已执行");
+      const confirmed = (await calls("confirm_mcp_distribution")).find((args) => args.targets.includes("filesystem=qoder.cli"));
+      assert.deepEqual(confirmed.targets, ["filesystem=qoder.ide", "filesystem=qoder.cli"]);
+      // IDE 那行没勾选就没有写入，意图还在；先放弃掉，再验带请求头的服务。
+      await page.keyboard.press("Escape");
+      await button(page, "放弃").click();
+      await page.locator(".sm-dock").waitFor({ state: "detached" });
+
+      // 带请求头的服务：Qoder IDE 先说清为什么不写，而不是写坏。
+      await page.locator("[data-mcp=github]").locator('[data-place="github=qoder.ide"]').click();
+      await page.getByText("改了 1 处写入目标").waitFor();
+      await button(page, "预览更改").click();
+      await drawer(page).getByText("Qoder IDE 的文档没有说明请求头写法，带请求头的服务先不写入").waitFor();
+      await shot("26-qoder-blocked-light-1280x820");
+      await page.keyboard.press("Escape");
+      await button(page, "放弃").click();
+      await page.locator(".sm-dock").waitFor({ state: "detached" });
+
+      // 导入框：停用的来源与不会带过来的字段都写明。
+      await button(page, "从工具导入").click();
+      const candidate = dialog(page).locator("[data-candidate=postgres-2]");
+      await candidate.getByText("在 Trae 里是停用的，导入后按启用处理").waitFor();
+      await candidate.getByText("不会带过来：cwd、timeout").waitFor();
+      await noLayoutIssue(session, "导入候选");
+      await shot("22-import-disabled-light-1280x820");
+      await page.keyboard.press("Escape");
+
+      // 同一个服务写进 IDE 和 CLI 也是一个：卡上计一个，详情里只列一次。
+      await nav(page, "agents");
+      const qoder = page.locator('[data-harness="qoder:1"]');
+      await qoder.getByText("1 个 MCP").waitFor();
+      await button(qoder, "Qoder 的操作").click();
+      await page.getByRole("menuitem", { name: "查看装了什么" }).click();
+      await dialog(page).getByText(/IDE：/).waitFor();
+      await dialog(page).getByText(/CLI：/).waitFor();
+      await dialog(page).getByText("由资源库写入的 MCP：filesystem", { exact: true }).waitFor();
+      await noLayoutIssue(session, "Qoder 详情");
+      await shot("24-qoder-detail-light-1280x820");
+
+      // 一张卡上两个写入目标的样子：暗色与窄屏各看一遍。
+      for (const [label, options] of [["dark-1280x820", { storage: { "skills-manager.theme": "dark" } }], ["light-960x680", { width: 960, height: 680, storage: { "skills-manager.theme": "light" } }]]) {
+        const again = await start(open, { synthetic: { qoder: true, dsh: true }, ...options });
+        await nav(again.page, "mcp");
+        await again.page.locator('[data-place="filesystem=qoder.cli"]').waitFor();
+        assert.deepEqual(await again.layout(), [], `Qoder 两个目标 ${label}`);
+        await again.shot(`25-qoder-places-${label}`);
+        await again.close();
+      }
+    },
+  },
+
 ];
+

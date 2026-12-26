@@ -1,12 +1,16 @@
-//! MCP 配置文件的格式保留编辑。当前实现 Codex TOML；JSON/JSONC 格式在后续切片加入。
+//! 在工具的配置文件里读、写、删一个 MCP 条目。写法由 [`Dialect`] 决定，文件其余部分原样保留。
 
 use crate::{
-    error::{AppError, AppResult},
+    json_edit::{self, Node},
+    mcp_codex_toml,
+    mcp_dialect::{self, Body, Dialect, JsonShape, Sse, OPENCODE, OPENCODE_V2},
+    mcp_refs::{self, RefStyle},
+    mcp_yaml,
     models::{McpServerConfig, McpTransport},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use toml_edit::{Array, Document, Item, Table};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -21,1176 +25,1207 @@ pub struct NormalizedMcpEntry {
     pub headers: BTreeMap<String, String>,
 }
 
-fn toml_strings(value: Option<&toml::Value>) -> Vec<String> {
-    value
-        .and_then(toml::Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+/// 配置文件里的一个 MCP 条目。
+pub struct Entry {
+    /// 引用已统一成 `${NAME}`；`disabled` 是它在工具里的停用状态。
+    pub config: McpServerConfig,
+    /// 条目里有、但导入资源库后不会保留的字段名。
+    pub dropped: Vec<String>,
+    /// 本程序不支持的传输方式。
+    pub unsupported: Option<String>,
 }
 
-fn toml_string_map(value: Option<&toml::Value>) -> BTreeMap<String, String> {
-    value
-        .and_then(toml::Value::as_table)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|(key, value)| {
-                    value.as_str().map(|text| (key.clone(), text.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+/// 目标写不出来的引用换成真实值之后的配置。
+pub struct Fitted {
+    pub config: McpServerConfig,
+    /// 换成了真实值的字段，和用到的变量。
+    pub plaintext: Vec<String>,
+    pub variables: Vec<String>,
+    /// 需要真实值、但本机没有设置的：（字段，变量名）。
+    pub unset: Vec<(String, String)>,
 }
 
-/// 读取 Codex TOML 中一个 MCP 条目并规范化；没有该条目返回 None。
-pub fn read_codex_entry(text: &str, name: &str) -> Result<Option<NormalizedMcpEntry>, String> {
-    let doc = text
-        .parse::<Document>()
-        .map_err(|error| error.to_string())?;
-    validate_codex_section_shape(&doc)?;
-    let parsed: toml::Value = toml::from_str(text).map_err(|error| error.to_string())?;
-    let Some(table) = parsed
-        .get("mcp_servers")
-        .and_then(|section| section.get(name))
-        .and_then(toml::Value::as_table)
-    else {
-        return Ok(None);
-    };
-    let url = table
-        .get("url")
-        .and_then(toml::Value::as_str)
-        .map(str::to_string);
-    let mut headers = toml_string_map(table.get("http_headers"));
-    if let Some(variable) = table
-        .get("bearer_token_env_var")
-        .and_then(toml::Value::as_str)
-    {
-        let has_explicit_authorization = headers
-            .keys()
-            .any(|key| key.eq_ignore_ascii_case("authorization"));
-        if !has_explicit_authorization {
-            headers.insert(
-                "Authorization".to_string(),
-                format!("Bearer ${{{variable}}}"),
-            );
+/// YAML 配置还不能保住注释，只读。
+const READ_ONLY: &str = "这种配置只能读取，还不能写入";
+
+/// 文件里的全部 MCP 条目。
+pub fn read_all(dialect: &'static Dialect, text: &str) -> Result<Vec<Entry>, String> {
+    let (_, text) = split_bom(text);
+    match dialect.body {
+        Body::Json(_) => read_value(dialect, &json_edit::parse(text)?),
+        Body::Codex => mcp_codex_toml::read_all(text),
+        Body::Dsh => mcp_yaml::read_dsh(text),
+        Body::Hermes => mcp_yaml::read_hermes(text),
+    }
+}
+
+/// 已经解析好的 JSON 配置里的全部条目。
+pub fn read_value(dialect: &'static Dialect, root: &Value) -> Result<Vec<Entry>, String> {
+    let slots = slots(dialect, root)?;
+    Ok(slots
+        .iter()
+        .filter_map(|slot| slot.server(dialect))
+        .collect())
+}
+
+pub fn read(dialect: &'static Dialect, text: &str, name: &str) -> Result<Option<Entry>, String> {
+    let (_, text) = split_bom(text);
+    match dialect.body {
+        Body::Json(_) => {
+            let root = json_edit::parse(text)?;
+            let slot = find(dialect, &root, name)?;
+            slot.map(|slot| slot.entry(dialect)).transpose()
+        }
+        Body::Codex => mcp_codex_toml::read(text, name),
+        _ => {
+            let entries = read_all(dialect, text)?;
+            Ok(entries.into_iter().find(|entry| entry.config.name == name))
         }
     }
-    let transport = if url.is_some() { "http" } else { "stdio" };
-    Ok(Some(NormalizedMcpEntry {
-        transport: transport.to_string(),
-        command: table
-            .get("command")
-            .and_then(toml::Value::as_str)
-            .map(str::to_string),
-        args: toml_strings(table.get("args")),
-        env: toml_string_map(table.get("env")),
-        url,
-        headers,
-    }))
 }
 
-fn insert_sorted_string_table(table: &mut Table, key: &str, values: &BTreeMap<String, String>) {
-    if values.is_empty() {
-        return;
-    }
-    let mut child = Table::new();
-    for (name, value) in values {
-        child.insert(name, toml_edit::value(value.as_str()));
-    }
-    table.insert(key, Item::Table(child));
-}
-
-fn codex_entry_table(config: &McpServerConfig) -> Table {
-    let mut table = Table::new();
-    match config.transport {
-        McpTransport::Stdio => {
-            if let Some(command) = &config.command {
-                table.insert("command", toml_edit::value(command.as_str()));
-            }
-            if !config.args.is_empty() {
-                let mut args = Array::new();
-                for arg in &config.args {
-                    args.push(arg.as_str());
-                }
-                table.insert("args", toml_edit::value(args));
-            }
-            let env: BTreeMap<String, String> = config.env.clone().into_iter().collect();
-            insert_sorted_string_table(&mut table, "env", &env);
-        }
-        McpTransport::Http | McpTransport::Sse => {
-            if let Some(url) = &config.url {
-                table.insert("url", toml_edit::value(url.as_str()));
-            }
-            let mut bearer_variable = None;
-            let mut headers = BTreeMap::new();
-            for (name, value) in &config.headers {
-                if name.eq_ignore_ascii_case("authorization") {
-                    if let Some(variable) = value
-                        .strip_prefix("Bearer ${")
-                        .and_then(|rest| rest.strip_suffix('}'))
-                        .or_else(|| value.strip_prefix("Bearer $"))
-                    {
-                        if !variable.is_empty()
-                            && variable
-                                .chars()
-                                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-                        {
-                            bearer_variable = Some(variable.to_string());
-                            continue;
-                        }
-                    }
-                }
-                headers.insert(name.clone(), value.clone());
-            }
-            if let Some(variable) = bearer_variable {
-                table.insert("bearer_token_env_var", toml_edit::value(variable.as_str()));
-            }
-            insert_sorted_string_table(&mut table, "http_headers", &headers);
-        }
-    }
-    table
-}
-
-fn validate_codex_section_shape(doc: &Document) -> Result<(), String> {
-    let Some(item) = doc.get("mcp_servers") else {
-        return Ok(());
-    };
-    if item.as_table().is_some() {
-        Ok(())
-    } else {
-        Err("mcp_servers 必须是 TOML 表，不能是行内表或其他值".to_string())
-    }
-}
-
-/// 插入或替换 Codex TOML 的 `mcp_servers.<name>` 表；其余内容由 toml_edit 保留。
-pub fn upsert_codex_entry(
-    original: &str,
+/// 新增或修改一个条目。修改只动本程序负责的键，停用、超时等用户字段和注释都留着。
+pub fn upsert(
+    dialect: &'static Dialect,
+    text: &str,
     name: &str,
     config: &McpServerConfig,
 ) -> Result<String, String> {
-    let parsed = original
-        .parse::<Document>()
-        .map_err(|error| error.to_string())?;
-    validate_codex_section_shape(&parsed)?;
-    let comment_only = parsed.iter().next().is_none() && !original.is_empty();
-    let mut doc = if comment_only {
-        Document::new()
-    } else {
-        parsed
+    let (bom, text) = split_bom(text);
+    let config = &library_form(config);
+    if let Some(reason) = refusal(dialect, text, config) {
+        return Err(reason);
+    }
+    let fitted = fit(dialect, config, &|_| None);
+    let unset = fitted.unset.iter().map(|(field, _)| field);
+    if let Some(field) = fitted.plaintext.iter().chain(unset).next() {
+        return Err(format!("{field} 里的环境变量引用不能写成这个工具的写法"));
+    }
+    let out = match dialect.body {
+        Body::Codex => mcp_codex_toml::upsert(text, name, config)?,
+        Body::Json(_) => upsert_json(dialect, text, name, config)?,
+        _ => return Err(READ_ONLY.to_string()),
     };
-    if doc.get("mcp_servers").is_none() {
-        let mut section = Table::new();
-        section.set_implicit(true);
-        doc.insert("mcp_servers", Item::Table(section));
-    }
-    let section = doc
-        .get_mut("mcp_servers")
-        .and_then(Item::as_table_mut)
-        .ok_or_else(|| "mcp_servers 必须是 TOML 表".to_string())?;
-    section.insert(name, Item::Table(codex_entry_table(config)));
-    let rendered = doc.to_string();
-    toml::from_str::<toml::Value>(&rendered).map_err(|error| error.to_string())?;
-    if comment_only {
-        let mut prefix = original.to_string();
-        if !prefix.ends_with('\n') {
-            prefix.push('\n');
+    Ok(format!("{bom}{out}"))
+}
+
+/// 删除一个条目；没有时原样返回。
+pub fn remove(dialect: &'static Dialect, text: &str, name: &str) -> Result<String, String> {
+    let (bom, text) = split_bom(text);
+    let out = match dialect.body {
+        Body::Json(_) => {
+            let root = json_edit::parse(text)?;
+            let Some(slot) = find(dialect, &root, name)? else {
+                return Ok(format!("{bom}{text}"));
+            };
+            let path = slot.path();
+            let out = json_edit::remove(text, &path)?;
+            unchanged_elsewhere(text, &out, &path)?;
+            out
         }
-        Ok(format!("{prefix}{rendered}"))
-    } else {
-        Ok(rendered)
-    }
+        Body::Codex => mcp_codex_toml::remove(text, name)?,
+        _ => return Err(READ_ONLY.to_string()),
+    };
+    Ok(format!("{bom}{out}"))
 }
 
-/// 删除 Codex TOML 的 `mcp_servers.<name>` 表（为后续 remove 切片预留）。
-pub fn remove_codex_entry(original: &str, name: &str) -> Result<String, String> {
-    let mut doc = original
-        .parse::<Document>()
-        .map_err(|error| error.to_string())?;
-    validate_codex_section_shape(&doc)?;
-    if let Some(section) = doc.get_mut("mcp_servers").and_then(Item::as_table_mut) {
-        section.remove(name);
-    }
-    let rendered = doc.to_string();
-    toml::from_str::<toml::Value>(&rendered).map_err(|error| error.to_string())?;
-    Ok(rendered)
-}
-
-/// 预览输出中的条目文本；只应由调用方传入已遮蔽的配置。
-pub fn render_codex_entry(name: &str, config: &McpServerConfig) -> AppResult<String> {
-    upsert_codex_entry("", name, config).map_err(AppError::Message)
-}
-
-// ── JSON / JSONC 区间编辑 ─────────────────────────────────────────────
-
-#[derive(Debug, Clone)]
-struct JsonMemberSpan {
-    name: String,
-    key_start: usize,
-    value_start: usize,
-    value_end: usize,
-}
-
-#[derive(Debug, Clone)]
-struct JsonObjectSpan {
-    open: usize,
-    close: usize,
-    members: Vec<JsonMemberSpan>,
-}
-
-fn skip_json_trivia(text: &str, mut pos: usize) -> Result<usize, String> {
-    let bytes = text.as_bytes();
-    loop {
-        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-            pos += 1;
-        }
-        if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'/' {
-            pos += 2;
-            while pos < bytes.len() && bytes[pos] != b'\n' {
-                pos += 1;
-            }
-            continue;
-        }
-        if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
-            pos += 2;
-            while pos + 1 < bytes.len() && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
-                pos += 1;
-            }
-            if pos + 1 >= bytes.len() {
-                return Err("JSONC 块注释没有结束".to_string());
-            }
-            pos += 2;
-            continue;
-        }
-        return Ok(pos);
+/// 预览里的条目文本；只传已遮盖的配置。工具写不出来的引用按 `${NAME}` 显示。
+pub fn render(dialect: &'static Dialect, name: &str, config: &McpServerConfig) -> String {
+    let config = &library_form(config);
+    match &dialect.body {
+        Body::Codex => mcp_codex_toml::render(name, config),
+        Body::Json(shape) => format!(
+            "{}: {}",
+            Value::from(name),
+            json_edit::to_text(&new_entry(shape, members(dialect, shape, config)))
+        ),
+        _ => String::new(),
     }
 }
 
-fn scan_json_string(text: &str, start: usize) -> Result<usize, String> {
-    let bytes = text.as_bytes();
-    if bytes.get(start) != Some(&b'"') {
-        return Err("预期 JSON 字符串".to_string());
-    }
-    let mut pos = start + 1;
-    while pos < bytes.len() {
-        match bytes[pos] {
-            b'\\' => pos += 2,
-            b'"' => return Ok(pos + 1),
-            _ => pos += 1,
-        }
-    }
-    Err("JSON 字符串没有结束".to_string())
-}
-
-fn scan_json_value_end(text: &str, start: usize) -> Result<usize, String> {
-    let start = skip_json_trivia(text, start)?;
-    let bytes = text.as_bytes();
-    if start >= bytes.len() {
-        return Err("预期 JSON 值".to_string());
-    }
-    match bytes[start] {
-        b'"' => scan_json_string(text, start),
-        b'{' | b'[' => {
-            let mut pos = start;
-            let mut depth = 0usize;
-            while pos < bytes.len() {
-                match bytes[pos] {
-                    b'"' => {
-                        pos = scan_json_string(text, pos)?;
-                        continue;
-                    }
-                    b'/' if pos + 1 < bytes.len() && bytes[pos + 1] == b'/' => {
-                        pos = skip_json_trivia(text, pos)?;
-                        continue;
-                    }
-                    b'/' if pos + 1 < bytes.len() && bytes[pos + 1] == b'*' => {
-                        pos = skip_json_trivia(text, pos)?;
-                        continue;
-                    }
-                    b'{' | b'[' => depth += 1,
-                    b'}' | b']' => {
-                        depth = depth
-                            .checked_sub(1)
-                            .ok_or_else(|| "JSON 括号不匹配".to_string())?;
-                        if depth == 0 {
-                            return Ok(pos + 1);
-                        }
-                    }
-                    _ => {}
-                }
-                pos += 1;
-            }
-            Err("JSON 对象或数组没有结束".to_string())
-        }
-        _ => {
-            let mut end = start;
-            while end < bytes.len() {
-                if bytes[end].is_ascii_whitespace() || matches!(bytes[end], b',' | b'}' | b']') {
-                    break;
-                }
-                if bytes[end] == b'/'
-                    && end + 1 < bytes.len()
-                    && matches!(bytes[end + 1], b'/' | b'*')
-                {
-                    break;
-                }
-                end += 1;
-            }
-            if end == start {
-                Err("预期 JSON 值".to_string())
-            } else {
-                Ok(end)
-            }
-        }
-    }
-}
-
-fn scan_json_object(text: &str, open: usize) -> Result<JsonObjectSpan, String> {
-    let bytes = text.as_bytes();
-    if bytes.get(open) != Some(&b'{') {
-        return Err("预期 JSON 对象".to_string());
-    }
-    let mut members = Vec::new();
-    let mut pos = open + 1;
-    loop {
-        pos = skip_json_trivia(text, pos)?;
-        if pos >= bytes.len() {
-            return Err("JSON 对象没有结束".to_string());
-        }
-        if bytes[pos] == b'}' {
-            return Ok(JsonObjectSpan {
-                open,
-                close: pos,
-                members,
-            });
-        }
-        let key_start = pos;
-        let key_end = scan_json_string(text, key_start)?;
-        let key_text = &text[key_start..key_end];
-        let name = serde_json::from_str::<String>(key_text)
-            .map_err(|error| format!("JSON 成员名无法解析：{error}"))?;
-        pos = skip_json_trivia(text, key_end)?;
-        if bytes.get(pos) != Some(&b':') {
-            return Err(format!("JSON 成员 {name} 后预期冒号"));
-        }
-        let value_start = skip_json_trivia(text, pos + 1)?;
-        let value_end = scan_json_value_end(text, value_start)?;
-        members.push(JsonMemberSpan {
-            name,
-            key_start,
-            value_start,
-            value_end,
-        });
-        pos = skip_json_trivia(text, value_end)?;
-        if pos >= bytes.len() {
-            return Err("JSON 对象没有结束".to_string());
-        }
-        if bytes[pos] == b',' {
-            pos += 1;
-            continue;
-        }
-        if bytes[pos] == b'}' {
-            return Ok(JsonObjectSpan {
-                open,
-                close: pos,
-                members,
-            });
-        }
-        return Err("JSON 对象成员后预期逗号或右括号".to_string());
-    }
-}
-
-fn scan_json_root(text: &str) -> Result<JsonObjectSpan, String> {
-    let start = skip_json_trivia(text, 0)?;
-    let root = scan_json_object(text, start)?;
-    let end = skip_json_trivia(text, root.close + 1)?;
-    if end != text.len() {
-        return Err("JSON 根对象后存在额外内容".to_string());
-    }
-    Ok(root)
-}
-
-fn line_start(text: &str, pos: usize) -> usize {
-    text[..pos].rfind('\n').map(|index| index + 1).unwrap_or(0)
-}
-
-fn line_indent(text: &str, pos: usize) -> String {
-    let start = line_start(text, pos);
-    let mut end = start;
-    let bytes = text.as_bytes();
-    while end < bytes.len() && matches!(bytes[end], b' ' | b'\t') {
-        end += 1;
-    }
-    text[start..end].to_string()
-}
-
-fn json_newline(text: &str) -> &'static str {
-    if text.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    }
-}
-
-fn object_is_compact(text: &str, object: &JsonObjectSpan) -> bool {
-    !text[object.open..=object.close].contains(['\n', '\r'])
-}
-
-fn infer_json_indent_unit(text: &str, root: &JsonObjectSpan) -> String {
-    let base = line_indent(text, root.open);
-    for member in &root.members {
-        if line_start(text, member.key_start) <= root.open {
-            continue;
-        }
-        let indent = line_indent(text, member.key_start);
-        if indent.len() > base.len() && indent.starts_with(&base) {
-            return indent[base.len()..].to_string();
-        }
-    }
-    "  ".to_string()
-}
-
-fn object_member_indent(text: &str, object: &JsonObjectSpan, unit: &str) -> String {
-    for member in &object.members {
-        if line_start(text, member.key_start) > object.open {
-            return line_indent(text, member.key_start);
-        }
-    }
-    format!("{}{}", line_indent(text, object.open), unit)
-}
-
-fn json_string(text: &str) -> String {
-    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum JsonEntryValue {
-    String(String),
-    Bool(bool),
-    Array(Vec<JsonEntryValue>),
-    Object(Vec<(String, JsonEntryValue)>),
-}
-
-fn render_json_value(
-    value: &JsonEntryValue,
-    unit: &str,
-    indent: &str,
-    newline: &str,
-    compact: bool,
-) -> String {
-    match value {
-        JsonEntryValue::String(value) => json_string(value),
-        JsonEntryValue::Bool(value) => value.to_string(),
-        JsonEntryValue::Array(values) => {
-            if values.is_empty() {
-                return "[]".to_string();
-            }
-            if compact {
-                let inner = values
-                    .iter()
-                    .map(|value| render_json_value(value, unit, indent, newline, compact))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return format!("[{inner}]");
-            }
-            let child_indent = format!("{indent}{unit}");
-            let inner = values
-                .iter()
-                .map(|value| {
-                    format!(
-                        "{child_indent}{}",
-                        render_json_value(value, unit, &child_indent, newline, compact)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(&format!(",{newline}"));
-            format!("[{newline}{inner}{newline}{indent}]")
-        }
-        JsonEntryValue::Object(entries) => {
-            if entries.is_empty() {
-                return "{}".to_string();
-            }
-            if compact {
-                let inner = entries
-                    .iter()
-                    .map(|(key, value)| {
-                        format!(
-                            "{}: {}",
-                            json_string(key),
-                            render_json_value(value, unit, indent, newline, compact)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return format!("{{{inner}}}");
-            }
-            let child_indent = format!("{indent}{unit}");
-            let inner = entries
-                .iter()
-                .map(|(key, value)| {
-                    format!(
-                        "{child_indent}{}: {}",
-                        json_string(key),
-                        render_json_value(value, unit, &child_indent, newline, compact)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(&format!(",{newline}"));
-            format!("{{{newline}{inner}{newline}{indent}}}")
-        }
-    }
-}
-
-fn sorted_json_object(values: &std::collections::HashMap<String, String>) -> JsonEntryValue {
-    let entries = values
-        .iter()
-        .collect::<BTreeMap<_, _>>()
-        .into_iter()
-        .map(|(key, value)| (key.clone(), JsonEntryValue::String(value.clone())))
-        .collect();
-    JsonEntryValue::Object(entries)
-}
-
-fn json_string_array(values: &[String]) -> JsonEntryValue {
-    JsonEntryValue::Array(
-        values
-            .iter()
-            .map(|value| JsonEntryValue::String(value.clone()))
-            .collect(),
-    )
-}
-
-fn entry_json_value(format: &str, config: &McpServerConfig) -> Result<JsonEntryValue, String> {
-    let mut entries = Vec::new();
-    match format {
-        "claude" => match config.transport {
-            McpTransport::Stdio => {
-                entries.push((
-                    "type".to_string(),
-                    JsonEntryValue::String("stdio".to_string()),
-                ));
-                if let Some(command) = &config.command {
-                    entries.push((
-                        "command".to_string(),
-                        JsonEntryValue::String(command.clone()),
-                    ));
-                }
-                entries.push(("args".to_string(), json_string_array(&config.args)));
-                entries.push(("env".to_string(), sorted_json_object(&config.env)));
-            }
-            McpTransport::Http | McpTransport::Sse => {
-                let kind = if config.transport == McpTransport::Sse {
-                    "sse"
-                } else {
-                    "http"
-                };
-                entries.push(("type".to_string(), JsonEntryValue::String(kind.to_string())));
-                if let Some(url) = &config.url {
-                    entries.push(("url".to_string(), JsonEntryValue::String(url.clone())));
-                }
-                if !config.headers.is_empty() {
-                    entries.push(("headers".to_string(), sorted_json_object(&config.headers)));
-                }
-            }
-        },
-        "opencode" => match config.transport {
-            McpTransport::Stdio => {
-                entries.push((
-                    "type".to_string(),
-                    JsonEntryValue::String("local".to_string()),
-                ));
-                let mut command = Vec::new();
-                if let Some(first) = &config.command {
-                    command.push(first.clone());
-                }
-                command.extend(config.args.iter().cloned());
-                entries.push(("command".to_string(), json_string_array(&command)));
-                if !config.env.is_empty() {
-                    entries.push(("environment".to_string(), sorted_json_object(&config.env)));
-                }
-                entries.push(("enabled".to_string(), JsonEntryValue::Bool(true)));
-            }
-            McpTransport::Http | McpTransport::Sse => {
-                entries.push((
-                    "type".to_string(),
-                    JsonEntryValue::String("remote".to_string()),
-                ));
-                if let Some(url) = &config.url {
-                    entries.push(("url".to_string(), JsonEntryValue::String(url.clone())));
-                }
-                if !config.headers.is_empty() {
-                    entries.push(("headers".to_string(), sorted_json_object(&config.headers)));
-                }
-                entries.push(("enabled".to_string(), JsonEntryValue::Bool(true)));
-            }
-        },
-        "trae" => match config.transport {
-            McpTransport::Stdio => {
-                if let Some(command) = &config.command {
-                    entries.push((
-                        "command".to_string(),
-                        JsonEntryValue::String(command.clone()),
-                    ));
-                }
-                entries.push(("args".to_string(), json_string_array(&config.args)));
-                if !config.env.is_empty() {
-                    entries.push(("env".to_string(), sorted_json_object(&config.env)));
-                }
-            }
-            McpTransport::Http | McpTransport::Sse => {
-                if let Some(url) = &config.url {
-                    entries.push(("url".to_string(), JsonEntryValue::String(url.clone())));
-                }
-                if !config.headers.is_empty() {
-                    entries.push(("headers".to_string(), sorted_json_object(&config.headers)));
-                }
-            }
-        },
-        other => return Err(format!("不支持的 JSON MCP 格式：{other}")),
-    }
-    Ok(JsonEntryValue::Object(entries))
-}
-
-fn strip_jsonc_for_parse(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut index = 0;
-    let mut in_string = false;
-    while index < bytes.len() {
-        if in_string {
-            let ch = input[index..].chars().next().unwrap();
-            out.push(ch);
-            if ch == '\\' && index + 1 < bytes.len() {
-                index += ch.len_utf8();
-                let next = input[index..].chars().next().unwrap();
-                out.push(next);
-                index += next.len_utf8();
-                continue;
-            }
-            if ch == '"' {
-                in_string = false;
-            }
-            index += ch.len_utf8();
-        } else if bytes[index] == b'"' {
-            in_string = true;
-            out.push('"');
-            index += 1;
-        } else if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
-            index += 2;
-            while index < bytes.len() && bytes[index] != b'\n' {
-                index += 1;
-            }
-        } else if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
-            index += 2;
-            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
-                index += 1;
-            }
-            if index + 1 < bytes.len() {
-                index += 2;
-            }
-        } else {
-            let ch = input[index..].chars().next().unwrap();
-            out.push(ch);
-            index += ch.len_utf8();
-        }
-    }
-
-    let stage = out;
-    let stage_bytes = stage.as_bytes();
-    let mut final_out = String::with_capacity(stage.len());
-    let mut index = 0;
-    let mut in_string = false;
-    while index < stage_bytes.len() {
-        if in_string {
-            let ch = stage[index..].chars().next().unwrap();
-            final_out.push(ch);
-            if ch == '\\' && index + 1 < stage_bytes.len() {
-                index += ch.len_utf8();
-                let next = stage[index..].chars().next().unwrap();
-                final_out.push(next);
-                index += next.len_utf8();
-                continue;
-            }
-            if ch == '"' {
-                in_string = false;
-            }
-            index += ch.len_utf8();
-        } else if stage_bytes[index] == b'"' {
-            in_string = true;
-            final_out.push('"');
-            index += 1;
-        } else if stage_bytes[index] == b',' {
-            let mut next = index + 1;
-            while next < stage_bytes.len() && stage_bytes[next].is_ascii_whitespace() {
-                next += 1;
-            }
-            if next < stage_bytes.len() && matches!(stage_bytes[next], b'}' | b']') {
-                index += 1;
-            } else {
-                final_out.push(',');
-                index += 1;
-            }
-        } else {
-            let ch = stage[index..].chars().next().unwrap();
-            final_out.push(ch);
-            index += ch.len_utf8();
-        }
-    }
-    final_out
-}
-
-fn parse_json_or_jsonc(text: &str) -> Result<serde_json::Value, String> {
-    match serde_json::from_str(text) {
-        Ok(value) => Ok(value),
-        Err(first) => {
-            serde_json::from_str(&strip_jsonc_for_parse(text)).map_err(|_| first.to_string())
-        }
-    }
-}
-
-fn json_section_key(format: &str) -> Result<&'static str, String> {
-    match format {
-        "claude" | "trae" => Ok("mcpServers"),
-        "opencode" => Ok("mcp"),
-        other => Err(format!("不支持的 JSON MCP 格式：{other}")),
-    }
-}
-
-fn json_string_list(value: Option<&serde_json::Value>) -> Vec<String> {
-    value
-        .and_then(serde_json::Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn json_string_map(value: Option<&serde_json::Value>) -> BTreeMap<String, String> {
-    value
-        .and_then(serde_json::Value::as_object)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|(key, value)| {
-                    value.as_str().map(|text| (key.clone(), text.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn read_json_entry_format(
-    format: &str,
-    text: &str,
+/// 读回 [`render`] 写出的条目文本。
+pub fn read_rendered(
+    dialect: &'static Dialect,
+    entry: &str,
     name: &str,
-) -> Result<Option<NormalizedMcpEntry>, String> {
-    if text.trim().is_empty() {
-        return Ok(None);
-    }
-    let parsed = parse_json_or_jsonc(text)?;
-    let section_key = json_section_key(format)?;
-    let Some(entry) = parsed
-        .get(section_key)
-        .and_then(|section| section.get(name))
-    else {
-        return Ok(None);
+) -> Result<Option<Entry>, String> {
+    let Body::Json(shape) = &dialect.body else {
+        return read(dialect, entry, name);
     };
-    let Some(object) = entry.as_object() else {
-        return Err(format!("MCP 条目 {name} 不是 JSON 对象"));
-    };
-    let get = |key: &str| object.get(key);
-    let string = |key: &str| {
-        get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-    };
-    let normalized = match format {
-        "claude" => {
-            let url = string("url");
-            let transport = string("type").unwrap_or_else(|| {
-                if url.is_some() {
-                    "http".to_string()
-                } else {
-                    "stdio".to_string()
-                }
-            });
-            NormalizedMcpEntry {
-                transport,
-                command: string("command"),
-                args: json_string_list(get("args")),
-                env: json_string_map(get("env")),
-                url,
-                headers: json_string_map(get("headers")),
-            }
-        }
-        "opencode" => {
-            let kind = string("type").unwrap_or_default();
-            if kind == "local" {
-                let mut command = json_string_list(get("command"));
-                let first = if command.is_empty() {
-                    None
-                } else {
-                    Some(command.remove(0))
-                };
-                NormalizedMcpEntry {
-                    transport: "stdio".to_string(),
-                    command: first,
-                    args: command,
-                    env: json_string_map(get("environment")),
-                    url: None,
-                    headers: BTreeMap::new(),
-                }
-            } else {
-                // OpenCode 的 remote 不区分 HTTP 与 SSE；规范化时统一记为 http（已知格式缺口）。
-                NormalizedMcpEntry {
-                    transport: "http".to_string(),
-                    command: None,
-                    args: Vec::new(),
-                    env: BTreeMap::new(),
-                    url: string("url"),
-                    headers: json_string_map(get("headers")),
-                }
-            }
-        }
-        "trae" => {
-            let url = string("url");
-            NormalizedMcpEntry {
-                transport: if url.is_some() { "http" } else { "stdio" }.to_string(),
-                command: string("command"),
-                args: json_string_list(get("args")),
-                env: json_string_map(get("env")),
-                url,
-                headers: json_string_map(get("headers")),
-            }
-        }
-        other => return Err(format!("不支持的 JSON MCP 格式：{other}")),
-    };
-    Ok(Some(normalized))
+    let text = shape
+        .section
+        .iter()
+        .rev()
+        .fold(entry.to_string(), |text, key| {
+            format!("{}: {{{text}}}", Value::from(*key))
+        });
+    read(dialect, &format!("{{{text}}}"), name)
 }
 
-fn normalized_config_for_format(
-    format: &str,
-    config: &McpServerConfig,
-) -> Result<NormalizedMcpEntry, String> {
-    let transport = match format {
-        "opencode" | "trae" if config.transport != McpTransport::Stdio => "http",
-        _ => match config.transport {
-            McpTransport::Stdio => "stdio",
-            McpTransport::Http => "http",
-            McpTransport::Sse => "sse",
-        },
+/// 用来比对与算指纹的条目，不含停用状态等用户字段。
+pub fn normalized(dialect: &'static Dialect, config: &McpServerConfig) -> NormalizedMcpEntry {
+    let transport = match (&config.transport, &dialect.sse) {
+        (McpTransport::Stdio, _) => "stdio",
+        (McpTransport::Http, _) | (McpTransport::Sse, Sse::Same) => "http",
+        (McpTransport::Sse, _) => "sse",
     };
-    Ok(NormalizedMcpEntry {
+    NormalizedMcpEntry {
         transport: transport.to_string(),
         command: config.command.clone(),
         args: config.args.clone(),
         env: config.env.clone().into_iter().collect(),
         url: config.url.clone(),
         headers: config.headers.clone().into_iter().collect(),
-    })
-}
-
-fn validate_json_edit(
-    format: &str,
-    text: &str,
-    name: &str,
-    config: &McpServerConfig,
-) -> Result<(), String> {
-    let actual = read_json_entry_format(format, text, name)?
-        .ok_or_else(|| "编辑后找不到 MCP 条目".to_string())?;
-    let expected = normalized_config_for_format(format, config)?;
-    if actual == expected {
-        Ok(())
-    } else {
-        Err("编辑后的 MCP 条目校验不一致".to_string())
     }
 }
 
-fn render_entry_member(
-    format: &str,
-    name: &str,
-    config: &McpServerConfig,
-    unit: &str,
-    indent: &str,
-    newline: &str,
-    compact: bool,
-) -> Result<String, String> {
-    let value = entry_json_value(format, config)?;
-    let rendered = render_json_value(&value, unit, indent, newline, compact);
-    Ok(format!("{}: {rendered}", json_string(name)))
+/// 这个目标为什么不能写这个服务（SSE、请求头）；可以写时为 None。
+pub fn refusal(dialect: &'static Dialect, text: &str, config: &McpServerConfig) -> Option<String> {
+    let dialect = mcp_dialect::effective(dialect, split_bom(text).1);
+    match (&dialect.sse, &dialect.body) {
+        (Sse::No(reason), _) if config.transport == McpTransport::Sse => Some(reason.to_string()),
+        (_, Body::Json(shape)) if !config.headers.is_empty() => {
+            shape.headers.err().map(str::to_string)
+        }
+        _ => None,
+    }
 }
 
-fn empty_json_document(
-    section_key: &str,
-    format: &str,
-    name: &str,
-    config: &McpServerConfig,
-) -> Result<String, String> {
-    let newline = "\n";
-    let unit = "  ";
-    let root_member_indent = unit.to_string();
-    let entry_indent = format!("{unit}{unit}");
-    let member = render_entry_member(format, name, config, unit, &entry_indent, newline, false)?;
-    Ok(format!(
-        "{{{newline}{root_member_indent}{}: {{{newline}{entry_indent}{member}{newline}{root_member_indent}}}{newline}}}{newline}",
-        json_string(section_key)
-    ))
+// ── 环境变量引用 ──────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    /// command、args、url
+    Launch,
+    Env,
+    Headers,
 }
 
-fn compact_section_value(
-    format: &str,
-    name: &str,
-    config: &McpServerConfig,
-) -> Result<String, String> {
-    let member = render_entry_member(format, name, config, "  ", "", "\n", true)?;
-    Ok(format!("{{{member}}}"))
+impl Group {
+    fn style(self, dialect: &Dialect) -> RefStyle {
+        match self {
+            Group::Launch => dialect.refs.launch,
+            Group::Env => dialect.refs.env,
+            Group::Headers => dialect.refs.headers,
+        }
+    }
+
+    /// `$NAME` 这类没有括号的写法，只在环境变量和请求头里认。
+    fn bare(self) -> bool {
+        self != Group::Launch
+    }
 }
 
-fn multiline_section_value(
-    format: &str,
-    name: &str,
+/// 逐个换掉配置里的值；`change` 拿到字段名、所属的组和原值。
+fn each(
     config: &McpServerConfig,
-    unit: &str,
-    section_indent: &str,
-    newline: &str,
-) -> Result<String, String> {
-    let entry_indent = format!("{section_indent}{unit}");
-    let member = render_entry_member(format, name, config, unit, &entry_indent, newline, false)?;
-    Ok(format!(
-        "{{{newline}{entry_indent}{member}{newline}{section_indent}}}"
-    ))
-}
-
-fn insert_into_empty_object(
-    text: &str,
-    object: &JsonObjectSpan,
-    insertion: &str,
-    closing_indent: &str,
-    newline: &str,
-) -> String {
-    let mut out = text.to_string();
-    let interior = &text[object.open + 1..object.close];
-    if interior.chars().all(char::is_whitespace) {
-        out.replace_range(
-            object.open + 1..object.close,
-            &format!("{newline}{insertion}{newline}{closing_indent}"),
-        );
-    } else {
-        let leading = if text[..object.close].ends_with('\n') {
-            ""
-        } else {
-            newline
-        };
-        out.insert_str(
-            object.close,
-            &format!("{leading}{insertion}{newline}{closing_indent}"),
-        );
+    mut change: impl FnMut(&str, Group, &str) -> String,
+) -> McpServerConfig {
+    let mut out = config.clone();
+    if let Some(command) = &mut out.command {
+        *command = change("command", Group::Launch, command);
+    }
+    for (index, arg) in out.args.iter_mut().enumerate() {
+        *arg = change(&format!("args[{index}]"), Group::Launch, arg);
+    }
+    if let Some(url) = &mut out.url {
+        *url = change("url", Group::Launch, url);
+    }
+    for (prefix, group, values) in [
+        ("env", Group::Env, &mut out.env),
+        ("headers", Group::Headers, &mut out.headers),
+    ] {
+        let mut values: Vec<_> = values.iter_mut().collect();
+        values.sort();
+        for (name, value) in values {
+            *value = change(&format!("{prefix}.{name}"), group, value);
+        }
     }
     out
 }
 
-fn upsert_json_entry(
-    original: &str,
-    format: &str,
-    name: &str,
+/// 把各种写法的引用统一成 `${NAME}`。
+pub fn library_form(config: &McpServerConfig) -> McpServerConfig {
+    each(config, |_, group, value| {
+        mcp_refs::library_form(value, group.bare())
+    })
+}
+
+/// 目标能自己展开的引用留着，不能的换成 `lookup` 给出的真实值。
+pub fn fit(
+    dialect: &'static Dialect,
     config: &McpServerConfig,
-) -> Result<String, String> {
-    let section_key = json_section_key(format)?;
-    if original.trim().is_empty() {
-        return empty_json_document(section_key, format, name, config);
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Fitted {
+    let (mut plaintext, mut variables, mut unset) = (Vec::new(), Vec::new(), Vec::new());
+    let config = each(&library_form(config), |field, group, value| {
+        let expressible = match dialect.body {
+            Body::Codex => mcp_codex_toml::expresses(field, value),
+            _ => mcp_refs::express(value, group.style(dialect), group.bare()).is_some(),
+        };
+        if expressible {
+            return value.to_string();
+        }
+        match mcp_refs::resolve(value, group.bare(), lookup) {
+            Ok(real) => {
+                plaintext.push(field.to_string());
+                variables.extend(mcp_refs::names(value, group.bare()));
+                real
+            }
+            Err(names) => {
+                unset.extend(names.into_iter().map(|name| (field.to_string(), name)));
+                value.to_string()
+            }
+        }
+    });
+    Fitted {
+        config,
+        plaintext,
+        variables,
+        unset,
     }
-    let root = scan_json_root(original)?;
-    let newline = json_newline(original);
-    let unit = infer_json_indent_unit(original, &root);
-    let section_member = root
-        .members
-        .iter()
-        .find(|member| member.name == section_key);
-    let mut out = original.to_string();
-
-    if let Some(section_member) = section_member {
-        if original.as_bytes().get(section_member.value_start) != Some(&b'{') {
-            return Err(format!("{section_key} 必须是 JSON 对象"));
-        }
-        let section = scan_json_object(original, section_member.value_start)?;
-        if let Some(existing) = section.members.iter().find(|member| member.name == name) {
-            let compact = object_is_compact(original, &section);
-            let indent = object_member_indent(original, &section, &unit);
-            let value = entry_json_value(format, config)?;
-            let rendered = render_json_value(&value, &unit, &indent, newline, compact);
-            out.replace_range(existing.value_start..existing.value_end, &rendered);
-        } else if section.members.is_empty() {
-            let member_indent = object_member_indent(original, &section, &unit);
-            let member =
-                render_entry_member(format, name, config, &unit, &member_indent, newline, false)?;
-            let closing_indent = line_indent(original, section.open);
-            out = insert_into_empty_object(
-                &out,
-                &section,
-                &format!("{member_indent}{member}"),
-                &closing_indent,
-                newline,
-            );
-        } else if object_is_compact(original, &section) {
-            let member = render_entry_member(format, name, config, &unit, "", newline, true)?;
-            out.insert_str(
-                section.members.last().expect("已检查非空").value_end,
-                &format!(", {member}"),
-            );
-        } else {
-            let member_indent = object_member_indent(original, &section, &unit);
-            let member =
-                render_entry_member(format, name, config, &unit, &member_indent, newline, false)?;
-            let last = section.members.last().expect("已检查非空");
-            out.insert_str(
-                last.value_end,
-                &format!(",{newline}{member_indent}{member}"),
-            );
-        }
-    } else {
-        if root.members.is_empty() {
-            let member_indent = object_member_indent(original, &root, &unit);
-            let section_value =
-                multiline_section_value(format, name, config, &unit, &member_indent, newline)?;
-            let member = format!("{}: {section_value}", json_string(section_key));
-            let closing_indent = line_indent(original, root.open);
-            out = insert_into_empty_object(
-                &out,
-                &root,
-                &format!("{member_indent}{member}"),
-                &closing_indent,
-                newline,
-            );
-        } else if object_is_compact(original, &root) {
-            let section_value = compact_section_value(format, name, config)?;
-            let member = format!("{}: {section_value}", json_string(section_key));
-            out.insert_str(
-                root.members.last().expect("已检查非空").value_end,
-                &format!(", {member}"),
-            );
-        } else {
-            let member_indent = object_member_indent(original, &root, &unit);
-            let section_value =
-                multiline_section_value(format, name, config, &unit, &member_indent, newline)?;
-            let member = format!("{}: {section_value}", json_string(section_key));
-            let last = root.members.last().expect("已检查非空");
-            out.insert_str(
-                last.value_end,
-                &format!(",{newline}{member_indent}{member}"),
-            );
-        }
-    }
-
-    validate_json_edit(format, &out, name, config)?;
-    Ok(out)
 }
 
-fn remove_json_entry(original: &str, format: &str, name: &str) -> Result<String, String> {
-    let section_key = json_section_key(format)?;
-    if original.trim().is_empty() {
-        return Ok(original.to_string());
-    }
-    let root = scan_json_root(original)?;
-    let Some(section_member) = root
-        .members
-        .iter()
-        .find(|member| member.name == section_key)
-    else {
-        return Ok(original.to_string());
-    };
-    if original.as_bytes().get(section_member.value_start) != Some(&b'{') {
-        return Err(format!("{section_key} 必须是 JSON 对象"));
-    }
-    let section = scan_json_object(original, section_member.value_start)?;
-    let Some(index) = section
-        .members
-        .iter()
-        .position(|member| member.name == name)
-    else {
-        return Ok(original.to_string());
-    };
-    let mut out = original.to_string();
-    if section.members.len() == 1 {
-        out.replace_range(section.open + 1..section.close, "");
-    } else if index == 0 {
-        out.replace_range(
-            section.members[0].key_start..section.members[1].key_start,
-            "",
-        );
-    } else {
-        out.replace_range(
-            section.members[index - 1].value_end..section.members[index].value_end,
-            "",
-        );
-    }
-    parse_json_or_jsonc(&out)?;
-    Ok(out)
+// ── JSON：找到条目 ────────────────────────────────────────────────────
+
+fn split_bom(text: &str) -> (&str, &str) {
+    text.split_at(if text.starts_with('\u{feff}') { 3 } else { 0 })
 }
 
-/// 按格式读取一个 MCP 条目；没有该条目返回 None。
-pub fn read_entry(
-    format: &str,
+/// 一个名字在配置里的位置。
+struct Slot<'a> {
+    shape: &'static JsonShape,
+    name: &'a str,
+    value: &'a Value,
+}
+
+fn slots<'a>(dialect: &'static Dialect, root: &'a Value) -> Result<Vec<Slot<'a>>, String> {
+    // OpenCode 的新旧两种结构可以同时出现在一个文件里，新的优先；其他工具只有一种。
+    let layouts: &[&'static Dialect] = if dialect.name == OPENCODE.name {
+        &[&OPENCODE_V2, &OPENCODE]
+    } else {
+        &[dialect]
+    };
+    let mut slots: Vec<Slot> = Vec::new();
+    for layout in layouts {
+        let Body::Json(shape) = &layout.body else {
+            continue;
+        };
+        for (name, value) in section(root, shape)?.into_iter().flatten() {
+            // `mcp` 下面的 servers 和 timeout 是设置，写明了 type 才是同名的服务。
+            let setting = shape.section == ["mcp"]
+                && matches!(name.as_str(), "servers" | "timeout")
+                && !value["type"].is_string();
+            if !setting && slots.iter().all(|slot| slot.name != name) {
+                slots.push(Slot { shape, name, value });
+            }
+        }
+    }
+    Ok(slots)
+}
+
+fn section<'a>(
+    root: &'a Value,
+    shape: &JsonShape,
+) -> Result<Option<&'a Map<String, Value>>, String> {
+    let mut current = root;
+    for (depth, key) in shape.section.iter().enumerate() {
+        match current.get(key) {
+            None => return Ok(None),
+            // `mcp.servers` 写明了 type，是旧结构里名叫 servers 的服务。
+            Some(value) if depth > 0 && value["type"].is_string() => return Ok(None),
+            Some(value) if value.is_object() => current = value,
+            Some(_) => return Err(format!("配置里的 {key} 不是 JSON 对象")),
+        }
+    }
+    Ok(current.as_object())
+}
+
+fn find<'a>(
+    dialect: &'static Dialect,
+    root: &'a Value,
+    name: &str,
+) -> Result<Option<Slot<'a>>, String> {
+    let slots = slots(dialect, root)?;
+    Ok(slots.into_iter().find(|slot| slot.name == name))
+}
+
+impl<'a> Slot<'a> {
+    fn path(&self) -> Vec<&'a str> {
+        [self.shape.section, &[self.name]].concat()
+    }
+
+    fn object(&self) -> Result<&'a Map<String, Value>, String> {
+        let object = self.value.as_object();
+        object.ok_or_else(|| format!("MCP 条目 {} 不是 JSON 对象", self.name))
+    }
+
+    /// 扫描时用：不像服务的条目（例如只写了 `enabled` 的覆盖项）不算。
+    fn server(&self, dialect: &Dialect) -> Option<Entry> {
+        let described = ["type", "command", "url"]
+            .iter()
+            .any(|key| !self.value[key].is_null());
+        let entry = self.entry(dialect).ok()?;
+        (described || self.shape.section[0] != "mcp").then_some(entry)
+    }
+
+    fn entry(&self, dialect: &Dialect) -> Result<Entry, String> {
+        let shape = self.shape;
+        let object = self.object()?;
+        let mut dropped = Vec::new();
+        let mut list = |key: &str, value: &Value| -> Vec<String> {
+            let items = match value {
+                Value::Array(items) => items.as_slice(),
+                value => std::slice::from_ref(value),
+            };
+            if items.iter().any(|item| !item.is_string()) {
+                dropped.push(key.to_string());
+            }
+            let items = items.iter().filter_map(Value::as_str);
+            items.map(str::to_string).collect()
+        };
+        // 命令和参数可以写成一个数组，也可以分开写。
+        let mut args = object
+            .get("command")
+            .map_or(Vec::new(), |v| list("command", v));
+        let command = (!args.is_empty()).then(|| args.remove(0));
+        args.extend(object.get("args").map_or(Vec::new(), |v| list("args", v)));
+        let mut table = |key: &str| -> HashMap<String, String> {
+            let mut values = HashMap::new();
+            for (name, value) in object
+                .get(key)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                match value.as_str() {
+                    Some(value) => drop(values.insert(name.clone(), value.to_string())),
+                    None => dropped.push(format!("{key}.{name}")),
+                }
+            }
+            values
+        };
+        let env = table(shape.env);
+        let headers = shape.headers.map(|key| table(key)).unwrap_or_default();
+        let text = |key: &str| object.get(key).and_then(Value::as_str);
+        let url = text(shape.url).or_else(|| text(shape.url_alias?));
+        let kind = text("type").or_else(|| text("transport"));
+        let (transport, unsupported) = match kind.map(str::to_lowercase).as_deref() {
+            None if url.is_some() => (McpTransport::Http, None),
+            None | Some("stdio" | "local") => (McpTransport::Stdio, None),
+            Some("sse") => (McpTransport::Sse, None),
+            Some("http" | "streamable-http" | "streamablehttp" | "streamable_http" | "remote") => {
+                (McpTransport::Http, None)
+            }
+            Some(_) => (McpTransport::Http, kind.map(str::to_string)),
+        };
+        let known = |key: &str| {
+            [
+                "type",
+                "transport",
+                "command",
+                "args",
+                "enabled",
+                "disabled",
+            ]
+            .contains(&key)
+                || [
+                    Some(shape.env),
+                    Some(shape.url),
+                    shape.url_alias,
+                    shape.headers.ok(),
+                ]
+                .contains(&Some(key))
+        };
+        dropped.extend(object.keys().filter(|key| !known(key)).cloned());
+        let config = McpServerConfig {
+            name: self.name.to_string(),
+            transport,
+            command,
+            args,
+            env,
+            url: url.map(str::to_string),
+            headers,
+            disabled: shape
+                .disabled
+                .is_some_and(|(key, value)| object.get(key) == Some(&value.into())),
+        };
+        Ok(Entry {
+            config: each(&config, |_, group, value| {
+                mcp_refs::canonical(value, group.style(dialect))
+            }),
+            dropped,
+            unsupported,
+        })
+    }
+}
+
+// ── JSON：写条目 ──────────────────────────────────────────────────────
+
+/// 本程序负责的成员，按写入顺序；空的参数、环境变量和请求头也列出来。
+fn members(
+    dialect: &Dialect,
+    shape: &JsonShape,
+    config: &McpServerConfig,
+) -> Vec<(&'static str, Node)> {
+    let config = each(config, |_, group, value| {
+        mcp_refs::express(value, group.style(dialect), group.bare())
+            .unwrap_or_else(|| value.to_string())
+    });
+    let text = |text: &String| Node::String(text.clone());
+    let table = |values: &HashMap<String, String>| {
+        let values: BTreeMap<_, _> = values.iter().collect();
+        let values = values
+            .into_iter()
+            .map(|(name, value)| (name.clone(), text(value)));
+        Node::Object(values.collect())
+    };
+    let word = shape.kind.as_ref().and_then(|kind| {
+        let word = match config.transport {
+            McpTransport::Stdio => kind.stdio,
+            McpTransport::Http => kind.http,
+            McpTransport::Sse => kind.sse,
+        };
+        Some((kind.key, Node::String(word?.to_string())))
+    });
+    let mut members = Vec::from_iter(word);
+    if config.transport == McpTransport::Stdio {
+        let command = config.command.iter().map(text);
+        let args = config.args.iter().map(text);
+        if shape.joined {
+            members.push(("command", Node::Array(command.chain(args).collect())));
+        } else {
+            members.extend(command.map(|command| ("command", command)));
+            members.push(("args", Node::Array(args.collect())));
+        }
+        members.push((shape.env, table(&config.env)));
+    } else {
+        members.extend(config.url.iter().map(|url| (shape.url, text(url))));
+        members.extend(shape.headers.ok().map(|key| (key, table(&config.headers))));
+    }
+    members
+}
+
+fn is_empty(node: &Node) -> bool {
+    match node {
+        Node::Array(items) => items.is_empty(),
+        Node::Object(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+fn new_entry(shape: &JsonShape, members: Vec<(&'static str, Node)>) -> Node {
+    let members = members
+        .into_iter()
+        .filter(|(key, node)| !is_empty(node) || shape.always.contains(key));
+    let extra = shape
+        .on_create
+        .iter()
+        .map(|(key, value)| (*key, Node::Bool(*value)));
+    Node::Object(
+        members
+            .chain(extra)
+            .map(|(key, node)| (key.to_string(), node))
+            .collect(),
+    )
+}
+
+fn upsert_json(
+    dialect: &'static Dialect,
     text: &str,
     name: &str,
-) -> Result<Option<NormalizedMcpEntry>, String> {
-    match format {
-        "codex" => read_codex_entry(text, name),
-        "claude" | "opencode" | "trae" => read_json_entry_format(format, text, name),
-        other => Err(format!("不支持的 MCP 配置格式：{other}")),
-    }
-}
-
-/// 读回 [`render_entry`] 写出的条目文本。
-pub(crate) fn read_rendered_entry(
-    format: &str,
-    entry: &str,
-    name: &str,
-) -> Result<Option<NormalizedMcpEntry>, String> {
-    if format == "codex" {
-        return read_entry(format, entry, name);
-    }
-    let section = json_section_key(format)?;
-    read_entry(format, &format!("{{\"{section}\":{{{entry}}}}}"), name)
-}
-
-/// 按格式插入或替换一个 MCP 条目，保留文件其他内容。
-pub fn upsert_entry(
-    format: &str,
-    original: &str,
-    name: &str,
     config: &McpServerConfig,
 ) -> Result<String, String> {
-    match format {
-        "codex" => upsert_codex_entry(original, name, config),
-        "claude" | "opencode" | "trae" => upsert_json_entry(original, format, name, config),
-        other => Err(format!("不支持的 MCP 配置格式：{other}")),
-    }
-}
-
-/// 按格式删除一个 MCP 条目（为后续 remove 切片预留）。
-pub fn remove_entry(format: &str, original: &str, name: &str) -> Result<String, String> {
-    match format {
-        "codex" => remove_codex_entry(original, name),
-        "claude" | "opencode" | "trae" => remove_json_entry(original, format, name),
-        other => Err(format!("不支持的 MCP 配置格式：{other}")),
-    }
-}
-
-/// 预览输出中的条目文本；JSON 格式返回 `"名称": {...}` 成员文本。
-pub fn render_entry(format: &str, name: &str, config: &McpServerConfig) -> AppResult<String> {
-    match format {
-        "codex" => render_codex_entry(name, config),
-        "claude" | "opencode" | "trae" => {
-            render_entry_member(format, name, config, "  ", "", "\n", false)
-                .map_err(AppError::Message)
+    let root = json_edit::parse(text)?;
+    let slot = find(dialect, &root, name)?;
+    let (out, path) = match &slot {
+        Some(slot) => (update(dialect, text, slot, config)?, slot.path()),
+        None => {
+            let Body::Json(shape) = &mcp_dialect::effective(dialect, text).body else {
+                return Err("不是 JSON 配置".to_string());
+            };
+            let path = [shape.section, &[name]].concat();
+            let entry = new_entry(shape, members(dialect, shape, config));
+            (json_edit::set(text, &path, &entry)?, path)
         }
-        other => Err(AppError::Message(format!("不支持的 MCP 配置格式：{other}"))),
+    };
+    let written = read(dialect, &out, name)?.ok_or("编辑后找不到 MCP 条目")?;
+    if normalized(dialect, &written.config) != normalized(dialect, config) {
+        return Err("编辑后的 MCP 条目校验不一致".to_string());
+    }
+    unchanged_elsewhere(text, &out, &path)?;
+    Ok(out)
+}
+
+fn update(
+    dialect: &'static Dialect,
+    text: &str,
+    slot: &Slot,
+    config: &McpServerConfig,
+) -> Result<String, String> {
+    let shape = slot.shape;
+    let object = slot.object()?;
+    let has = |key: &str| object.contains_key(key);
+    let old = slot.entry(dialect)?.config;
+    let transport = |config| normalized(dialect, config).transport;
+    let switched = transport(&old) != transport(config);
+    let remote = config.transport != McpTransport::Stdio;
+    let mut wanted = members(dialect, shape, config);
+    let mut gone: Vec<&str> = Vec::new();
+    if switched && remote != (old.transport != McpTransport::Stdio) {
+        gone.extend(if remote {
+            ["command", "args", shape.env, "cwd", "envFile"]
+        } else {
+            let headers = shape.headers.unwrap_or("headers");
+            [
+                shape.url,
+                shape.url_alias.unwrap_or(shape.url),
+                headers,
+                "oauth",
+                "headersHelper",
+            ]
+        });
+    }
+    if let Some(kind) = shape.kind.as_ref().filter(|kind| has(kind.key)) {
+        if !switched {
+            // 传输方式没变时，用户的等价写法（例如 streamable-http）不改。
+            wanted.retain(|(key, _)| *key != kind.key);
+        } else if wanted.iter().all(|(key, _)| *key != kind.key) {
+            gone.push(kind.key);
+        }
+    }
+    if let Some(alias) = shape.url_alias.filter(|alias| remote && has(alias)) {
+        match wanted.iter_mut().find(|(key, _)| *key == shape.url) {
+            Some((key, _)) if !has(shape.url) => *key = alias,
+            _ => gone.push(alias),
+        }
+    }
+    let empty = wanted.iter().filter(|(_, node)| is_empty(node));
+    gone.extend(empty.map(|(key, _)| *key));
+    let at = |key| [slot.path().as_slice(), &[key]].concat();
+    let mut out = text.to_string();
+    for key in gone {
+        out = json_edit::remove(&out, &at(key))?;
+    }
+    for (key, node) in wanted.iter().filter(|(_, node)| !is_empty(node)) {
+        out = json_edit::set(&out, &at(key), node)?;
+    }
+    Ok(out)
+}
+
+/// 除了这个条目，前后两份的内容必须一样。
+fn unchanged_elsewhere(before: &str, after: &str, path: &[&str]) -> Result<(), String> {
+    let rest = |text: &str| -> Result<Value, String> {
+        let mut root = json_edit::parse(text)?;
+        prune(&mut root, path);
+        Ok(root)
+    };
+    if rest(before)? == rest(after)? {
+        return Ok(());
+    }
+    Err("编辑影响了条目以外的内容".to_string())
+}
+
+/// 去掉路径上的成员，连同因此变空的上级。
+fn prune(value: &mut Value, path: &[&str]) {
+    let (Some(object), Some((key, below))) = (value.as_object_mut(), path.split_first()) else {
+        return;
+    };
+    let Some(child) = object.get_mut(*key) else {
+        return;
+    };
+    prune(child, below);
+    if below.is_empty() || child.as_object().is_some_and(Map::is_empty) {
+        object.remove(*key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_dialect::{CLAUDE, CODEX, GENERIC, OPENCODE, TRAE};
+
+    fn config_stdio() -> McpServerConfig {
+        McpServerConfig {
+            name: "s".to_string(),
+            transport: McpTransport::Stdio,
+            command: Some("npx".to_string()),
+            args: vec!["-y".to_string(), "s-mcp@2".to_string()],
+            env: [("KEY".to_string(), "value".to_string())]
+                .into_iter()
+                .collect(),
+            url: None,
+            headers: Default::default(),
+            disabled: false,
+        }
+    }
+
+    fn config_http() -> McpServerConfig {
+        McpServerConfig {
+            name: "s".to_string(),
+            transport: McpTransport::Http,
+            command: None,
+            args: Vec::new(),
+            env: Default::default(),
+            url: Some("https://a.example/mcp".to_string()),
+            headers: [("X-Key".to_string(), "v".to_string())]
+                .into_iter()
+                .collect(),
+            disabled: false,
+        }
+    }
+
+    /// 更新保留用户字段与条目内注释：before → after 整体文本。
+    /// 每个方言一张表（注释场景共用 claude，因为注释处理在 json_edit 层与方言无关）。
+    #[test]
+    fn updates_keep_user_fields_exact_texts() {
+        let cases: [(&crate::mcp_dialect::Dialect, &str, &str); 4] = [
+            (
+                &CLAUDE,
+                "{\n  \"mcpServers\": {\n    \"s\": {\n      \"type\": \"stdio\",\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"s-mcp@1\"],\n      \"env\": {},\n      \"timeout\": 600000,\n      \"alwaysLoad\": true\n    }\n  }\n}",
+                "{\n  \"mcpServers\": {\n    \"s\": {\n      \"type\": \"stdio\",\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"s-mcp@2\"],\n      \"env\": {\n        \"KEY\": \"value\"\n      },\n      \"timeout\": 600000,\n      \"alwaysLoad\": true\n    }\n  }\n}",
+            ),
+            (
+                &OPENCODE,
+                "{\n  \"mcp\": {\n    \"s\": {\n      \"type\": \"local\",\n      \"command\": [\"npx\", \"-y\", \"s-mcp@1\"],\n      \"enabled\": false, // 用户停用\n      \"timeout\": 90000\n    }\n  }\n}",
+                "{\n  \"mcp\": {\n    \"s\": {\n      \"type\": \"local\",\n      \"command\": [\"npx\", \"-y\", \"s-mcp@2\"],\n      \"enabled\": false, // 用户停用\n      \"timeout\": 90000,\n      \"environment\": {\n        \"KEY\": \"value\"\n      }\n    }\n  }\n}",
+            ),
+            (
+                &OPENCODE,
+                "{\n  \"mcp\": {\n    \"servers\": {\n      \"s\": {\n        \"type\": \"local\",\n        \"command\": [\"npx\", \"-y\", \"s-mcp@1\"],\n        \"disabled\": true\n      }\n    }\n  }\n}",
+                "{\n  \"mcp\": {\n    \"servers\": {\n      \"s\": {\n        \"type\": \"local\",\n        \"command\": [\"npx\", \"-y\", \"s-mcp@2\"],\n        \"disabled\": true,\n        \"environment\": {\n          \"KEY\": \"value\"\n        }\n      }\n    }\n  }\n}",
+            ),
+            (
+                &TRAE,
+                "{\n  \"mcpServers\": {\n    \"s\": {\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"s-mcp@1\"],\n      \"disabled\": true\n    }\n  }\n}",
+                "{\n  \"mcpServers\": {\n    \"s\": {\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"s-mcp@2\"],\n      \"disabled\": true,\n      \"env\": {\n        \"KEY\": \"value\"\n      }\n    }\n  }\n}",
+            ),
+        ];
+        for (dialect, before, after) in cases {
+            assert_eq!(
+                upsert(dialect, before, "s", &config_stdio()).as_deref(),
+                Ok(after),
+                "{} 更新",
+                dialect.name
+            );
+            // 幂等
+            assert_eq!(
+                upsert(dialect, after, "s", &config_stdio()).as_deref(),
+                Ok(after),
+                "{} 幂等",
+                dialect.name
+            );
+        }
+    }
+
+    /// 条目内的注释：键上方、键行尾、数组元素之间，更新后一字不动。
+    #[test]
+    fn update_keeps_comments_inside_entry_exact_text() {
+        let before = "{\n  \"mcpServers\": {\n    \"s\": {\n      \"type\": \"stdio\",\n      // 启动命令\n      \"command\": \"npx\", // 用 npx 跑\n      \"args\": [\n        \"-y\",\n        // 版本\n        \"s-mcp@1\"\n      ],\n      \"env\": {}\n    }\n  }\n}";
+        let after = "{\n  \"mcpServers\": {\n    \"s\": {\n      \"type\": \"stdio\",\n      // 启动命令\n      \"command\": \"npx\", // 用 npx 跑\n      \"args\": [\n        \"-y\",\n        // 版本\n        \"s-mcp@2\"\n      ],\n      \"env\": {\n        \"KEY\": \"value\"\n      }\n    }\n  }\n}";
+        assert_eq!(
+            upsert(&CLAUDE, before, "s", &config_stdio()).as_deref(),
+            Ok(after)
+        );
+    }
+
+    /// 传输方式往返切换：另一侧的键清掉，用户字段留着。
+    #[test]
+    fn transport_switch_both_directions_exact_texts() {
+        let stdio_before = "{\n  \"mcpServers\": {\n    \"s\": {\n      \"type\": \"stdio\",\n      \"command\": \"npx\",\n      \"args\": [],\n      \"env\": {},\n      \"timeout\": 5\n    }\n  }\n}";
+        let http_after = "{\n  \"mcpServers\": {\n    \"s\": {\n      \"type\": \"http\",\n      \"timeout\": 5,\n      \"url\": \"https://a.example/mcp\",\n      \"headers\": {\n        \"X-Key\": \"v\"\n      }\n    }\n  }\n}";
+        let back = "{\n  \"mcpServers\": {\n    \"s\": {\n      \"type\": \"stdio\",\n      \"timeout\": 5,\n      \"command\": \"npx\",\n      \"args\": [\n        \"-y\",\n        \"s-mcp@2\"\n      ],\n      \"env\": {\n        \"KEY\": \"value\"\n      }\n    }\n  }\n}";
+        let to_http = upsert(&CLAUDE, stdio_before, "s", &config_http()).unwrap();
+        assert_eq!(to_http, http_after, "stdio → http");
+        assert_eq!(
+            upsert(&CLAUDE, &to_http, "s", &config_stdio()).as_deref(),
+            Ok(back),
+            "http → stdio"
+        );
+    }
+
+    /// 新条目进已有 section：整体文本。
+    #[test]
+    fn new_entry_in_existing_section_exact_text() {
+        let before =
+            "{\n  \"mcpServers\": {\n    \"a\": {\"type\": \"stdio\", \"command\": \"x\"}\n  }\n}";
+        let after = "{\n  \"mcpServers\": {\n    \"a\": {\"type\": \"stdio\", \"command\": \"x\"},\n    \"s\": {\n      \"type\": \"stdio\",\n      \"command\": \"npx\",\n      \"args\": [\n        \"-y\",\n        \"s-mcp@2\"\n      ],\n      \"env\": {\n        \"KEY\": \"value\"\n      }\n    }\n  }\n}";
+        assert_eq!(
+            upsert(&CLAUDE, before, "s", &config_stdio()).as_deref(),
+            Ok(after)
+        );
+    }
+
+    /// 资源库里的各种引用写法：写成工具的写法，读回都是 ${TOKEN}。
+    #[test]
+    fn reference_notations_from_the_library() {
+        for notation in [
+            "$TOKEN",
+            "%TOKEN%",
+            "Bearer $TOKEN",
+            "{env:TOKEN}",
+            "${env:TOKEN}",
+        ] {
+            let mut config = config_http();
+            config.headers = [("X-Key".to_string(), notation.to_string())]
+                .into_iter()
+                .collect();
+            let claude_value = if notation.starts_with("Bearer ") {
+                "Bearer ${TOKEN}"
+            } else {
+                "${TOKEN}"
+            };
+            let opencode_value = if notation.starts_with("Bearer ") {
+                "Bearer {env:TOKEN}"
+            } else {
+                "{env:TOKEN}"
+            };
+            let claude = upsert(&CLAUDE, "", "s", &config).unwrap();
+            let expected_claude = format!(
+                "{{\n  \"mcpServers\": {{\n    \"s\": {{\n      \"type\": \"http\",\n      \"url\": \"https://a.example/mcp\",\n      \"headers\": {{\n        \"X-Key\": \"{claude_value}\"\n      }}\n    }}\n  }}\n}}\n"
+            );
+            assert_eq!(claude, expected_claude, "claude {notation}");
+            let opencode = upsert(&OPENCODE, "", "s", &config).unwrap();
+            let expected_opencode = format!(
+                "{{\n  \"mcp\": {{\n    \"s\": {{\n      \"type\": \"remote\",\n      \"url\": \"https://a.example/mcp\",\n      \"headers\": {{\n        \"X-Key\": \"{opencode_value}\"\n      }},\n      \"enabled\": true\n    }}\n  }}\n}}\n"
+            );
+            assert_eq!(opencode, expected_opencode, "opencode {notation}");
+            for (dialect, text) in [(&CLAUDE, claude), (&OPENCODE, opencode)] {
+                let entry = read(dialect, &text, "s").unwrap().expect("读回");
+                let expected = if notation.starts_with("Bearer ") {
+                    "Bearer ${TOKEN}"
+                } else {
+                    "${TOKEN}"
+                };
+                assert_eq!(
+                    entry.config.headers.get("X-Key").map(String::as_str),
+                    Some(expected),
+                    "{} 读回 {notation}",
+                    dialect.name
+                );
+            }
+        }
+    }
+
+    /// 名字里有引号、反斜杠、CJK；文件里用 \u 转义写的名字也能读、改、删。
+    #[test]
+    fn names_with_escapes_and_cjk() {
+        for name in ["a\"b\\c", "文件服务", "ab"] {
+            let text = match name {
+                "ab" => "{\n  \"mcpServers\": {\n    \"a\\u0062\": {\"type\": \"stdio\", \"command\": \"x\"}\n  }\n}",
+                _ => &*format!(
+                    "{{\n  \"mcpServers\": {{\n    {}: {{\"type\": \"stdio\", \"command\": \"x\"}}\n  }}\n}}",
+                    serde_json::to_string(name).unwrap()
+                ),
+            };
+            let entry = read(&CLAUDE, text, name)
+                .unwrap_or_else(|error| panic!("{name} 读取失败：{error}"))
+                .unwrap_or_else(|| panic!("{name} 应能读到"));
+            assert_eq!(entry.config.name, name);
+            let updated = upsert(&CLAUDE, text, name, &config_stdio())
+                .unwrap_or_else(|error| panic!("{name} 更新失败：{error}"));
+            let entry = read(&CLAUDE, &updated, name)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{name} 更新后应能读到"));
+            assert_eq!(entry.config.args, vec!["-y", "s-mcp@2"]);
+            let removed = remove(&CLAUDE, &updated, name).unwrap();
+            assert!(
+                read(&CLAUDE, &removed, name).unwrap().is_none(),
+                "{name} 删除后应读不到"
+            );
+        }
+    }
+
+    #[test]
+    fn opencode_v2_read_write() {
+        let text = "{\"mcp\":{\"timeout\":{\"startup\":1},\"servers\":{\"docs\":{\"type\":\"remote\",\"url\":\"https://a.example/mcp\",\"disabled\":true}}}}";
+        let all = read_all(&OPENCODE, text).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].config.name, "docs");
+        assert!(all[0].config.disabled);
+        // 新条目写到 servers 下，不带 enabled
+        let after = upsert(&OPENCODE, text, "n", &config_http()).unwrap();
+        let parsed = json_edit::parse(&after).unwrap();
+        let entry = &parsed["mcp"]["servers"]["n"];
+        assert!(entry.is_object(), "{after}");
+        assert!(entry.get("enabled").is_none(), "{after}");
+    }
+
+    #[test]
+    fn opencode_v2_refuses_sse_v1_accepts() {
+        let v2 = "{\"mcp\":{\"servers\":{}}}";
+        let sse = McpServerConfig {
+            transport: McpTransport::Sse,
+            ..config_http()
+        };
+        let reason = refusal(&OPENCODE, v2, &sse).expect("V2 应拒绝 SSE");
+        assert!(reason.contains("SSE"), "{reason}");
+        let v1 = "{\"mcp\":{}}";
+        assert!(refusal(&OPENCODE, v1, &sse).is_none());
+    }
+
+    #[test]
+    fn mixed_file_edits_v1_in_place() {
+        let text = "{\n  \"mcp\": {\n    \"old\": {\n      \"type\": \"local\",\n      \"command\": [\"npx\", \"-y\", \"s-mcp@1\"],\n      \"enabled\": true\n    },\n    \"servers\": {}\n  }\n}";
+        let after = upsert(&OPENCODE, text, "old", &config_stdio()).unwrap();
+        let parsed = json_edit::parse(&after).unwrap();
+        assert!(parsed["mcp"]["old"].is_object(), "{after}");
+        assert_eq!(parsed["mcp"]["old"]["command"][2], "s-mcp@2");
+        // 不会挪进 servers
+        assert!(parsed["mcp"]["servers"].get("old").is_none());
+    }
+
+    #[test]
+    fn bearer_per_dialect() {
+        let mut config = config_http();
+        config.headers = [("Authorization".to_string(), "Bearer ${T}".to_string())]
+            .into_iter()
+            .collect();
+        let claude = upsert(&CLAUDE, "", "s", &config).unwrap();
+        assert!(claude.contains("Bearer ${T}"), "{claude}");
+        let opencode = upsert(&OPENCODE, "", "s", &config).unwrap();
+        assert!(opencode.contains("Bearer {env:T}"), "{opencode}");
+        let codex = upsert(&CODEX, "", "s", &config).unwrap();
+        assert!(codex.contains("bearer_token_env_var = \"T\""), "{codex}");
+        let trae = upsert(&TRAE, "", "s", &config);
+        assert!(trae.is_err(), "trae 应写不出引用");
+        for (dialect, text) in [(&CLAUDE, claude), (&OPENCODE, opencode), (&CODEX, codex)] {
+            let entry = read(dialect, &text, "s").unwrap().expect("读回");
+            assert_eq!(
+                entry
+                    .config
+                    .headers
+                    .get("Authorization")
+                    .map(String::as_str),
+                Some("Bearer ${T}"),
+                "{} 读回",
+                dialect.name
+            );
+        }
+    }
+
+    /// 从适配器迁移过来的读取行为：streamable-http 是 http；opencode V1 的 enabled=false 是停用；
+    /// 没有 type 时按有无 url 推断。
+    #[test]
+    fn reading_covers_legacy_adapter_cases() {
+        let streamable = read(
+            &CLAUDE,
+            "{\"mcpServers\":{\"a\":{\"type\":\"streamable-http\",\"url\":\"https://x.example/mcp\"}}}",
+            "a",
+        )
+        .unwrap()
+        .expect("条目");
+        assert_eq!(streamable.config.transport, McpTransport::Http);
+
+        let v1 = read(
+            &OPENCODE,
+            "{\"mcp\":{\"a\":{\"type\":\"local\",\"command\":[\"x\"],\"enabled\":false}}}",
+            "a",
+        )
+        .unwrap()
+        .expect("条目");
+        assert!(v1.config.disabled, "V1 enabled=false 是停用");
+
+        let inferred = read(
+            &CLAUDE,
+            "{\"mcpServers\":{\"a\":{\"command\":\"x\"},\"b\":{\"url\":\"https://x.example/mcp\"}}}",
+            "a",
+        )
+        .unwrap()
+        .expect("条目");
+        assert_eq!(inferred.config.transport, McpTransport::Stdio);
+        let inferred_remote = read(
+            &CLAUDE,
+            "{\"mcpServers\":{\"a\":{\"command\":\"x\"},\"b\":{\"url\":\"https://x.example/mcp\"}}}",
+            "b",
+        )
+        .unwrap()
+        .expect("条目");
+        assert_eq!(inferred_remote.config.transport, McpTransport::Http);
+    }
+
+    #[test]
+    fn bom_and_blank() {
+        let bom_json = "\u{feff}{\"mcpServers\":{}}";
+        let after = upsert(&CLAUDE, bom_json, "s", &config_stdio()).unwrap();
+        assert!(after.starts_with('\u{feff}'), "BOM 保留");
+        let blank = upsert(&CLAUDE, "", "s", &config_stdio()).unwrap();
+        assert!(read(&CLAUDE, &blank, "s").unwrap().is_some());
+        let zero = read_all(&CLAUDE, "").unwrap();
+        assert!(zero.is_empty());
+        let toml_bom = format!(
+            "\u{feff}{}",
+            upsert(&CODEX, "", "s", &config_stdio()).unwrap()
+        );
+        assert!(read(&CODEX, &toml_bom, "s").unwrap().is_some());
+    }
+
+    #[test]
+    fn ws_unsupported_and_dropped() {
+        let text = "{\"mcpServers\":{\"w\":{\"type\":\"ws\",\"url\":\"wss://x\"},\"c\":{\"command\":\"npx\",\"cwd\":\"/tmp\",\"args\":[\"a\",1]}}}";
+        let all = read_all(&CLAUDE, text).unwrap();
+        let w = all
+            .iter()
+            .find(|entry| entry.config.name == "w")
+            .expect("w");
+        assert_eq!(w.unsupported.as_deref(), Some("ws"));
+        let c = all
+            .iter()
+            .find(|entry| entry.config.name == "c")
+            .expect("c");
+        assert!(c.dropped.contains(&"cwd".to_string()), "{:?}", c.dropped);
+        assert!(c.dropped.contains(&"args".to_string()), "{:?}", c.dropped);
+    }
+
+    #[test]
+    fn remove_then_add_roundtrip_jsonc() {
+        let before = "{\n  \"mcpServers\": {\n    // \"old\": {},\n    \"a\": {\"type\": \"stdio\", \"command\": \"x\"} // 行尾\n  }\n}";
+        let added = upsert(&CLAUDE, before, "n", &config_stdio()).unwrap();
+        let removed = remove(&CLAUDE, &added, "n").unwrap();
+        assert_eq!(removed, before);
+    }
+
+    /// 约 200 KB 的 `.claude.json`：长小数、大整数、转义都不能重写，只多出这一个条目。
+    #[test]
+    fn a_large_file_only_changes_in_one_place() {
+        let mut text = String::from("{\n  \"numStartups\": 3,\n  \"projects\": {\n");
+        for index in 0..400 {
+            text += &format!(
+                "    \"/p{index}\": {{\"history\": [\"{}\"], \"cost\": 0.1000000000000000055, \"id\": 9007199254740993, \"title\": \"\\u4e2d\"}},\n",
+                "x".repeat(400)
+            );
+        }
+        text += "    \"/last\": {}\n  },\n  \"mcpServers\": {},\n  \"tail\": 1.50\n}\n";
+        assert!(text.len() > 190_000);
+        let after = upsert(&CLAUDE, &text, "s", &config_stdio()).unwrap();
+        let expected = text.replace(
+            "\"mcpServers\": {}",
+            "\"mcpServers\": {\n    \"s\": {\n      \"type\": \"stdio\",\n      \"command\": \"npx\",\n      \"args\": [\n        \"-y\",\n        \"s-mcp@2\"\n      ],\n      \"env\": {\n        \"KEY\": \"value\"\n      }\n    }\n  }",
+        );
+        assert!(after == expected);
+        assert!(remove(&CLAUDE, &after, "s").unwrap() == text);
+    }
+
+    /// 地址写在 `serverUrl`（也认 `url`）、传输方式只在 SSE 时写明的写法。
+    static ALIASED: Dialect = Dialect {
+        name: "aliased",
+        body: Body::Json(JsonShape {
+            section: &["mcpServers"],
+            kind: Some(mcp_dialect::Kind {
+                key: "transport",
+                stdio: None,
+                http: None,
+                sse: Some("sse"),
+            }),
+            joined: false,
+            env: "env",
+            url: "serverUrl",
+            url_alias: Some("url"),
+            headers: Ok("headers"),
+            always: &[],
+            on_create: &[],
+            disabled: Some(("disabled", true)),
+        }),
+        refs: mcp_dialect::RefSupport {
+            headers: RefStyle::Dollar,
+            env: RefStyle::None,
+            launch: RefStyle::None,
+        },
+        sse: Sse::Marked,
+        extensions: &["json"],
+    };
+
+    #[test]
+    fn an_update_writes_the_address_where_the_user_has_it() {
+        let sse = McpServerConfig {
+            transport: McpTransport::Sse,
+            ..config_http()
+        };
+        let cases = [
+            (
+                config_http(),
+                r#"{"mcpServers": {"s": {"url": "https://old.example", "cwd": "/x", "disabled": true}}}"#,
+                r#"{"mcpServers": {"s": {"url": "https://a.example/mcp", "cwd": "/x", "disabled": true, "headers": {"X-Key": "v"}}}}"#,
+            ),
+            (
+                config_http(),
+                r#"{"mcpServers": {"s": {"serverUrl": "https://old.example", "url": "https://older.example"}}}"#,
+                r#"{"mcpServers": {"s": {"serverUrl": "https://a.example/mcp", "headers": {"X-Key": "v"}}}}"#,
+            ),
+            (
+                config_http(),
+                r#"{"mcpServers": {"s": {"transport": "sse", "serverUrl": "https://old.example", "headers": {"A": "1"}}}}"#,
+                r#"{"mcpServers": {"s": {"serverUrl": "https://a.example/mcp", "headers": {"X-Key": "v"}}}}"#,
+            ),
+            (
+                config_http(),
+                r#"{"mcpServers": {"s": {"transport": "streamable-http", "serverUrl": "https://old.example"}}}"#,
+                r#"{"mcpServers": {"s": {"transport": "streamable-http", "serverUrl": "https://a.example/mcp", "headers": {"X-Key": "v"}}}}"#,
+            ),
+            (
+                sse,
+                r#"{"mcpServers": {"s": {"command": "npx", "env": {"A": "1"}, "cwd": "/x", "note": "我的"}}}"#,
+                r#"{"mcpServers": {"s": {"note": "我的", "transport": "sse", "serverUrl": "https://a.example/mcp", "headers": {"X-Key": "v"}}}}"#,
+            ),
+            (
+                config_stdio(),
+                r#"{"mcpServers": {"s": {"url": "https://old.example", "oauth": {}, "note": "我的"}}}"#,
+                r#"{"mcpServers": {"s": {"note": "我的", "command": "npx", "args": ["-y", "s-mcp@2"], "env": {"KEY": "value"}}}}"#,
+            ),
+        ];
+        for (config, before, after) in cases {
+            assert_eq!(upsert(&ALIASED, before, "s", &config).as_deref(), Ok(after));
+            assert_eq!(upsert(&ALIASED, after, "s", &config).as_deref(), Ok(after));
+        }
+    }
+
+    #[test]
+    fn entries_are_read_in_every_accepted_spelling() {
+        let text = r#"{"mcpServers": {
+            "joined": {"command": ["npx", "-y"], "args": ["a", 1], "env": {"A": "1", "N": 2}},
+            "split": {"type": "stdio", "command": "npx", "args": ["-y"], "cwd": "/x", "disabled": true},
+            "web": {"url": "https://a.example", "args": ["多余"], "headers": {"A": "${env:X}"}},
+            "both": {"serverUrl": "https://a.example", "url": "https://b.example"},
+            "events": {"transport": "SSE", "url": "https://a.example"},
+            "socket": {"type": "WebSocket", "url": "wss://a.example"},
+            "broken": 1
+        }}"#;
+        let entries = read_all(&ALIASED, text).unwrap();
+        let shown: Vec<String> = entries
+            .iter()
+            .map(
+                |Entry {
+                     config,
+                     dropped,
+                     unsupported,
+                 }| {
+                    let headers: BTreeMap<_, _> = config.headers.iter().collect();
+                    format!(
+                        "{} {} {:?} {:?} {:?} {:?} {headers:?} {} {dropped:?} {unsupported:?}",
+                        config.name,
+                        normalized(&ALIASED, config).transport,
+                        config.command.as_deref().unwrap_or("-"),
+                        config.args,
+                        config.env,
+                        config.url.as_deref().unwrap_or("-"),
+                        config.disabled,
+                    )
+                },
+            )
+            .collect();
+        let expected = [
+            r#"both http "-" [] {} "https://a.example" {} false [] None"#,
+            r#"events sse "-" [] {} "https://a.example" {} false [] None"#,
+            r#"joined stdio "npx" ["-y", "a"] {"A": "1"} "-" {} false ["args", "env.N"] None"#,
+            r#"socket http "-" [] {} "wss://a.example" {} false [] Some("WebSocket")"#,
+            r#"split stdio "npx" ["-y"] {} "-" {} true ["cwd"] None"#,
+            r#"web http "-" ["多余"] {} "https://a.example" {"A": "${X}"} false [] None"#,
+        ];
+        let mut shown = shown;
+        shown.sort();
+        assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn a_partial_opencode_entry_is_not_listed_but_never_overwritten_silently() {
+        let text = r#"{"mcp": {"s": {"enabled": false}, "timeout": {"startup": 1}}}"#;
+        assert!(read_all(&OPENCODE, text).unwrap().is_empty());
+        assert!(read(&OPENCODE, text, "s").unwrap().is_some());
+        assert!(read(&OPENCODE, text, "timeout").unwrap().is_none());
+        let error = read(&CLAUDE, r#"{"mcpServers": []}"#, "s").map(drop);
+        assert_eq!(error.unwrap_err(), "配置里的 mcpServers 不是 JSON 对象");
+        let error = read(&CLAUDE, r#"{"mcpServers": {"s": 1}}"#, "s").map(drop);
+        assert_eq!(error.unwrap_err(), "MCP 条目 s 不是 JSON 对象");
+    }
+
+    /// 每种工具：库里的字段值、写进文件前的值；`明文` 表示换成真实值，`缺` 表示要拦住。
+    #[test]
+    fn references_a_tool_cannot_expand_become_real_values() {
+        let lookup = |name: &str| (name == "SET").then(|| "真实值".to_string());
+        let cases: [(&'static Dialect, &str, &str, &str, &str); 13] = [
+            (&CLAUDE, "args[0]", "${SET}", "${SET}", ""),
+            (&OPENCODE, "env.K", "Bearer $SET", "Bearer ${SET}", ""),
+            (&OPENCODE, "env.K", "${SET:-x}", "真实值", "明文"),
+            (&OPENCODE, "env.K", "${NONE:-默认}", "默认", "明文"),
+            (&CODEX, "env.SET", "${SET}", "${SET}", ""),
+            (&CODEX, "env.K", "${SET}", "真实值", "明文"),
+            (&CODEX, "args[0]", "--k=${SET}", "--k=真实值", "明文"),
+            (
+                &CODEX,
+                "headers.Authorization",
+                "Bearer ${SET}",
+                "Bearer ${SET}",
+                "",
+            ),
+            (
+                &CODEX,
+                "headers.X",
+                "Bearer ${SET}",
+                "Bearer 真实值",
+                "明文",
+            ),
+            (&CODEX, "headers.X", "${NONE}", "${NONE}", ""),
+            (&TRAE, "env.K", "%SET%", "真实值", "明文"),
+            (&TRAE, "env.K", "${SET}${NONE}", "${SET}${NONE}", "缺"),
+            (
+                &TRAE,
+                "args[0]",
+                "${workspaceFolder}/$SET",
+                "${workspaceFolder}/$SET",
+                "",
+            ),
+        ];
+        for (dialect, field, value, expected, note) in cases {
+            let mut config = config_stdio();
+            config.env.clear();
+            let (group, name) = field.split_once('.').unwrap_or((field, ""));
+            match group {
+                "env" => drop(config.env.insert(name.to_string(), value.to_string())),
+                "headers" => {
+                    config = config_http();
+                    config.headers = [(name.to_string(), value.to_string())].into();
+                }
+                _ => config.args = vec![value.to_string()],
+            }
+            let fitted = fit(dialect, &config, &lookup);
+            let written = match group {
+                "env" => &fitted.config.env[name],
+                "headers" => &fitted.config.headers[name],
+                _ => &fitted.config.args[0],
+            };
+            let label = format!("{} {field} {value}", dialect.name);
+            assert_eq!(written, expected, "{label}");
+            let plaintext: &[&str] = if note == "明文" { &[field] } else { &[] };
+            assert_eq!(fitted.plaintext, plaintext, "{label}");
+            let unset = if note == "缺" {
+                vec![(field.into(), "NONE".into())]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(fitted.unset, unset, "{label}");
+            let refused = upsert(dialect, "", "s", &config).err();
+            let expected = (!note.is_empty())
+                .then(|| format!("{field} 里的环境变量引用不能写成这个工具的写法"));
+            assert_eq!(refused, expected, "{label}");
+            let variable = if value.contains("NONE") {
+                "NONE"
+            } else {
+                "SET"
+            };
+            assert!(render(dialect, "s", &config).contains(variable), "{label}");
+        }
+    }
+
+    #[test]
+    fn idempotence_all_dialects() {
+        for dialect in [&CLAUDE, &OPENCODE, &TRAE, &CODEX, &GENERIC] {
+            for config in [config_stdio(), config_http()] {
+                if let Ok(once) = upsert(dialect, "", "s", &config) {
+                    let twice = upsert(dialect, &once, "s", &config)
+                        .unwrap_or_else(|e| panic!("{} 第二次写入失败：{e}", dialect.name));
+                    assert_eq!(once, twice, "{} 不是幂等的", dialect.name);
+                }
+            }
+        }
     }
 }

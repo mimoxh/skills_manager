@@ -404,7 +404,7 @@ fn synthesize(home: &Path, kind: &str) -> (PathBuf, Option<PathBuf>) {
             fs::create_dir_all(&data).unwrap();
             (data.join("Skills"), None)
         }
-        // 以下几个的技能目录就在 <根>/skills，没有本程序会用的 MCP 配置。
+        // 以下几个的技能目录就在 <根>/skills；MCP 配置是新条目会写进的那个文件。
         "antigravity" | "alma" | "qoder" | "qoderCn" | "dsh" | "mimocode" | "devin" => {
             let dir = match kind {
                 "antigravity" => home.join(".gemini").join("config"),
@@ -417,13 +417,26 @@ fn synthesize(home: &Path, kind: &str) -> (PathBuf, Option<PathBuf>) {
                 _ => home.join(".config").join("devin"),
             };
             fs::create_dir_all(&dir).unwrap();
-            (dir.join("skills"), None)
+            let mcp = match kind {
+                "antigravity" => dir.join("mcp_config.json"),
+                "alma" => dir.join("mcp.json"),
+                "qoder" | "qoderCn" => dir.join("mcp.json"),
+                "dsh" => dir.join("cordis.patch.yml"),
+                "mimocode" => dir.join("mimocode.jsonc"),
+                _ => dir.join("mcp_config.json"),
+            };
+            (dir.join("skills"), Some(mcp))
         }
         // 只在本地技能目录确实存在时才算识别到。
         "hermes" | "kiro" => {
             let skills = home.join(format!(".{kind}")).join("skills");
             fs::create_dir_all(&skills).unwrap();
-            (skills, None)
+            let mcp = if kind == "hermes" {
+                home.join(".hermes").join("config.yaml")
+            } else {
+                home.join(".kiro").join("settings").join("mcp.json")
+            };
+            (skills, Some(mcp))
         }
         "xiaomiMimo" => {
             let engine = app_data(home).join("Xiaomi MiMo").join("engine-config");
@@ -557,10 +570,24 @@ fn all_presets_are_detected_with_real_skills_dir_and_mcp_config_location() {
             path_json(mcp),
             "{kind} MCP 配置位置"
         );
-        // 有配置文件不等于能写：Cursor 与 Claude 只能识别，不能当作写入目标。
+        // 有配置文件不等于能写：Claude 桌面版读哪个文件还没核实，DSH 和 Hermes 的 YAML 只能导入。
+        let writable = [
+            "codex",
+            "claudeCode",
+            "cursor",
+            "trae",
+            "opencode",
+            "antigravity",
+            "devin",
+            "mimocode",
+            "alma",
+            "qoder",
+            "qoderCn",
+            "kiro",
+        ];
         assert_eq!(
             found["mcpWritable"],
-            json!(["codex", "claudeCode", "trae", "opencode"].contains(kind)),
+            json!(writable.contains(kind)),
             "{kind} 是否可写 MCP"
         );
         assert!(

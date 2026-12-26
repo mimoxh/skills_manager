@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Copy, Plug } from "lucide-react";
 import { api } from "../../api";
 import { SELF_MCP_NAME } from "../../lib/changes";
-import { errorText, mcpAccess, targetOf } from "../../lib/text";
+import { errorText, mcpAccess, mcpPlaces } from "../../lib/text";
 import { useShell } from "../../shell";
 import type { McpDistributionOutput } from "../../types";
 import { LaunchBlock } from "../changes/details";
@@ -34,21 +34,24 @@ export function AgentAccess() {
     <>
       <p className="sm-t2">接入后，AI 工具可以查看并整理你的 Skill 和 MCP；高风险变更仍然要你批准。</p>
       <div className="sm-chips">
-        {agents.map((agent) => {
-          const target = targetOf(agent);
-          const broken = presetOf.get(agent.id)?.status === "unreadable";
-          return (
-            <Pick
-              checked={joined.has(target)}
-              data-join={target}
-              disabled={broken}
-              key={agent.id}
-              label={agent.name}
-              note={broken ? "读取失败" : undefined}
-              onToggle={() => setPending({ target, name: agent.name, remove: joined.has(target) })}
-            />
-          );
-        })}
+        {agents.flatMap((agent) =>
+          mcpPlaces(agent, presetOf.get(agent.id))
+            .filter((place) => place.writable)
+            .map((place) => {
+              const broken = presetOf.get(agent.id)?.status === "unreadable";
+              return (
+                <Pick
+                  checked={joined.has(place.target)}
+                  data-join={place.target}
+                  disabled={broken}
+                  key={place.target}
+                  label={place.name}
+                  note={broken ? "读取失败" : undefined}
+                  onToggle={() => setPending({ target: place.target, name: place.name, remove: joined.has(place.target) })}
+                />
+              );
+            }),
+        )}
         {!agents.length && <span className="sm-t3">本机没有能写入 MCP 的工具。</span>}
       </div>
       <CopyLine label="Claude Code 命令" text={claude} />

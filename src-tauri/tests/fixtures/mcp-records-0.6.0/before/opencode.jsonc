@@ -1,0 +1,13 @@
+{
+	// 用户注释：主题
+	"theme": "system",
+	"mcp": {
+		/* 用户自己的服务 */
+		"mine": {
+			"type": "local",
+			"command": ["my-own-mcp"],
+			"enabled": true
+		},
+	},
+	"autoupdate": false
+}

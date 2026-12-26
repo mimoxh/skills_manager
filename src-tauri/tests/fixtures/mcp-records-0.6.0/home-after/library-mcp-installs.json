@@ -1,0 +1,16 @@
+{
+  "formatVersion": 1,
+  "installs": [
+    {
+      "server": "files",
+      "target": "opencode",
+      "agentId": "opencode:__ISO__/home/.config/opencode/skills",
+      "configPath": "__ISO__/home/.opencode.json",
+      "format": "opencode",
+      "secretFields": [],
+      "sourceFingerprint": "a144be35c4ba94a79f5e8d1e8c42701974b6d44712c130c7724d89dc5dd5a034",
+      "entryFingerprint": "1dddf93597e5ebc3125139c5bf78f285d5c1565c71462ede5755fbbc789a1615",
+      "writtenAt": "2026-12-26T10:15:09.732Z"
+    }
+  ]
+}

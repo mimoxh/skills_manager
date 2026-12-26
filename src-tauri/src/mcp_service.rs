@@ -1,116 +1,127 @@
+//! 扫描各 Harness 的 MCP 配置，只读。读哪些文件、怎么读都由 `mcp_spec` 决定。
+
 use crate::{
-    error::AppResult,
-    mcp_adapter::McpAdapter,
-    mcp_claude::ClaudeMcpAdapter,
-    mcp_codex::CodexMcpAdapter,
-    mcp_opencode::OpenCodeMcpAdapter,
-    mcp_trae::TraeMcpAdapter,
+    mcp_config_edit::{self, Entry},
+    mcp_config_file, mcp_dialect,
+    mcp_spec::{self, Endpoint},
     models::{AgentMcpServer, AgentProfile, AgentType, GroupedMcpServer},
 };
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::BTreeMap, path::Path};
 
-/// 构造全量 MCP 适配器表；`McpService` 与旧版迁移预览共用同一份路由。
-fn build_adapters() -> HashMap<AgentType, Box<dyn McpAdapter + Send + Sync>> {
-    let mut adapters: HashMap<AgentType, Box<dyn McpAdapter + Send + Sync>> = HashMap::new();
-    adapters.insert(AgentType::Codex, Box::new(CodexMcpAdapter::new()));
-    adapters.insert(AgentType::ClaudeCode, Box::new(ClaudeMcpAdapter::new()));
-    adapters.insert(AgentType::OpenCode, Box::new(OpenCodeMcpAdapter::new()));
-    adapters.insert(AgentType::Trae, Box::new(TraeMcpAdapter::new()));
-    adapters
+#[derive(Default)]
+pub struct Scan {
+    pub servers: Vec<AgentMcpServer>,
+    /// 读不了的配置，和不支持导入的服务。
+    pub warnings: Vec<String>,
 }
 
-/// 与 `McpService::get_adapter_for_agent` 同一路由：Custom 按 adapterConfig.mcpFormat 映射。
-fn adapter_for_agent<'a>(
-    adapters: &'a HashMap<AgentType, Box<dyn McpAdapter + Send + Sync>>,
-    agent: &AgentProfile,
-) -> Option<&'a (dyn McpAdapter + Send + Sync)> {
-    if agent.agent_type == AgentType::Custom {
-        let format = agent
-            .adapter_config
-            .as_ref()
-            .and_then(|c| c.get("mcpFormat"))
-            .and_then(|v| v.as_str());
-        let agent_type = format.and_then(crate::mcp_adapter::mcp_format_to_agent_type);
-        agent_type.and_then(|t| adapters.get(&t).map(|a| a.as_ref()))
-    } else {
-        adapters.get(&agent.agent_type).map(|a| a.as_ref())
-    }
-}
-
-/// 该 Agent 的 MCP 配置文件路径；无适配器或无法确定时为 `None`。
-/// 旧版迁移预览据此引用配置（只引用、不复制）。
-pub(crate) fn mcp_config_path_for(agent: &AgentProfile) -> Option<PathBuf> {
-    let adapters = build_adapters();
-    adapter_for_agent(&adapters, agent)?.config_path(agent).ok()
-}
-
-pub struct McpService {
-    adapters: HashMap<AgentType, Box<dyn McpAdapter + Send + Sync>>,
-}
-
-impl McpService {
-    pub(crate) fn new() -> Self {
-        Self {
-            adapters: build_adapters(),
-        }
-    }
-
-    /// 为 Custom 类型 agent 根据 adapterConfig.mcpFormat 路由到对应适配器
-    fn get_adapter_for_agent(
-        &self,
-        agent: &AgentProfile,
-    ) -> Option<&(dyn McpAdapter + Send + Sync)> {
-        adapter_for_agent(&self.adapters, agent)
-    }
-
-    /// 扫描所有 Agent 的 MCP server，按名称分组。
-    /// 返回 (servers, warnings)：某个 agent 配置损坏时记入 warnings，不再静默吞错。
-    pub fn scan_mcp_servers(
-        &self,
-        agents: &[AgentProfile],
-    ) -> AppResult<(Vec<GroupedMcpServer>, Vec<String>)> {
-        let mut all_servers: Vec<AgentMcpServer> = Vec::new();
-        let mut warnings: Vec<String> = Vec::new();
-
-        for agent in agents {
-            if let Some(adapter) = self.get_adapter_for_agent(agent) {
-                match adapter.scan(agent) {
-                    Ok(servers) => all_servers.extend(servers),
-                    Err(error) => {
-                        warnings.push(format!("扫描 {} 的 MCP 配置失败: {}", agent.name, error));
-                    }
+/// 各 Harness 用户级配置里的服务。一份配置读不了不影响其他配置。
+pub fn scan(agents: &[AgentProfile]) -> Scan {
+    let mut scan = Scan::default();
+    for agent in agents {
+        let endpoints = mcp_spec::endpoints(agent).unwrap_or_else(|error| {
+            let warning = format!("扫描 {} 的 MCP 配置失败: {error}", agent.name);
+            scan.warnings.push(warning);
+            Vec::new()
+        });
+        for endpoint in &endpoints {
+            let mut servers: Vec<AgentMcpServer> = Vec::new();
+            for file in &endpoint.files {
+                let entries = read(file)
+                    .and_then(|text| mcp_config_edit::read_all(endpoint.dialect, &text))
+                    .unwrap_or_else(|error| {
+                        let warning = format!("扫描 {} 的 MCP 配置失败: {error}", endpoint.name);
+                        scan.warnings.push(warning);
+                        Vec::new()
+                    });
+                for server in scan.importable(agent, endpoint, file, entries) {
+                    // 几个文件里有同名服务时，工具用靠后那个文件里的。
+                    servers.retain(|other| other.config.name != server.config.name);
+                    servers.push(server);
                 }
             }
+            scan.servers.extend(servers);
         }
+    }
+    scan
+}
 
-        // 按 server name 分组
-        let mut grouped: HashMap<String, Vec<AgentMcpServer>> = HashMap::new();
-        for server in all_servers {
-            grouped
-                .entry(server.config.name.clone())
-                .or_default()
-                .push(server);
+/// Claude Code 各个项目自己的服务（`projects.*.mcpServers`）：只能导入，不写入。
+pub fn scan_projects(agents: &[AgentProfile]) -> Scan {
+    let mut scan = Scan::default();
+    let agents = agents.iter();
+    for agent in agents.filter(|agent| agent.agent_type == AgentType::ClaudeCode) {
+        for endpoint in mcp_spec::endpoints(agent).unwrap_or_default() {
+            let root = read(&endpoint.path)
+                .and_then(|text| crate::json_edit::parse(text.trim_start_matches('\u{feff}')));
+            // 整份读不了时，用户级扫描已经报过。
+            let root = root.unwrap_or_default();
+            let projects = root["projects"].as_object();
+            for project in projects.into_iter().flat_map(|projects| projects.values()) {
+                let entries = mcp_config_edit::read_value(&mcp_dialect::CLAUDE, project);
+                let entries = entries.unwrap_or_default();
+                let servers = scan.importable(agent, &endpoint, &endpoint.path, entries);
+                scan.servers.extend(servers);
+            }
         }
+    }
+    scan
+}
 
-        let mut result: Vec<GroupedMcpServer> = grouped
-            .into_iter()
-            .map(|(name, copies)| {
-                let agent_ids: Vec<String> = copies.iter().map(|c| c.agent_id.clone()).collect();
-                let disabled_agent_ids: Vec<String> = copies
-                    .iter()
-                    .filter(|c| c.config.disabled)
-                    .map(|c| c.agent_id.clone())
-                    .collect();
-                GroupedMcpServer {
-                    name,
-                    copies,
-                    agent_ids,
-                    disabled_agent_ids,
-                }
-            })
-            .collect();
-        result.sort_by(|a, b| a.name.cmp(&b.name));
+/// 按服务名分组。
+pub fn grouped(servers: Vec<AgentMcpServer>) -> Vec<GroupedMcpServer> {
+    let mut groups: BTreeMap<String, Vec<AgentMcpServer>> = BTreeMap::new();
+    for server in servers {
+        let name = server.config.name.clone();
+        groups.entry(name).or_default().push(server);
+    }
+    let ids = |copies: &[AgentMcpServer], all: bool| {
+        let copies = copies.iter().filter(|copy| all || copy.config.disabled);
+        copies.map(|copy| copy.agent_id.clone()).collect()
+    };
+    groups
+        .into_iter()
+        .map(|(name, copies)| GroupedMcpServer {
+            name,
+            agent_ids: ids(&copies, true),
+            disabled_agent_ids: ids(&copies, false),
+            copies,
+        })
+        .collect()
+}
 
-        Ok((result, warnings))
+fn read(file: &Path) -> Result<String, String> {
+    let text = mcp_config_file::read(file).map_err(|error| error.to_string())?;
+    Ok(text.unwrap_or_default())
+}
+
+impl Scan {
+    fn importable(
+        &mut self,
+        agent: &AgentProfile,
+        endpoint: &Endpoint,
+        file: &Path,
+        entries: Vec<Entry>,
+    ) -> Vec<AgentMcpServer> {
+        let mut servers = Vec::new();
+        for entry in entries {
+            if let Some(transport) = entry.unsupported {
+                self.warnings.push(format!(
+                    "{} 的 MCP 服务「{}」使用 {transport}，暂不支持导入",
+                    endpoint.name, entry.config.name
+                ));
+                continue;
+            }
+            servers.push(AgentMcpServer {
+                agent_id: agent.id.clone(),
+                agent_name: endpoint.name.clone(),
+                target: endpoint.target.clone(),
+                config_path: file.to_string_lossy().to_string(),
+                config: entry.config,
+                dropped: entry.dropped,
+                sse_unknown: matches!(endpoint.dialect.sse, mcp_dialect::Sse::Same),
+            });
+        }
+        servers
     }
 }

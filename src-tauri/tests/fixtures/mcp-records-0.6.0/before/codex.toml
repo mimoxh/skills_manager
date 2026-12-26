@@ -1,0 +1,9 @@
+# 顶部注释
+model = "o3"
+
+[mcp_servers.mine]
+# 用户服务内的注释
+command = "my-own-mcp"
+
+[profiles.late]
+model = "o4-mini" # 行尾注释

@@ -205,6 +205,8 @@ fn fixture() -> Fixture {
     fs::create_dir_all(&iso).unwrap();
     fs::write(iso.join(MARKER), "").unwrap();
     isolation_scaffold(&iso);
+    // codex 0.180 起要求 CODEX_HOME 目录已存在，否则直接报错退出。
+    fs::create_dir_all(iso.join("home/.codex")).unwrap();
 
     write_hub_skill(
         &iso,
@@ -565,7 +567,7 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
         "计划不得写安装记录"
     );
     assert!(
-        !fix.iso.join("home/.codex/skills/pdf-tools").exists(),
+        !fix.iso.join("home/.agents/skills/pdf-tools").exists(),
         "计划不得写 Codex 技能目录"
     );
     assert!(
@@ -591,7 +593,7 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
     let general_hex = revision_hex(&general);
     let dedicated_hex = revision_hex(&dedicated_revision);
     assert_eq!(
-        full_snapshot(&fix.iso.join("home/.codex/skills/pdf-tools"), &[]),
+        full_snapshot(&fix.iso.join("home/.agents/skills/pdf-tools"), &[]),
         full_snapshot(
             &fix.iso
                 .join("data/library/revisions")
@@ -615,7 +617,7 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
     let claude_skill = fs::read_to_string(fix.iso.join("home/.claude/skills/pdf-tools/SKILL.md"))
         .expect("Claude 已安装 SKILL.md");
     assert!(claude_skill.contains(&marker), "专用副本应含 marker");
-    let codex_skill = fs::read_to_string(fix.iso.join("home/.codex/skills/pdf-tools/SKILL.md"))
+    let codex_skill = fs::read_to_string(fix.iso.join("home/.agents/skills/pdf-tools/SKILL.md"))
         .expect("Codex 已安装 SKILL.md");
     assert!(!codex_skill.contains(&marker), "通用副本不应含 marker");
 
@@ -625,7 +627,7 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
     assert_eq!(installs.len(), 2);
     for record in installs {
         let target = record["target"].as_str().expect("target");
-        let expected_revision = if target == "codex" {
+        let expected_revision = if target == "shared" {
             &general
         } else {
             &dedicated_revision
@@ -682,13 +684,13 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
             }
             other => panic!("未知分发方式：{other}"),
         }
-        let expected_path = if target == "codex" {
-            fix.iso.join("home/.codex/skills/pdf-tools")
+        let expected_path = if target == "shared" {
+            fix.iso.join("home/.agents/skills/pdf-tools")
         } else {
             fix.iso.join("home/.claude/skills/pdf-tools")
         };
         assert_eq!(path, expected_path);
-        let expected_variant = if target == "codex" {
+        let expected_variant = if target == "shared" {
             "general"
         } else {
             "claude-code"
@@ -713,7 +715,7 @@ fn codex_gets_general_and_claude_code_gets_dedicated_variant() {
     );
     assert_codex_output_references_install(
         &codex_capture.stdout,
-        &fix.iso.join("home/.codex/skills"),
+        &fix.iso.join("home/.agents/skills"),
     );
 
     let claude_binary = find_on_path("claude").expect("claude binary");

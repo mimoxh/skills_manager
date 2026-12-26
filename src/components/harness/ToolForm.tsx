@@ -2,25 +2,27 @@ import { useState } from "react";
 import { PencilLine, Plus } from "lucide-react";
 import { pickPath } from "../../lib/utils";
 import { useShell } from "../../shell";
-import type { AgentProfile } from "../../types";
+import type { AgentProfile, HarnessPreset } from "../../types";
 import { Button, Field, Select } from "../ui/kit";
 import { Dialog } from "../ui/Layer";
-import { MCP_DEFAULTS, MCP_FORMATS, adapterText, mcpExtension } from "./adapter";
+import { MCP_FORMATS, adapterText, mcpExtension } from "./adapter";
 
 const splitTags = (text: string) => [...new Set(text.split(/[,，、]/).map((tag) => tag.trim()).filter(Boolean))];
 
 /** 添加或编辑工具：名称、目录、MCP 配置位置和本机标签。 */
-export function ToolForm({ initial, onClose }: { initial: AgentProfile; onClose: () => void }) {
+export function ToolForm({ initial, preset, onClose }: { initial: AgentProfile; preset?: HarnessPreset; onClose: () => void }) {
   const { state, wb } = useShell();
   const [agent, setAgent] = useState(initial);
   const [tags, setTags] = useState(initial.userTags.join("、"));
   const custom = agent.type === "custom";
   const format = adapterText(agent, "mcpFormat");
   const mcpPath = adapterText(agent, "mcpConfigPath");
-  const showMcp = agent.type in MCP_DEFAULTS || (custom && format !== "");
+  // 只有一份配置的内置工具才能改位置；有几份的（Qoder）各是各的，不提供这个字段。
+  const only = preset?.mcp.entries.length === 1 ? preset.mcp.entries[0] : undefined;
+  const showMcp = Boolean(!custom && only) || (custom && format !== "");
   const adapt = (patch: Record<string, unknown>) => setAgent((now) => ({ ...now, adapterConfig: { ...now.adapterConfig, ...patch } }));
   const incomplete = !agent.name.trim() || !agent.skillsPath.trim() || (custom && format !== "" && !mcpPath.trim());
-  const extension = mcpExtension(agent.type, format);
+  const extension = mcpExtension(format, custom ? undefined : (only?.defaultPath ?? undefined));
 
   async function save() {
     if (!(await state.saveAgent({ ...agent, userTags: splitTags(tags) }))) return;
@@ -55,7 +57,7 @@ export function ToolForm({ initial, onClose }: { initial: AgentProfile; onClose:
         <Field
           action={<Button onClick={() => void pickPath({ filters: [{ name: extension.toUpperCase(), extensions: [extension] }] }).then((path) => path && adapt({ mcpConfigPath: path }))}>浏览…</Button>}
           label={custom ? "MCP 配置文件" : "MCP 配置文件（可以不填）"}
-          note={custom ? "格式和文件要一起填" : `不填时用默认位置 ${MCP_DEFAULTS[agent.type]}`}
+          note={custom ? "格式和文件要一起填" : `不填时用默认位置 ${only?.defaultPath ?? ""}`}
           onChange={(event) => adapt({ mcpConfigPath: event.target.value })}
           value={mcpPath}
         />

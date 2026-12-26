@@ -1,0 +1,186 @@
+{
+  "formatVersion": 1,
+  "installs": [
+    {
+      "server": "files",
+      "target": "claudeCode",
+      "agentId": "claudeCode:__ISO__/home/.claude/skills",
+      "configPath": "__ISO__/home/.claude.json",
+      "format": "claude",
+      "secretFields": [],
+      "sourceFingerprint": "fa57adbc016b5c237b143b17808b9f840a79d222ad640678acff4f68429db64f",
+      "entryFingerprint": "489ceaeba62c7ff97772478f6d3196dfe5c3d042e0e1b4a42f921a25a28f7093",
+      "writtenAt": "2026-12-26T10:15:09.543Z"
+    },
+    {
+      "server": "search",
+      "target": "claudeCode",
+      "agentId": "claudeCode:__ISO__/home/.claude/skills",
+      "configPath": "__ISO__/home/.claude.json",
+      "format": "claude",
+      "secretFields": [
+        "headers.Authorization"
+      ],
+      "sourceFingerprint": "d43865eaa98a5bcd6ac122ae2425de0866ed381d149bec79498a520025d4fcd4",
+      "entryFingerprint": "50391c511b512c33b3bbb6fd42c81ba95afa92c1a5d28eb6d11bd7deace10230",
+      "writtenAt": "2026-12-26T10:15:09.544Z"
+    },
+    {
+      "server": "bearer",
+      "target": "claudeCode",
+      "agentId": "claudeCode:__ISO__/home/.claude/skills",
+      "configPath": "__ISO__/home/.claude.json",
+      "format": "claude",
+      "secretFields": [
+        "headers.Authorization"
+      ],
+      "sourceFingerprint": "4974fc847d29e47cd8fe5366e1d3a4c1ce899f046b2107cbf114483e797a9f9b",
+      "entryFingerprint": "825337954869aba33d5ad721f28b452afeb69bfe8523f61b4fa2403b632e2e45",
+      "writtenAt": "2026-12-26T10:15:09.544Z"
+    },
+    {
+      "server": "events",
+      "target": "claudeCode",
+      "agentId": "claudeCode:__ISO__/home/.claude/skills",
+      "configPath": "__ISO__/home/.claude.json",
+      "format": "claude",
+      "secretFields": [],
+      "sourceFingerprint": "5ffcf1e11af2730d03d9f4f05d01f7488f97cb75e55c2803d3f287a7a743d680",
+      "entryFingerprint": "085d0d3d11e1fc7f7a382f9747a728abe313399056eaa1c94e920650039caed2",
+      "writtenAt": "2026-12-26T10:15:09.544Z"
+    },
+    {
+      "server": "files",
+      "target": "opencode",
+      "agentId": "opencode:__ISO__/home/.config/opencode/skills",
+      "configPath": "__ISO__/home/.config/opencode/opencode.jsonc",
+      "format": "opencode",
+      "secretFields": [],
+      "sourceFingerprint": "a144be35c4ba94a79f5e8d1e8c42701974b6d44712c130c7724d89dc5dd5a034",
+      "entryFingerprint": "1dddf93597e5ebc3125139c5bf78f285d5c1565c71462ede5755fbbc789a1615",
+      "writtenAt": "2026-12-26T10:15:09.545Z"
+    },
+    {
+      "server": "search",
+      "target": "opencode",
+      "agentId": "opencode:__ISO__/home/.config/opencode/skills",
+      "configPath": "__ISO__/home/.config/opencode/opencode.jsonc",
+      "format": "opencode",
+      "secretFields": [
+        "headers.Authorization"
+      ],
+      "sourceFingerprint": "d69488898d21252b24461b68a9da05fad70301e6910e60dbf3147d93adfd97c5",
+      "entryFingerprint": "8e21412f196677901e14201f6694764153c43453184d02f6b41aa94225661ddd",
+      "writtenAt": "2026-12-26T10:15:09.545Z"
+    },
+    {
+      "server": "bearer",
+      "target": "opencode",
+      "agentId": "opencode:__ISO__/home/.config/opencode/skills",
+      "configPath": "__ISO__/home/.config/opencode/opencode.jsonc",
+      "format": "opencode",
+      "secretFields": [
+        "headers.Authorization"
+      ],
+      "sourceFingerprint": "28def71fb4d004cffd82e4baa579359ea5c35b52c9de7943dd45f1e8f2c22b7d",
+      "entryFingerprint": "7934c1a5028147e7bd93206ca583572e5816828f9677384bd364536b300ea0e5",
+      "writtenAt": "2026-12-26T10:15:09.546Z"
+    },
+    {
+      "server": "events",
+      "target": "opencode",
+      "agentId": "opencode:__ISO__/home/.config/opencode/skills",
+      "configPath": "__ISO__/home/.config/opencode/opencode.jsonc",
+      "format": "opencode",
+      "secretFields": [],
+      "sourceFingerprint": "1e9ddae64f12fd2217546be1ccbfa1b9504fc6d67a9e96e1f7397231836259c3",
+      "entryFingerprint": "54b57a73623b8e5126e306ceec3b6898c2d31833c3f276da46c25e235f2784ea",
+      "writtenAt": "2026-12-26T10:15:09.546Z"
+    },
+    {
+      "server": "files",
+      "target": "trae",
+      "agentId": "trae:__ISO__/home/.trae/skills",
+      "configPath": "__APP__/Trae/User/mcp.json",
+      "format": "trae",
+      "secretFields": [],
+      "sourceFingerprint": "637e8eaaae1abdbbcf761f83aa7ddb0cac9e9a63c416f15ae2f0f9cc28d93512",
+      "entryFingerprint": "d56444a662326d317593c0ab02dc2bee008a26e24966ad36185d6dc6f560a031",
+      "writtenAt": "2026-12-26T10:15:09.547Z"
+    },
+    {
+      "server": "search",
+      "target": "trae",
+      "agentId": "trae:__ISO__/home/.trae/skills",
+      "configPath": "__APP__/Trae/User/mcp.json",
+      "format": "trae",
+      "secretFields": [
+        "headers.Authorization"
+      ],
+      "sourceFingerprint": "8be35789bf92ee0097de16553c37cbb2bee0c929db77dd2e78f139662e7182ca",
+      "entryFingerprint": "3f1e85e109fd205633543a56d8f3514925526c7b777710f59560e81d710239fb",
+      "writtenAt": "2026-12-26T10:15:09.547Z"
+    },
+    {
+      "server": "bearer",
+      "target": "trae",
+      "agentId": "trae:__ISO__/home/.trae/skills",
+      "configPath": "__APP__/Trae/User/mcp.json",
+      "format": "trae",
+      "secretFields": [
+        "headers.Authorization"
+      ],
+      "sourceFingerprint": "db74aaba3bc4ca2ca5c4c9ccb4cc270a76259006cb61a94ba7e18e25c97b7b4c",
+      "entryFingerprint": "00e3243de3365b814a12aace24f4998bb1bb63738a1a8fb0343f5fc0871077ec",
+      "writtenAt": "2026-12-26T10:15:09.548Z"
+    },
+    {
+      "server": "events",
+      "target": "trae",
+      "agentId": "trae:__ISO__/home/.trae/skills",
+      "configPath": "__APP__/Trae/User/mcp.json",
+      "format": "trae",
+      "secretFields": [],
+      "sourceFingerprint": "daa830aa0cb62abc66166e3dbe2312dfda3bd7a5b8c01a8303de8ee8f027095b",
+      "entryFingerprint": "1594572442667f989fe27e834b3a075d512d6474b694f923d59002b93adf67f6",
+      "writtenAt": "2026-12-26T10:15:09.548Z"
+    },
+    {
+      "server": "files",
+      "target": "codex",
+      "agentId": "codex:__ISO__/home/.codex/skills",
+      "configPath": "__ISO__/home/.codex/config.toml",
+      "format": "codex",
+      "secretFields": [],
+      "sourceFingerprint": "a144703fe2e7dab4f48f9de73934fc04d52767bc0b739921a1950c225338973d",
+      "entryFingerprint": "0b7eb7608f03b71e2d78f178658c06874a2f7ce5541f1c5b1986d3c7e43ee071",
+      "writtenAt": "2026-12-26T10:15:09.549Z"
+    },
+    {
+      "server": "search",
+      "target": "codex",
+      "agentId": "codex:__ISO__/home/.codex/skills",
+      "configPath": "__ISO__/home/.codex/config.toml",
+      "format": "codex",
+      "secretFields": [
+        "headers.Authorization"
+      ],
+      "sourceFingerprint": "32ac16b86d0c9831a338acf762dd1bd6ceb79a532a0a1451fdf86822db3367b1",
+      "entryFingerprint": "cb918dc43841743a720c77523914004764aa1a025d237729cdee3b149df82456",
+      "writtenAt": "2026-12-26T10:15:09.550Z"
+    },
+    {
+      "server": "bearer",
+      "target": "codex",
+      "agentId": "codex:__ISO__/home/.codex/skills",
+      "configPath": "__ISO__/home/.codex/config.toml",
+      "format": "codex",
+      "secretFields": [
+        "headers.Authorization"
+      ],
+      "sourceFingerprint": "1d33eb6b7bd33ff145dea95a110fde46073d304c383bd57cda44f0146f34876a",
+      "entryFingerprint": "f81b2a782bd5d9bbc374f8ac0fcb6707779c9c4c66e14ae16cc356fba637866d",
+      "writtenAt": "2026-12-26T10:15:09.551Z"
+    }
+  ]
+}

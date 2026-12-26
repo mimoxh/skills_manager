@@ -581,7 +581,7 @@ fn get_tool_definitions() -> Vec<Value> {
                     "targets": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "安装/更新目标数组，每项为 <服务>=<目标>（可选）"
+                        "description": "安装/更新目标数组，每项为 <服务>=<目标>（可选）；目标名见 list_harness_presets 的 mcp.entries，例如 codex、qoder.cli，自定义 Harness 是 custom:<id>"
                     },
                     "removes": {
                         "type": "array",
@@ -964,7 +964,8 @@ fn handle_tool_call(service: &AppService, name: &str, args: &Value) -> Result<Va
         }
         "list_mcp_servers" => {
             let agents = service.list_agents().map_err(to_jsonrpc_err)?;
-            let (servers, warnings) = service.mcp().scan_mcp_servers(&agents).map_err(to_jsonrpc_err)?;
+            let crate::mcp_service::Scan { servers, warnings } = crate::mcp_service::scan(&agents);
+            let servers = crate::mcp_service::grouped(servers);
             // 正文里夹着说明文字，统一出口认不出里面的定义，在拼接前先换好。
             let mut shown = json!(servers);
             external_view::value(&mut shown);

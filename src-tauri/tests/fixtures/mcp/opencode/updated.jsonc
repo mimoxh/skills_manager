@@ -1,0 +1,30 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // 外观
+  "theme": "system",
+  "mcp": {
+    // "old": { "type": "local", "command": ["old-mcp"] },
+    "mine": {
+      "type": "remote",
+      "url": "https://mine.example.invalid/mcp", // 公司内网
+      "enabled": true,
+    }, // 我自己的
+    "files": {
+      "type": "local",
+      "command": [
+        "npx",
+        "-y",
+        // 固定版本
+        "files-mcp@2"
+      ],
+      "environment": {
+        "LOG_LEVEL": "debug" // 平时够用
+      },
+      "enabled": false, // 先停用
+      "timeout": 90000
+    },
+    /* 试用中：
+    "trial": { "type": "local", "command": ["trial-mcp"] } */
+  },
+  "permission": { "edit": "ask" },
+}

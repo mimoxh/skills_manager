@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   EMPTY_INTENTS,
+  exposes,
   affectsMany,
   changesOf,
   distributionBatch,
@@ -270,4 +271,24 @@ test("几个工具同要一份共享的：只列一项、只写一次，写完�
 test("维护 Skill 装进共享目录时，同样列出受影响的工具", () => {
   const batch = maintenanceBatch("maintenance", { targets: [], removes: [] }, preview("ms-1", [{ id: "m@codex", skill: "m", target: "codex", targetName: "Codex", path: "p", action: "update", cause: "", reason: null, fromVersion: "1", toVersion: "2", diff: null, selectable: true, defaultSelected: true, sharedRoot: true, affected: readers }]));
   assert.equal(affectsMany(batch.items[0]), true);
+});
+
+test("MCP 预览的说明进 hints，明文警告随行带上；勾选后才进 select", () => {
+  const warned = mcpItem("fs@qoder.ide", "install", {
+    notes: ["Qoder 还会被 Devin 读取"],
+    warning: "将明文写入密钥到配置文件：env.API_KEY",
+    defaultSelected: false,
+  });
+  const batch = mcpBatch("mcp:wanted", { targets: ["fs=qoder.ide"], removes: [] }, preview("mp-w", [warned]));
+  const [change] = changesOf([batch]);
+  assert.equal(change.warning, "将明文写入密钥到配置文件：env.API_KEY");
+  assert.deepEqual(change.hints, [{ kind: "note", variants: [], message: "Qoder 还会被 Devin 读取" }]);
+  assert.equal(exposes(change), true);
+  assert.equal(exposes({ ...change, warning: undefined }), false);
+  // 明文项后端默认不勾；本人勾选后执行时进 select，不勾选时既不在 select 也不在 deselect。
+  assert.equal(change.defaultSelected, false);
+  assert.equal(change.backendSelected, false);
+  const ticked = { touched: { [change.key]: true }, choices: {} };
+  assert.deepEqual([...selectedIds(batch, [change], ticked)], ["fs@qoder.ide"]);
+  assert.deepEqual([...selectedIds(batch, [change], none)], []);
 });

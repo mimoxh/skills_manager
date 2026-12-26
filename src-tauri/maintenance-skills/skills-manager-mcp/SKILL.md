@@ -1,7 +1,7 @@
 ---
 name: skills-manager-mcp
 description: 用 Skills Manager 维护 MCP 服务：把已有配置导入资源库、新增服务、修改启动命令、补填本机密钥与路径，并写入或移出所选 Harness。当用户要求导入、添加、修改、分发或移除 MCP 服务时使用。
-version: "1.0.0"
+version: "1.1.0"
 ---
 
 # 维护 MCP 配置
@@ -29,14 +29,20 @@ MCP 服务先存进资源库，再写入用户选的 Harness。涉及启动命�
 2. **导入已有配置。** 用 `scan_mcp_import` 扫描各 Harness，把候选和来源列给用户挑选。选中后调用 `import_library_mcp_servers`，`select` 填候选的 `id`。
    - `library` 为 `same`：已经在资源库，不用导入。
    - `library` 为 `conflict`：资源库有同名但配置不同的服务。把两边的区别告诉用户，由用户决定；要导入就在 `renames` 里给出新名称。
+   - 来源的 `disabled` 为 true：它在那个工具里是停用的，导入后按启用处理。`dropped` 是导入后不会保留的字段。两者都要告诉用户。
 3. **新增服务。** 用 `add_library_mcp_servers`，`config` 为 `mcpServers` JSON。需要密钥的服务不要用这一步：请用户在桌面「MCP」页里粘贴 JSON 添加。
 4. **修改启动命令。**
    - 命令、参数等在 `localPaths` 里列出的字段，用 `fill_library_mcp_server` 的 `local_paths` 改，键为字段名，例如 `command`。
    - 其他字段不能直接改。用新名称新增一个服务，写入 Harness 并由用户确认可用后，再移出旧服务，最后用 `remove_library_mcp_server` 删除它。
    - 资源库里的改动不会自动进入 Harness，还要重新做第 6 步。
 5. **处理待补填。** `missingLocalPaths` 里的字段问用户本机路径，用 `fill_library_mcp_server` 的 `local_paths` 填。`missingSecrets` 里的密钥由用户在桌面「MCP」页里补填；只有用户已经把密钥放进启动本 MCP 服务的环境变量时，才用 `secret_envs` 填变量名。
-6. **选择目标。** 问清要写入哪些 Harness，用 `preview_mcp_distribution` 查看，`targets` 每项为 `<服务>=<目标>`。再用同样的 `targets` 调用 `distribute_library_mcp`。状态为 `pendingFill` 的项要先补填，`blocked` 的按原因处理。
+6. **选择目标。** 问清要写入哪些 Harness，用 `preview_mcp_distribution` 查看，`targets` 每项为 `<服务>=<目标>`。再用同样的 `targets` 调用 `distribute_library_mcp`。
+   - Qoder 和 Qoder CN 的 IDE 与命令行版是两个目标：`qoder.ide`、`qoder.cli`、`qoderCn.ide`、`qoderCn.cli`。问清用户用的是哪个，或者两个都写。
+   - 状态为 `pendingFill` 的项要先补填，`blocked` 的把 `reason` 告诉用户：可能是工具不支持这种服务、同名条目不是本程序写的、本机没设置某个环境变量，或者这个工具只能导入。
+   - 有 `warning` 的项会把真实密钥明文写进那个工具的配置文件，默认不勾选。把 `warning` 原样告诉用户，只有用户明确同意这一项，才在 `select` 里填它；不要替用户决定，也不要因为别的项已同意就一起勾选。
+   - `notes` 里写着会一起受影响的工具、会新建的文件等，要一并告诉用户。
 7. **移出 Harness。** `distribute_library_mcp` 的 `removes` 每项为 `<服务>=<目标>`，并在 `select` 里填 `<服务>@<目标>`。从资源库删除是另一件事，不会改动 Harness。
+8. **写坏了怎么办。** 每次改写前都有加密备份。恢复只能由用户用命令行 `library-mcp-backups`、`library-mcp-restore` 并在桌面批准；你没有对应的工具，不要自己改配置文件。
 
 ## 确认
 

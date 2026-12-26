@@ -87,11 +87,6 @@ fn messages(node: &mut Value) {
 
 /// 一份 MCP 定义：有参数列表、环境变量表、请求头表或传输方式。
 fn definition(map: &mut Map<String, Value>) {
-    if map.contains_key("rawConfig") {
-        // 配置原文，以及由原值算出、可用来试猜的指纹。
-        map.remove("rawConfig");
-        map.remove("fingerprint");
-    }
     if let Some(Value::Object(paths)) = map.get_mut("localPaths") {
         for (field, path) in paths {
             if field != "command" {
@@ -153,11 +148,15 @@ fn rendered_entry(map: &mut Map<String, Value>) {
     else {
         return;
     };
-    let shown = mcp_config_edit::read_rendered_entry(&format, &entry, &server)
+    let Some(dialect) = crate::mcp_dialect::named(&format) else {
+        return;
+    };
+    let shown = mcp_config_edit::read_rendered(dialect, &entry, &server)
         .ok()
         .flatten()
         .and_then(|entry| {
-            let mut shown = serde_json::to_value(entry).ok()?;
+            let normalized = mcp_config_edit::normalized(dialect, &entry.config);
+            let mut shown = serde_json::to_value(normalized).ok()?;
             definition(shown.as_object_mut()?);
             let transport = match shown["transport"].as_str()? {
                 "stdio" => McpTransport::Stdio,
@@ -173,9 +172,8 @@ fn rendered_entry(map: &mut Map<String, Value>) {
                 url: serde_json::from_value(shown["url"].take()).ok()?,
                 headers: serde_json::from_value(shown["headers"].take()).ok()?,
                 disabled: false,
-                timeout_sec: None,
             };
-            mcp_config_edit::render_entry(&format, &server, &config).ok()
+            Some(mcp_config_edit::render(dialect, &server, &config))
         });
     map.insert(
         "entry".into(),

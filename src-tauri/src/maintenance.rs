@@ -870,21 +870,67 @@ impl ChangeOp for McpDistribute {
         );
         self.choice
             .plan(&preview, &preview.preview_id, selected, |items, ids| {
-                Ok(items
-                    .iter()
-                    .filter(|item| {
-                        item["id"].as_str().is_some_and(|id| ids.contains(id))
-                            && item["action"] != "keep"
-                    })
-                    .map(|item| {
-                        format!(
-                            "{} 中 MCP 服务「{}」的启动命令、参数或连接信息会变化",
-                            item["targetName"].as_str().unwrap_or("Harness"),
-                            item["server"].as_str().unwrap_or("")
-                        )
-                    })
-                    .collect())
+                let text = |item: &Value, key: &str| item[key].as_str().unwrap_or("").to_string();
+                let mut reasons = Vec::new();
+                for item in items.iter().filter(|item| ids.contains(&text(item, "id"))) {
+                    let (target, server) = (text(item, "targetName"), text(item, "server"));
+                    if item["action"] != "keep" {
+                        reasons.push(format!(
+                            "{target} 中 MCP 服务「{server}」的启动命令、参数或连接信息会变化"
+                        ));
+                    }
+                    let fields = item["plaintextFields"].as_array().into_iter().flatten();
+                    let fields: Vec<&str> = fields.filter_map(Value::as_str).collect();
+                    if !fields.is_empty() {
+                        reasons.push(format!(
+                            "{target} 的配置文件会明文写入 MCP 服务「{server}」的 {}",
+                            fields.join("、")
+                        ));
+                    }
+                }
+                Ok(reasons)
             })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct McpConfigRestore {
+    pub(crate) id: String,
+}
+
+impl ChangeOp for McpConfigRestore {
+    const NAME: &'static str = "library-mcp-restore";
+    type Out = crate::mcp_distribution::Restored;
+
+    fn title(&self) -> String {
+        format!("把工具的 MCP 配置恢复到备份 {}", self.id)
+    }
+
+    fn apply(&self, ctx: &Ctx, token: &str) -> AppResult<Self::Out> {
+        ctx.with_service(|service| {
+            crate::mcp_distribution::confirm_restore(service, &self.id, token)
+        })
+    }
+
+    fn plan(&self, ctx: &Ctx) -> AppResult<Plan<Self::Out>> {
+        let preview = ctx.with_service(|service| {
+            crate::mcp_distribution::preview_restore(service, &self.id)
+        })?;
+        let reason = format!(
+            "{} 会整份恢复到 {} 的内容，之后的其他改动也会撤销",
+            preview.config_path, preview.created_at
+        );
+        let value = serde_json::to_value(&preview)?;
+        let plan = Plan::from_preview(value, preview.preview_id, Value::Null);
+        if preview.unchanged {
+            return Ok(plan.unchanged(crate::mcp_distribution::Restored {
+                id: preview.id,
+                config_path: preview.config_path,
+                restored: false,
+                backup: None,
+            }));
+        }
+        Ok(plan.needs_approval(vec![reason]))
     }
 }
 
@@ -1289,6 +1335,7 @@ registry!(
     TakeoverRegister,
     StaleRecordsClean,
     McpDistribute,
+    McpConfigRestore,
     MaintenanceSkills,
     Upstream,
     Purge,

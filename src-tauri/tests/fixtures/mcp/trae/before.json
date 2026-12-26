@@ -1,0 +1,9 @@
+{
+	"mcpServers": {
+		"mine": {
+			"command": "uvx",
+			"args": ["mine-mcp"],
+			"env": {}
+		}
+	}
+}

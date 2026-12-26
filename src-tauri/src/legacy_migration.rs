@@ -216,8 +216,8 @@ struct McpConfigRef {
 
 /// 备份时排除的数据目录顶层项：迁移自身、桌面缓存、可重新拉取的远程仓库缓存，
 /// 新版自己产生的本机文件（可重建索引、Harness 验收记录、MCP 本机路径、接管登记、
-/// 新版同步配置、同步锁与待补传队列、AI 分类本机配置、确认码与待批准申请），以及变体验证运行目录、不同步的草稿工作区和本机安装记录。
-const EXCLUDED_DATA_DIRS: [&str; 22] = [
+/// 新版同步配置、同步锁与待补传队列、AI 分类本机配置、确认码与待批准申请、工具配置的加密备份），以及变体验证运行目录、不同步的草稿工作区和本机安装记录。
+const EXCLUDED_DATA_DIRS: [&str; 23] = [
     "migration",
     "webview",
     "catalog-repositories",
@@ -238,6 +238,7 @@ const EXCLUDED_DATA_DIRS: [&str; 22] = [
     "library-installs.json",
     "local-edits",
     "library-mcp-installs.json",
+    crate::mcp_backups::DIR,
     crate::maintenance_skills::FILE,
     crate::change_gate::DIR,
 ];
@@ -452,22 +453,21 @@ fn parse_agents_lenient(state: &serde_json::Value) -> (Vec<AgentProfile>, Vec<us
     (valid, invalid)
 }
 
-/// 每个有 MCP 适配器的旧版 Agent 一条引用：只引用路径与摘要，绝不复制配置本体（可能含机密）。
+/// 旧版 Agent 的每份 MCP 配置一条引用：只引用路径与摘要，绝不复制配置本体（可能含机密）。
 fn mcp_config_refs_from(state: &serde_json::Value) -> Vec<McpConfigRef> {
     let (agents, _) = parse_agents_lenient(state);
     let mut refs = Vec::new();
     for agent in agents {
-        let Some(path) = crate::mcp_service::mcp_config_path_for(&agent) else {
-            continue;
-        };
-        let bytes = fs::read(&path).ok();
-        refs.push(McpConfigRef {
-            agent_id: agent.id.clone(),
-            agent_type: agent.agent_type.as_str().to_string(),
-            path: path.to_string_lossy().to_string(),
-            exists: bytes.is_some(),
-            sha256: bytes.as_deref().map(sha256_bytes),
-        });
+        for endpoint in crate::mcp_spec::endpoints(&agent).unwrap_or_default() {
+            let bytes = fs::read(&endpoint.path).ok();
+            refs.push(McpConfigRef {
+                agent_id: agent.id.clone(),
+                agent_type: agent.agent_type.as_str().to_string(),
+                path: endpoint.path.to_string_lossy().to_string(),
+                exists: bytes.is_some(),
+                sha256: bytes.as_deref().map(sha256_bytes),
+            });
+        }
     }
     refs.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
     refs
@@ -488,10 +488,10 @@ pub(crate) fn check_isolation_containment(loc: &LegacyLocations) -> AppResult<()
     let (agents, _) = parse_agents_lenient(&state);
     let mut saved = store::agent_saved_paths(&agents);
     for agent in &agents {
-        if let Some(path) = crate::mcp_service::mcp_config_path_for(agent) {
+        for endpoint in crate::mcp_spec::endpoints(agent).unwrap_or_default() {
             saved.push((
                 format!("Agent {}（{}）MCP 配置", agent.name, agent.id),
-                path.to_string_lossy().to_string(),
+                endpoint.path.to_string_lossy().to_string(),
             ));
         }
     }

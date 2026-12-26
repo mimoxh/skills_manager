@@ -6,229 +6,41 @@
 
 #[path = "support/harness_program.rs"]
 mod harness_program;
-use harness_program::find_on_path;
+use harness_program::{find_on_path, run_real_harness};
 
 #[path = "support/confirm.rs"]
 mod confirm;
-use confirm::Entry;
 
 #[path = "support/local_s3.rs"]
 mod local_s3;
 #[path = "support/native_path.rs"]
 mod native_path;
 
-use local_s3::{LocalS3, Policy};
 use native_path::native;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
 };
 
-const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
-const MARKER: &str = ".skills-manager-isolation";
-const ACCESS_KEY: &str = "FAKEAKIDSM22TEST";
-const SECRET_KEY: &str = "fake-secret-sm22-do-not-use";
+#[path = "support/mcp_cli.rs"]
+mod mcp_cli;
+use mcp_cli::{
+    add_agent, BIN, add_library_mcp, app_config_dir, assert_no_secret_in, confirm_preview,
+    custom_agent_target, distribute, isolated_instance, item, json_stdout, library_mcp, preview,
+    read_json, read_toml, ready_instance, run, run_with_env, stderr_text, stdout_text, sync,
+    synced_pair, token, write_file,
+};
 
-fn token(prefix: &str) -> String {
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    format!("{}-{}", prefix, &id[..12])
-}
-
-fn isolated_instance(root: &Path, name: &str) -> PathBuf {
-    let iso = root.join(name);
-    for dir in [
-        "home",
-        "data",
-        "hub",
-        "tmp",
-        "secrets",
-        "home/.config",
-        "home/.local/share",
-        "home/.cache",
-        "data/webview",
-    ] {
-        fs::create_dir_all(iso.join(dir)).unwrap();
-    }
-    if cfg!(windows) {
-        fs::create_dir_all(iso.join("home/AppData/Roaming")).unwrap();
-        fs::create_dir_all(iso.join("home/AppData/Local")).unwrap();
-    }
-    fs::write(iso.join(MARKER), "").unwrap();
-    iso
-}
-
-fn run_with_env(args: &[&str], iso: &Path, envs: &[(&str, &str)]) -> Output {
-    let mut command = Command::new(BIN);
-    command
-        .args(args)
-        .env("SKILLS_MANAGER_ISOLATION_ROOT", iso)
-        .env("PATH", "/usr/bin:/bin")
-        .env_remove("SKILLS_MANAGER_DATA_DIR")
-        .env_remove("SKILLS_MANAGER_TEST_FAIL_POINT")
-        .env_remove("SM22_AK")
-        .env_remove("SM22_SK");
-    for (key, value) in envs {
-        command.env(key, value);
-    }
-    command.entry_output().expect("启动程序失败")
-}
-
-fn run(args: &[&str], iso: &Path) -> Output {
-    run_with_env(args, iso, &[])
-}
-
-fn run_owned(args: &[String], iso: &Path) -> Output {
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run(&refs, iso)
-}
-
-fn stdout_text(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr_text(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn json_stdout(output: &Output, label: &str) -> Value {
-    assert!(
-        output.status.success(),
-        "{label} 退出码应成功：\nstdout:\n{}\nstderr:\n{}",
-        stdout_text(output),
-        stderr_text(output)
-    );
-    serde_json::from_str(stdout_text(output).trim()).unwrap_or_else(|error| {
-        panic!("{label} stdout 应为 JSON：{error}\n{}", stdout_text(output))
-    })
-}
-
-fn write_file(path: &Path, content: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, content).unwrap();
-}
-
-/// 全新安装（没有旧版数据）时，第一次运行资源库命令自动初始化空资源库。
-fn initialize_library(iso: &Path) {
-    let output = run(&["library-list", "--json"], iso);
-    json_stdout(&output, "library-list 初始化");
-    assert!(iso.join("data/library").is_dir(), "资源库应已初始化");
-}
-
-fn configure_sync(iso: &Path, endpoint: &str, bucket: &str) {
-    let output = confirm::write(|| {
-        run_with_env(
-            &[
-                "library-sync-config",
-                "--endpoint",
-                endpoint,
-                "--bucket",
-                bucket,
-                "--access-key-id-env",
-                "SM22_AK",
-                "--secret-access-key-env",
-                "SM22_SK",
-                "--encrypt",
-                "off",
-                "--json",
-            ],
-            iso,
-            &[("SM22_AK", ACCESS_KEY), ("SM22_SK", SECRET_KEY)],
-        )
-    });
-    json_stdout(&output, "library-sync-config");
-}
-
-fn sync(iso: &Path, label: &str) -> Value {
-    json_stdout(&run(&["library-sync", "--json"], iso), label)
-}
-
-/// 两个隔离实例连同一个回环 S3 桶；返回 (s3, A, B)。
-fn synced_pair(temp: &Path) -> (LocalS3, PathBuf, PathBuf) {
-    let s3 = LocalS3::start(
-        &temp.join("s3"),
-        &["nas-skills"],
-        &[(ACCESS_KEY, SECRET_KEY)],
-        Policy::default(),
-    );
-    let iso_a = isolated_instance(temp, "iso-a");
-    let iso_b = isolated_instance(temp, "iso-b");
-    for iso in [&iso_a, &iso_b] {
-        initialize_library(iso);
-        configure_sync(iso, &s3.endpoint, "nas-skills");
-    }
-    (s3, iso_a, iso_b)
-}
-
-fn add_library_mcp(iso: &Path, config: &Value) {
-    let text = config.to_string();
-    let output = confirm::write(|| run(&["add-library-mcp", "--config", &text, "--json"], iso));
-    json_stdout(&output, "add-library-mcp");
-}
-
-fn library_mcp(iso: &Path, name: &str) -> Value {
-    let list = json_stdout(
-        &run(&["list-library-mcp", "--json"], iso),
-        "list-library-mcp",
-    );
-    list.as_array()
-        .expect("list-library-mcp 应为数组")
-        .iter()
-        .find(|server| server["name"] == name)
-        .unwrap_or_else(|| panic!("资源库应有 MCP 服务 {name}：{list}"))
-        .clone()
-}
-
-/// MCP 分发命令：参数原样传入，末尾加 --json。
-fn distribute(iso: &Path, args: &[&str]) -> Output {
-    let mut all = vec!["library-mcp-distribute".to_string()];
-    all.extend(args.iter().map(|arg| arg.to_string()));
-    all.push("--json".to_string());
-    run_owned(&all, iso)
-}
-
-fn preview(iso: &Path, args: &[&str]) -> Value {
-    let value = json_stdout(&distribute(iso, args), "library-mcp-distribute 预览");
-    assert_eq!(
-        value["executed"], false,
-        "不带 --preview-id 只出预览：{value}"
-    );
-    assert!(
-        value["previewId"].as_str().is_some_and(|id| !id.is_empty()),
-        "预览应有 previewId：{value}"
-    );
-    value
-}
-
-/// 用同样的参数加 --preview-id（以及额外参数）确认。
+/// 预览确认：共享助手的别名，保持本文件调用点不变。
 fn confirm(iso: &Path, args: &[&str], preview: &Value, extra: &[&str]) -> Value {
-    let preview_id = preview["previewId"].as_str().unwrap().to_string();
-    let mut all: Vec<&str> = args.to_vec();
-    all.push("--preview-id");
-    all.push(&preview_id);
-    all.extend_from_slice(extra);
-    let value = json_stdout(
-        &confirm::write(|| distribute(iso, &all)),
-        "library-mcp-distribute 确认",
-    );
-    assert_eq!(value["executed"], true, "确认后应执行：{value}");
-    value
+    confirm_preview(iso, args, preview, extra)
 }
 
-fn item<'a>(value: &'a Value, id: &str) -> &'a Value {
-    value["items"]
-        .as_array()
-        .unwrap_or_else(|| panic!("应有 items：{value}"))
-        .iter()
-        .find(|item| item["id"] == id)
-        .unwrap_or_else(|| panic!("应有项 {id}：{value}"))
-}
-
-fn read_toml(path: &Path) -> toml::Value {
-    toml::from_str(&fs::read_to_string(path).unwrap())
-        .unwrap_or_else(|error| panic!("{} 应为合法 TOML：{error}", path.display()))
+fn single_instance(temp: &Path) -> PathBuf {
+    ready_instance(temp)
 }
 
 const CODEX_USER_CONFIG: &str = r#"# 用户手写的 Codex 配置（合成，测试用）
@@ -336,62 +148,6 @@ fn codex_write_keeps_unrelated_entries_pauses_missing_secret_and_writes_the_othe
         "待补填的 beta 不得写入：\n{written}"
     );
     assert!(!written.contains(&beta_secret));
-}
-
-fn single_instance(temp: &Path) -> PathBuf {
-    let iso = isolated_instance(temp, "iso");
-    initialize_library(&iso);
-    iso
-}
-
-fn add_agent(iso: &Path, args: &[&str]) {
-    let mut all = vec!["add-agent"];
-    all.extend_from_slice(args);
-    let output = confirm::write(|| run(&all, iso));
-    assert!(
-        output.status.success(),
-        "add-agent {args:?} 失败：\n{}{}",
-        stdout_text(&output),
-        stderr_text(&output)
-    );
-}
-
-fn custom_agent_target(iso: &Path, name: &str) -> String {
-    let agents = json_stdout(&run(&["list-agents", "--json"], iso), "list-agents");
-    let id = agents
-        .as_array()
-        .expect("list-agents 应为数组")
-        .iter()
-        .find(|agent| agent["name"] == name)
-        .unwrap_or_else(|| panic!("应有自定义 Harness {name}：{agents}"))["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    format!("custom:{id}")
-}
-
-/// 平台的应用配置目录（隔离用户目录下）：Trae 的 mcp.json 在其中的 Trae/User 下。
-fn app_config_dir(iso: &Path) -> PathBuf {
-    let home = iso.join("home");
-    if cfg!(windows) {
-        home.join("AppData/Roaming")
-    } else if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
-    } else {
-        home.join(".config")
-    }
-}
-
-fn read_json(path: &Path) -> Value {
-    serde_json::from_str(&fs::read_to_string(path).unwrap())
-        .unwrap_or_else(|error| panic!("{} 应为合法 JSON：{error}", path.display()))
-}
-
-fn assert_no_secret_in(output: &Output, secrets: &[&str], label: &str) {
-    let all = format!("{}{}", stdout_text(output), stderr_text(output));
-    for secret in secrets {
-        assert!(!all.contains(secret), "{label} 输出不得包含真实密钥");
-    }
 }
 
 /// 每个服务各自选择目标 Harness，并按各 Harness 的真实格式写入：
@@ -1219,8 +975,8 @@ fn failed_writes_restore_config_files_and_do_not_block_other_harnesses() {
     }
 }
 
-/// 预览后配置文件被外部修改：旧预览编号确认被拒绝、零写入并给出新编号；重新预览后确认写入，
-/// 外部修改保留。
+/// 预览后配置文件里的 MCP 服务被外部修改：旧预览编号确认被拒绝、零写入并给出新编号；
+/// 重新预览后确认写入，外部修改保留。
 #[test]
 fn external_change_after_preview_requires_reconfirmation() {
     let temp = tempfile::tempdir().unwrap();
@@ -1235,8 +991,9 @@ fn external_change_after_preview_requires_reconfirmation() {
     let args = ["--target", "alpha=codex"];
     let planned = preview(&iso, &args);
 
-    let edited =
-        format!("{CODEX_USER_TOML}\n# 预览之后用户又加了一行\napproval_policy = \"never\"\n");
+    let edited = format!(
+        "{CODEX_USER_TOML}\n# 预览之后用户又加了一个服务\n[mcp_servers.late]\ncommand = \"late-mcp\"\n"
+    );
     fs::write(&codex_config, &edited).unwrap();
     let stale = distribute(
         &iso,
@@ -1274,8 +1031,8 @@ fn external_change_after_preview_requires_reconfirmation() {
     let written = fs::read_to_string(&codex_config).unwrap();
     single_insertion(&edited, &written, "重新确认后写入");
     assert_eq!(
-        read_toml(&codex_config)["profiles"]["late"]["approval_policy"].as_str(),
-        Some("never")
+        read_toml(&codex_config)["mcp_servers"]["late"]["command"].as_str(),
+        Some("late-mcp")
     );
 }
 
@@ -1509,39 +1266,6 @@ fn scan_reads_back_codex_headers_bearer_and_claude_project_servers_and_written_e
             matches[0]
         );
     }
-}
-
-/// 在产品的隔离命令（清空环境变量 + macOS sandbox-exec 禁网、只允许写隔离根）里运行真实 Harness，
-/// 超时即结束进程；返回（退出成功，stdout，stderr）。
-fn run_real_harness(binary: &Path, args: &[&str], iso: &Path) -> (bool, String, String) {
-    let mut command =
-        skill_sync_manager_lib::variant_verification::isolated_command(binary, args, iso)
-            .expect("构造隔离命令");
-    // 本程序把 Claude Code 的用户级 MCP 写到 $HOME/.claude.json（Claude Code 的默认位置）；
-    // 设置 CLAUDE_CONFIG_DIR 会让 Claude Code 改读别处，所以这里只用隔离 HOME。
-    command
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().expect("启动真实 Harness");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
-    loop {
-        if child.try_wait().unwrap().is_some() {
-            break;
-        }
-        if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    let output = child.wait_with_output().unwrap();
-    (
-        output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
 }
 
 /// T4：写入 Codex 与 Claude Code 的配置能被真实 Codex、Claude Code 识别（只读列出，

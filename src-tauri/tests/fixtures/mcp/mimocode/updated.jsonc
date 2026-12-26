@@ -1,0 +1,28 @@
+{
+	"$schema": "https://mimo.xiaomi.com/config.json",
+	"provider": {
+		// 自建网关
+		"gateway": { "options": { "baseURL": "https://gw.example.invalid/v1", "apiKey": "{env:GW_KEY}" } },
+	},
+	"mcp": {
+		"mine": {
+			"type": "local",
+			"command": ["node", "C:\\tools\\mine.js"],
+			"enabled": true,
+		},
+		"files": {
+			"type": "local",
+			"command": [
+				"npx",
+				"-y",
+				"files-mcp@2"
+			],
+			"environment": {
+				"LOG_LEVEL": "debug"
+			},
+			/* 先停用 */ "enabled": false,
+			"timeout": 90000
+		},
+	},
+	"model": "gateway/mimo"
+}

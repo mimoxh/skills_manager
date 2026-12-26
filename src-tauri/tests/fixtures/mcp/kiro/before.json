@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "mine": {
+      "command": "uvx",
+      "args": ["mine-mcp@latest"],
+      "disabled": false,
+      "autoApprove": ["read"]
+    }
+  },
+  "powers": { "mcpServers": {} }
+}

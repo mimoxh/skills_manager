@@ -33,10 +33,14 @@ await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const backend = readFileSync(join(import.meta.dirname, "backend.js"), "utf8");
 const browser = await chromium.launch({ channel: process.env.UI_BROWSER ?? (process.platform === "win32" ? "msedge" : "chrome") });
+// 合成后端是 Windows 机器；在 Mac 上跑时把 UA 的平台部分换成 Windows，About 卡才显示同一变体。
+const probe = await browser.newPage();
+const userAgent = (await probe.evaluate(() => navigator.userAgent)).replace(/\(Macintosh[^)]*\)|\(X11[^)]*\)|\(Linux[^)]*\)/, "(Windows NT 10.0; Win64; x64)");
+await probe.close();
 
 /** 打开一个全新的页面；控制台报错、页面异常和对外请求都算失败。 */
 async function open({ width = 1280, height = 820, storage = {}, synthetic = {}, scheme = "light", reducedMotion = "reduce" } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, reducedMotion });
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, reducedMotion, userAgent });
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
   const page = await context.newPage();
   const problems = [];
