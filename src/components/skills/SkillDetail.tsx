@@ -129,7 +129,7 @@ export function SkillDetail({ name, onUpdate }: { name: string; onUpdate: () => 
       {tab === "spread" && <OverviewTab skill={detail} />}
       {tab === "versions" && <VersionsTab skill={detail} />}
       {tab === "verify" && <VerifyTab onChanged={reload} skill={detail} />}
-      {tab === "history" && <HistoryTab name={name} />}
+      {tab === "history" && <HistoryTab skill={detail} />}
       {tagging && <TaggingDialog onClose={() => setTagging(false)} skill={detail} />}
       {removing && (
         <DangerDialog busy={busy} confirmLabel="移入回收站" icon={Trash2} onClose={() => setRemoving(false)} onConfirm={() => void remove()} title={`删除 ${name}？`}>

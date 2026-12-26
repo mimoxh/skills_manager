@@ -982,6 +982,36 @@ export const flows = [
     },
   },
   {
+    name: "改分类时停在详情的哪一页都不超过 7 次调用；历史页在版本有变化时才重读",
+    async run(open) {
+      const { page } = await start(open, { synthetic: { interval: 0 } });
+      const show = async (skill, tab) => {
+        await nav(page, "skills");
+        await page.locator(`[data-skill=${skill}]`).click();
+        await page.getByRole("tab", { name: tab }).click();
+      };
+      for (const [tab, category] of [["概览与分发", "开发"], ["变体与版本", "文档"], ["验证与文件", "数据"], ["历史", "设计"]]) {
+        await show("prompt-kit", tab);
+        await openTagging(page, "prompt-kit");
+        await dialog(page).getByRole("checkbox", { name: category }).click();
+        const commands = await during(page, () => button(dialog(page), "保存并锁定").click());
+        assert.ok(commands.length <= 7, `停在「${tab}」时 ${commands.length} 次：${commands.join("、")}`);
+      }
+      await show("pdf-tools", "历史");
+      const older = page.locator(".sm-detail .sm-targets li", { hasText: "v2.2.1 入库" });
+      await older.waitFor();
+      assert.equal(await older.getByText("推荐", { exact: true }).count(), 0);
+      // 别的进程改了推荐版本：切回窗口后历史页要跟着变。
+      await page.evaluate(() => {
+        const { revision, version } = window.__BACKEND__.installs.find((item) => item.skill === "pdf-tools" && item.version === "2.2.1");
+        return window.__TAURI_INTERNALS__.invoke("set_library_recommended", { name: "pdf-tools", variant: "general", version, revision });
+      });
+      await aMinuteLater(page);
+      await focusWindow(page);
+      await older.getByText("推荐", { exact: true }).waitFor();
+    },
+  },
+  {
     name: "改分类的其他入口：写好就提示，先按改好的显示，都不触发整页刷新",
     async run(open) {
       const { page, calls } = await start(open, { synthetic: { interval: 0 } });
