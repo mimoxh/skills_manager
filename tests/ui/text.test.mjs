@@ -2,17 +2,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { hueFrom, resolveTheme, themeModeFrom } from "../../src/lib/appearance.ts";
-import { compareWords, launchWords, mcpAccess, mcpSlots, permissionLines, requestLead, since } from "../../src/lib/text.ts";
+import { compareWords, launchWords, mcpAccess, mcpPlaces, mcpSlots, permissionLines, requestLead, since } from "../../src/lib/text.ts";
 
 const agent = (type, adapterConfig = null) => ({ id: type, name: type, type, skillsPath: "", userTags: [], adapterConfig });
 
-test("Cursor 有 MCP 配置路径但不可写，只有后端说能写才算能写", () => {
-  const cursor = agent("cursor", { mcpConfigPath: "C:/x/mcp.json" });
-  assert.equal(mcpAccess(cursor, { mcpConfigPath: "C:/x/mcp.json", mcpWritable: false }), "readonly");
-  assert.equal(mcpAccess(agent("codex"), { mcpConfigPath: "C:/x/config.toml", mcpWritable: true }), "writable");
-  assert.equal(mcpAccess(agent("claudeCowork"), { mcpConfigPath: null, mcpWritable: false }), "none");
+test("mcpAccess 就是后端的四种状态；自定义工具只看有没有填全", () => {
+  for (const state of ["writable", "readonly", "unverified", "unsupported"]) {
+    assert.equal(mcpAccess(agent("cursor"), { mcp: { state, reason: null, entries: [] } }), state);
+  }
+  assert.equal(mcpAccess(agent("codex"), undefined), "unsupported", "没有预设信息时不能当作可写");
   assert.equal(mcpAccess(agent("custom", { mcpFormat: "generic", mcpConfigPath: "D:/a.json" })), "writable");
-  assert.equal(mcpAccess(agent("custom", { mcpFormat: "", mcpConfigPath: "" })), "none");
+  assert.equal(mcpAccess(agent("custom", { mcpFormat: "", mcpConfigPath: "" })), "unsupported");
+  assert.equal(mcpAccess(agent("custom", { mcpFormat: "generic", mcpConfigPath: "" })), "unsupported");
+});
+
+test("mcpPlaces：内置工具按预设逐份列出，Qoder 两份各带名字，自定义工具一份", () => {
+  const qoder = agent("qoder");
+  qoder.name = "Qoder";
+  const preset = {
+    mcp: {
+      state: "writable", reason: null,
+      entries: [
+        { target: "qoder.ide", label: "IDE", configPath: "C:/x/.qoder/mcp.json", defaultPath: "C:/x/.qoder/mcp.json", writable: true, reason: null },
+        { target: "qoder.cli", label: "CLI", configPath: null, defaultPath: "C:/x/.qoder/settings.json", writable: false, reason: "配置是 YAML，还不能保住注释，暂时只能导入" },
+      ],
+    },
+  };
+  assert.deepEqual(mcpPlaces(qoder, preset), [
+    { target: "qoder.ide", name: "Qoder IDE", path: "C:/x/.qoder/mcp.json", writable: true, reason: null },
+    { target: "qoder.cli", name: "Qoder CLI", path: null, writable: false, reason: "配置是 YAML，还不能保住注释，暂时只能导入" },
+  ]);
+  // 只有一份时不带后缀；这个平台没有位置时 path 为 null。
+  const codex = agent("codex");
+  codex.name = "Codex";
+  assert.deepEqual(
+    mcpPlaces(codex, { mcp: { state: "writable", reason: null, entries: [{ target: "codex", label: "", configPath: "C:/x/config.toml", defaultPath: "C:/x/config.toml", writable: true, reason: null }] } }),
+    [{ target: "codex", name: "Codex", path: "C:/x/config.toml", writable: true, reason: null }],
+  );
+  // 自定义工具：格式和路径都填了才有一份可写位置。
+  const custom = agent("custom", { mcpFormat: "generic", mcpConfigPath: "D:/a.json" });
+  custom.name = "团队终端";
+  assert.deepEqual(mcpPlaces(custom, undefined), [{ target: "custom:custom", name: "团队终端", path: "D:/a.json", writable: true, reason: null }]);
+  assert.deepEqual(mcpPlaces(agent("custom", { mcpFormat: "", mcpConfigPath: "" }), undefined), []);
+  assert.deepEqual(mcpPlaces(agent("claude"), { mcp: { state: "unverified", reason: "待实测", entries: [] } }), []);
 });
 
 test("本机路径显示实际值，密钥只有占位和是否已填", () => {

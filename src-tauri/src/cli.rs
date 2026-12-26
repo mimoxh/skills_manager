@@ -627,7 +627,8 @@ pub fn run(service: AppService, args: &[String]) -> AppResult<()> {
                     for entry in &preset.mcp.entries {
                         let path = entry.config_path.as_deref().unwrap_or("无");
                         let note = entry.reason.as_ref().map(|reason| format!("（只读：{reason}）"));
-                        println!("  MCP 配置: {} {path}{}", entry.label, note.unwrap_or_default());
+                        let label = if entry.label.is_empty() { String::new() } else { format!("（{}）", entry.label) };
+                        println!("  MCP 配置{label}: {path}{}", note.unwrap_or_default());
                     }
                     if preset.mcp.entries.is_empty() {
                         let path = preset.mcp_config_path.as_deref().unwrap_or("无");

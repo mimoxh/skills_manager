@@ -26,8 +26,12 @@ const ICONS: Record<string, LucideIcon> = {
   shared: FolderSymlink,
 };
 
-/** 工具图标；自定义工具（`custom:…`）用终端。 */
+/** 工具图标；自定义工具（`custom:…`）用终端。一份工具的几份配置（`qoder.cli`）用工具自己的图标。 */
 export function toolIcon(target: string): LucideIcon {
+  if (!target.startsWith("custom:")) {
+    const tool = target.split(".")[0];
+    if (tool in ICONS) return ICONS[tool];
+  }
   return ICONS[target] ?? SquareTerminal;
 }
 

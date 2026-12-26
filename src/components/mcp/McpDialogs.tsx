@@ -138,6 +138,10 @@ export function ImportServers({ onClose }: { onClose: () => void }) {
                     {TRANSPORTS[candidate.transport].label} · 来自 {names([...new Set(candidate.sources.map((source) => source.harnessName))])}
                     {same ? " · 资源库里已有相同内容" : candidate.library === "conflict" ? " · 资源库里有同名但配置不同的服务" : ""}
                     <span className="sm-block sm-mono sm-brk">{launchWords({ command: candidate.command, args: candidate.args, url: candidate.url }).join(" ")}</span>
+                    {candidate.sources.some((source) => source.disabled) && (
+                      <span className="sm-block">在 {names([...new Set(candidate.sources.filter((source) => source.disabled).map((source) => source.harnessName))])} 里是停用的，导入后按启用处理</span>
+                    )}
+                    {candidate.dropped.length > 0 && <span className="sm-block">不会带过来：{names(candidate.dropped)}</span>}
                   </>
                 }
                 disabled={busy || same}

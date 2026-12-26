@@ -49,6 +49,22 @@ export interface AgentProfile {
 
 export type HarnessStatus = "detected" | "added" | "notDetected" | "unreadable";
 
+/** 一个工具的一份 MCP 配置；Qoder 的 IDE 和命令行版各有一份。 */
+export interface McpEntryPoint {
+  target: string;
+  label: string;
+  configPath: string | null;
+  defaultPath: string | null;
+  writable: boolean;
+  reason: string | null;
+}
+
+export interface HarnessMcp {
+  state: "writable" | "readonly" | "unverified" | "unsupported";
+  reason: string | null;
+  entries: McpEntryPoint[];
+}
+
 export interface HarnessPreset {
   type: AgentType;
   name: string;
@@ -61,6 +77,8 @@ export interface HarnessPreset {
   mcpConfigPath: string | null;
   /** 能否作为 MCP 写入目标；有配置文件不代表能写。 */
   mcpWritable: boolean;
+  /** 各份 MCP 配置的位置与可写状态。 */
+  mcp: HarnessMcp;
   message: string | null;
 }
 
@@ -127,6 +145,10 @@ export interface McpImportCandidateSource {
   harnessId: string;
   harnessName: string;
   configPath: string;
+  /** 这份配置属于哪个写入目标；Qoder 的 IDE 和命令行版不是同一个。 */
+  target: string;
+  /** 在来源工具里是停用的：导入后按启用处理。 */
+  disabled: boolean;
 }
 
 export interface McpImportCandidate {
@@ -141,6 +163,8 @@ export interface McpImportCandidate {
   secrets: string[];
   localPaths: string[];
   sources: McpImportCandidateSource[];
+  /** 来源里有、但导入不会带过来的字段名。 */
+  dropped: string[];
   library: "absent" | "same" | "conflict";
 }
 
@@ -1380,6 +1404,13 @@ export interface McpDistributionItem {
   defaultSelected: boolean;
   result?: "succeeded" | "skipped" | "failed" | string;
   resultReason?: string;
+  /** 写进去之后的影响说明，逐条列出。 */
+  notes?: string[];
+  /** 会明文写入密钥时的警告；只有字段名与变量名，永远不含值。 */
+  warning?: string;
+  plaintextFields?: string[];
+  /** 被覆盖内容的加密备份位置。 */
+  backup?: string;
 }
 
 export interface McpDistributionSummary {

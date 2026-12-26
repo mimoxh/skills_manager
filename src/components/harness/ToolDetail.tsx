@@ -1,8 +1,8 @@
 import { PencilLine } from "lucide-react";
 import { placeText, skillsIn, type SkillAt } from "../../lib/places";
-import { mcpAccess, names, targetOf } from "../../lib/text";
+import { mcpAccess, mcpPlaces, names, targetOf } from "../../lib/text";
 import { useShell } from "../../shell";
-import type { AgentProfile, InstallHarness, RootKind } from "../../types";
+import type { AgentProfile, HarnessPreset, InstallHarness, RootKind } from "../../types";
 import { Button, Monogram, Tag } from "../ui/kit";
 import { Dialog } from "../ui/Layer";
 import { toolIcon } from "../ui/toolIcon";
@@ -21,14 +21,14 @@ function SkillTags({ item }: { item: SkillAt }) {
 }
 
 /** 工具里实际装了什么，包括不是由资源库安装的；自定义工具另有人工验收。 */
-export function ToolDetail({ agent, access, harness, unlisted, mcp, mcpPath, onClose, onEdit }: {
+export function ToolDetail({ agent, access, harness, unlisted, mcp, preset, onClose, onEdit }: {
   agent: AgentProfile;
   access: ReturnType<typeof mcpAccess>;
   harness?: InstallHarness;
   /** 没有登记到插件清单里的名称。 */
   unlisted: Set<string>;
   mcp: string[];
-  mcpPath: string;
+  preset?: HarnessPreset;
   onClose: () => void;
   onEdit: () => void;
 }) {
@@ -37,11 +37,15 @@ export function ToolDetail({ agent, access, harness, unlisted, mcp, mcpPath, onC
   const installed = skillsIn(wb.data.installs, harness);
   const skillNames = installed.map((item) => item.skill);
   const others = harness?.readRoots.filter((root) => root.path !== agent.skillsPath) ?? [];
+  const places = mcpPlaces(agent, preset);
+  const placeLines = places
+    .map((place) => `${place.target === targetOf(agent) ? "" : `${place.name.slice(agent.name.length).trim()}：`}${place.path ?? "这个系统上没有固定位置"}${!place.writable && place.reason ? `（${place.reason}）` : ""}`)
+    .join("\n");
   const facts = [
     ["技能目录", agent.skillsPath],
     ["还会读取", others.map((root) => `${root.path}（${ROOT_NAMES[root.kind]}）`).join("\n")],
     ["新安装写到", harness?.installStrategy === "shared" ? harness.installRoot : undefined],
-    ["MCP 配置", mcpPath && `${mcpPath}${access === "readonly" ? "（暂不可写）" : ""}`],
+    ["MCP 配置", placeLines || preset?.mcp.reason || undefined],
     ["插件包", adapterText(agent, "pluginRoot")],
     ["插件清单", adapterText(agent, "manifestPath")],
     ["标签", names(agent.userTags)],

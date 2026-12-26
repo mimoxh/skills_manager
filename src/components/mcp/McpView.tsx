@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Plug, Plus } from "lucide-react";
 import { isReadonlyTool } from "../../lib/agentType";
-import { mcpAccess, names, targetOf } from "../../lib/text";
+import { mcpAccess, mcpPlaces, names } from "../../lib/text";
 import { useShell } from "../../shell";
 import { Button, Empty } from "../ui/kit";
 import { ImportServers, PasteServers } from "./McpDialogs";
@@ -21,17 +21,24 @@ export function McpView() {
 
   const agents = state.agents.filter((agent) => agent.type !== "universal" && !isReadonlyTool(agent.type));
   const access = (id: string) => mcpAccess(agents.find((agent) => agent.id === id)!, presetOf.get(id));
-  const targets: McpTarget[] = agents.filter((agent) => access(agent.id) === "writable").map((agent) => ({
-    target: targetOf(agent),
-    name: agent.name,
-    problem: presetOf.get(agent.id)?.status === "unreadable" ? "读取失败" : undefined,
-  }));
+  // 每个可写位置一个目标：Qoder 的 IDE 与命令行版是两个，自定义工具算一个。
+  const targets: McpTarget[] = agents.flatMap((agent) =>
+    mcpPlaces(agent, presetOf.get(agent.id))
+      .filter((place) => place.writable)
+      .map((place) => ({
+        target: place.target,
+        name: place.name,
+        problem: presetOf.get(agent.id)?.status === "unreadable" ? "读取失败" : undefined,
+      })),
+  );
   const readonly = agents.filter((agent) => access(agent.id) === "readonly").map((agent) => agent.name);
+  const unverified = agents.filter((agent) => access(agent.id) === "unverified").map((agent) => agent.name);
   const unfilled = (servers ?? []).filter((server) => !server.writable).length;
   const dirty = Object.keys(wb.intents.mcp).length;
   const sub = [
     unfilled && `${unfilled} 个还差密钥或本机路径。`,
-    readonly.length && `${names(readonly)} 的 MCP 暂不可写，不在下面列出。`,
+    readonly.length && `${names(readonly)} 的 MCP 只能导入，不能写入。`,
+    unverified.length && `${names(unverified)} 的 MCP 配置位置还没核实，先不写入。`,
     !targets.length && servers?.length && "本机没有能写入 MCP 的工具，先到 Harness 页添加。",
   ].filter(Boolean).join("");
 

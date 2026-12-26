@@ -20,6 +20,7 @@ import type {
   VersionOperation,
   VersionPreview,
 } from "../types";
+import { toolOf } from "./text.ts";
 
 /** 「一键接入」写入 Harness 的本程序条目名。 */
 export const SELF_MCP_NAME = "skills-manager";
@@ -203,7 +204,12 @@ export interface BatchItem {
   defaultSelected: boolean;
   /** 后端给的默认值；换算「多勾 / 少勾」时用它，不用界面上改过的。 */
   backendSelected: boolean;
+  /** 会明文写入密钥时的警告；只有字段名与变量名，永远不含值。 */
+  warning?: string;
 }
+
+/** 这项变更会不会把密钥明文写进配置文件。 */
+export const exposes = (change: Pick<BatchItem, "warning">) => Boolean(change.warning);
 
 export interface Batch {
   key: string;
@@ -318,7 +324,7 @@ export function mcpBatch(key: string, pairs: Pairs, preview: McpDistributionOutp
       reason: item.reason,
       configPath: item.configPath,
       launch: item.launch,
-      hints: [],
+      hints: (item.notes ?? []).map((message) => ({ kind: "note", variants: [], message })),
       outsideLinks: [],
       candidates: [],
       linkedBy: [],
@@ -329,6 +335,7 @@ export function mcpBatch(key: string, pairs: Pairs, preview: McpDistributionOutp
       selectable: item.selectable,
       defaultSelected: item.defaultSelected && item.action !== "remove",
       backendSelected: item.defaultSelected,
+      warning: item.warning,
     })),
     conflicts: [],
   };
@@ -389,9 +396,9 @@ const isMerged = (item: BatchItem) => item.sharedRoot && item.status === "skippe
 /** 执行前要让本人看到会影响哪些工具。 */
 export const affectsMany = (item: Pick<BatchItem, "sharedRoot" | "affected">) => item.sharedRoot && item.affected.length > 1;
 
-/** 这项变更会不会改到某个工具用的内容。 */
+/** 这项变更会不会改到某个工具用的内容。一份工具的几份配置（`qoder.cli`）都算这个工具。 */
 export const touches = (change: Pick<BatchItem, "target" | "sharedRoot" | "affected">, target: string) =>
-  change.target === target || (change.sharedRoot && change.affected.some((tool) => tool.target === target));
+  toolOf(change.target) === toolOf(target) || (change.sharedRoot && change.affected.some((tool) => toolOf(tool.target) === toolOf(target)));
 
 /** 没有动作、也没被拦下的项不显示；被拦下或要先选变体的要写明原因。 */
 function worthShowing(item: BatchItem) {
