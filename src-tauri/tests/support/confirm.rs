@@ -192,7 +192,7 @@ pub fn is_registry(path: &Path) -> bool {
         .map(String::as_str)
         .collect::<Vec<_>>()[..]
     {
-        [] | ["gate.lock"] | ["codes.json"] | ["requests"] => true,
+        [] | ["gate.lock"] | ["sync-wait.lock"] | ["codes.json"] | ["requests"] => true,
         ["requests", file] => file.strip_suffix(".json").is_some_and(|id| id.len() == 12),
         _ => false,
     }

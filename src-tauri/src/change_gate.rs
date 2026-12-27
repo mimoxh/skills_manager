@@ -34,6 +34,7 @@ pub(crate) const CODE_MINUTES: i64 = 10;
 const CODE_KEEP_HOURS: i64 = 24;
 const REQUEST_KEEP_DAYS: i64 = 30;
 const LOCK_WAIT_SECONDS: u64 = 60;
+const SYNC_WAIT_LOCK: &str = "sync-wait.lock";
 
 /// 变更从哪里发起。确认码只能回传到发起它的入口。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,35 +252,78 @@ impl Drop for GateLock {
     }
 }
 
-/// 所有维护写入共用的跨进程锁；同一线程重入时直接放行。进程退出由系统释放。
-fn lock(loc: &LegacyLocations) -> AppResult<GateLock> {
-    if HOLDING_LOCK.with(Cell::get) {
-        return Ok(GateLock { file: None });
-    }
+fn open_lock(loc: &LegacyLocations, name: &str) -> AppResult<fs::File> {
     fs::create_dir_all(root(loc))?;
-    let file = fs::File::options()
+    Ok(fs::File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(root(loc).join("gate.lock"))?;
+        .open(root(loc).join(name))?)
+}
+
+/// 所有维护写入共用的跨进程锁；同一线程重入时直接放行。进程退出由系统释放。
+fn lock(loc: &LegacyLocations) -> AppResult<GateLock> {
+    acquire(loc, "未做任何改动", || Ok(false))
+}
+
+/// 同步写回资源库前取得维护锁；调用方必须持有同步锁，占着维护锁时不得联网。
+///
+/// 删除、恢复等操作的取锁顺序相反：先占维护锁，再等同步结束。它们等待期间不读写资源库，
+/// 同步不结束也不会继续，所以遇到这种占用时直接写回；否则两边会互相等死。
+pub(crate) fn lock_for_sync(loc: &LegacyLocations) -> AppResult<GateLock> {
+    acquire(loc, "本次同步没有完成", || waiting_for_sync(loc))
+}
+
+fn acquire(
+    loc: &LegacyLocations,
+    timed_out: &str,
+    lent: impl Fn() -> AppResult<bool>,
+) -> AppResult<GateLock> {
+    if HOLDING_LOCK.with(Cell::get) {
+        return Ok(GateLock { file: None });
+    }
+    let file = open_lock(loc, "gate.lock")?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(LOCK_WAIT_SECONDS);
     loop {
         match file.try_lock() {
             Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if lent()? => break,
             Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(fs::TryLockError::WouldBlock) => {
-                return Err(AppError::Message(
-                    "另一处正在执行维护操作，等待超时，未做任何改动；请稍后重试".to_string(),
-                ))
+                return Err(AppError::Message(format!(
+                    "另一处正在执行维护操作，等待超时，{timed_out}；请稍后重试"
+                )))
             }
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         }
     }
     HOLDING_LOCK.with(|cell| cell.set(true));
     Ok(GateLock { file: Some(file) })
+}
+
+/// 占着维护锁等同步结束期间持有的标记，见 [`lock_for_sync`]；没占维护锁时不需要。
+pub(crate) fn mark_waiting_for_sync(loc: &LegacyLocations) -> AppResult<Option<fs::File>> {
+    if !HOLDING_LOCK.with(Cell::get) {
+        return Ok(None);
+    }
+    let file = open_lock(loc, SYNC_WAIT_LOCK)?;
+    file.lock()?;
+    Ok(Some(file))
+}
+
+fn waiting_for_sync(loc: &LegacyLocations) -> AppResult<bool> {
+    let file = open_lock(loc, SYNC_WAIT_LOCK)?;
+    match file.try_lock() {
+        Ok(()) => {
+            file.unlock()?;
+            Ok(false)
+        }
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
 }
 
 /// 桌面本人操作：不需要确认码，但与 CLI、MCP 的写入互斥。

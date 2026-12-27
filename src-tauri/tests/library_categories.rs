@@ -895,6 +895,38 @@ fn s7_apply_category_suggestions_respects_locks() {
     assert_eq!(library_bytes(&fix.iso), before, "全部跳过时不得写入");
 }
 
+/// AI 分类联网回来才写，这时不占维护锁；别处正在写（例如同步写回）时要等，不能互相覆盖。
+#[test]
+fn s7_suggestions_wait_for_another_writer() {
+    use skill_sync_manager_lib::{
+        change_gate,
+        library_categories::{apply_category_suggestions, CategorySuggestion},
+    };
+    let fix = fresh_fixture();
+    add_skill(&fix.iso, "skill-a");
+    let locations = skill_sync_manager_lib::legacy_migration::LegacyLocations {
+        data_dir: fix.iso.join("data"),
+        hub_dir: fix.iso.join("hub"),
+    };
+    let (done, applied) = std::sync::mpsc::channel();
+    change_gate::exclusive(&locations, || {
+        let locations = locations.clone();
+        std::thread::spawn(move || {
+            let suggestion = CategorySuggestion {
+                skill: "skill-a".to_string(),
+                categories: vec!["开发".to_string()],
+            };
+            let outcome = apply_category_suggestions(&locations, &[suggestion]);
+            done.send(outcome.unwrap().applied).unwrap();
+        });
+        let early = applied.recv_timeout(std::time::Duration::from_millis(300));
+        assert!(early.is_err(), "别处占着维护锁时写入了分类");
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(applied.recv().unwrap(), ["skill-a"]);
+}
+
 #[test]
 fn s8_delete_in_use_category_requires_confirmation_and_linked_harness_blocks() {
     let fix = fresh_fixture();

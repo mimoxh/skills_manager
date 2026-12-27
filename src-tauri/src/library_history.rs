@@ -712,15 +712,14 @@ fn decode_history_object(
 /// 本机只发布 origin=local 条目；MCP 条目按 meta 上传同款判定过滤被拦下的值。
 /// 远端条目按设备整体替换缓存，丢弃早于 purgedBefore 的条目；某设备不可读时保留旧缓存。
 pub(crate) fn publish_and_read_history(
+    loc: &LegacyLocations,
     transport: &crate::sync::S3Transport,
     state: &mut crate::library_sync::LibrarySyncState,
     crypto: Option<&crate::sync::Crypto>,
-    data_dir: &Path,
 ) -> AppResult<()> {
     use crate::sync::SyncTransport;
     let now = now_text();
-    let file = read_file(data_dir)?;
-    let purged_before = file.purged_before.clone();
+    let file = read_file(&loc.data_dir)?;
 
     // 发布：origin=local 条目；被拦下的 MCP 值不发布。
     let mut publish_entries = Vec::new();
@@ -765,7 +764,7 @@ pub(crate) fn publish_and_read_history(
 
     // 读取：按设备整体替换 remote 缓存；不可读设备保留旧缓存。
     let keys = transport.list(HISTORY_PREFIX).unwrap_or_default();
-    let mut entries = file.entries.clone();
+    let mut objects = Vec::new();
     for key in keys {
         let Some((device, _)) = parse_history_key(&key) else {
             continue;
@@ -778,9 +777,18 @@ pub(crate) fn publish_and_read_history(
             .map_err(|error| error.to_string())
             .and_then(|bytes| bytes.ok_or_else(|| "历史对象不存在".to_string()))
             .and_then(|bytes| decode_history_object(&bytes, &key, crypto));
-        let Ok(object) = parsed else {
-            continue;
-        };
+        objects.extend(parsed);
+    }
+
+    // 联网期间本机可能又记下新的历史：取锁重读后再合并。
+    let _gate = crate::change_gate::lock_for_sync(loc)?;
+    let HistoryFile {
+        mut entries,
+        purged_before,
+        ..
+    } = read_file(&loc.data_dir)?;
+    for object in objects {
+        let device = object.device_id.as_str();
         entries
             .retain(|entry| !(entry.origin == "remote" && entry.device.as_deref() == Some(device)));
         for value in object.entries {
@@ -832,6 +840,5 @@ pub(crate) fn publish_and_read_history(
             });
         }
     }
-    write_file(data_dir, &entries, purged_before)?;
-    Ok(())
+    write_file(&loc.data_dir, &entries, purged_before)
 }

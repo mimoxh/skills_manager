@@ -1402,20 +1402,13 @@ fn install_revision(
     result
 }
 
-fn pull_remote_entries(
-    loc: &LegacyLocations,
+/// 读取全部设备清单；读不懂的记入 `skipped`。
+fn read_device_manifests(
     transport: &S3Transport,
-    index: &mut LibraryIndex,
     report: &mut SyncReport,
     crypto: Option<&Crypto>,
-    meta_base: &BTreeMap<String, crate::library_sync_meta::MetaItem>,
-    remote_documents: &[crate::library_sync_meta::MetaDocument],
-    scratch: &mut crate::library_deletions::TombstoneScratch,
-    next_base: &BTreeMap<String, crate::library_sync_meta::MetaItem>,
-    decision_scratch: &mut crate::library_samename::DecisionScratch,
-) -> AppResult<(bool, Vec<SameNameConflict>)> {
-    let mut changed = false;
-    let mut same_name_conflicts: Vec<SameNameConflict> = Vec::new();
+) -> AppResult<Vec<DeviceManifest>> {
+    let mut manifests = Vec::new();
     for key in transport.list(DEVICES_PREFIX)? {
         let encrypted = crypto.is_some();
         if encrypted != key.ends_with(".bin") {
@@ -1461,6 +1454,27 @@ fn pull_remote_entries(
                     continue;
                 }
             };
+        manifests.push(manifest);
+    }
+    Ok(manifests)
+}
+
+/// 把设备清单里的条目并入索引；缺少的修订交给 `install`，本身不联网。
+fn merge_remote_entries(
+    loc: &LegacyLocations,
+    manifests: &[DeviceManifest],
+    index: &mut LibraryIndex,
+    report: &mut SyncReport,
+    mut install: impl FnMut(&str) -> Result<(), String>,
+    meta_base: &BTreeMap<String, crate::library_sync_meta::MetaItem>,
+    remote_documents: &[crate::library_sync_meta::MetaDocument],
+    scratch: &mut crate::library_deletions::TombstoneScratch,
+    next_base: &BTreeMap<String, crate::library_sync_meta::MetaItem>,
+    decision_scratch: &mut crate::library_samename::DecisionScratch,
+) -> (bool, Vec<SameNameConflict>) {
+    let mut changed = false;
+    let mut same_name_conflicts: Vec<SameNameConflict> = Vec::new();
+    for manifest in manifests {
         let blocked_names = blocked_same_name_skills(index, &manifest.entries);
         let actives = crate::library_deletions::active_tombstones(loc, meta_base, index);
         // 同源判断：该设备的 X 条目里有修订与墓碑条目重合。
@@ -1499,7 +1513,7 @@ fn pull_remote_entries(
             }
             decision_coverage.push((skill_wide, variants_covered));
         }
-        for mut entry in manifest.entries {
+        for mut entry in manifest.entries.iter().cloned() {
             entry.origins = entry.origins.iter().filter_map(sanitize_origin).collect();
             let normalized = crate::util::normalize_title(&entry.skill);
             // 决定映射的条目不受同名阻挡，照常安装。
@@ -1597,7 +1611,7 @@ fn pull_remote_entries(
             if placement_has_revision(index, &entry) {
                 continue;
             }
-            match install_revision(loc, transport, &entry.revision, crypto) {
+            match install(&entry.revision) {
                 Ok(()) => {
                     upsert_remote_entry(index, &entry);
                     changed = true;
@@ -1608,10 +1622,10 @@ fn pull_remote_entries(
                         revision: entry.revision.clone(),
                     });
                 }
-                Err(error) => report.skipped.push(SyncSkippedItem {
+                Err(reason) => report.skipped.push(SyncSkippedItem {
                     revision: entry.revision.clone(),
                     skill: entry.skill.clone(),
-                    reason: error.to_string(),
+                    reason,
                 }),
             }
         }
@@ -1624,7 +1638,7 @@ fn pull_remote_entries(
             a.revision == b.revision && a.variant == b.variant && a.version == b.version
         });
     }
-    Ok((changed, same_name_conflicts))
+    (changed, same_name_conflicts)
 }
 
 pub(crate) fn sync_finding(finding: &crate::library_sync_scan::ScanFinding) -> SyncFinding {
@@ -2004,7 +2018,6 @@ fn sync_inner(
         metadata_conflicts: Vec::new(),
     };
     let library = loc.data_dir.join("library");
-    let mut index = crate::library_revisions::read_index(loc)?;
     // DESIGN §5：先读全部远端 meta 文档，合并结构类条目（墓碑），再拉设备清单。
     let remote_documents = crate::library_sync_meta::read_remote_documents(
         &transport,
@@ -2013,6 +2026,9 @@ fn sync_inner(
     )?;
     let mut next_base = state.meta_base.clone();
     let mut publish = std::collections::BTreeMap::new();
+    // 联网时不占维护锁，本机照常保存分类、入库；每次写回都取锁后重读索引再合并，不用联网前的旧索引。
+    let gate = crate::change_gate::lock_for_sync(loc)?;
+    let mut index = crate::library_revisions::read_index(loc)?;
     if crate::library_sync_meta::merge_structural_items(
         loc,
         &state.device_id,
@@ -2026,32 +2042,60 @@ fn sync_inner(
         crate::library_revisions::sort_index(&mut index);
         crate::library_revisions::write_index_atomic(&library, &index)?;
     }
+    drop(gate);
+    let manifests = read_device_manifests(&transport, &mut report, crypto.as_ref())?;
+    // 先试合并一遍，只为找出并下载缺少的修订；正式合并在取锁重读之后，只用这里的下载结果。
+    let mut installed = BTreeMap::new();
+    merge_remote_entries(
+        loc,
+        &manifests,
+        &mut index,
+        &mut report.clone(),
+        |revision| {
+            let result = install_revision(loc, &transport, revision, crypto.as_ref())
+                .map_err(|error| error.to_string());
+            installed.insert(revision.to_string(), result.clone());
+            result
+        },
+        &state.meta_base,
+        &remote_documents,
+        &mut Default::default(),
+        &next_base,
+        &mut Default::default(),
+    );
     let mut tombstone_scratch = crate::library_deletions::TombstoneScratch::default();
     let mut decision_scratch = crate::library_samename::DecisionScratch::default();
-    let (changed, same_name_conflicts) = pull_remote_entries(
+    let gate = crate::change_gate::lock_for_sync(loc)?;
+    let mut index = crate::library_revisions::read_index(loc)?;
+    let (changed, same_name_conflicts) = merge_remote_entries(
         loc,
-        &transport,
+        &manifests,
         &mut index,
         &mut report,
-        crypto.as_ref(),
+        |revision| {
+            installed
+                .get(revision)
+                .cloned()
+                .unwrap_or_else(|| Err("下载期间本机资源库有改动，留到下次同步".to_string()))
+        },
         &state.meta_base,
         &remote_documents,
         &mut tombstone_scratch,
         &next_base,
         &mut decision_scratch,
-    )?;
+    );
     if changed {
         crate::library_revisions::sort_index(&mut index);
         crate::library_recommend::fill_missing_recommendations(&mut index);
         crate::library_revisions::write_index_atomic(&library, &index)?;
     }
+    drop(gate);
     let (remote_revisions, manifest_entries) =
         push_local_entries(loc, &transport, state, &index, &mut report, crypto.as_ref())?;
     crate::library_sync_meta::sync_metadata(
         loc,
         &transport,
         state,
-        &mut index,
         &same_name_conflicts,
         &mut report,
         crypto.as_ref(),
@@ -2068,12 +2112,7 @@ fn sync_inner(
         &mut report,
     )?;
     crate::library_usage::publish_and_read(loc, &transport, state, crypto.as_ref())?;
-    crate::library_history::publish_and_read_history(
-        &transport,
-        state,
-        crypto.as_ref(),
-        &loc.data_dir,
-    )?;
+    crate::library_history::publish_and_read_history(loc, &transport, state, crypto.as_ref())?;
     write_device_manifest(&transport, state, manifest_entries, crypto.as_ref())?;
     state.meta_base = next_base
         .into_iter()
@@ -2569,6 +2608,10 @@ fn saved_secret_values() -> Vec<String> {
 
 /// 跨进程互斥锁：手动同步与冲突解决等待进行中的同步结束后串行执行；进程退出由系统释放锁。
 pub(crate) fn lock_library_sync(loc: &LegacyLocations) -> AppResult<fs::File> {
+    if let Some(lock_file) = try_lock_library_sync(loc)? {
+        return Ok(lock_file);
+    }
+    let _waiting = crate::change_gate::mark_waiting_for_sync(loc)?;
     let lock_file = open_library_sync_lock(loc)?;
     lock_file.lock()?;
     Ok(lock_file)

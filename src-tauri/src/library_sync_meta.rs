@@ -1361,7 +1361,6 @@ pub(crate) fn sync_metadata(
     loc: &LegacyLocations,
     transport: &S3Transport,
     state: &LibrarySyncState,
-    index: &mut LibraryIndex,
     same_name_conflicts: &[SameNameConflict],
     report: &mut SyncReport,
     crypto: Option<&Crypto>,
@@ -1371,8 +1370,10 @@ pub(crate) fn sync_metadata(
     scratch: Option<&mut crate::library_deletions::TombstoneScratch>,
     decision_scratch: &crate::library_samename::DecisionScratch,
 ) -> AppResult<()> {
-    let (local, implicit_presets) = collect_local_items(loc, index, &state.meta_base)?;
-    let active = crate::library_deletions::active_tombstones(loc, &state.meta_base, index);
+    let gate = crate::change_gate::lock_for_sync(loc)?;
+    let mut index = crate::library_revisions::read_index(loc)?;
+    let (local, implicit_presets) = collect_local_items(loc, &index, &state.meta_base)?;
+    let active = crate::library_deletions::active_tombstones(loc, &state.meta_base, &index);
     let decisions = crate::library_samename::decisions_in_base(next_base);
     let remote = merge_remote_items(
         remote_documents,
@@ -1404,7 +1405,7 @@ pub(crate) fn sync_metadata(
     let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let index_changed = merge_keys(
         loc,
-        index,
+        &mut index,
         keys,
         &local,
         &implicit_presets,
@@ -1419,9 +1420,10 @@ pub(crate) fn sync_metadata(
     )?;
 
     if index_changed {
-        crate::library_revisions::sort_index(index);
-        crate::library_revisions::write_index_atomic(&loc.data_dir.join("library"), index)?;
+        crate::library_revisions::sort_index(&mut index);
+        crate::library_revisions::write_index_atomic(&loc.data_dir.join("library"), &index)?;
     }
+    drop(gate);
 
     let document = MetaDocument {
         format_version: 1,

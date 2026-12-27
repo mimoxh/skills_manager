@@ -531,7 +531,15 @@ pub fn unlock_skill_categories(loc: &LegacyLocations, skill: &str) -> AppResult<
 }
 
 /// 工单 #21 自动分类的写入口：锁定的 Skill 跳过，未知 Skill/分类拒绝，其余以 locked:false 覆盖。
+/// 调用方刚联网回来、不占维护锁，所以在这里取锁，不与同步写回互相覆盖。
 pub fn apply_category_suggestions(
+    loc: &LegacyLocations,
+    suggestions: &[CategorySuggestion],
+) -> AppResult<SuggestionOutcome> {
+    crate::change_gate::exclusive(loc, || apply_suggestions(loc, suggestions))
+}
+
+fn apply_suggestions(
     loc: &LegacyLocations,
     suggestions: &[CategorySuggestion],
 ) -> AppResult<SuggestionOutcome> {
