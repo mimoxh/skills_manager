@@ -22,6 +22,10 @@ const BIN: &str = env!("CARGO_BIN_EXE_skill-sync-manager");
 const MARKER: &str = ".skills-manager-isolation";
 const ACCESS_KEY: &str = "FAKEAKIDSM25TEST";
 const SECRET_KEY: &str = "fake-secret-sm25-do-not-use";
+/// 停掉本地 S3 后等待同步失败的时间。Windows 回环连接在并行跑整个测试二进制时，
+/// 失败可能要等 TCP 重试/重置（实测 3.5s 到约 25.6s；单独跑通常不到 1s），
+/// 不是文件锁或 watcher 启动慢，因此留足余量，避免 20s 误报超时。
+const STOPPED_S3_WAIT: Duration = Duration::from_secs(60);
 
 fn isolation_scaffold(iso: &Path) {
     for dir in [
@@ -397,10 +401,7 @@ fn offline_revision_is_uploaded_after_restart_once_bucket_service_returns() {
 
     drop(watcher);
     let mut watcher = Watcher::spawn(&iso_a);
-    let failed = watcher.wait_event(
-        |event| event["event"] == "syncFailed",
-        Duration::from_secs(20),
-    );
+    let failed = watcher.wait_event(|event| event["event"] == "syncFailed", STOPPED_S3_WAIT);
     assert!(
         failed["error"]
             .as_str()
@@ -864,10 +865,7 @@ fn offline_change_is_queued_persistently_across_restart() {
 
     s3.stop();
     let mut watcher = Watcher::spawn(&iso_a);
-    watcher.wait_event(
-        |event| event["event"] == "syncFailed",
-        Duration::from_secs(20),
-    );
+    watcher.wait_event(|event| event["event"] == "syncFailed", STOPPED_S3_WAIT);
 
     let revision = add_skill(
         &iso_a,
@@ -878,7 +876,7 @@ fn offline_change_is_queued_persistently_across_restart() {
     );
     watcher.wait_event(
         |event| event["event"] == "syncFailed" && event["pendingUploads"].as_u64() == Some(1),
-        Duration::from_secs(20),
+        STOPPED_S3_WAIT,
     );
     drop(watcher);
 
@@ -915,10 +913,7 @@ fn offline_change_is_queued_persistently_across_restart() {
     );
 
     let mut watcher = Watcher::spawn(&iso_a);
-    watcher.wait_event(
-        |event| event["event"] == "syncFailed",
-        Duration::from_secs(20),
-    );
+    watcher.wait_event(|event| event["event"] == "syncFailed", STOPPED_S3_WAIT);
     drop(watcher);
 
     let status = status_json(&iso_a, "离线状态（重启后）");
@@ -955,14 +950,11 @@ fn queue_is_drained_after_connectivity_returns() {
 
     s3.stop();
     let mut watcher = Watcher::spawn(&iso_a);
-    watcher.wait_event(
-        |event| event["event"] == "syncFailed",
-        Duration::from_secs(20),
-    );
+    watcher.wait_event(|event| event["event"] == "syncFailed", STOPPED_S3_WAIT);
     let revision = add_skill(&iso_a, "drain-skill", "drain-skill", "1.2.0", "sm25-drain");
     watcher.wait_event(
         |event| event["event"] == "syncFailed" && event["pendingUploads"].as_u64() == Some(1),
-        Duration::from_secs(20),
+        STOPPED_S3_WAIT,
     );
     let status = status_json(&iso_a, "补传前状态");
     assert!(

@@ -390,6 +390,59 @@ fn assert_codex_output_references_install(stdout: &str, skills_root: &Path) {
             referenced = true;
         }
     }
+    #[cfg(windows)]
+    {
+        // Codex 0.180 在 Windows 上把共享 ~/.agents/skills 解析成当前 Windows 用户的真实目录
+        // （不认 HOME/USERPROFILE，也没有可覆写该根的环境变量或配置）；CODEX_HOME 仍可隔离。
+        // 因此在 Windows 上保留隔离安装、CODEX_HOME 隔离与 prompt-input 正常返回的断言，
+        // 仅当共享根落到隔离目录之外时跳过该根引用断言并明确标注，绝不碰真实用户目录。
+        let installed = skills_root.join("pdf-tools");
+        let metadata =
+            fs::symlink_metadata(&installed).expect("隔离 home/.agents/skills/pdf-tools 应存在");
+        assert!(
+            metadata.file_type().is_symlink(),
+            "隔离 home/.agents/skills/pdf-tools 应为链接安装：{installed:?}"
+        );
+        let skill_md = installed.join("SKILL.md");
+        assert!(
+            skill_md.is_file(),
+            "隔离 home/.agents/skills/pdf-tools/SKILL.md 应真实存在：{skill_md:?}"
+        );
+        let iso_home = expected_root
+            .parent()
+            .and_then(Path::parent)
+            .expect("隔离用户目录");
+        let codex_home = fs::canonicalize(iso_home.join(".codex")).expect("隔离 .codex 目录");
+        let codex_home_isolated = roots.values().any(|path| {
+            fs::canonicalize(path)
+                .ok()
+                .is_some_and(|actual| actual.starts_with(&codex_home))
+        });
+        assert!(
+            codex_home_isolated,
+            "Codex 的 CODEX_HOME 应指向隔离目录 {}：{roots:?}",
+            codex_home.display()
+        );
+        if !referenced {
+            let escaped: Vec<&str> = roots
+                .values()
+                .map(String::as_str)
+                .filter(|path| {
+                    !fs::canonicalize(path)
+                        .ok()
+                        .is_some_and(|actual| actual.starts_with(iso_home))
+                })
+                .collect();
+            assert!(
+                !escaped.is_empty(),
+                "Codex 输出应引用隔离 .codex/skills 下的 pdf-tools/SKILL.md：{text}"
+            );
+            eprintln!(
+                "跳过 Codex 共享技能根引用断言：Windows 上 Codex 0.180 把 ~/.agents/skills 解析到隔离目录之外 {escaped:?}（HOME/USERPROFILE 无法覆写）；已断言隔离安装链接、SKILL.md 真实存在且 CODEX_HOME 已隔离"
+            );
+            return;
+        }
+    }
     assert!(
         referenced,
         "Codex 输出应引用隔离 .codex/skills 下的 pdf-tools/SKILL.md：{text}"

@@ -13,12 +13,21 @@ mod native_path;
 #[path = "support/mcp_cli.rs"]
 mod mcp_cli;
 
-use mcp_cli::{run, scan_mcp, single_instance, write_file};
+use mcp_cli::{app_config_dir, run, scan_mcp, single_instance, write_file};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 fn home(iso: &Path) -> PathBuf {
     iso.join("home")
+}
+
+/// Devin 的配置目录：Windows 在 %APPDATA%/devin，其他平台在 ~/.config/devin。
+fn devin_config_dir(iso: &Path) -> PathBuf {
+    if cfg!(windows) {
+        app_config_dir(iso).join("devin")
+    } else {
+        home(iso).join(".config/devin")
+    }
 }
 
 /// 合成各工具的安装痕迹（含技能目录），让自动识别找到它们。
@@ -28,7 +37,7 @@ fn detect_dirs(iso: &Path, kinds: &[&str]) {
         let dir = match *kind {
             "cursor" => home.join(".cursor"),
             "antigravity" => home.join(".gemini/config"),
-            "devin" => home.join(".config/devin"),
+            "devin" => devin_config_dir(iso),
             "mimocode" => home.join(".config/mimocode"),
             "alma" => home.join(".config/alma"),
             "qoder" => home.join(".qoder"),
@@ -117,7 +126,7 @@ fn devin_reads_jsonc_comments_trailing_commas_sse_and_disabled() {
     let iso = single_instance(temp.path());
     detect_dirs(&iso, &["devin"]);
     write_file(
-        &home(&iso).join(".config/devin/mcp_config.json"),
+        &devin_config_dir(&iso).join("mcp_config.json"),
         "{\n  // devin 的注释\n  \"mcpServers\": {\n    \"dv\": {\n      \"transport\": \"sse\",\n      \"url\": \"https://dv-sm156.example.invalid/sse\",\n      \"disabled\": true,\n    },\n  },\n}\n",
     );
     let scan = scan_mcp(&iso);
