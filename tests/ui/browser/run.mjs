@@ -39,8 +39,11 @@ const userAgent = (await probe.evaluate(() => navigator.userAgent)).replace(/\(M
 await probe.close();
 
 /** 打开一个全新的页面；控制台报错、页面异常和对外请求都算失败。 */
-async function open({ width = 1280, height = 820, storage = {}, synthetic = {}, scheme = "light", reducedMotion = "reduce" } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, reducedMotion, userAgent });
+async function open({ mac = false, desktop = true, width = 1280, height = 820, storage = {}, synthetic = {}, scheme = "light", reducedMotion = "reduce" } = {}) {
+  const context = await browser.newContext({
+    viewport: { width, height }, colorScheme: scheme, reducedMotion,
+    userAgent: mac ? userAgent.replace(/\(Windows[^)]*\)/, "(Macintosh; Intel Mac OS X 10_15_7)") : userAgent,
+  });
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
   const page = await context.newPage();
   const problems = [];
@@ -59,7 +62,7 @@ async function open({ width = 1280, height = 820, storage = {}, synthetic = {}, 
     }
     window.__SYNTHETIC__ = synthetic;
   }, { storage, synthetic });
-  await page.addInitScript(backend);
+  if (desktop) await page.addInitScript(backend);
   await page.goto(origin);
   await page.locator(".sm-app").waitFor();
   return {

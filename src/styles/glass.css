@@ -18,6 +18,8 @@
   padding: 0 4px;
 }
 
+.sm-app .sm-bar-mac { padding-left: 80px; }
+
 .sm-side,
 .sm-sheet {
   border: 1px solid var(--sm-line);
@@ -43,11 +45,9 @@
   background: var(--sm-gb);
   font-size: 12px;
 }
-.sm-rail-toggle { display: flex; justify-content: flex-end; padding: 6px 0; }
 .sm-sync { border-top: 1px solid var(--sm-line); }
 .sm-app[data-rail=compact] { grid-template-columns: 70px minmax(0, 1fr); }
 [data-rail=compact] .sm-nav button,
-[data-rail=compact] .sm-rail-toggle,
 [data-rail=compact] .sm-sync {
   justify-content: center;
   padding-inline: 0;

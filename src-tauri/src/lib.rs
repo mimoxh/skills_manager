@@ -96,6 +96,14 @@ fn create_main_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
         .cloned()
         .ok_or("缺少主窗口配置")?;
     let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .decorations(true)
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(14.0, 20.0));
+    }
     if let Some(dir) = isolation::webview_data_dir() {
         builder = builder.data_directory(dir);
     }

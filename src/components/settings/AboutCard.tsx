@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Download, ExternalLink, FileText } from "lucide-react";
 import releaseNotes from "../../../RELEASE_NOTES.md?raw";
+import { IS_MAC } from "../../lib/env";
 import { fileSize } from "../../lib/text";
 import { useShell } from "../../shell";
 import { Button, Note, Tag } from "../ui/kit";
@@ -8,8 +9,6 @@ import { Dialog } from "../ui/Layer";
 import { Markdown } from "../ui/Markdown";
 
 /** macOS 只提供发布页跳转；其他平台在程序内下载，校验 SHA-256 后替换。 */
-const IS_MAC = navigator.userAgent.includes("Macintosh");
-
 export function AboutCard() {
   const { updates } = useShell();
   const [notes, setNotes] = useState(false);

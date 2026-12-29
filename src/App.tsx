@@ -4,7 +4,7 @@ import { api } from "./api";
 import { ChangeCenter } from "./components/changes/ChangeCenter";
 import { CommandPalette } from "./components/layout/CommandPalette";
 import { Brand, SearchButton, Sidebar } from "./components/layout/Sidebar";
-import { TopBar } from "./components/layout/TopBar";
+import { RailToggle, TopBar } from "./components/layout/TopBar";
 import { CategoriesDialog } from "./components/skills/CategoriesDialog";
 import { Count, Icon, IconButton, Note } from "./components/ui/kit";
 import { Loading } from "./components/ui/Loading";
@@ -101,16 +101,27 @@ export default function App({ theme, notice }: { theme: Theme; notice?: string }
     setSyncing(false);
   }, [attempt, reload, toast]);
 
-  // Ctrl/⌘ + K：任何页面都能打开；已有对话框时不叠加。
+  const toggleRail = useCallback(() => {
+    theme.setRail(theme.rail === "compact" ? "expanded" : "compact");
+  }, [theme]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+      if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === "b") {
+        if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+        event.preventDefault();
+        if (!event.repeat) toggleRail();
+        return;
+      }
+      if (key !== "k") return;
       event.preventDefault();
       setPalette((open) => (open ? false : !document.querySelector(".sm-dialog")));
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [toggleRail]);
 
   const shell = useMemo<Shell>(() => ({
     state, wb, theme, updates, toast, view, go, flash, skills, setSkills, refreshAll, refreshCategories, attempt,
@@ -130,7 +141,7 @@ export default function App({ theme, notice }: { theme: Theme; notice?: string }
   return (
     <ShellContext.Provider value={shell}>
       <div className="sm-app" data-background={theme.background} data-rail={theme.rail} data-hue={theme.hue} data-theme={theme.resolved}>
-        <TopBar title={<Brand />}>
+        <TopBar title={<><Brand /><RailToggle expanded={theme.rail === "expanded"} onToggle={toggleRail} /></>}>
           <SearchButton onSearch={() => setPalette(true)} />
           <BarActions />
         </TopBar>

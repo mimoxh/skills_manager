@@ -1,4 +1,5 @@
-import { Boxes, Cloud, CloudOff, LayoutDashboard, Layers, Plug, RefreshCw, PanelLeftClose, PanelLeftOpen, Search, Settings2, type LucideIcon } from "lucide-react";
+import { Boxes, Cloud, CloudOff, LayoutDashboard, Layers, Plug, RefreshCw, Search, Settings2, type LucideIcon } from "lucide-react";
+import { IS_MAC } from "../../lib/env";
 import { syncSummary, waitingCount } from "../../lib/todos";
 import { cx } from "../../lib/utils";
 import { useShell, type View } from "../../shell";
@@ -14,7 +15,7 @@ export const VIEWS: { id: View; label: string; icon: LucideIcon }[] = [
 ];
 
 /** 快捷键提示按系统写。 */
-export const PALETTE_KEYS = navigator.userAgent.includes("Macintosh") ? "⌘ K" : "Ctrl K";
+export const PALETTE_KEYS = IS_MAC ? "⌘ K" : "Ctrl K";
 
 function Mark() {
   return (
@@ -78,9 +79,6 @@ export function Sidebar() {
           </div>
         ))}
       </nav>
-      <div className="sm-rail-toggle">
-        <IconButton icon={compact ? PanelLeftOpen : PanelLeftClose} label={compact ? "展开左侧栏" : "紧凑左侧栏"} onClick={() => theme.setRail(compact ? "expanded" : "compact")} />
-      </div>
       <div className="sm-sync" title={status.label}>
         <Icon className={status.tone === "red" ? "sm-t-red" : undefined} icon={configured ? Cloud : CloudOff} size={17} />
         <span className="sm-grow" title={`${status.label} ${status.detail}`}>

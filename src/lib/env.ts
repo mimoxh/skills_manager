@@ -2,3 +2,5 @@
 export function hasTauriRuntime() {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
+
+export const IS_MAC = typeof navigator !== "undefined" && navigator.userAgent.includes("Macintosh");

@@ -1,7 +1,7 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Copy, Minus, Square, X } from "lucide-react";
-import { hasTauriRuntime } from "../../lib/env";
+import { Copy, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from "lucide-react";
+import { hasTauriRuntime, IS_MAC } from "../../lib/env";
 import { cx } from "../../lib/utils";
 import { IconButton } from "../ui/kit";
 
@@ -40,13 +40,27 @@ export function WindowControls() {
   );
 }
 
-export function TopBar({ title, className, children }: { title: ReactNode; className?: string; children?: ReactNode }) {
+export function RailToggle({ expanded, onToggle }: { expanded: boolean; onToggle: () => void }) {
+  const label = expanded ? "收起左侧栏" : "展开左侧栏";
   return (
-    <div className={cx("sm-bar", className)} {...dragHandlers}>
+    <IconButton
+      aria-expanded={expanded}
+      icon={expanded ? PanelLeftClose : PanelLeftOpen}
+      label={label}
+      onClick={onToggle}
+      title={`${label} (${IS_MAC ? "⌘B" : "Ctrl+B"})`}
+    />
+  );
+}
+
+export function TopBar({ title, className, children }: { title: ReactNode; className?: string; children?: ReactNode }) {
+  const desktop = hasTauriRuntime();
+  return (
+    <div className={cx("sm-bar", desktop && IS_MAC && "sm-bar-mac", className)} {...dragHandlers}>
       {typeof title === "string" ? <strong>{title}</strong> : title}
       <span className="sm-grow" />
       {children}
-      <WindowControls />
+      {desktop && !IS_MAC && <WindowControls />}
     </div>
   );
 }

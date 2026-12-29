@@ -171,6 +171,94 @@ const migration = COMBOS.map(([label, options]) => ({
 }));
 
 export const flows = [
+  ...[false, true].map((mac) => ({
+    name: `顶栏收纳与窗口按钮 ${mac ? "macOS" : "Windows"}`,
+    async run(open) {
+      const session = await start(open, { mac, width: 1440, height: 900 });
+      const { page, shot, calls } = session;
+      const bar = page.locator(".sm-bar");
+      const brand = bar.locator(".sm-brand");
+      const toggle = bar.locator(".sm-brand + button[aria-expanded]");
+      const side = page.locator(".sm-side");
+      const shortcut = mac ? "Meta" : "Control";
+      const geometry = async () => Promise.all([brand.locator("svg"), brand.locator("span"), toggle].map((el) => el.boundingBox()));
+      assert.equal(await brand.innerText(), "Skills Manager");
+      assert.equal(await bar.locator(".sm-win button").count(), mac ? 0 : 3);
+      assert.equal(await bar.evaluate((el) => getComputedStyle(el).paddingLeft), mac ? "80px" : "4px");
+      assert.equal(await side.locator(".sm-nav + .sm-sync:last-child").count(), 1);
+      assert.equal(await toggle.getAttribute("aria-label"), "收起左侧栏");
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+      assert.ok((await toggle.getAttribute("title")).includes(mac ? "⌘B" : "Ctrl+B"));
+      assert.equal((await side.boundingBox()).width, 222);
+      const expanded = await geometry();
+      assert.ok(expanded.every(Boolean));
+      await shot(mac ? "03-mac-expanded-light" : "01-win-expanded");
+      await toggle.click();
+      await page.locator('[data-rail="compact"]').waitFor();
+      assert.equal(await toggle.getAttribute("aria-label"), "展开左侧栏");
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      assert.equal((await side.boundingBox()).width, 70);
+      assert.deepEqual(await geometry(), expanded);
+      assert.equal((await calls("plugin:window|start_dragging")).length, 0);
+      await page.mouse.move(900, 10);
+      await shot(mac ? "04-mac-compact-light" : "02-win-compact");
+      await page.keyboard.press(shortcut + "+b");
+      await page.locator('[data-rail="expanded"]').waitFor();
+      for (const mod of ["Alt", "Shift"]) {
+        await page.keyboard.press(shortcut + "+" + mod + "+b");
+        assert.equal(await toggle.getAttribute("aria-expanded"), "true", mod);
+      }
+      const ignored = await page.evaluate((mac) => {
+        const press = (target, isComposing = false) => target.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "b", ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true, isComposing,
+        }));
+        return [press(document.body, true), ...["input", "textarea", "select", "div"].map((tag) => {
+          const field = document.body.appendChild(document.createElement(tag));
+          if (tag === "div") field.contentEditable = "true";
+          const untouched = press(tag === "div" ? field.appendChild(document.createElement("span")) : field);
+          field.remove();
+          return untouched;
+        })];
+      }, mac);
+      assert.ok(ignored.every(Boolean));
+      await page.keyboard.press(shortcut + "+k");
+      await page.locator(".sm-palette input").waitFor();
+      await page.keyboard.press(shortcut + "+b");
+      await page.keyboard.press("Escape");
+      await page.locator(".sm-palette").waitFor({ state: "detached" });
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+      await page.keyboard.press(shortcut + "+b");
+      await page.locator('[data-rail="compact"]').waitFor();
+      await page.reload();
+      await ready(page);
+      assert.equal((await side.boundingBox()).width, 70);
+      await noLayoutIssue(session, "紧凑顶栏");
+      if (mac) {
+        const dark = await start(open, { mac, width: 1440, height: 900, storage: { "skills-manager.theme": "dark" } });
+        await dark.page.locator('[data-theme="dark"]').waitFor();
+        await dark.shot("05-mac-expanded-dark");
+      }
+    },
+  })),
+  {
+    name: "迁移预览在 Mac 桌面为交通灯留位，不显示窗控和侧栏开关",
+    async run(open) {
+      const { page } = await open({ mac: true, synthetic: { migration: "ready" } });
+      const bar = page.locator(".sm-bar");
+      await bar.getByText("Skills Manager").waitFor();
+      assert.equal(await bar.evaluate((el) => getComputedStyle(el).paddingLeft), "80px");
+      assert.equal(await bar.locator("button").count(), 0);
+    },
+  },
+  {
+    name: "顶栏收纳在普通 Mac 浏览器不留交通灯空位",
+    async run(open) {
+      const { page } = await open({ mac: true, desktop: false });
+      await page.locator(".sm-brand").waitFor();
+      assert.equal(await page.locator(".sm-win").count(), 0);
+      assert.equal(await page.locator(".sm-bar").evaluate((el) => getComputedStyle(el).paddingLeft), "4px");
+    },
+  },
   ...pages,
   ...migration,
   {
