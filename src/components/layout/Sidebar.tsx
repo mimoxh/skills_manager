@@ -1,5 +1,5 @@
 import { Boxes, Cloud, CloudOff, LayoutDashboard, Layers, Plug, RefreshCw, Search, Settings2, type LucideIcon } from "lucide-react";
-import { IS_MAC } from "../../lib/env";
+import { hasTauriRuntime, IS_MAC } from "../../lib/env";
 import { syncSummary, waitingCount } from "../../lib/todos";
 import { cx } from "../../lib/utils";
 import { useShell, type View } from "../../shell";
@@ -28,6 +28,7 @@ function Mark() {
 }
 
 export function Brand() {
+  if (IS_MAC && hasTauriRuntime()) return null;
   return <div className="sm-brand"><Mark /><span>Skills Manager</span></div>;
 }
 

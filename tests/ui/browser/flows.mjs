@@ -178,13 +178,25 @@ export const flows = [
       const { page, shot, calls } = session;
       const bar = page.locator(".sm-bar");
       const brand = bar.locator(".sm-brand");
-      const toggle = bar.locator(".sm-brand + button[aria-expanded]");
+      const toggle = bar.locator(":scope > button[aria-expanded]");
       const side = page.locator(".sm-side");
       const shortcut = mac ? "Meta" : "Control";
-      const geometry = async () => Promise.all([brand.locator("svg"), brand.locator("span"), toggle].map((el) => el.boundingBox()));
-      assert.equal(await brand.innerText(), "Skills Manager");
+      const anchors = mac ? [toggle] : [brand.locator("svg"), brand.locator("span"), toggle];
+      const geometry = async () => Promise.all(anchors.map((el) => el.boundingBox()));
+      assert.equal(await page.title(), "Skills Manager");
+      if (mac) {
+        assert.equal(await brand.count(), 0);
+        assert.ok(!(await bar.innerText()).includes("Skills Manager"));
+        assert.ok(await toggle.evaluate((el) => el === el.parentElement.firstElementChild));
+        const box = await toggle.boundingBox();
+        assert.equal(box.x, 80);
+        assert.equal(box.y + box.height / 2, 27);
+      } else {
+        assert.equal(await brand.innerText(), "Skills Manager");
+        assert.equal(await bar.locator(".sm-brand + button[aria-expanded]").count(), 1);
+      }
       assert.equal(await bar.locator(".sm-win button").count(), mac ? 0 : 3);
-      assert.equal(await bar.evaluate((el) => getComputedStyle(el).paddingLeft), mac ? "80px" : "4px");
+      assert.equal(await bar.evaluate((el) => getComputedStyle(el).paddingLeft), mac ? "70px" : "4px");
       assert.equal(await side.locator(".sm-nav + .sm-sync:last-child").count(), 1);
       assert.equal(await toggle.getAttribute("aria-label"), "收起左侧栏");
       assert.equal(await toggle.getAttribute("aria-expanded"), "true");
@@ -295,8 +307,12 @@ export const flows = [
       await choose("内置壁纸");
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "reduce" }] });
-      // CDP 应答时渲染进程可能尚未收到媒体偏好变更。
-      await page.waitForFunction(() => matchMedia("(prefers-reduced-transparency: reduce)").matches);
+      // 媒体查询先于计算样式生效，等玻璃和壁纸都完成回退。
+      await page.waitForFunction(() =>
+        matchMedia("(prefers-reduced-transparency: reduce)").matches &&
+        getComputedStyle(document.querySelector(".sm-side")).backdropFilter === "none" &&
+        getComputedStyle(document.querySelector(".sm-app")).backgroundImage === "none",
+      );
       assert.equal(await side.evaluate((el) => getComputedStyle(el).backdropFilter), "none");
       assert.equal(await app.evaluate((el) => getComputedStyle(el).backgroundImage), "none");
       await noLayoutIssue(session, "外观设置");
