@@ -207,6 +207,8 @@ export const flows = [
       await choose("内置壁纸");
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "reduce" }] });
+      // CDP 应答时渲染进程可能尚未收到媒体偏好变更。
+      await page.waitForFunction(() => matchMedia("(prefers-reduced-transparency: reduce)").matches);
       assert.equal(await side.evaluate((el) => getComputedStyle(el).backdropFilter), "none");
       assert.equal(await app.evaluate((el) => getComputedStyle(el).backgroundImage), "none");
       await noLayoutIssue(session, "外观设置");
