@@ -167,7 +167,7 @@
   .sm-app *,
   .sm-app *::before,
   .sm-app *::after {
-    animation-duration: .01ms!important;
+    animation: none!important;
     transition-duration: .01ms!important;
   }
 }
@@ -194,28 +194,17 @@
   opacity: .45;
 }
 
-.sm-b-main {
-  color: #fff;
-  background: var(--sm-b);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / .16), 0 1px 2px oklch(.4 .1 var(--sm-h) / .35);
-}
-
-.sm-b-main:not(:disabled):hover {
-  background: var(--sm-bd);
-}
-
-.sm-app[data-hue=ink][data-theme=dark] .sm-b-main {
-  color: #fff;
-  background: oklch(.46 .02 265);
-}
-
+.sm-b-main,
 .sm-b-tint {
-  color: var(--sm-bi);
-  background: var(--sm-bs);
+  color: var(--sm-text);
+  background: var(--sm-high);
+  box-shadow: var(--sm-glint);
 }
 
+.sm-b-main:not(:disabled):hover,
 .sm-b-tint:not(:disabled):hover {
-  background: var(--sm-bl);
+  background: var(--sm-pane2);
+  box-shadow: var(--sm-glint), 0 0 0 1px var(--sm-line2);
 }
 
 .sm-b-line {
@@ -238,12 +227,13 @@
 }
 
 .sm-b-red {
-  color: #fff;
-  background: var(--sm-rm);
+  color: var(--sm-ri);
+  background: var(--sm-rb);
+  box-shadow: inset 0 0 0 1px var(--sm-rl);
 }
 
 .sm-b-red:not(:disabled):hover {
-  background: color-mix(in oklab, var(--sm-rm) 88%, #000);
+  box-shadow: inset 0 0 0 1px var(--sm-ri);
 }
 
 .sm-b-redline {
@@ -404,7 +394,7 @@
   gap: 5px;
   height: 29px;
   padding: 0 10px 0 7px;
-  border-radius: 8px;
+  border-radius: 20px;
   font-size: 13px;
   font-weight: 540;
   color: var(--sm-text2);
@@ -420,9 +410,9 @@
 
 .sm-pick[aria-checked=true],
 .sm-pick[aria-pressed=true] {
-  color: var(--sm-bi);
-  background: var(--sm-bs);
-  box-shadow: inset 0 0 0 1px var(--sm-bl);
+  color: var(--sm-text);
+  background: var(--sm-high);
+  box-shadow: var(--sm-glint);
 }
 
 .sm-pick.sm-is-red > .sm-i {
@@ -577,16 +567,17 @@ textarea.sm-input {
 
 .sm-tabs {
   display: flex;
-  gap: 22px;
+  gap: 8px;
+  padding-bottom: 6px;
   border-bottom: 1px solid var(--sm-line);
 }
 
 .sm-tabs button {
-  padding: 9px 0 10px;
+  padding: 7px 12px;
+  border-radius: 22px;
   font-weight: 600;
   color: var(--sm-text2);
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
+
   white-space: nowrap;
   transition: color .15s, border-color .15s;
 }
@@ -597,7 +588,8 @@ textarea.sm-input {
 
 .sm-tabs [aria-selected=true] {
   color: var(--sm-text);
-  border-color: var(--sm-b);
+  background: var(--sm-high);
+  box-shadow: var(--sm-glint);
 }
 
 .sm-line {
@@ -668,7 +660,7 @@ textarea.sm-input {
   min-width: 190px;
   padding: 6px;
   border-radius: 12px;
-  background: var(--sm-card);
+  background: var(--sm-raise);
   box-shadow: 0 0 0 1px var(--sm-line2), 0 10px 24px -12px oklch(.25 .08 var(--sm-h) / .3);
   animation: sm-in .16s var(--sm-ease);
 }

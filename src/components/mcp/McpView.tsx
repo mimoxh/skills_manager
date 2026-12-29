@@ -32,6 +32,7 @@ export function McpView() {
       })),
   );
   const readonly = agents.filter((agent) => access(agent.id) === "readonly").map((agent) => agent.name);
+  const yaml = agents.filter((agent) => ["dsh", "hermes"].includes(agent.type) && access(agent.id) === "readonly");
   const unverified = agents.filter((agent) => access(agent.id) === "unverified").map((agent) => agent.name);
   const unfilled = (servers ?? []).filter((server) => !server.writable).length;
   const dirty = Object.keys(wb.intents.mcp).length;
@@ -44,10 +45,11 @@ export function McpView() {
 
   return (
     <>
-      <div className={`sm-page${dirty ? " sm-has-dock" : ""}`}>
+      <div className="sm-page">
         <div className="sm-top">
           <div className="sm-grow">
             <h1 className="sm-title">{servers ? `${servers.length} 个 MCP 服务` : "MCP 服务"}</h1>
+            {yaml.length > 0 && <p className="sm-t3">{names(yaml.map((agent) => agent.name))} · YAML 只读</p>}
             <p className="sm-t2">{sub || "先放进资源库，再选要写入哪些工具。"}</p>
           </div>
           <Button onClick={() => setDialog("import")}>从工具导入</Button>

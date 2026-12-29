@@ -5,7 +5,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding: 14px 10px 12px 12px;
+  padding: 14px 12px;
 }
 
 .sm-brand {
@@ -25,7 +25,11 @@
   gap: 8px;
   flex: none;
   height: 34px;
-  margin: 14px 0 12px;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, calc(100vw - 660px));
+  text-align: left;
   padding: 0 8px 0 10px;
   border-radius: 9px;
   color: var(--sm-text2);
@@ -46,9 +50,9 @@
 }
 
 .sm-nav {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 4px;
-  align-content: start;
   flex: 1;
   min-height: 0;
   overflow: hidden auto;
@@ -56,16 +60,19 @@
   padding: 2px 4px;
 }
 
+.sm-nav-item:last-child { margin-top: auto; }
+
 .sm-nav button {
   display: flex;
   align-items: center;
   gap: 11px;
-  height: 38px;
+  height: 43px;
   padding: 0 9px 0 11px;
-  border-radius: 9px;
+  border-radius: 24px;
+  font-size: 15px;
   font-weight: 580;
   color: var(--sm-text2);
-  transition: background-color .15s, color .15s;
+  transition: background-color .18s, box-shadow .18s, color .18s;
 }
 
 .sm-nav button:hover {
@@ -76,8 +83,8 @@
 .sm-nav .sm-on,
 .sm-nav .sm-on:hover {
   color: var(--sm-text);
-  background: var(--sm-raise);
-  box-shadow: 0 1px 3px oklch(.4 .08 var(--sm-h) / .16);
+  background: var(--sm-high);
+  box-shadow: var(--sm-glint);
 }
 
 .sm-nav .sm-on .sm-i {
@@ -86,33 +93,6 @@
 
 .sm-app[data-theme=dark] .sm-nav .sm-on .sm-i {
   color: var(--sm-bi);
-}
-
-.sm-sub {
-  display: grid;
-  gap: 1px;
-  margin: 2px 0 6px 38px;
-  animation: sm-in .2s var(--sm-ease);
-}
-
-.sm-nav .sm-sub button {
-  height: 30px;
-  padding: 0 9px 0 10px;
-  font-size: 13px;
-  font-weight: 520;
-  border-radius: 8px;
-}
-
-.sm-sub button > span:last-child {
-  font-size: 12px;
-  color: var(--sm-text3);
-  font-variant-numeric: tabular-nums;
-}
-
-.sm-nav .sm-sub [aria-pressed=true] {
-  color: var(--sm-bi);
-  background: var(--sm-pane);
-  font-weight: 620;
 }
 
 .sm-sync {
@@ -136,10 +116,6 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  margin: 8px 8px 8px 0;
-  border-radius: 12px;
-  background: var(--sm-sheet);
-  box-shadow: var(--sm-lift);
   overflow: hidden;
 }
 
@@ -150,10 +126,6 @@
   height: 46px;
   flex: none;
   padding: 0 8px 0 var(--sm-x);
-}
-
-.sm-sheet:has( > .sm-split) > .sm-bar {
-  padding-left: 18px;
 }
 
 .sm-win {
@@ -167,7 +139,7 @@
   flex: 1;
   min-height: 0;
   overflow: hidden auto;
-  padding: 14px var(--sm-in) 44px;
+  padding: 26px var(--sm-in) 44px;
   animation: sm-in .24s var(--sm-ease);
 }
 
@@ -200,11 +172,8 @@
 }
 
 .sm-dock {
-  position: absolute;
-  left: var(--sm-in);
-  right: var(--sm-in);
-  bottom: 20px;
-  z-index: 8;
+  flex: none;
+  margin: 10px var(--sm-in) 20px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -215,10 +184,6 @@
   box-shadow: var(--sm-float);
   font-weight: 580;
   animation: sm-pop .28s var(--sm-ease);
-}
-
-.sm-has-dock {
-  padding-bottom: 104px;
 }
 
 .sm-bench .sm-title {
@@ -253,7 +218,7 @@
   width: min(560px, 100%);
   max-height: 100%;
   border-radius: 18px;
-  background: var(--sm-card);
+  background: var(--sm-raise);
   box-shadow: var(--sm-float);
   animation: sm-pop .24s var(--sm-ease);
   overflow: hidden;
@@ -325,18 +290,9 @@
 }
 
 .sm-drawer {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  bottom: 8px;
   display: flex;
   flex-direction: column;
-  width: min(560px, calc(100% - 16px));
-  border-radius: 12px;
-  background: var(--sm-sheet);
-  box-shadow: var(--sm-float);
   overflow: hidden;
-  animation: sm-slide .3s var(--sm-ease);
 }
 
 .sm-drawer > header {
@@ -376,7 +332,7 @@
   margin-top: 74px;
   width: min(600px, 100%);
   border-radius: 16px;
-  background: var(--sm-card);
+  background: var(--sm-raise);
   box-shadow: var(--sm-float);
   overflow: hidden;
   animation: sm-pop .2s var(--sm-ease);
@@ -451,15 +407,11 @@
   min-height: 42px;
   padding: 8px 10px 8px 15px;
   border-radius: 12px;
-  color: oklch(.97 0 0);
-  background: oklch(.27 .02 var(--sm-h));
+  color: var(--sm-text);
+  background: var(--sm-raise);
   box-shadow: 0 14px 40px -12px rgb(0 0 0 / .5);
   font-weight: 540;
   animation: sm-pop .26s var(--sm-ease);
-}
-
-.sm-app[data-theme=dark] .sm-toast {
-  background: oklch(.36 .008 270);
 }
 
 .sm-toast button {
@@ -490,10 +442,6 @@
 
 .sm-sync-detail {
   display: block;
-}
-
-.sm-sheet-split > .sm-bar {
-  padding-left: 18px;
 }
 
 .sm-sheet > .sm-loading {

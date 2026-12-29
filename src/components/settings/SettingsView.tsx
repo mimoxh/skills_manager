@@ -1,6 +1,6 @@
 import { type ReactNode } from "react";
 import { Cloud, Info, Plug, Sun, WandSparkles, type LucideIcon } from "lucide-react";
-import { HUES, THEME_MODES, type Hue, type ThemeMode } from "../../lib/appearance";
+import { BACKGROUNDS, RAILS, HUES, THEME_MODES, type Hue, type ThemeMode } from "../../lib/appearance";
 import { cx } from "../../lib/utils";
 import { useShell } from "../../shell";
 import { Tile } from "../ui/kit";
@@ -63,6 +63,24 @@ function radioKeys<T extends string>(values: T[], value: T, onChange: (value: T)
   };
 }
 
+function Options<T extends string>({ title, choices, current, change }: {
+  title: string;
+  choices: readonly { value: T; label: string }[];
+  current: T;
+  change: (value: T) => void;
+}) {
+  return (
+    <div aria-label={title} className="sm-wrap sm-options" onKeyDown={radioKeys(choices.map((item) => item.value), current, change)} role="radiogroup">
+      <span className="sm-t2">{title}</span>
+      {choices.map(({ value, label }) => (
+        <button aria-checked={current === value} key={value} onClick={() => change(value)} role="radio" tabIndex={current === value ? 0 : -1} type="button">
+          <i data-swatch={value} />{label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Appearance() {
   const { theme } = useShell();
   return (
@@ -75,6 +93,8 @@ function Appearance() {
           </button>
         ))}
       </div>
+      <Options change={theme.setBackground} choices={BACKGROUNDS} current={theme.background} title="背景" />
+      <Options change={theme.setRail} choices={RAILS} current={theme.rail} title="左侧栏" />
       <div aria-label="主色" className="sm-wrap" onKeyDown={radioKeys<Hue>(HUES.map((hue) => hue.value), theme.hue, theme.setHue)} role="radiogroup">
         <span className="sm-t2">主色</span>
         {HUES.map((hue) => (

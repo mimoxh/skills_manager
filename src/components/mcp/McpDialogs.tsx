@@ -193,6 +193,7 @@ export function JsonDialog({ server, onClose }: { server: LibraryMcpServer; onCl
       icon={Braces}
       onClose={onClose}
       sub="这是资源库里保存的内容，密钥和本机路径只留占位。"
+      drawer
       title={`${server.name} 的配置`}
       wide
     >

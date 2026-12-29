@@ -1,4 +1,4 @@
-/* 窗口最小 960×680：收窄边距，列表与详情照常并排。 */
+/* 窗口最小 960×680：收窄边距，详情继续用抽屉。 */
 
 @media (max-width: 1119px) {
   .sm-app {
@@ -8,12 +8,6 @@
   .sm-bench {
     grid-template-columns: minmax(0, 1fr) 250px;
     gap: 26px;
-  }
-  .sm-split {
-    grid-template-columns: 318px minmax(0, 1fr);
-  }
-  .sm-detail {
-    padding: 22px var(--sm-x) 36px 24px;
   }
   .sm-ask {
     padding: 18px 20px;
@@ -37,9 +31,6 @@
   .sm-files nav button {
     width: auto;
   }
-  .sm-tabs {
-    gap: 17px;
-  }
   .sm-cards,
   .sm-cols,
   .sm-cols > div {
@@ -54,13 +45,7 @@
   .sm-looks + .sm-wrap {
     gap: 4px;
   }
-  .sm-sub {
-    margin-left: 26px;
-  }
   .sm-page {
     padding-bottom: 30px;
-  }
-  .sm-has-dock {
-    padding-bottom: 96px;
   }
 }

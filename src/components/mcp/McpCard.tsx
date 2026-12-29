@@ -6,7 +6,7 @@ import { wantMcp } from "../../lib/changes";
 import { cx } from "../../lib/utils";
 import { useShell } from "../../shell";
 import type { LibraryMcpServer } from "../../types";
-import { Icon, Pick, Tag, Tile } from "../ui/kit";
+import { Icon, Note, Pick, Tag, Tile } from "../ui/kit";
 import { DangerDialog } from "../ui/Layer";
 import { Menu } from "../ui/Menu";
 import { useFlash } from "../ui/useFlash";
@@ -71,7 +71,7 @@ export function McpCard({ server, targets }: { server: LibraryMcpServer; targets
     <article className={cx("sm-c", className)} data-mcp={server.name} ref={ref}>
       <div className="sm-row sm-card-head">
         <Tile icon={transport.icon} large />
-        <div className="sm-grow"><h2 className="sm-cut" title={server.name}>{server.name}</h2><p className="sm-t3">{transport.label} · {ORIGINS[server.origin] ?? server.origin}</p></div>
+        <div className="sm-grow"><h2 className="sm-cut"><button className="sm-card-link sm-cut" onClick={() => setDialog("json")} title={server.name} type="button">{server.name}</button></h2><p className="sm-t3">{transport.label} · {ORIGINS[server.origin] ?? server.origin}</p></div>
         {missing.length > 0 && <Tag tone="main">{missing.some((slot) => slot.secret) ? "缺密钥" : "缺本机路径"}</Tag>}
         <Menu
           items={[
@@ -83,6 +83,9 @@ export function McpCard({ server, targets }: { server: LibraryMcpServer; targets
         />
       </div>
       <LaunchLine server={server} />
+      {changes.map((change) => change.warning && (
+        <Note icon={KeyRound} key={change.key} tone="amber">{change.warning}</Note>
+      ))}
       {filled.map((slot) => (
         <p className="sm-t3 sm-row sm-slot" key={slot.field}><Slot slot={slot} /><span>{slot.secret ? "已存进本机钥匙串" : slot.value ?? "已在本机填写"}</span></p>
       ))}

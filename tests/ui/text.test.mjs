@@ -1,7 +1,7 @@
 // 文案与判定规则：npm run test:ui
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hueFrom, resolveTheme, themeModeFrom } from "../../src/lib/appearance.ts";
+import { backgroundFrom, railFrom, hueFrom, resolveTheme, themeModeFrom } from "../../src/lib/appearance.ts";
 import { compareWords, dependencyText, launchWords, mcpAccess, mcpPlaces, mcpSlots, permissionLines, requestLead, since } from "../../src/lib/text.ts";
 
 const agent = (type, adapterConfig = null) => ({ id: type, name: type, type, skillsPath: "", userTags: [], adapterConfig });
@@ -102,4 +102,13 @@ test("依赖目录写明文件数和位置，没有就不提示", () => {
   assert.equal(dependencyText([{ path: "a/node_modules", files: 1200 }, { path: "b/.venv", files: 300 }]), "含 1,500 个依赖文件（a/node_modules、b/.venv）");
   assert.equal(dependencyText([]), null);
   assert.equal(dependencyText(undefined), null);
+});
+
+test("玻璃背景与左栏偏好只接受已知选项，缺省或过期时用纯色和展开", () => {
+  for (const value of [null, "", "custom"]) {
+    assert.equal(backgroundFrom(value), "solid");
+    assert.equal(railFrom(value), "expanded");
+  }
+  for (const value of ["solid", "gradient", "wallpaper"]) assert.equal(backgroundFrom(value), value);
+  for (const value of ["expanded", "compact"]) assert.equal(railFrom(value), value);
 });

@@ -2,7 +2,18 @@
 import assert from "node:assert/strict";
 
 const button = (scope, name, exact = true) => scope.getByRole("button", { name, exact });
-const nav = (page, view) => page.locator(`[data-view="${view}"]`).click();
+// 详情与资源库任务现在是模态抽屉。返回列表后才能继续操作底层控件。
+const closeDetail = async (page) => {
+  const detail = page.locator(".sm-detail");
+  if (await detail.isVisible()) {
+    await page.keyboard.press("Escape");
+    await detail.waitFor({ state: "detached" });
+  }
+};
+const nav = async (page, view) => {
+  await closeDetail(page);
+  await page.locator(`[data-view="${view}"]`).click();
+};
 const dialog = (page) => page.locator(".sm-dialog").last();
 const drawer = (page) => page.locator(".sm-drawer");
 const ready = async (page) => {
@@ -107,6 +118,7 @@ const pages = COMBOS.map(([label, options]) => ({
     }
     await page.keyboard.press("Escape");
     await nav(page, "skills");
+    await page.locator("[data-skill=pdf-tools]").click();
     await page.locator(".sm-detail .sm-targets li").first().waitFor();
     await look("02-skills");
     for (const tab of ["变体与版本", "验证与文件", "历史"]) {
@@ -115,6 +127,7 @@ const pages = COMBOS.map(([label, options]) => ({
       await noLayoutIssue(session, `Skills ${tab}`);
     }
     for (const task of ["导入", "接管已有 Skill", "上游更新", "草稿", "AI 分类待审", "本机修改", "回收站与历史"]) {
+      await closeDetail(page);
       if (task === "导入") await button(page, "导入").click();
       else {
         await button(page.locator(".sm-listbar"), "更多").click();
@@ -161,6 +174,72 @@ export const flows = [
   ...pages,
   ...migration,
   {
+    name: "悬浮左栏、背景与明暗偏好跨重载保留，首屏仍为工作台",
+    async run(open) {
+      const session = await start(open, { scheme: "dark" });
+      const { page } = session;
+      const app = page.locator(".sm-app");
+      const side = page.locator(".sm-side");
+      const choose = (name) => page.getByRole("radio", { name, exact: true }).click();
+      await page.locator('[data-view=workbench][aria-current=page]').waitFor();
+      assert.equal(await app.evaluate((root) => getComputedStyle(root).backgroundColor), "rgb(255, 255, 255)");
+      assert.equal(await side.evaluate((el) => getComputedStyle(el).borderRadius), "20px");
+      const rail = await side.boundingBox();
+      const sheet = await page.locator(".sm-sheet").boundingBox();
+      assert.deepEqual([rail.x, sheet.x - rail.x - rail.width, rail.y, rail.height], [10, 10, sheet.y, sheet.height]);
+      await nav(page, "settings");
+      await choose("深色");
+      assert.equal(await app.evaluate((root) => getComputedStyle(root).backgroundColor), "rgb(36, 38, 42)");
+      await choose("紧凑");
+      for (const [label, background] of [["柔和渐变", "gradient"], ["内置壁纸", "wallpaper"], ["纯色", "solid"]]) {
+        await choose(label);
+        await page.reload();
+        await ready(page);
+        await page.locator('[data-view=workbench][aria-current=page]').waitFor();
+        assert.equal(await app.getAttribute("data-background"), background);
+        assert.equal(await app.getAttribute("data-theme"), "dark");
+        assert.equal((await side.boundingBox()).width, 70);
+        assert.equal(await app.evaluate((root) => getComputedStyle(root).backgroundImage === "none"), background === "solid");
+        await nav(page, "settings");
+      }
+      await choose("展开");
+      await choose("浅色");
+      await choose("内置壁纸");
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "reduce" }] });
+      assert.equal(await side.evaluate((el) => getComputedStyle(el).backdropFilter), "none");
+      assert.equal(await app.evaluate((el) => getComputedStyle(el).backgroundImage), "none");
+      await noLayoutIssue(session, "外观设置");
+    },
+  },
+  {
+    name: "详情在宽窄窗口均按需从右侧弹出，MCP 配置仅供查看",
+    async run(open) {
+      const session = await start(open);
+      const { page } = session;
+      for (const width of [1440, 960]) {
+        await page.setViewportSize({ width, height: 680 });
+        await nav(page, "skills");
+        const row = page.locator("[data-skill=pdf-tools]");
+        await row.waitFor();
+        assert.equal(await page.locator(".sm-detail").count(), 0);
+        await row.click();
+        const detail = page.locator(".sm-detail");
+        await detail.locator(".sm-skill-head").waitFor();
+        const box = await detail.boundingBox();
+        assert.equal(box.x + box.width, width - 10);
+        await noLayoutIssue(session, "详情抽屉");
+        await closeDetail(page);
+        assert.ok(await row.evaluate((el) => document.activeElement === el));
+      }
+      await nav(page, "mcp");
+      await page.locator("[data-mcp=github] .sm-card-link").click();
+      await dialog(page).locator("pre").waitFor();
+      assert.equal(await dialog(page).locator("input, textarea, [contenteditable=true]").count(), 0);
+      assert.ok(!(await page.content()).includes("synthetic-secret"));
+    },
+  },
+  {
     name: "接管 → 登记 → 已管理：接管后如实显示未登记，全部登记后才算资源库管理",
     async run(open) {
       const session = await start(open);
@@ -178,6 +257,7 @@ export const flows = [
       await shot("11-register-after-adopt-light-1280x820");
 
       const row = page.locator("[data-skill=quick-notes]");
+      await closeDetail(page);
       await row.getByText("已安装，未登记").waitFor();
       await row.click();
       const tool = page.locator(".sm-detail [data-tool=claudeCode]");
@@ -185,6 +265,7 @@ export const flows = [
       assert.equal(await button(tool, "安装").count(), 0, "已在磁盘上，不再显示安装");
       await button(tool, "登记").waitFor();
 
+      await closeDetail(page);
       await button(page.locator(".sm-listbar"), "更多").click();
       await page.getByRole("menuitem", { name: /^接管已有 Skill/ }).click();
       await button(panel, "全部登记 1 项").click();
@@ -193,6 +274,7 @@ export const flows = [
       const [sent] = await calls("confirm_takeover_registration");
       assert.match(sent.previewId, /^tr-/);
       assert.deepEqual([sent.select, sent.deselect], [["quick-notes@claudeCode#quick-notes"], []]);
+      await closeDetail(page);
       await row.click();
       await tool.getByText(/^已管理 · v1\.0\.0/).waitFor();
       assert.equal(await row.getByText("未登记").count(), 0);
@@ -211,6 +293,7 @@ export const flows = [
       for (const name of ["安装", "登记", "去接管"]) assert.equal(await button(tool, name).count(), 0, name);
       await noLayoutIssue(session, "链接副本");
       await shot("12-linked-copy-light-1280x820");
+      await closeDetail(page);
       await page.locator(".sm-bar .sm-btn").click();
       await drawer(page).getByRole("tab", { name: /^变更/ }).click();
       await drawer(page).locator("[data-change]").first().waitFor();
@@ -525,6 +608,7 @@ export const flows = [
       assert.match(confirmed.previewId, /^dp-/);
 
       await page.keyboard.press("Escape");
+      await closeDetail(page);
       await page.locator("[data-skill=pdf-tools]").click();
       const trae = page.locator(".sm-detail [data-tool=trae]");
       await button(trae, "安装").click();
@@ -817,6 +901,7 @@ export const flows = [
       await button(dialog(page), "移入回收站").click();
       await toast(page, "v2.1.0 已移入回收站");
       assert.deepEqual(await calls("delete_library_item"), [{ skill: "slide-maker", variant: "general", version: "2.1.0" }]);
+      await closeDetail(page);
       await button(page.locator(".sm-listbar"), "更多").click();
       await page.getByRole("menuitem", { name: /回收站与历史/ }).click();
       await button(page.locator('[data-trash="t-slide-maker-2.1.0"]'), "恢复").click();
@@ -890,7 +975,7 @@ export const flows = [
     async run(open) {
       const { page } = await start(open, { scheme: "dark" });
       const theme = () => page.locator(".sm-app").evaluate((element) => ({ ...element.dataset }));
-      assert.deepEqual(await theme(), { hue: "indigo", theme: "light" }, "没选过时不跟随系统变暗");
+      assert.deepEqual(await theme(), { hue: "indigo", theme: "light", background: "solid", rail: "expanded" }, "没选过时不跟随系统变暗");
       await nav(page, "settings");
       await page.locator("[data-mode=system]").click();
       assert.equal((await theme()).theme, "dark");
@@ -941,6 +1026,7 @@ export const flows = [
       await button(page.locator("[data-todo=review]"), "审核").click();
       await button(page.locator("[data-review=prompt-kit]"), "批准").click();
       await toast(page, "已放进「提示工程」并锁定");
+      await closeDetail(page);
       await button(page.locator(".sm-listbar"), "更多").click();
       await page.getByRole("menuitem", { name: /^草稿/ }).click();
       await page.locator("[data-draft=dr-ui-review-1] > button").click();
@@ -948,6 +1034,7 @@ export const flows = [
       await page.locator("[data-draft=dr-git-flow-1] > button").click();
       await button(page, "入库").click();
       await toast(page, "git-flow v2.1.0 已入库");
+      await closeDetail(page);
       await button(page.locator(".sm-sub"), "文档 5").click();
       await button(page, "管理分类").click();
       await button(dialog(page), "重命名 文档").click();
@@ -1046,6 +1133,7 @@ export const flows = [
       });
       await button(dialog(page), "取消").click();
 
+      await closeDetail(page);
       await button(page, "管理分类").click();
       await light("新建分类", async () => {
         await dialog(page).getByLabel("新分类").fill("归档");
@@ -1074,7 +1162,6 @@ export const flows = [
         await early("删除分类");
       });
       await button(dialog(page), "完成").click();
-
       await button(page.locator(".sm-listbar"), "更多").click();
       await page.getByRole("menuitem", { name: /^AI 分类待审/ }).click();
       await light("批准建议", async () => {
@@ -1088,6 +1175,7 @@ export const flows = [
         await toast(page, "web-clipper 已重新分类");
         await early("单个重新分类");
       });
+      await closeDetail(page);
       await button(page.locator(".sm-listbar"), "更多").click();
       await page.getByRole("menuitem", { name: "多选" }).click();
       await page.locator("[data-skill=api-mock]").click();
@@ -1128,6 +1216,7 @@ export const flows = [
       await idle(page);
       await page.locator(".sm-skill-head").getByText("开发 · 分类已锁定").waitFor();
       assert.equal((await calls("list_library_installs")).length, 3, "打开、切回窗口各一次；保存时整页刷新没完，再整页读一次");
+      await closeDetail(page);
       await page.locator("[data-skill=pdf-tools]").click();
       await button(page, "更新 2 处").waitFor();
       await nav(page, "workbench");
@@ -1239,6 +1328,7 @@ export const flows = [
       await button(page, "导入所选 2 项").click();
       await toast(page, "已导入 csv-diff、motion-kit");
       assert.deepEqual((await calls("import_library_skills"))[0], { source: "C:\\Users\\demo\\Documents\\skills", paths: ["csv-diff", "motion-kit"], decisions: [] });
+      await closeDetail(page);
       await button(page.locator(".sm-listbar"), "更多").click();
       await page.getByRole("menuitem", { name: /^接管已有 Skill/ }).click();
       await page.locator("[data-adopt=h5]").getByText("含 1,204 个依赖文件（node_modules）").waitFor();

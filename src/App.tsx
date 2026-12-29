@@ -3,7 +3,7 @@ import { Inbox, Moon, Sun } from "lucide-react";
 import { api } from "./api";
 import { ChangeCenter } from "./components/changes/ChangeCenter";
 import { CommandPalette } from "./components/layout/CommandPalette";
-import { Sidebar, VIEWS } from "./components/layout/Sidebar";
+import { Brand, SearchButton, Sidebar } from "./components/layout/Sidebar";
 import { TopBar } from "./components/layout/TopBar";
 import { CategoriesDialog } from "./components/skills/CategoriesDialog";
 import { Count, Icon, IconButton, Note } from "./components/ui/kit";
@@ -18,7 +18,6 @@ import { useWorkbench } from "./hooks/useWorkbench";
 import { isParked } from "./lib/changes";
 import { errorText } from "./lib/text";
 import { pendingRequests } from "./lib/todos";
-import { cx } from "./lib/utils";
 import { ShellContext, useShell, type DrawerTab, type Flash, type Shell, type SkillsPlace, type View } from "./shell";
 
 const SkillsView = lazy(() => import("./components/skills/SkillsView").then((m) => ({ default: m.SkillsView })));
@@ -67,6 +66,7 @@ export default function App({ theme, notice }: { theme: Theme; notice?: string }
     setSkillsState((current) => ({ ...current, ...(typeof update === "function" ? update(current) : update) })), []);
 
   const go = useCallback((next: View, target?: string) => {
+    if (next !== "skills") setSkillsState((current) => ({ ...current, task: null, skill: null }));
     setView(next);
     setDrawer(null);
     setFlash(target ? { id: target } : null);
@@ -129,10 +129,13 @@ export default function App({ theme, notice }: { theme: Theme; notice?: string }
 
   return (
     <ShellContext.Provider value={shell}>
-      <div className="sm-app" data-hue={theme.hue} data-theme={theme.resolved}>
-        <Sidebar onSearch={() => setPalette(true)} />
-        <main className={cx("sm-sheet", view === "skills" && "sm-sheet-split")}>
-          <TopBar title={VIEWS.find((item) => item.id === view)!.label}><BarActions /></TopBar>
+      <div className="sm-app" data-background={theme.background} data-rail={theme.rail} data-hue={theme.hue} data-theme={theme.resolved}>
+        <TopBar title={<Brand />}>
+          <SearchButton onSearch={() => setPalette(true)} />
+          <BarActions />
+        </TopBar>
+        <Sidebar />
+        <main className="sm-sheet">
           {notice && <div className="sm-banner"><Note>{notice}</Note></div>}
           {state.isInitialLoading ? <Loading /> : <Suspense fallback={<Loading />}>{PAGES[view]()}</Suspense>}
         </main>

@@ -1,0 +1,174 @@
+/* 桌面标题栏独占第一行，两个岛共用第二行。迁移页保留自己的标题栏。 */
+.sm-app:not(.sm-solo) {
+  grid-template-rows: 54px minmax(0, 1fr);
+  column-gap: 10px;
+  padding: 0 10px 10px;
+}
+
+.sm-app[data-background=gradient] { --sm-scene: var(--sm-gradient); }
+.sm-app[data-background=wallpaper] { --sm-scene: var(--sm-wallpaper); }
+
+.sm-app:is([data-background=gradient], [data-background=wallpaper]) {
+  background: linear-gradient(var(--sm-scrim), var(--sm-scrim)), var(--sm-scene) center / cover;
+}
+
+.sm-app > .sm-bar {
+  grid-column: 1 / -1;
+  height: 54px;
+  padding: 0 4px;
+}
+
+.sm-side,
+.sm-sheet {
+  border: 1px solid var(--sm-line);
+  border-radius: 20px;
+  background: linear-gradient(138deg, var(--sm-high), transparent 49%), var(--sm-sheet);
+  box-shadow: inset 0 1px var(--sm-rim), inset 0 0 0 1px var(--sm-high), var(--sm-lift);
+  backdrop-filter: blur(24px) saturate(135%);
+}
+
+.sm-shortcuts {
+  display: grid;
+  gap: 2px;
+  padding: 16px 0 4px;
+  margin-top: 14px;
+  border-top: 1px solid var(--sm-line);
+}
+.sm-shortcuts > span { padding: 0 12px 5px; }
+.sm-shortcuts button { font-size: 13px; font-weight: 500; height: 35px; }
+.sm-installed {
+  padding: 2px 8px;
+  border-radius: 14px;
+  color: var(--sm-gi);
+  background: var(--sm-gb);
+  font-size: 12px;
+}
+.sm-rail-toggle { display: flex; justify-content: flex-end; padding: 6px 0; }
+.sm-sync { border-top: 1px solid var(--sm-line); }
+.sm-app[data-rail=compact] { grid-template-columns: 70px minmax(0, 1fr); }
+[data-rail=compact] .sm-nav button,
+[data-rail=compact] .sm-rail-toggle,
+[data-rail=compact] .sm-sync {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+[data-rail=compact] .sm-nav button > span,
+[data-rail=compact] .sm-sync > :not(button) { display: none; }
+
+.sm-veil-soft { backdrop-filter: blur(3px); }
+.sm-drawer,
+.sm-inspector {
+  position: absolute;
+  inset: 54px 10px 10px auto;
+  width: min(640px, calc(100% - 20px));
+  border-radius: 20px;
+  background: var(--sm-raise);
+  box-shadow: var(--sm-float);
+  backdrop-filter: blur(24px);
+  animation: sm-slide .25s var(--sm-ease);
+}
+
+.sm-detail-close { position: absolute; top: 26px; right: 20px; }
+.sm-skill-head { padding-right: 36px; }
+.sm-card-link { max-width: 100%; font: inherit; text-align: left; }
+.sm-card-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.sm-options button,
+.sm-sub button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  max-width: 100%;
+  padding: 0 11px;
+  border-radius: 20px;
+  font-weight: 540;
+  color: var(--sm-text2);
+}
+
+.sm-options button:hover,
+.sm-sub button:hover { background: var(--sm-pane); }
+
+.sm-options [aria-checked=true],
+.sm-hue[aria-checked=true],
+.sm-sub [aria-pressed=true] {
+  color: var(--sm-text);
+  background: var(--sm-high);
+  box-shadow: var(--sm-glint);
+}
+
+.sm-options i[data-swatch=solid],
+.sm-options i[data-swatch=gradient],
+.sm-options i[data-swatch=wallpaper] {
+  width: 22px;
+  height: 18px;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px var(--sm-line2);
+  background: var(--sm-base);
+}
+.sm-options i[data-swatch=gradient] { background: var(--sm-gradient); }
+.sm-options i[data-swatch=wallpaper] { background: var(--sm-wallpaper) center / cover; }
+
+.sm-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 18vh;
+  overflow: auto;
+  padding: 4px;
+  margin: 0 -4px 12px;
+}
+.sm-sub button > span:last-child { color: var(--sm-text3); font-size: 13px; }
+.sm-sub button:last-child { margin-left: auto; }
+
+.sm-columns,
+.sm-r[data-skill] {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, .8fr) 18px;
+  gap: 14px;
+  padding: 7px 18px;
+  height: auto;
+  min-height: 61px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--sm-line);
+  text-align: left;
+}
+
+.sm-columns {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  min-height: 40px;
+  background: var(--sm-raise);
+  color: var(--sm-text2);
+  font-size: 13px;
+}
+
+.sm-r[data-skill] .sm-row { min-width: 0; gap: 12px; }
+.sm-r[data-skill] .sm-cut { display: block; }
+.sm-r[data-skill] strong { font-size: 15px; }
+.sm-r[data-skill] .sm-where { flex-wrap: wrap; }
+.sm-distribution { display: grid; justify-items: start; gap: 2px; }
+.sm-r[data-tone="0"] .sm-mono-tile { background: var(--sm-gb); color: var(--sm-gi); }
+.sm-r[data-tone="1"] .sm-mono-tile { background: var(--sm-ab); color: var(--sm-ai); }
+
+/* 减少透明度或不支持背景模糊时，保持相同布局和实体边界。 */
+@media (prefers-reduced-transparency: reduce), (forced-colors: active), (update: slow) {
+  .sm-app[data-theme] {
+    background: var(--sm-base);
+    --sm-sheet: var(--sm-base);
+    --sm-card: var(--sm-base);
+    --sm-high: var(--sm-base);
+    --sm-raise: var(--sm-base);
+    --sm-line: var(--sm-line2);
+  }
+  .sm-app :is(.sm-sheet, .sm-side, .sm-veil, .sm-drawer, .sm-inspector) { backdrop-filter: none; }
+  .sm-app :is(.sm-sheet, .sm-side, .sm-drawer, .sm-inspector) { border: 1px solid var(--sm-text3); }
+  .sm-app :is([aria-checked=true], [aria-pressed=true], .sm-on) { outline: 1px solid currentColor; }
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .sm-app :is(.sm-side, .sm-sheet, .sm-inspector, .sm-drawer) { background: var(--sm-base); }
+}

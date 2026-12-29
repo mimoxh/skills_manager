@@ -52,6 +52,7 @@ export function ToolDetail({ agent, access, harness, unlisted, mcp, preset, onCl
   ].filter(([, value]) => value);
   return (
     <Dialog
+      drawer
       footer={
         <>
           <Button

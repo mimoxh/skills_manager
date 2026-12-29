@@ -57,7 +57,7 @@ export function ToolCard({ agent, preset, onEdit }: { agent: AgentProfile; prese
       <div className="sm-row sm-card-head">
         <Tile icon={toolIcon(target)} large />
         <div className="sm-grow">
-          <h2 className="sm-cut" title={agent.name}>{agent.name}</h2>
+          <h2 className="sm-cut"><button className="sm-card-link sm-cut" onClick={() => setDetail(true)} title={agent.name} type="button">{agent.name}</button></h2>
           <p className="sm-t3 sm-cut">{count} · {mcpText}{agent.type === "custom" ? " · 自定义" : ""}</p>
         </div>
         <Menu

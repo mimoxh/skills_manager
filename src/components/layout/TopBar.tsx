@@ -40,10 +40,10 @@ export function WindowControls() {
   );
 }
 
-export function TopBar({ title, className, children }: { title: string; className?: string; children?: ReactNode }) {
+export function TopBar({ title, className, children }: { title: ReactNode; className?: string; children?: ReactNode }) {
   return (
     <div className={cx("sm-bar", className)} {...dragHandlers}>
-      <strong>{title}</strong>
+      {typeof title === "string" ? <strong>{title}</strong> : title}
       <span className="sm-grow" />
       {children}
       <WindowControls />

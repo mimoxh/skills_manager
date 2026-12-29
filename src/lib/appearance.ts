@@ -1,4 +1,4 @@
-/** 外观：明暗三种模式与四个主色，保存在本机。颜色本身在 styles/tokens.css。 */
+/** 外观：明暗、主色、背景和左侧栏，保存在本机。颜色本身在 styles/tokens.css。 */
 export type ThemeMode = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
 export type Hue = "indigo" | "blue" | "pine" | "ink";
@@ -34,3 +34,25 @@ export function hueFrom(stored: string | null): Hue {
 export function resolveTheme(mode: ThemeMode, systemDark: boolean): ResolvedTheme {
   return mode === "system" ? (systemDark ? "dark" : "light") : mode;
 }
+
+export const BACKGROUND_KEY = "skills-manager.background";
+export const RAIL_KEY = "skills-manager.rail";
+
+export const BACKGROUNDS = [
+  { value: "solid", label: "纯色" },
+  { value: "gradient", label: "柔和渐变" },
+  { value: "wallpaper", label: "内置壁纸" },
+] as const;
+export const RAILS = [
+  { value: "expanded", label: "展开" },
+  { value: "compact", label: "紧凑" },
+] as const;
+
+export type Background = typeof BACKGROUNDS[number]["value"];
+export type Rail = typeof RAILS[number]["value"];
+
+export const backgroundFrom = (stored: string | null): Background =>
+  BACKGROUNDS.find(({ value }) => value === stored)?.value ?? "solid";
+
+export const railFrom = (stored: string | null): Rail =>
+  RAILS.find(({ value }) => value === stored)?.value ?? "expanded";

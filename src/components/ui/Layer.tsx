@@ -63,19 +63,20 @@ export function Layer({ soft, onClose, children }: { soft?: boolean; onClose: ()
   );
 }
 
-export function Dialog({ icon, tone, title, sub, wide, footer, onClose, children }: {
+export function Dialog({ icon, tone, title, sub, wide, drawer, footer, onClose, children }: {
   icon: LucideIcon;
   tone?: "amber" | "red";
   title: string;
   sub?: ReactNode;
   wide?: boolean;
+  drawer?: boolean;
   footer: ReactNode;
   onClose: () => void;
   children?: ReactNode;
 }) {
   return (
-    <Layer onClose={onClose}>
-      <section aria-label={title} aria-modal="true" className={cx("sm-dialog", wide && "sm-wide")} role="dialog">
+    <Layer onClose={onClose} soft={drawer}>
+      <section aria-label={title} aria-modal="true" className={cx("sm-dialog", wide && "sm-wide", drawer && "sm-inspector")} role="dialog">
         <header>
           <Tile icon={icon} large tone={tone} />
           <div className="sm-grow">

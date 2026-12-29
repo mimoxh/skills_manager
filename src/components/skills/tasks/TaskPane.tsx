@@ -20,15 +20,15 @@ const TASKS: Record<SkillTask, { title: string; text: string; body: () => ReactN
   trash: { title: "回收站与历史", text: "删掉的内容保留 30 天，期间可以恢复；恢复不会直接改动工具。", body: () => <TrashTask /> },
 };
 
-/** 低频任务占用右边的详情区，左边的列表照常可用。 */
+/** 从详情进入的任务可回到原详情。 */
 export function TaskPane({ task }: { task: SkillTask }) {
-  const { setSkills } = useShell();
+  const { setSkills, skills } = useShell();
   const { title, text, body } = TASKS[task];
   return (
     <section aria-label={title} data-task={task}>
       <div className="sm-row sm-task-head">
         <div className="sm-grow"><h2 className="sm-name">{title}</h2><p className="sm-t2">{text}</p></div>
-        <IconButton icon={X} label="返回详情" onClick={() => setSkills({ task: null })} />
+        <IconButton icon={X} label={skills.skill ? "返回详情" : "关闭任务"} onClick={() => setSkills({ task: null })} />
       </div>
       <div className="sm-task">{body()}</div>
     </section>

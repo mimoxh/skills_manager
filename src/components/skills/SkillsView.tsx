@@ -1,31 +1,34 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  FileText, FolderInput, GitBranch, Layers, ListChecks, PackageOpen, PencilLine, Plus, Search, Trash2, TriangleAlert, WandSparkles, X,
+  ChevronRight, FileText, ListChecks, PackageOpen, Plus, Search, TriangleAlert, WandSparkles, X,
 } from "lucide-react";
 import { api } from "../../api";
 import { installsStatus, placeText, placesOf, unmanagedSkills, whereText, type InstallsStatus, type Place } from "../../lib/places";
 import { names } from "../../lib/text";
 import { editedCount } from "../../lib/todos";
 import { cx } from "../../lib/utils";
-import { useShell } from "../../shell";
+import { useShell, type SkillTask } from "../../shell";
 import type { LibrarySkillEntry } from "../../types";
 import { RunDialog } from "../changes/RunDialog";
 import { Button, CheckBox, Empty, Icon, IconButton, Monogram, Note } from "../ui/kit";
+import { Layer } from "../ui/Layer";
+import { Categories } from "./Categories";
 import { Menu } from "../ui/Menu";
 import { toolIcon } from "../ui/toolIcon";
 import { brokenTargets, filterLabel, filterSkills, integrityFlag, recommendedVersion } from "./model";
 import { ReadonlySkills } from "./ReadonlySkills";
 import { SkillDetail } from "./SkillDetail";
+import { TASK_LINKS } from "./taskLinks";
 import { TaskPane } from "./tasks/TaskPane";
 
-/** 左边两行一条的列表，右边是详情或正在做的任务；分类在导航里。 */
+/** 列表只负责筛选和选择，显式打开详情或任务才加载抽屉。 */
 export function SkillsView() {
   const { wb, state, skills: place, setSkills, openTask, toast, attempt, refreshCategories } = useShell();
   const [query, setQuery] = useState("");
   const [many, setMany] = useState<Set<string> | null>(null);
   const [updating, setUpdating] = useState<Set<string> | null>(null);
   const [classifying, setClassifying] = useState(false);
-  const { library, reviews, localEdits, drafts, categories } = wb.data;
+  const { library, reviews, drafts, categories } = wb.data;
   const all = library?.skills ?? [];
   const shown = useMemo(() => filterSkills(all, place.filter, query), [all, place.filter, query]);
   const broken = useMemo(() => brokenTargets(state.presets, state.agents), [state.presets, state.agents]);
@@ -34,8 +37,8 @@ export function SkillsView() {
   // 不在资源库里的没有分类，只在「全部」里列出。
   const words = query.trim().toLowerCase();
   const unmanaged = place.filter.kind === "all" ? unmanagedSkills(wb.data.installs).filter((item) => item.skill.toLowerCase().includes(words)) : [];
-  // 选中的不在当前筛选里时，看列表第一个。
-  const picked = shown.some((skill) => skill.name === place.skill) ? place.skill : shown[0]?.name ?? null;
+  const picked = place.skill;
+  const close = () => setSkills({ task: null, skill: null });
 
   // 分类被改名或删掉后，不停在一个不存在的分类上。
   useEffect(() => {
@@ -60,12 +63,15 @@ export function SkillsView() {
   }
 
   const due = [reviews.length && `${reviews.length} 条分类建议`, edits && `${edits} 处本机修改`].filter(Boolean) as string[];
+  const counts: Partial<Record<SkillTask, number>> = { drafts: drafts?.drafts.length, review: reviews.length, edits };
   const notices = [...(drafts?.notices.map((notice) => notice.message) ?? []), ...wb.cleanedDrafts.map((draft) => `草稿 ${draft.name} 已过期并清理`)];
 
   return (
     <div className="sm-split">
       <div className="sm-lane">
         <div className="sm-listbar">
+          <h1 className="sm-title">Skills</h1>
+          <span className="sm-t2 sm-grow">{all.length} 个已入库</span>
           <span className="sm-search">
             <Icon icon={Search} size={14} />
             <input
@@ -81,17 +87,16 @@ export function SkillsView() {
           <Button icon={Plus} kind="main" onClick={() => openTask("import")} title="导入 Skill">导入</Button>
           <Menu
             items={[
-              { icon: FolderInput, label: "接管已有 Skill", onSelect: () => openTask("adopt") },
-              { icon: GitBranch, label: "上游更新", onSelect: () => openTask("upstream") },
-              { icon: FileText, label: "草稿", count: drafts?.drafts.length, onSelect: () => openTask("drafts") },
-              { icon: WandSparkles, label: "AI 分类待审", count: reviews.length, onSelect: () => openTask("review") },
-              { icon: PencilLine, label: "本机修改", count: edits, onSelect: () => openTask("edits") },
-              { icon: Trash2, label: "回收站与历史", onSelect: () => openTask("trash") },
+              ...TASK_LINKS.map(({ task, icon, label }) => ({
+                icon, label, onSelect: () => openTask(task),
+                count: counts[task],
+              })),
               { icon: ListChecks, label: "多选", disabled: !all.length, onSelect: () => { setSkills({ task: null }); setMany(new Set()); } },
             ]}
             label="更多"
           />
         </div>
+        <Categories />
         {due.length > 0 && !place.task && !many && (
           <div className="sm-hint">
             <Icon icon={WandSparkles} size={15} />
@@ -107,6 +112,11 @@ export function SkillsView() {
           </div>
         )}
         <div aria-label={`${filterLabel(place.filter)} Skill`} className="sm-rows" role="group">
+          {shown.length > 0 && (
+            <div aria-hidden="true" className="sm-columns">
+              <span>Skill 名称</span><span>分类</span><span>分发状态</span><span>推荐版本</span>
+            </div>
+          )}
           {shown.map((skill) => (
             <Row
               checked={many?.has(skill.name)}
@@ -156,13 +166,20 @@ export function SkillsView() {
           </div>
         )}
       </div>
-      <div className="sm-detail">
-        {place.task
-          ? <TaskPane key={place.task} task={place.task} />
-          : picked
-            ? <SkillDetail key={picked} name={picked} onUpdate={() => setUpdating(new Set([picked]))} />
-            : <Empty icon={Layers} title="选一个 Skill 查看详情" />}
-      </div>
+      {(place.task || picked) && (
+        <Layer onClose={close} soft>
+          <section aria-label={place.task ? "资源库任务" : picked ?? undefined} aria-modal="true" className="sm-inspector sm-detail" role="dialog">
+            {place.task ? (
+              <TaskPane key={place.task} task={place.task} />
+            ) : picked && (
+              <>
+                <IconButton className="sm-detail-close" data-autofocus="" icon={X} label="关闭详情" onClick={close} />
+                <SkillDetail key={picked} name={picked} onUpdate={() => setUpdating(new Set([picked]))} />
+              </>
+            )}
+          </section>
+        </Layer>
+      )}
       {updating && (
         <RunDialog
           changes={chosen}
@@ -178,11 +195,14 @@ export function SkillsView() {
 }
 
 function Row({ skill, places, status, pressed, checked, onOpen }: { skill: LibrarySkillEntry; places: Place[]; status: InstallsStatus; pressed: boolean; checked?: boolean; onOpen: () => void }) {
+  const category = names(skill.categories.map((item) => item.name)) || "待分类";
+  const version = recommendedVersion(skill);
   const selecting = checked !== undefined;
   const updates = places.filter((place) => place.change?.action === "update" && place.change.selectable).length;
   const flag = integrityFlag(skill);
   const installed = places.filter((place) => place.record || place.copy || place.from === "foreign");
   const where = whereText(places, status);
+  const versionText = [version ? `v${version}` : "未推荐", skill.variants.length > 1 && `${skill.variants.length} 个变体`].filter(Boolean).join(" · ");
   const missed = status.state === "failed" ? [status.reason ?? "安装记录读取失败"] : places.filter((place) => place.broken).map((place) => `${place.harness.targetName}：${place.broken}`);
   const title = [...installed.filter((place) => !place.broken).map((place) => `${place.harness.targetName}：${placeText(place)}`), ...missed].join("\n") || where;
   return (
@@ -191,38 +211,39 @@ function Row({ skill, places, status, pressed, checked, onOpen }: { skill: Libra
       aria-pressed={selecting ? undefined : pressed}
       className="sm-r"
       data-skill={skill.name}
+      data-tone={skill.name.charCodeAt(0) % 3}
       onClick={onOpen}
       role={selecting ? "checkbox" : undefined}
       type="button"
     >
-      {selecting ? <CheckBox /> : <Monogram name={skill.name} size={32} />}
-      <span className="sm-grow">
-        <span className="sm-row">
+      <span className="sm-row">
+        {selecting ? <CheckBox /> : <Monogram name={skill.name} size={38} />}
+        <span className="sm-grow">
           <strong className="sm-cut" title={skill.name}>{skill.name}</strong>
-          <span className="sm-ver">{recommendedVersion(skill) ?? "未推荐"}</span>
-          <span className="sm-grow" />
-          {flag
-            ? <span className="sm-flag sm-t-red">{flag.label}</span>
-            : updates > 0 && <span className="sm-flag sm-t-amber">{updates} 处可更新</span>}
-        </span>
-        <span className="sm-row">
-          <span className="sm-t3 sm-cut">
-            {names(skill.categories.map((category) => category.name)) || "待分类"}{skill.variants.length > 1 ? ` · ${skill.variants.length} 个变体` : ""}
-          </span>
-          <span className="sm-grow" />
-          <span className="sm-where" title={title}>
-            {where && <span className={cx("sm-t3", missed.length > 0 && !installed.length && "sm-t-red")}>{where}</span>}
-            {installed.map((place) => (
-              <Icon
-                className={cx(place.broken ? "sm-t-red" : place.change?.action === "update" && "sm-t-amber")}
-                icon={toolIcon(place.harness.target)}
-                key={place.harness.agentId}
-                size={13}
-              />
-            ))}
-          </span>
+          {skill.description && <span className="sm-cut sm-t3" title={skill.description}>{skill.description}</span>}
         </span>
       </span>
+      <span className="sm-cut sm-t2" title={category}>{category}</span>
+      <span className="sm-distribution">
+        {flag
+          ? <span className="sm-flag sm-t-red">{flag.label}</span>
+          : updates > 0 && <span className="sm-flag sm-t-amber">{updates} 处可更新</span>}
+        <span className="sm-where" title={title}>
+          {where
+            ? <span className={cx("sm-t3", missed.length > 0 && !installed.length && "sm-t-red")}>{where}</span>
+            : <span className="sm-installed">已装至 {installed.length} 个工具</span>}
+          {installed.map((place) => (
+            <Icon
+              className={cx(place.broken ? "sm-t-red" : place.change?.action === "update" && "sm-t-amber")}
+              icon={toolIcon(place.harness.target)}
+              key={place.harness.agentId}
+              size={13}
+            />
+          ))}
+        </span>
+      </span>
+      <span className="sm-ver sm-cut" title={versionText}>{versionText}</span>
+      <Icon icon={ChevronRight} size={16} />
     </button>
   );
 }
