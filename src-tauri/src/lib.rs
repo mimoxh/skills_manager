@@ -98,11 +98,14 @@ fn create_main_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
     let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
     #[cfg(target_os = "macos")]
     {
+        // 原生红黄绿：wry 0.55 的 inset_traffic_lights 把 y 作为「标题栏容器高度 - 按钮高度」，
+        // 按钮保持距容器底 9pt（当前 macOS 默认标题栏 32pt、按钮 14pt），几何中心 = y - 2。
+        // 顶栏高 54px，取 y = 29 让三颗圆点中心落在 y = 27，与居中搜索栏同轴（x = 14 起，间距保持系统 23pt）。
         builder = builder
             .decorations(true)
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(14.0, 20.0));
+            .traffic_light_position(tauri::LogicalPosition::new(14.0, 29.0));
     }
     if let Some(dir) = isolation::webview_data_dir() {
         builder = builder.data_directory(dir);

@@ -19,7 +19,7 @@
 }
 
 .sm-app .sm-bar-mac { padding-left: 80px; }
-/* 主窗口已有 10px 外边距，收纳按钮左缘距窗口 80px。 */
+/* 主窗口已有 10px 外边距；交通灯占 14..74px，顶栏内容从 80px 起，左侧留白不遮挡。 */
 .sm-app > .sm-bar-mac { padding-left: 70px; }
 
 .sm-side,

@@ -4,7 +4,7 @@ import { api } from "./api";
 import { ChangeCenter } from "./components/changes/ChangeCenter";
 import { CommandPalette } from "./components/layout/CommandPalette";
 import { Brand, SearchButton, Sidebar } from "./components/layout/Sidebar";
-import { RailToggle, TopBar } from "./components/layout/TopBar";
+import { TopBar } from "./components/layout/TopBar";
 import { CategoriesDialog } from "./components/skills/CategoriesDialog";
 import { Count, Icon, IconButton, Note } from "./components/ui/kit";
 import { Loading } from "./components/ui/Loading";
@@ -15,6 +15,7 @@ import type { Theme } from "./hooks/useTheme";
 import { useToasts } from "./hooks/useToasts";
 import { useUpdates } from "./hooks/useUpdates";
 import { useWorkbench } from "./hooks/useWorkbench";
+import { railShortcut, toggledRail } from "./lib/appearance";
 import { isParked } from "./lib/changes";
 import { errorText } from "./lib/text";
 import { pendingRequests } from "./lib/todos";
@@ -102,19 +103,21 @@ export default function App({ theme, notice }: { theme: Theme; notice?: string }
   }, [attempt, reload, toast]);
 
   const toggleRail = useCallback(() => {
-    theme.setRail(theme.rail === "compact" ? "expanded" : "compact");
+    theme.setRail(toggledRail(theme.rail));
   }, [theme]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
       if (key === "b") {
-        if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+        const editing = event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]') !== null;
+        const action = railShortcut(event, editing);
+        if (!action) return;
         event.preventDefault();
-        if (!event.repeat) toggleRail();
+        if (action === "toggle") toggleRail();
         return;
       }
+      if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
       if (key !== "k") return;
       event.preventDefault();
       setPalette((open) => (open ? false : !document.querySelector(".sm-dialog")));
@@ -141,7 +144,7 @@ export default function App({ theme, notice }: { theme: Theme; notice?: string }
   return (
     <ShellContext.Provider value={shell}>
       <div className="sm-app" data-background={theme.background} data-rail={theme.rail} data-hue={theme.hue} data-theme={theme.resolved}>
-        <TopBar title={<><Brand /><RailToggle expanded={theme.rail === "expanded"} onToggle={toggleRail} /></>}>
+        <TopBar title={<Brand />}>
           <SearchButton onSearch={() => setPalette(true)} />
           <BarActions />
         </TopBar>
