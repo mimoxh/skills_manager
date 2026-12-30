@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Copy, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from "lucide-react";
+import { Copy, Minus, Square, X } from "lucide-react";
 import { hasTauriRuntime, IS_MAC } from "../../lib/env";
 import { cx } from "../../lib/utils";
 import { IconButton } from "../ui/kit";
@@ -37,19 +37,6 @@ export function WindowControls() {
       <IconButton icon={maximized ? Copy : Square} label={maximized ? "还原" : "最大化"} onClick={() => void appWindow()?.toggleMaximize()} size={maximized ? 14 : 15} />
       <IconButton className="sm-win-close" icon={X} label="关闭" onClick={() => void appWindow()?.close()} />
     </div>
-  );
-}
-
-export function RailToggle({ expanded, onToggle }: { expanded: boolean; onToggle: () => void }) {
-  const label = expanded ? "收起左侧栏" : "展开左侧栏";
-  return (
-    <IconButton
-      aria-expanded={expanded}
-      icon={expanded ? PanelLeftClose : PanelLeftOpen}
-      label={label}
-      onClick={onToggle}
-      title={`${label} (${IS_MAC ? "⌘B" : "Ctrl+B"})`}
-    />
   );
 }
 

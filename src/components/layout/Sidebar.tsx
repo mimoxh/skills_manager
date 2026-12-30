@@ -1,4 +1,5 @@
-import { Boxes, Cloud, CloudOff, LayoutDashboard, Layers, Plug, RefreshCw, Search, Settings2, type LucideIcon } from "lucide-react";
+import { Boxes, Cloud, CloudOff, LayoutDashboard, Layers, PanelLeftClose, PanelLeftOpen, Plug, RefreshCw, Search, Settings2, type LucideIcon } from "lucide-react";
+import { railToggle, toggledRail, type Rail } from "../../lib/appearance";
 import { hasTauriRuntime, IS_MAC } from "../../lib/env";
 import { syncSummary, waitingCount } from "../../lib/todos";
 import { cx } from "../../lib/utils";
@@ -32,6 +33,19 @@ export function Brand() {
   return <div className="sm-brand"><Mark /><span>Skills Manager</span></div>;
 }
 
+export function RailToggle({ rail, onToggle }: { rail: Rail; onToggle: () => void }) {
+  const { expanded, label, title } = railToggle(rail, IS_MAC);
+  return (
+    <IconButton
+      aria-expanded={expanded}
+      icon={expanded ? PanelLeftClose : PanelLeftOpen}
+      label={label}
+      onClick={onToggle}
+      title={title}
+    />
+  );
+}
+
 export function SearchButton({ onSearch }: { onSearch: () => void }) {
   return (
     <button aria-label="搜索或执行命令" className="sm-find" onClick={onSearch} type="button">
@@ -51,6 +65,9 @@ export function Sidebar() {
 
   return (
     <div className="sm-side">
+      <div className="sm-rail">
+        <RailToggle onToggle={() => theme.setRail(toggledRail(theme.rail))} rail={theme.rail} />
+      </div>
       <nav aria-label="主导航" className="sm-nav">
         {VIEWS.map((item) => (
           <div className="sm-nav-item" key={item.id}>

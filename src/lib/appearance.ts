@@ -56,3 +56,22 @@ export const backgroundFrom = (stored: string | null): Background =>
 
 export const railFrom = (stored: string | null): Rail =>
   RAILS.find(({ value }) => value === stored)?.value ?? "expanded";
+
+/** 切换左侧栏展开/紧凑。 */
+export const toggledRail = (rail: Rail): Rail => (rail === "expanded" ? "compact" : "expanded");
+
+/** 左岛顶部收纳按钮的文案与快捷键提示；快捷键提示按系统写。 */
+export function railToggle(rail: Rail, mac: boolean) {
+  const expanded = rail === "expanded";
+  const label = expanded ? "收起左侧栏" : "展开左侧栏";
+  return { expanded, label, title: `${label} (${mac ? "⌘B" : "Ctrl+B"})` };
+}
+
+/** Ctrl/⌘ + B：切换左侧栏。组合输入、Alt/Shift、输入控件里和长按都不切换。 */
+export function railShortcut(event: {
+  key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean; isComposing: boolean; repeat: boolean;
+}, editing: boolean): "toggle" | "stop" | null {
+  if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "b") return null;
+  if (editing) return null;
+  return event.repeat ? "stop" : "toggle";
+}

@@ -8,6 +8,17 @@
   padding: 14px 12px;
 }
 
+/* 收纳按钮在左岛顶部，与下方导航图标同轴：岛内 13px + 7px + 15px = 35px；
+   紧凑态 70px 宽岛的中心同样是 35px。 */
+.sm-rail {
+  display: flex;
+  align-items: center;
+  height: 30px;
+  flex: none;
+  padding-left: 7px;
+  margin-bottom: 6px;
+}
+
 .sm-brand {
   display: flex;
   align-items: center;
@@ -67,7 +78,8 @@
   align-items: center;
   gap: 11px;
   height: 43px;
-  padding: 0 9px 0 11px;
+  /* 13px 岛内边距 + 13.5px + 8.5px = 图标中心 35px；紧凑态居中后也是 35px，切换时不横移。 */
+  padding: 0 9px 0 13.5px;
   border-radius: 24px;
   font-size: 15px;
   font-weight: 580;

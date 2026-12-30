@@ -172,28 +172,31 @@ const migration = COMBOS.map(([label, options]) => ({
 
 export const flows = [
   ...[false, true].map((mac) => ({
-    name: `顶栏收纳与窗口按钮 ${mac ? "macOS" : "Windows"}`,
+    name: `左岛收纳按钮与顶栏 ${mac ? "macOS" : "Windows"}`,
     async run(open) {
       const session = await start(open, { mac, width: 1440, height: 900 });
       const { page, shot, calls } = session;
       const bar = page.locator(".sm-bar");
       const brand = bar.locator(".sm-brand");
-      const toggle = bar.locator(":scope > button[aria-expanded]");
       const side = page.locator(".sm-side");
+      const rail = side.locator(":scope > .sm-rail");
+      const toggle = rail.locator("button[aria-expanded]");
       const shortcut = mac ? "Meta" : "Control";
-      const anchors = mac ? [toggle] : [brand.locator("svg"), brand.locator("span"), toggle];
-      const geometry = async () => Promise.all(anchors.map((el) => el.boundingBox()));
       assert.equal(await page.title(), "Skills Manager");
+      // 收纳按钮只在左岛顶部、工作台正上方；顶栏不再有。
+      assert.equal(await bar.locator("button[aria-expanded]").count(), 0);
+      assert.equal(await rail.count(), 1);
+      assert.ok(await rail.evaluate((el) => el === el.parentElement.firstElementChild && el.nextElementSibling?.matches("nav.sm-nav")));
+      assert.ok(await toggle.evaluate((el) => el.closest(".sm-bar") === null && el.closest(".sm-side") !== null));
+      assert.ok((await toggle.boundingBox()).y < (await side.locator('[data-view="workbench"]').boundingBox()).y);
+      // 顶栏：macOS 只留原生交通灯留白；Windows 保留品牌与 — □ ×。
       if (mac) {
         assert.equal(await brand.count(), 0);
         assert.ok(!(await bar.innerText()).includes("Skills Manager"));
-        assert.ok(await toggle.evaluate((el) => el === el.parentElement.firstElementChild));
-        const box = await toggle.boundingBox();
-        assert.equal(box.x, 80);
-        assert.equal(box.y + box.height / 2, 27);
       } else {
         assert.equal(await brand.innerText(), "Skills Manager");
-        assert.equal(await bar.locator(".sm-brand + button[aria-expanded]").count(), 1);
+        assert.equal(await brand.locator("svg").count(), 1);
+        assert.deepEqual(await bar.locator(".sm-win button").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label"))), ["最小化", "最大化", "关闭"]);
       }
       assert.equal(await bar.locator(".sm-win button").count(), mac ? 0 : 3);
       assert.equal(await bar.evaluate((el) => getComputedStyle(el).paddingLeft), mac ? "70px" : "4px");
@@ -202,15 +205,12 @@ export const flows = [
       assert.equal(await toggle.getAttribute("aria-expanded"), "true");
       assert.ok((await toggle.getAttribute("title")).includes(mac ? "⌘B" : "Ctrl+B"));
       assert.equal((await side.boundingBox()).width, 222);
-      const expanded = await geometry();
-      assert.ok(expanded.every(Boolean));
       await shot(mac ? "03-mac-expanded-light" : "01-win-expanded");
       await toggle.click();
       await page.locator('[data-rail="compact"]').waitFor();
       assert.equal(await toggle.getAttribute("aria-label"), "展开左侧栏");
       assert.equal(await toggle.getAttribute("aria-expanded"), "false");
       assert.equal((await side.boundingBox()).width, 70);
-      assert.deepEqual(await geometry(), expanded);
       assert.equal((await calls("plugin:window|start_dragging")).length, 0);
       await page.mouse.move(900, 10);
       await shot(mac ? "04-mac-compact-light" : "02-win-compact");
@@ -244,7 +244,8 @@ export const flows = [
       await page.reload();
       await ready(page);
       assert.equal((await side.boundingBox()).width, 70);
-      await noLayoutIssue(session, "紧凑顶栏");
+      assert.equal(await toggle.getAttribute("aria-label"), "展开左侧栏");
+      await noLayoutIssue(session, "紧凑左岛");
       if (mac) {
         const dark = await start(open, { mac, width: 1440, height: 900, storage: { "skills-manager.theme": "dark" } });
         await dark.page.locator('[data-theme="dark"]').waitFor();
@@ -252,6 +253,68 @@ export const flows = [
       }
     },
   })),
+  {
+    name: "左岛收纳按钮与工作台同轴，切换不跳动，留白不退化",
+    async run(open) {
+      const session = await start(open, { width: 1440, height: 900 });
+      const { page } = session;
+      const toggle = page.locator(".sm-side .sm-rail button[aria-expanded]");
+      const measure = () => page.evaluate(() => {
+        const box = (el) => {
+          const b = el.getBoundingClientRect();
+          return { x: b.x, y: b.y, width: b.width, height: b.height, bottom: b.bottom, cx: b.x + b.width / 2, cy: b.y + b.height / 2 };
+        };
+        const side = document.querySelector(".sm-side");
+        const rail = side.querySelector(":scope > .sm-rail");
+        const button = rail.querySelector("button[aria-expanded]");
+        const icon = (root) => box(root.querySelector("svg"));
+        const views = Object.fromEntries([...side.querySelectorAll(".sm-nav [data-view]")].map((view) => [view.dataset.view, { button: box(view), icon: icon(view) }]));
+        const sync = side.querySelector(".sm-sync");
+        const text = sync.querySelector(".sm-grow");
+        const syncStyle = getComputedStyle(sync);
+        const sideStyle = getComputedStyle(side);
+        return {
+          side: box(side), rail: box(rail), toggle: box(button), toggleIcon: icon(button), views,
+          sync: box(sync), syncText: text.getClientRects().length ? box(text) : null,
+          syncBorderTop: parseFloat(syncStyle.borderTopWidth), syncPaddingTop: parseFloat(syncStyle.paddingTop),
+          sidePaddingTop: parseFloat(sideStyle.paddingTop), sideBorderTop: parseFloat(sideStyle.borderTopWidth),
+        };
+      });
+      const near = (actual, expected, message) => assert.ok(Math.abs(actual - expected) < 0.01, `${message}：${actual} ≠ ${expected}`);
+      const check = async (state) => {
+        const m = await measure();
+        near(m.side.width, state === "expanded" ? 222 : 70, `${state} 左岛宽`);
+        near(m.toggleIcon.cx, m.views.workbench.icon.cx, `${state} 收纳按钮与工作台图标同轴`);
+        for (const [view, box] of Object.entries(m.views)) near(m.toggleIcon.cx, box.icon.cx, `${state} 收纳按钮与 ${view} 图标同轴`);
+        if (state === "compact") near(m.toggleIcon.cx, m.side.x + m.side.width / 2, "紧凑态收纳按钮与左岛中线重合");
+        const gap = m.views.workbench.button.y - m.toggle.bottom;
+        assert.ok(gap >= 6 && gap <= 10, `${state} 收纳按钮底边到工作台顶边应为 6–10px：${gap}`);
+        near(gap, 8, `${state} 收纳按钮底边到工作台顶边`);
+        near(m.toggle.y - m.side.y, m.sideBorderTop + m.sidePaddingTop, `${state} 顶部留白`);
+        near(m.sync.y - m.views.settings.button.bottom, 12, `${state} 设置底边到分割线`);
+        near(m.syncBorderTop, 1, `${state} 分割线宽`);
+        near(m.syncPaddingTop, 12, `${state} 分割线到同步行`);
+        if (m.syncText) near(m.syncText.y - (m.sync.y + m.syncBorderTop), 12, `${state} 同步行文字顶边到分割线`);
+        near(m.side.y + m.side.height - m.sideBorderTop - m.sync.bottom, 14, `${state} 同步行到左岛底边`);
+        return m;
+      };
+      const expanded = await check("expanded");
+      await toggle.click();
+      await page.locator('[data-rail="compact"]').waitFor();
+      const compact = await check("compact");
+      for (const [label, before, after] of [
+        ["收纳按钮图标", expanded.toggleIcon, compact.toggleIcon],
+        ["工作台图标", expanded.views.workbench.icon, compact.views.workbench.icon],
+      ]) {
+        near(after.cx - before.cx, 0, `${label}切换横向偏移`);
+        near(after.cy - before.cy, 0, `${label}切换纵向偏移`);
+      }
+      // 绝对坐标：窗口 1440×900 时左岛在 x=10，收纳按钮与导航图标中心都在 x=45。
+      assert.deepEqual([expanded.toggle.x, expanded.toggleIcon.cx, expanded.views.workbench.icon.cx], [30, 45, 45]);
+      assert.deepEqual([compact.toggle.x, compact.toggleIcon.cx, compact.views.workbench.icon.cx], [30, 45, 45]);
+      await noLayoutIssue(session, "收纳按钮对齐");
+    },
+  },
   {
     name: "迁移预览在 Mac 桌面为交通灯留位，不显示窗控和侧栏开关",
     async run(open) {
@@ -263,12 +326,17 @@ export const flows = [
     },
   },
   {
-    name: "顶栏收纳在普通 Mac 浏览器不留交通灯空位",
+    name: "普通 Mac 浏览器顶栏不留交通灯空位，左岛仍可收纳",
     async run(open) {
       const { page } = await open({ mac: true, desktop: false });
       await page.locator(".sm-brand").waitFor();
       assert.equal(await page.locator(".sm-win").count(), 0);
       assert.equal(await page.locator(".sm-bar").evaluate((el) => getComputedStyle(el).paddingLeft), "4px");
+      const toggle = page.locator(".sm-side .sm-rail button[aria-expanded]");
+      assert.equal(await toggle.getAttribute("aria-label"), "收起左侧栏");
+      await toggle.click();
+      await page.locator('[data-rail="compact"]').waitFor();
+      assert.equal(await toggle.getAttribute("aria-label"), "展开左侧栏");
     },
   },
   ...pages,
