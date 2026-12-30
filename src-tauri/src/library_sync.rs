@@ -718,6 +718,17 @@ pub(crate) struct ResolvedConfig {
     pub(crate) password: Option<String>,
 }
 
+impl ResolvedConfig {
+    /// 用于脱敏报错信息的已知机密值：由已解析的配置派生，不再重复读取钥匙串。
+    fn secret_values(&self) -> Vec<String> {
+        let mut values = vec![self.access_key_id.clone(), self.secret_access_key.clone()];
+        if let Some(password) = &self.password {
+            values.push(password.clone());
+        }
+        values
+    }
+}
+
 fn connection_check(status: &str, message: impl Into<String>) -> ConnectionCheck {
     ConnectionCheck {
         status: status.to_string(),
@@ -919,6 +930,14 @@ pub(crate) fn test_connection(
 
 pub(crate) fn resolve_config(state: &LibrarySyncState) -> AppResult<ResolvedConfig> {
     let store = crate::sync::secrets::default_secret_store();
+    resolve_config_with(store.as_ref(), state)
+}
+
+/// 与 `resolve_config` 相同，但由调用方指定机密存储（同一把 key 在一次同步里只读一次）。
+fn resolve_config_with(
+    store: &dyn crate::sync::SecretStore,
+    state: &LibrarySyncState,
+) -> AppResult<ResolvedConfig> {
     let endpoint = state.endpoint.clone();
     let bucket = state.bucket.clone();
     let access_key_id = store.get(ACCESS_KEY_ID_KEY)?;
@@ -2204,6 +2223,16 @@ fn offline_review_items(
 }
 
 pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatusView> {
+    let store = crate::sync::secrets::default_secret_store();
+    library_sync_status_with_store(loc, store.as_ref())
+}
+
+/// 与 `library_sync_status` 相同，但由调用方指定机密存储。
+/// 机密读取被拒/失败会按错误返回（不会谎报成「未配置」）；命中进程缓存时不再访问系统钥匙串。
+fn library_sync_status_with_store(
+    loc: &LegacyLocations,
+    store: &dyn crate::sync::SecretStore,
+) -> AppResult<SyncStatusView> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {
         return Err(AppError::Message(
@@ -2211,10 +2240,9 @@ pub(crate) fn library_sync_status(loc: &LegacyLocations) -> AppResult<SyncStatus
         ));
     }
     let state = load_state(loc)?.unwrap_or_default();
-    let store = crate::sync::secrets::default_secret_store();
-    let has_access_key_id = secret_present(store.as_ref(), ACCESS_KEY_ID_KEY)?;
-    let has_secret_access_key = secret_present(store.as_ref(), SECRET_ACCESS_KEY_KEY)?;
-    let has_password = secret_present(store.as_ref(), PASSWORD_KEY)?;
+    let has_access_key_id = secret_present(store, ACCESS_KEY_ID_KEY)?;
+    let has_secret_access_key = secret_present(store, SECRET_ACCESS_KEY_KEY)?;
+    let has_password = secret_present(store, PASSWORD_KEY)?;
     let configured = state
         .endpoint
         .as_deref()
@@ -2598,14 +2626,6 @@ fn merge_metadata_conflicts(
         .collect()
 }
 
-fn saved_secret_values() -> Vec<String> {
-    let secrets = crate::sync::secrets::default_secret_store();
-    [ACCESS_KEY_ID_KEY, SECRET_ACCESS_KEY_KEY, PASSWORD_KEY]
-        .iter()
-        .filter_map(|key| secrets.get(key).ok().flatten())
-        .collect()
-}
-
 /// 跨进程互斥锁：手动同步与冲突解决等待进行中的同步结束后串行执行；进程退出由系统释放锁。
 pub(crate) fn lock_library_sync(loc: &LegacyLocations) -> AppResult<fs::File> {
     if let Some(lock_file) = try_lock_library_sync(loc)? {
@@ -2637,6 +2657,17 @@ fn open_library_sync_lock(loc: &LegacyLocations) -> AppResult<fs::File> {
 }
 
 pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
+    let store = crate::sync::secrets::default_secret_store();
+    run_library_sync_with_store(loc, store.as_ref())
+}
+
+/// 与 `run_library_sync` 相同，但由调用方指定机密存储。
+/// 单次同步最多读 3 把钥匙（access-key-id、secret-access-key、password）各一次：
+/// 脱敏用的机密值直接从解析结果派生，不再二次读取；读取失败时也不补读。
+fn run_library_sync_with_store(
+    loc: &LegacyLocations,
+    store: &dyn crate::sync::SecretStore,
+) -> AppResult<SyncReport> {
     check_isolation_containment(loc)?;
     if !library_initialized(loc) {
         return Err(AppError::Message(
@@ -2652,8 +2683,12 @@ pub(crate) fn run_library_sync(loc: &LegacyLocations) -> AppResult<SyncReport> {
     })?;
     // 同步前刷新并保存队列：离线变更在此入队。
     refresh_and_save_queue(loc, &state)?;
-    let result = resolve_config(&state).and_then(|resolved| sync_inner(loc, &mut state, &resolved));
-    let secret_values = saved_secret_values();
+    let resolved = resolve_config_with(store, &state);
+    let secret_values = resolved
+        .as_ref()
+        .map(ResolvedConfig::secret_values)
+        .unwrap_or_default();
+    let result = resolved.and_then(|resolved| sync_inner(loc, &mut state, &resolved));
     let secret_refs = secret_values.iter().map(String::as_str).collect::<Vec<_>>();
 
     match result {
@@ -2739,6 +2774,9 @@ pub(crate) fn sync_configured(loc: &LegacyLocations) -> bool {
 #[cfg(test)]
 mod tests {
     use super::sanitize_source_url;
+    use super::*;
+    use crate::sync::secrets::test_support::{store as cached_store, FakeBackend};
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn sanitize_source_url_strips_password_and_query() {
@@ -2765,6 +2803,198 @@ mod tests {
         assert_eq!(
             sanitize_source_url("git@github.com:o/r.git"),
             Some("git@github.com:o/r.git".to_string())
+        );
+    }
+
+    /// 记录每次 `get` 的 key、不做缓存的假存储：用来断言同步/状态只读必要的钥匙。
+    struct CountingStore {
+        values: BTreeMap<String, String>,
+        fail: Option<String>,
+        gets: Mutex<Vec<String>>,
+    }
+
+    impl CountingStore {
+        fn new() -> Self {
+            Self {
+                values: BTreeMap::new(),
+                fail: None,
+                gets: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn failing(message: &str) -> Self {
+            Self {
+                values: BTreeMap::new(),
+                fail: Some(message.to_string()),
+                gets: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn with_value(mut self, key: &str, value: &str) -> Self {
+            self.values.insert(key.to_string(), value.to_string());
+            self
+        }
+
+        fn keys_read(&self) -> Vec<String> {
+            self.gets.lock().unwrap().clone()
+        }
+    }
+
+    impl crate::sync::SecretStore for CountingStore {
+        fn get(&self, key: &str) -> AppResult<Option<String>> {
+            self.gets.lock().unwrap().push(key.to_string());
+            if let Some(message) = &self.fail {
+                return Err(AppError::Message(message.clone()));
+            }
+            Ok(self.values.get(key).cloned())
+        }
+
+        fn set(&self, _key: &str, _value: &str) -> AppResult<()> {
+            Ok(())
+        }
+
+        fn delete(&self, _key: &str) -> AppResult<()> {
+            Ok(())
+        }
+    }
+
+    fn sync_state_json() -> &'static str {
+        r#"{"formatVersion":1,"endpoint":"http://127.0.0.1:1","bucket":"bucket","region":"us-east-1","encrypt":false,"deviceId":"device-1","intervalMinutes":15}"#
+    }
+
+    /// 最小可用的已初始化资源库目录与同步配置（只写临时目录，不碰真实用户数据与钥匙串）。
+    fn library_loc(state: Option<&str>) -> (tempfile::TempDir, LegacyLocations) {
+        let temp = tempfile::tempdir().unwrap();
+        let data_dir = temp.path().join("data");
+        fs::create_dir_all(data_dir.join("library")).unwrap();
+        fs::write(
+            data_dir.join("library/library.json"),
+            r#"{"formatVersion":1,"createdAt":"2026-01-01T00:00:00Z","categories":[],"skills":[]}"#,
+        )
+        .unwrap();
+        if let Some(state) = state {
+            fs::write(data_dir.join("library-sync.json"), state).unwrap();
+        }
+        let loc = LegacyLocations {
+            data_dir,
+            hub_dir: temp.path().join("hub"),
+        };
+        (temp, loc)
+    }
+
+    fn expect_error<T>(result: AppResult<T>, message: &str) -> AppError {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("{message}"),
+        }
+    }
+
+    fn three_secret_keys() -> Vec<String> {
+        vec![
+            ACCESS_KEY_ID_KEY.to_string(),
+            SECRET_ACCESS_KEY_KEY.to_string(),
+            PASSWORD_KEY.to_string(),
+        ]
+    }
+
+    #[test]
+    fn run_library_sync_reads_each_secret_key_once_when_config_incomplete() {
+        let (_temp, loc) = library_loc(Some(sync_state_json()));
+        let store = CountingStore::new();
+        let error = expect_error(
+            run_library_sync_with_store(&loc, &store),
+            "配置不完整时同步应失败",
+        );
+        assert!(error.to_string().contains("未配置"), "{error}");
+        assert_eq!(
+            store.keys_read(),
+            three_secret_keys(),
+            "一次同步只按顺序读这 3 把钥匙各一次，失败后不再补读 3 次"
+        );
+    }
+
+    #[test]
+    fn run_library_sync_stops_after_secret_read_error() {
+        let (_temp, loc) = library_loc(Some(sync_state_json()));
+        let store = CountingStore::failing("读取钥匙串失败: 用户拒绝");
+        let error = expect_error(
+            run_library_sync_with_store(&loc, &store),
+            "钥匙串读取被拒时同步应报错",
+        );
+        assert!(error.to_string().contains("读取钥匙串失败"), "{error}");
+        assert_eq!(
+            store.keys_read(),
+            vec![ACCESS_KEY_ID_KEY.to_string()],
+            "第一把钥匙读取被拒就停止，不再补读"
+        );
+    }
+
+    #[test]
+    fn run_library_sync_reads_each_secret_key_once_when_resolution_succeeds() {
+        let (_temp, loc) = library_loc(Some(sync_state_json()));
+        let store = CountingStore::new()
+            .with_value(ACCESS_KEY_ID_KEY, "fake-access-key")
+            .with_value(SECRET_ACCESS_KEY_KEY, "fake-secret-key");
+        // endpoint 是未监听的本地端口，网络必然失败；这里只断言读取次数。
+        let _ = run_library_sync_with_store(&loc, &store);
+        assert_eq!(
+            store.keys_read(),
+            three_secret_keys(),
+            "解析成功后不再调用 saved_secret_values 重复读取同样 3 把钥匙"
+        );
+    }
+
+    #[test]
+    fn library_sync_status_surfaces_secret_read_error_instead_of_unconfigured() {
+        let (_temp, loc) = library_loc(Some(sync_state_json()));
+        let store = CountingStore::failing("读取钥匙串失败: 用户拒绝");
+        let error = expect_error(
+            library_sync_status_with_store(&loc, &store),
+            "钥匙串读取被拒时状态查询应报错",
+        );
+        assert!(error.to_string().contains("读取钥匙串失败"), "{error}");
+        assert_eq!(
+            store.keys_read(),
+            vec![ACCESS_KEY_ID_KEY.to_string()],
+            "状态查询读取被拒时报错，不谎报成未配置"
+        );
+    }
+
+    #[test]
+    fn repeated_sync_status_checks_after_warm_cache_never_hit_backend() {
+        let (_temp, loc) = library_loc(Some(sync_state_json()));
+        let backend = FakeBackend::new();
+        backend.with_value(ACCESS_KEY_ID_KEY, "fake-access-key");
+        backend.with_value(SECRET_ACCESS_KEY_KEY, "fake-secret-key");
+        let cached = cached_store(Arc::clone(&backend));
+        for _ in 0..50 {
+            let view = library_sync_status_with_store(&loc, &cached).unwrap();
+            assert!(view.configured);
+        }
+        assert_eq!(
+            backend.read_keys(),
+            three_secret_keys(),
+            "5 秒轮询多次调用状态查询，底层只读 3 把钥匙各一次"
+        );
+    }
+
+    #[test]
+    fn repeated_denied_status_checks_stay_within_cooldown_without_rehitting_backend() {
+        let (_temp, loc) = library_loc(Some(sync_state_json()));
+        let backend = FakeBackend::new();
+        backend.fail_reads("读取钥匙串失败: 用户拒绝");
+        let cached = cached_store(Arc::clone(&backend));
+        for _ in 0..50 {
+            let error = expect_error(
+                library_sync_status_with_store(&loc, &cached),
+                "钥匙串读取被拒时状态查询应报错",
+            );
+            assert!(error.to_string().contains("读取钥匙串失败"), "{error}");
+        }
+        assert_eq!(
+            backend.read_count(),
+            1,
+            "读取被拒后在冷却期内不再反复敲系统钥匙串"
         );
     }
 }
